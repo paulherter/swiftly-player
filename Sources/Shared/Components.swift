@@ -102,11 +102,13 @@ struct ProfileCharacter: View {
                       awaiting: image != nil && loaded == nil && !withoutImage)
             .animation(Theme.reveal, value: loaded == nil)
             // A new address means a new attempt; whatever was there stays until then.
-            .task(id: image) {
+            .pictureTask(image) {
                 guard let image else { loaded = nil; return }
                 if let present = ImageCache.shared.image(image) { loaded = present; withoutImage = false; return }
                 loaded = await ImageCache.shared.load(image, onDevice: true)
                 withoutImage = loaded == nil
+                // A server that is away says nothing about the account's picture.
+                if loaded == nil, ImageCache.shared.mayComeBack(image) { return }
                 UserDefaults.standard.set(loaded == nil, forKey: "noPicture:\(image.path)")
             }
             .accessibilityElement()

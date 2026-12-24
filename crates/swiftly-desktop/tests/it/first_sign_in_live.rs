@@ -107,11 +107,17 @@ fn start_loads_after_the_very_first_sign_in() {
             std::env::temp_dir().join(format!("swiftly-first-sign-in-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let out = Command::new(std::env::current_exe().expect("exe"))
-            .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+            .args([
+                "--exact",
+                &swiftly_test_support::test_name(module_path!(), TEST),
+                "--nocapture",
+                "--test-threads=1",
+            ])
             .env("SWIFTLY_CONFIG_DIR", &dir)
             .output()
             .expect("child");
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -121,7 +127,7 @@ fn start_loads_after_the_very_first_sign_in() {
         assert!(out.status.success(), "{text}");
         return;
     }
-    let xtask = common::manifest_dir().join("../../target/debug/xtask");
+    let xtask = common::xtask_binary();
     if !xtask.exists() {
         swiftly_test_support::skip!("build xtask first (cargo build -p xtask)");
     }
@@ -146,6 +152,8 @@ fn start_loads_after_the_very_first_sign_in() {
     s.type_text(&addr);
     run_for(&mut s, &mut now, 200.0);
     tap(&mut s, &mut now, "connect", 2500.0);
+    // The server names its people: "Andere Person" leads to the name and password fields.
+    tap(&mut s, &mut now, "otheruser", 600.0);
     tap(&mut s, &mut now, "field:user", 200.0);
     s.type_text("demo");
     tap(&mut s, &mut now, "field:pass", 200.0);

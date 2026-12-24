@@ -46,10 +46,10 @@ settings:
     # The counter applies per version (iOS, iPadOS, tvOS), so it restarts at 1 for a new version.
     # Before resetting it, check the highest build number already uploaded for
     # that version on all platforms in App Store Connect.
-    CURRENT_PROJECT_VERSION: "7"
+    CURRENT_PROJECT_VERSION: "10"
     # The one exception: Mac builds must be higher than every build ever uploaded for the Mac
     # app, across versions (Apple TN2420). Highest Mac build so far: 59. Keep it above that.
-    "CURRENT_PROJECT_VERSION[sdk=macosx*]": "61"
+    "CURRENT_PROJECT_VERSION[sdk=macosx*]": "63"
     # Same identifier as in the free-account days: Apple converted the personal
     # team into the paid one instead of creating a second one.
     DEVELOPMENT_TEAM: 63L6TSM2Y9
@@ -120,6 +120,11 @@ targets:
         CFBundleDevelopmentRegion: en
         CFBundleDisplayName: Swiftly
         CFBundleShortVersionString: $(MARKETING_VERSION)
+        # The link of a scanned code (`swiftly://t#…`). Without the switch `SWIFTLY_SHARE_FLAG` the app only comes to the front.
+        CFBundleURLTypes:
+          - CFBundleURLName: de.paulherter.swiftly
+            CFBundleURLSchemes:
+              - swiftly
         # Without a color, white flashes briefly before the launch animation.
         # `StartBackground` is generated from `surface.base`, never edit it by hand.
         UILaunchScreen:
@@ -200,6 +205,8 @@ targets:
         # The Rust core (`Packages/SwiftlyCore`) is built for arm64 only. A generic build must not ask
         # for x86_64; Intel simulators are gone. Open for the Mac before release: add an x86_64 slice.
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+        # The texts of connecting devices are a file of their own; only a Debug build with the switch takes it (below).
+        EXCLUDED_SOURCE_FILE_NAMES: Share.xcstrings
         PRODUCT_BUNDLE_IDENTIFIER: de.paulherter.swiftly
         # iPhone and iPad. The former reasons to exclude iPad are resolved:
         # PortraitUpsideDown is in the orientations above, and views read their
@@ -228,13 +235,9 @@ targets:
         # derives those from it. Enough for submission; separate variants would
         # be an improvement, not a requirement.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        # **Six supporter icons** next to the regular one (`SupporterIcon`). Only
-        # icons named here are compiled as alternates; the names are strings the
-        # code passes to `setAlternateIconName`.
-        #
-        # `AppIcon-NeonNight` and `AppIcon-Halloween` belong to the looks of the same
-        # name (`Look.iconName`); the look switches them, not the icon picker.
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIcon-Heart AppIcon-Aurora AppIcon-Gold AppIcon-Light AppIcon-Night AppIcon-Coffee AppIcon-NeonNight AppIcon-Halloween AppIcon-Winter AppIcon-LookSunset AppIcon-LookAurora AppIcon-LookIce AppIcon-LookEmber AppIcon-LookGold AppIcon-LookEmerald AppIcon-LookSilver"
+        # The icons of the looks (`Look.iconName`), switched by the look. Only icons named
+        # here are compiled as alternates; the code passes the names to `setAlternateIconName`.
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIcon-NeonNight AppIcon-Halloween AppIcon-Winter AppIcon-LookSunset AppIcon-LookAurora AppIcon-LookIce AppIcon-LookEmber AppIcon-LookGold AppIcon-LookEmerald AppIcon-LookSilver"
         # Without entitlements the keychain refuses writes (-34018) and the
         # login would be lost on every launch.
         CODE_SIGN_ENTITLEMENTS: Sources/iOS/Swiftly.entitlements
@@ -245,7 +248,11 @@ targets:
           OTHER_LDFLAGS: ["$(inherited)", "-Xlinker", "-interposable"]
           EMIT_FRONTEND_COMMAND_LINES: "YES"
           # Hot reload is off by default (see HotReload.swift): interactive use passes SWIFTLY_HOT_FLAG=SWIFTLY_HOT.
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(SWIFTLY_HOT_FLAG)"
+          # Connecting devices is off as well: SWIFTLY_SHARE_FLAG=SWIFTLY_SHARE, with a core built with the feature `share`.
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(SWIFTLY_HOT_FLAG) $(SWIFTLY_SHARE_FLAG)"
+          SHARE_LEFT_OUT_: Share.xcstrings
+          SHARE_LEFT_OUT_SWIFTLY_SHARE: ""
+          EXCLUDED_SOURCE_FILE_NAMES: "$(SHARE_LEFT_OUT_$(SWIFTLY_SHARE_FLAG))"
 
   Swiftly-tvOS:
     type: application
@@ -267,6 +274,8 @@ targets:
       - path: Sources/Shared/AppModel.swift
       - path: Sources/Shared/StartApplyGate.swift
       - path: Sources/Shared/CurrentNetwork.swift
+      - path: Sources/Shared/CatchUp.swift
+      - path: Sources/Shared/ChannelListUse.swift
       - path: Sources/Shared/PosterFallback.swift
       - path: Sources/Shared/ItemRouting.swift
       - path: Sources/Shared/AppModel+Servers.swift
@@ -296,6 +305,7 @@ targets:
       - path: Sources/iOS/IconMap.swift
       # The active look: `Theme.accent` reads from it.
       - path: Sources/Shared/LookStore.swift
+      - path: Sources/Shared/SnowFall.swift
       # The gift's flow (What's New, the offer, picking it up, the looks panel's state) is
       # shared; its views are guarded `#if !os(tvOS)` and Apple TV draws its own
       # (`Sources/tvOS/TVLooks.swift`).
@@ -342,6 +352,7 @@ targets:
       # keeps its own `Bild` building block for tiles.
       - path: Sources/Shared/NetworkImage.swift
       - path: Sources/Shared/LiveLogoImage.swift
+      - path: Sources/Shared/LiveRefresh.swift
       - path: Sources/Shared/Picture.swift
       - path: Sources/Shared/TileApp.swift
       - path: Sources/Shared/RowApp.swift
@@ -398,6 +409,7 @@ targets:
       - path: Sources/Shared/PageCore.swift
       # Seerr - the integration itself; views stay platform-specific.
       - path: Sources/Shared/SeerrModel.swift
+      - path: Sources/Shared/SeerrStartGate.swift
       - path: Sources/Shared/SeerrMark.swift
       - path: Sources/Shared/SeerrBridge+Search.swift
       - path: Sources/Shared/SeerrBridge+Title.swift
@@ -415,8 +427,11 @@ targets:
       - path: Sources/Shared/Version.swift
       # "Support Swiftly": StoreKit, watch time and when to ask; views per platform.
       - path: Sources/Shared/SupportModel.swift
+      # Connecting devices, empty without the switch `SWIFTLY_SHARE_FLAG`.
+      - path: Sources/Shared/ShareRun.swift
       - path: Sources/Shared/LibraryModel.swift
       - path: Sources/Shared/WatchlistModel.swift
+      - path: Sources/Shared/GenreModel.swift
       # **The series store existed a second time here.** The shared file was
       # extracted from this version, but tvOS kept its copy, which lacked what
       # extraction added: the question which account the content belongs to.
@@ -470,6 +485,8 @@ targets:
       # itself is in the package (`SyncPlaySitzung`).
       - path: Sources/Shared/SharedModel.swift
       - path: Sources/Shared/Localizable.xcstrings
+      # Connecting devices; left out without the switch, see `EXCLUDED_SOURCE_FILE_NAMES`.
+      - path: Sources/Shared/Share.xcstrings
       # Only for the local-network prompt: English is in Info.plist, German
       # comes from here.
       - path: Sources/Shared/InfoPlist.xcstrings
@@ -583,6 +600,7 @@ targets:
         # The Rust core (`Packages/SwiftlyCore`) is built for arm64 only. A generic build must not ask
         # for x86_64; Intel simulators are gone. Open for the Mac before release: add an x86_64 slice.
         "EXCLUDED_ARCHS[sdk=appletvsimulator*]": x86_64
+        EXCLUDED_SOURCE_FILE_NAMES: Share.xcstrings
         PRODUCT_BUNDLE_IDENTIFIER: de.paulherter.swiftly
         # Same reason as on iOS: without the access group the keychain refuses
         # writes (-34018) and the login would be lost on every launch.
@@ -592,12 +610,16 @@ targets:
         # between. Generated from the same source the app uses to draw its
         # wordmark.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        # **Six supporter icons**, each a layered image stack like the regular one, next to the regular one (`SupporterIcon`). Only
-        # icons named here are compiled as alternates; the names are strings the
-        # code passes to `setAlternateIconName`.
         # tvOS has no icon switching, and App Store Connect rejects alternate icons without
         # a 1280x768 App Store layer (error 90471), so none are declared here.
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: ""
+      configs:
+        Debug:
+          # Connecting devices, off as on the iPhone: SWIFTLY_SHARE_FLAG=SWIFTLY_SHARE with a core built with the feature `share`.
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(SWIFTLY_SHARE_FLAG)"
+          SHARE_LEFT_OUT_: Share.xcstrings
+          SHARE_LEFT_OUT_SWIFTLY_SHARE: ""
+          EXCLUDED_SOURCE_FILE_NAMES: "$(SHARE_LEFT_OUT_$(SWIFTLY_SHARE_FLAG))"
 
   # The row above the app icon on the Apple TV home screen.
   #
@@ -783,6 +805,7 @@ targets:
       - path: Sources/Shared/PageCore.swift
       # Seerr - the integration itself; views stay platform-specific.
       - path: Sources/Shared/SeerrModel.swift
+      - path: Sources/Shared/SeerrStartGate.swift
       - path: Sources/Shared/SeerrMark.swift
       - path: Sources/Shared/SeerrBridge+Search.swift
       - path: Sources/Shared/SeerrBridge+Title.swift
@@ -805,6 +828,8 @@ targets:
       - path: Sources/Shared/Version.swift
       # "Support Swiftly": StoreKit, watch time and when to ask; views per platform.
       - path: Sources/Shared/SupportModel.swift
+      # Empty without the switch `SWIFTLY_SHARE_FLAG`, which this target never gets.
+      - path: Sources/Shared/ShareRun.swift
       # Series, seasons and episodes in memory - shared once instead of built
       # twice, with its own account check.
       - path: Sources/Shared/SeriesCache.swift
@@ -877,6 +902,7 @@ targets:
       - path: Sources/Shared/GridJump.swift
       - path: Sources/Shared/AlphabetRail.swift
       - path: Sources/Shared/SeasonDecor.swift
+      - path: Sources/Shared/SnowFall.swift
       # Building blocks without platform dimensions - row title, badge, loader,
       # profile glyph. They used to exist three times.
       - path: Sources/Shared/Components.swift
@@ -1167,6 +1193,10 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         TARGETED_DEVICE_FAMILY: "1"
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+      configs:
+        Debug:
+          # The same switch as the app, so the tests know the rows it adds.
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(SWIFTLY_SHARE_FLAG)"
 
   SwiftlyLiveTests-macOS:
     type: bundle.ui-testing
@@ -1189,6 +1219,8 @@ targets:
     sources:
       - path: LiveTests-tvOS
         optional: true # the running-app tests are not part of the public tree
+      - path: LiveTests/DiscoveryAnswerer.swift
+        optional: true
     dependencies:
       - target: Swiftly-tvOS
     settings:

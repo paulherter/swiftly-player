@@ -45,7 +45,11 @@ impl Sleeper for TokioSleeper {
             // `sleep(..)` has no reactor and panics ("there is no reactor running"), which left the search on
             // its skeleton tiles for good.
             let d = std::time::Duration::from_secs_f64(seconds.max(0.0));
-            let _ = h.spawn(async move { tokio::time::sleep(d).await }).await;
+            let slept = h.spawn(async move { tokio::time::sleep(d).await }).await;
+            // The runtime is gone (the core was dropped): a wait that ends at once would let a timer's loop spin.
+            if slept.is_err() {
+                std::future::pending::<()>().await;
+            }
         })
     }
 }
@@ -69,6 +73,14 @@ pub struct Core {
     host: Host,
     /// Set when the server refused the active account's token and the account was dropped; the shell takes it once.
     pub(crate) revoked: Arc<std::sync::atomic::AtomicBool>,
+    /// The first Seerr requests of a start wait here while the silent move to https is decided.
+    pub seerr_start: Arc<crate::seerr_start::SeerrStart>,
+    /// The one receiver of a support from another device.
+    #[cfg(feature = "share")]
+    pub(crate) support: swiftly_licence::receive::OneReceiver<swiftly_vm::Shared<AppTransport>>,
+    /// The one giver of the support of this device to others.
+    #[cfg(feature = "share")]
+    pub(crate) support_giver: swiftly_licence::give::OneGiver<swiftly_vm::Shared<AppTransport>>,
 }
 
 /// Drops the active account when `token` is its token (the core rule `sign_out_revoked`: nobody else is touched).
@@ -162,6 +174,25 @@ impl Core {
         }
     }
 
+    /// The transport for the question whether a server is on https: an invalid certificate is no https there, also when the
+    /// person lets the app accept one elsewhere. `None` when it cannot start.
+    pub(crate) fn strict_net(&self) -> Option<Arc<AppTransport>> {
+        let mut tls = tls_options(&self.settings);
+        let mut net = &*self.net;
+        while let AppTransport::Watched(inner, _) = net {
+            net = inner;
+        }
+        let AppTransport::Real(_, handle) = net else {
+            return Some(Arc::clone(&self.net));
+        };
+        if !tls.accept_invalid_certs {
+            return Some(Arc::clone(&self.net));
+        }
+        tls.accept_invalid_certs = false;
+        let real = ReqwestTransport::with_tls(TransportConfig::default(), &tls).ok()?;
+        Some(Arc::new(AppTransport::Real(real, handle.clone())))
+    }
+
     /// Opens the stores, starts the runtime and the transport.
     ///
     /// # Errors
@@ -180,12 +211,27 @@ impl Core {
         // A damaged settings file is set aside and the app starts with defaults (accounts live in the secret store).
         // The device's time zone for the guide, once at start.
         crate::live_tv::install_time_zone();
+        let t_step = std::time::Instant::now();
         let (settings, recovered) = JsonFileStore::open_or_recover(dir.join("settings.json"))
             .map_err(|e| format!("settings: {e}"))?;
+        crate::stats::phase("core: settings file", t_step);
         if let Some(r) = recovered {
             crate::crash::note_error("settings recovered", &r.line());
         }
         let settings = Arc::new(settings);
+        let kv = Arc::new(FileKeyValue::open(dir.join("library.json")));
+        // First start after the old Windows/Linux app: take over what it kept, once (read only on its files). Before anything
+        // reads a setting, so that it counts from this start on.
+        let secrets: Arc<PlatformSecrets> = Arc::new(PlatformSecrets::new());
+        let mock_is_none = mock.is_none();
+        let t_step = std::time::Instant::now();
+        if mock_is_none {
+            crate::legacy_import::run_at_start(secrets.as_ref(), &settings);
+            #[cfg(feature = "supporter-key")]
+            crate::legacy_import::take_key(&settings);
+            crate::legacy_import::take_settings(secrets.as_ref(), &settings, &*kv);
+        }
+        crate::stats::phase("core: import from the old app", t_step);
         crate::desk::set_ui_percent(crate::settings_run::ui_percent(&*settings));
         // The core's own switches (empty series, delete lock) count from the first list on, not from the settings page.
         swiftly_vm::apply_stored_settings(&swiftly_settings::Settings::new(
@@ -193,16 +239,19 @@ impl Core {
                 Arc::clone(&settings) as Arc<dyn swiftly_settings::KeyValueStore>
             ),
         ));
+        let t_step = std::time::Instant::now();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .thread_name("swiftly-net")
             .build()
             .map_err(|e| format!("runtime: {e}"))?;
-        let mock_is_none = mock.is_none();
+        crate::stats::phase("core: network runtime", t_step);
         if mock_is_none {
+            rt.spawn(crate::net_watch::report_moves());
             apply_tile_image_sizes();
         }
+        let t_step = std::time::Instant::now();
         let net0 = match (mock, crate::net::host_http()) {
             (Some(m), _) => AppTransport::Mock(m),
             (None, Some(h)) => AppTransport::Host(h, rt.handle().clone()),
@@ -213,6 +262,7 @@ impl Core {
                 AppTransport::Real(real, rt.handle().clone())
             }
         };
+        crate::stats::phase("core: TLS stack and transport", t_step);
         if let Some(Value::Str(table)) = settings.get("net.ownHeaders") {
             OwnHeaders::load(Some(&table));
         }
@@ -224,11 +274,7 @@ impl Core {
                 id
             }
         };
-        // First start after the old Windows/Linux app: take over its sign-ins once (read only on its files).
-        let secrets: Arc<PlatformSecrets> = Arc::new(PlatformSecrets::new());
-        if mock_is_none {
-            crate::legacy_import::run_at_start(secrets.as_ref(), &settings);
-        }
+        let t_step = std::time::Instant::now();
         let pool = ThreadPool::builder()
             .pool_size(2)
             .create()
@@ -251,6 +297,7 @@ impl Core {
                 None
             },
         };
+        crate::stats::phase("core: thread pool, host and cache file", t_step);
         // A 401 on the active account's token anywhere (a page, playback, a download) ends in the one revoked state.
         let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let net = {
@@ -269,13 +316,24 @@ impl Core {
         Ok(Core {
             rt: Some(rt),
             revoked,
+            seerr_start: Arc::default(),
+            #[cfg(feature = "share")]
+            support: Default::default(),
+            #[cfg(feature = "share")]
+            support_giver: Default::default(),
             net,
             secrets,
             settings,
-            kv: Arc::new(FileKeyValue::open(dir.join("library.json"))),
+            kv,
             device_id,
             host,
         })
+    }
+
+    /// The same core under another device name: two of them on one machine are two devices for the server.
+    pub fn named_as(mut self, name: &str) -> Core {
+        name.clone_into(&mut self.host.device_name);
+        self
     }
 
     /// A client for `account` with its session set.
@@ -340,16 +398,42 @@ impl Core {
     /// The active stored account, if there is one.
     pub fn account(&self) -> Option<AccountRef> {
         let bundles = load_bundles(&*self.secrets);
-        let s = &bundles.active()?.active().session;
+        let account = bundles.active()?.active();
+        let (s, plex) = (&account.session, account.plex.as_ref());
         Some(AccountRef {
             base_url: s.server_url.clone(),
             user_id: s.user_id.clone(),
             token: s.access_token.clone(),
             server_kind: s.kind,
             device_id: self.device_id.clone(),
-            plex_machine_id: None,
-            plex_account_token: None,
+            plex_machine_id: plex.map(|p| p.machine_identifier.clone()),
+            plex_account_token: plex.map(|p| p.account_token.clone()),
+            plex_is_local: plex.map(|p| p.is_local),
         })
+    }
+
+    /// Who asks plex.tv and the Plex server.
+    pub(crate) fn plex_identity(&self) -> swiftly_plex::PlexIdentity {
+        let platform = if cfg!(target_os = "macos") {
+            "macOS"
+        } else if cfg!(windows) {
+            "Windows"
+        } else {
+            "Linux"
+        };
+        swiftly_plex::PlexIdentity::new(
+            &self.device_id,
+            &self.host.client_version,
+            platform,
+            "PC",
+            &self.host.device_name,
+        )
+    }
+
+    /// The timer of the Plex address choice.
+    pub(crate) fn plex_sleep(&self) -> swiftly_plex::Sleep {
+        let sleeper = self.sleeper();
+        Arc::new(move |d: std::time::Duration| sleeper.sleep(d.as_secs_f64()))
     }
 
     /// Forgets all accounts (sign out).
@@ -379,7 +463,8 @@ impl Core {
             &format!("http://{host}"),
             swiftly_net::InsecureChoice::Allow,
         );
-        let _ = self.settings.set(
+        crate::store::set_logged(
+            &*self.settings,
             swiftly_settings::keys::UNSICHERE_SERVER.name,
             Value::Str(raw),
         );
@@ -399,12 +484,27 @@ impl Core {
         JellyfinClient::new(Shared(Arc::clone(&self.net)), base, cfg)
     }
 
+    /// Whether there is an active account that is still there after a restart. The app must not open on a sign-in only the
+    /// memory holds (a full disk): the next start would ask for it again without a word.
+    pub(crate) fn account_is_kept(&self) -> bool {
+        self.account().is_some() && self.secrets.flush()
+    }
+
+    /// `name` of the account just stored, or the sentence that it could not be kept.
+    fn kept(&self, name: String) -> Result<String, String> {
+        if self.account_is_kept() {
+            Ok(name)
+        } else {
+            Err(swiftly_l10n::tr("Deine Anmeldung ließ sich nicht speichern.").to_owned())
+        }
+    }
+
     pub(crate) fn store_session(&self, session: swiftly_jellyfin::Session) {
         self.store_account(Account::new(session));
     }
 
     /// Records `account` in the bundle of its kind and makes it the active one.
-    fn store_account(&self, account: Account) {
+    pub(crate) fn store_account(&self, account: Account) {
         let kind = account.session.kind;
         let existing = load_bundles(&*self.secrets).bundle(kind).cloned();
         let (bundle, _) = AccountBundle::record_in(account, existing);
@@ -417,10 +517,26 @@ impl Core {
 
 use std::rc::Rc;
 
+/// The name this machine reports to the server. A Linux session rarely exports `HOSTNAME`, so the kernel is asked: with
+/// the shared fallback every Linux machine was "Desktop", and two of one person counted as the same device after a
+/// reinstall (`is_own_old_session`), so neither was offered to the other.
 fn device_name() -> String {
-    std::env::var("SWIFTLY_DEVICE_NAME")
-        .or_else(|_| std::env::var("HOSTNAME").or_else(|_| std::env::var("COMPUTERNAME")))
-        .unwrap_or_else(|_| "Desktop".into())
+    own_name().unwrap_or_else(|| "Desktop".into())
+}
+
+/// What this machine calls itself, if it does.
+pub(crate) fn own_name() -> Option<String> {
+    let kernel = || std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
+    ["SWIFTLY_DEVICE_NAME", "HOSTNAME", "COMPUTERNAME"]
+        .into_iter()
+        .find_map(|key| named(std::env::var(key).ok()))
+        .or_else(|| named(kernel()))
+}
+
+/// `name` without the white space around it, if anything is left.
+fn named(name: Option<String>) -> Option<String> {
+    let name = name?.trim().to_owned();
+    (!name.is_empty()).then_some(name)
 }
 
 #[derive(Default)]
@@ -483,24 +599,10 @@ impl Backend {
         )
     }
     fn identity(&self) -> swiftly_plex::PlexIdentity {
-        let platform = if cfg!(target_os = "macos") {
-            "macOS"
-        } else if cfg!(windows) {
-            "Windows"
-        } else {
-            "Linux"
-        };
-        swiftly_plex::PlexIdentity::new(
-            &self.core.device_id,
-            &self.core.host.client_version,
-            platform,
-            "PC",
-            &self.core.host.device_name,
-        )
+        self.core.plex_identity()
     }
     fn plex_sleep(&self) -> swiftly_plex::Sleep {
-        let sleeper = self.core.sleeper();
-        Arc::new(move |d: std::time::Duration| sleeper.sleep(d.as_secs_f64()))
+        self.core.plex_sleep()
     }
 }
 
@@ -547,7 +649,8 @@ impl SignInBackend for Backend {
                     swiftly_net::InsecureChoice::Decline
                 },
             );
-            let _ = self.core.settings.set(
+            crate::store::set_logged(
+                &*self.core.settings,
                 swiftly_settings::keys::UNSICHERE_SERVER.name,
                 Value::Str(raw),
             );
@@ -660,7 +763,7 @@ impl SignInBackend for Backend {
                 core.seerr_password_remember(&session.server_url, &name, &password);
             }
             core.store_session(session);
-            Ok(name)
+            core.kept(name)
         })
     }
 
@@ -699,7 +802,10 @@ impl SignInBackend for Backend {
                         Ok(session) => {
                             let name = session.user_name.clone();
                             core.store_session(session);
-                            QuickAnswer::SignedIn(name)
+                            match core.kept(name) {
+                                Ok(name) => QuickAnswer::SignedIn(name),
+                                Err(why) => QuickAnswer::SignInFailed(why),
+                            }
                         }
                         Err(e) => QuickAnswer::SignInFailed(say(&e)),
                     }
@@ -770,7 +876,7 @@ impl SignInBackend for Backend {
             .map(|s| s.headers.clone())
             .unwrap_or_default();
         self.spawn(async move {
-            for address in Seerr::addresses(&typed) {
+            for address in Seerr::both_schemes(&typed) {
                 put_headers(&core, &headers, &address);
             }
             let found = signin_flows::emby_connect(Arc::clone(&core.net), &device, &typed).await?;
@@ -859,7 +965,7 @@ impl SignInBackend for Backend {
                 session: s.session,
                 plex: s.plex,
             });
-            Ok(name)
+            core.kept(name)
         })
     }
 }
@@ -875,7 +981,7 @@ pub fn image_disk_cache(device: swiftly_images::Device) -> Arc<dyn swiftly_image
     std::thread::spawn(move || {
         swiftly_images::DiskCache::clean_up(&*cleaner);
     });
-    plate
+    crate::later_plate::later(plate)
 }
 
 /// What the screens read when they are built for the real app. The screens are built on the UI thread; the demo
@@ -902,8 +1008,38 @@ pub struct Wiring {
     /// What the server says about the account's right to download (the Mac's `AppModel.downloadPermission`), asked
     /// once by [`Wiring::ask_download_right`]; unknown until the answer arrives.
     pub download_right: Arc<std::sync::Mutex<swiftly_rules::download_right::DownloadPermission>>,
+    /// Whether the server rebuilds files for this account (`AppModel.downloadQualitySelectable`): without it the download
+    /// sheets offer the original only. True until the server says otherwise.
+    smaller_versions: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the server may convert video for the account (`AppModel.convertAllowed`), from the same answer.
+    pub convert_right: Arc<std::sync::Mutex<Option<bool>>>,
     asked_right: std::cell::Cell<bool>,
     together: std::cell::OnceCell<Option<Arc<crate::together::Hub>>>,
+    /// Ends the sending of kept stops with the account's wiring (see [`send_kept_stops`]).
+    _kept_stops: Arc<()>,
+}
+
+/// Sends the stops the server has not heard of (watched without network): at once, and again every 20 seconds while some
+/// are left, so they go out when the server is back. Asks nothing when none are left.
+fn send_kept_stops(core: &Core, account: &AccountRef) -> Arc<()> {
+    let alive = Arc::new(());
+    if core.is_scripted() {
+        return alive;
+    }
+    if let Ok(server) = core.server_for(account) {
+        let (watch, settings, key) = (
+            Arc::downgrade(&alive),
+            Arc::clone(&core.settings),
+            account.key(),
+        );
+        core.spawn(async move {
+            while watch.strong_count() > 0 {
+                crate::live_play::submit_pending(&server, &settings, &key).await;
+                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            }
+        });
+    }
+    alive
 }
 
 thread_local! {
@@ -937,6 +1073,12 @@ pub fn alphabet_shown() -> bool {
     flag(&swiftly_settings::keys::ALPHABET_AN)
 }
 
+/// Settings > Aussehen > "Titel als Logo" (`titelAlsLogo`): whether the title page draws the server's logo picture
+/// instead of the title text (`TitleMark.swift`); without a logo on the server the text stays.
+pub fn title_logo_shown() -> bool {
+    flag(&swiftly_settings::keys::TITEL_ALS_LOGO)
+}
+
 /// Makes `w` the wiring of this thread (`None`: back to the demo).
 pub fn install(w: Option<Rc<Wiring>>) {
     CURRENT.with(|c| *c.borrow_mut() = w);
@@ -952,7 +1094,9 @@ fn runs_hub(kind: ServerKind) -> bool {
 impl Wiring {
     /// The wiring of a signed-in account over `core`.
     pub fn new(core: Arc<Core>, account: AccountRef, hub: Rc<crate::hub::ImageHub>) -> Self {
+        let kept_stops = send_kept_stops(&core, &account);
         Self {
+            _kept_stops: kept_stops,
             core,
             account,
             hub,
@@ -964,6 +1108,8 @@ impl Wiring {
             download_right: Arc::new(std::sync::Mutex::new(
                 swiftly_rules::download_right::DownloadPermission::Unknown,
             )),
+            smaller_versions: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            convert_right: Arc::default(),
             asked_right: std::cell::Cell::new(false),
             together: std::cell::OnceCell::new(),
         }
@@ -1015,6 +1161,22 @@ impl Wiring {
         )
     }
 
+    /// Whether a download may be a smaller version (`AppModel.downloadQualitySelectable`).
+    pub fn smaller_versions(&self) -> bool {
+        self.smaller_versions
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether Play on title `id` takes the file on this device.
+    pub fn plays_file(&self, id: &str) -> bool {
+        crate::live_downloads::playable(
+            &crate::live_downloads::downloads_dir(),
+            &self.account.key(),
+            id,
+        )
+        .is_some()
+    }
+
     /// Whether a copy of title `id` is on this device or queued (such a title offers no "Laden").
     pub fn on_device(&self, id: &str) -> bool {
         crate::live_downloads::on_device(
@@ -1024,7 +1186,8 @@ impl Wiring {
         )
     }
 
-    /// Asks the server once for the account's download right (`GET Users/{id}`); a failed answer stays unknown.
+    /// Asks the server once for the account's rights to download and to have video converted (`GET Users/{id}`); a failed
+    /// answer stays unknown.
     pub fn ask_download_right(&self) {
         if self.asked_right.replace(true) {
             return;
@@ -1033,12 +1196,21 @@ impl Wiring {
             return;
         };
         let cell = Arc::clone(&self.download_right);
+        let smaller = Arc::clone(&self.smaller_versions);
+        let convert = Arc::clone(&self.convert_right);
         self.core.spawn(async move {
             if let Some(gift) = server.account_defaults().await {
+                smaller.store(
+                    gift.download_quality_selectable(),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 *cell
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
                     gift.download_permission();
+                *convert
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = gift.convert_allowed;
             }
         });
     }
@@ -1059,9 +1231,15 @@ impl Wiring {
         } else {
             kind
         };
-        let json = serde_json::json!({ "Id": id, swiftly_l10n::tr("Name"): name, "Type": kind });
-        serde_json::from_value(json).unwrap_or_else(|e| panic!("stand-in: {e}"))
+        bare_item(id, name, &kind)
     }
+}
+
+/// An `Item` that knows only its id, name and kind. The field names are the server's, never words of the app's language.
+fn bare_item(id: &str, name: &str, kind: &str) -> swiftly_model::Item {
+    // l10n:keep the server's field names
+    let json = serde_json::json!({ "Id": id, "Name": name, "Type": kind });
+    serde_json::from_value(json).unwrap_or_else(|e| panic!("stand-in: {e}"))
 }
 
 /// Signs in once and stores the account (test runs: the app then starts on Home). Returns the server address.
@@ -1217,6 +1395,15 @@ mod say_tests {
     use super::*;
 
     #[test]
+    fn a_tapped_tile_has_its_stand_in_in_every_language() {
+        for lang in ["de", "en", "ru"] {
+            swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse(lang)));
+            let item = bare_item("m1", "Nordlicht", "Movie");
+            assert_eq!((item.id.as_str(), item.name.as_str()), ("m1", "Nordlicht"));
+        }
+    }
+
+    #[test]
     fn failed_steps_read_like_the_cores_readable_error() {
         let http = |status| ErrorKind::Http { status, body: None };
         assert_eq!(say(&http(401)), "Benutzername oder Passwort stimmt nicht.");
@@ -1237,6 +1424,15 @@ mod say_tests {
 
 #[cfg(test)]
 mod tests {
+    /// An empty variable or the kernel file's line break is no name.
+    #[test]
+    fn a_device_name_is_trimmed_and_never_empty() {
+        assert_eq!(super::named(Some("  pc\n".into())).as_deref(), Some("pc"));
+        assert_eq!(super::named(Some(" \n".into())), None);
+        assert_eq!(super::named(None), None);
+        assert!(!super::device_name().is_empty());
+    }
+
     #[test]
     fn a_plex_account_runs_no_jellyfin_pollers() {
         assert!(!super::runs_hub(super::ServerKind::Plex));
@@ -1258,6 +1454,27 @@ mod tests {
         let started = std::time::Instant::now();
         futures_executor::block_on(sleeper.sleep(0.05));
         assert!(started.elapsed() >= std::time::Duration::from_millis(45));
+    }
+
+    /// A timer that outlives the core's runtime stands still; it used to run without a pause and took a whole processor.
+    #[test]
+    fn a_wait_does_not_end_at_once_when_the_runtime_is_gone() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap_or_else(|e| panic!("runtime: {e}"));
+        let sleeper = TokioSleeper(rt.handle().clone());
+        rt.shutdown_background();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            futures_executor::block_on(sleeper.sleep(60.0));
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(500))
+                .is_err()
+        );
     }
 
     /// A panicking task must not kill the pool: the next task still runs.

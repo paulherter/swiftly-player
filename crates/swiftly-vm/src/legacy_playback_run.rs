@@ -518,7 +518,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             self.run.with(|r| r.reported_paused = paused);
         } else {
             self.run
-                .row(format!("Fortschritt nach Stopp verworfen {item}"));
+                .row(format!("progress after the stop dropped {item}"));
         }
     }
 
@@ -643,7 +643,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
         match pause_jump_back::target(position, since, now, in_group) {
             Some(z) => {
                 self.run.row(format!(
-                    "Fortsetzen nach {} s Pause \u{2014} vorher auf {} s",
+                    "resumed after {} s of pause \u{2014} first to {} s",
                     whole(now - since.unwrap_or(now)),
                     whole(z)
                 ));
@@ -710,7 +710,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
         let ms = |now: f64| whole((now - begin) * 1000.0);
         let Ok((ready, display)) = self.fetch(&next, "").await else {
             self.run
-                .row(format!("Vorpuffer: Plan fuer {next} nicht geholt"));
+                .row(format!("Vorpuffer: plan for {next} not fetched"));
             return;
         };
         let applies = self.locked(|s| {
@@ -727,7 +727,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
         let (address, method) = (ready.plan.url.clone(), ready.plan.method);
         let moment = self.run.now();
         self.run.row(format!(
-            "Vorpuffer: Plan bereit nach {} ms \u{b7} {}",
+            "Vorpuffer: plan ready after {} ms \u{b7} {}",
             ms(moment),
             method.raw_value()
         ));
@@ -749,10 +749,11 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             body: None,
             timeout: None,
             keep_method: false,
+            no_redirects: false,
         };
         match self.transport.send(request).await {
             Ok(answer) => self.run.row(format!(
-                "Vorpuffer: Anfang vorgeladen {} KB nach {} ms",
+                "Vorpuffer: start preloaded, {} KB after {} ms",
                 answer.body.len() / 1024,
                 ms(self.run.now())
             )),
@@ -984,7 +985,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
                 return;
             }
             self.run.row(format!(
-                "sofort: {} bei {} s",
+                "sofort: {} at {} s",
                 // l10n:keep (debug trace row, not shown to the user)
                 if running { "weiter" } else { "Pause" },
                 whole(position)
@@ -1270,7 +1271,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
         let _ = fetched;
         self.run.row(if quality {
             format!(
-                "Qualit\u{e4}t {} \u{2192} {} bei {} s",
+                "quality {} \u{2192} {} at {} s",
                 Self::outcome_word(outcome),
                 old.item.id,
                 whole(position)
@@ -1414,7 +1415,7 @@ mod tests {
         live.snap.duration = 3600.0;
         // Switch at 108 s: a beat that counted on from the old title would be due at 110 s.
         live.switched_title(108.0);
-        assert!(matches!(live.beat, ProgressBeat::Running { last } if last == 108.0));
+        assert!(matches!(live.beat, ProgressBeat::Early { last } if last == 108.0));
         let job = WorkItem::default();
         assert!(
             !live.beat.progress_due(&job, &mut live.snap, 111.0),

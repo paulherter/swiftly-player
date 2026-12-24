@@ -40,7 +40,7 @@ class LegacySlabParityTest {
         val failures = ArrayList<String>()
         fun same(name: String, new: String) {
             File("/tmp/slab-new-$name.json").writeText(new)
-            val old = File(golden, "$name.json").readText()
+            val old = GoldenSince.old(name, File(golden, "$name.json").readText(), url!!)
             val diff = if (old.trimStart().startsWith("{") || old.trimStart().startsWith("[")) JsonParity.diff(old, new) else if (old == new) null else "text old '$old' new '$new'"
             if (diff != null) failures += "$name: $diff"
         }

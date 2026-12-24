@@ -494,14 +494,32 @@ impl Icons {
 
     fn image(&self, key: &str, pt: f32, make: impl Fn(u32) -> Vec<u8>) -> Option<ImageId> {
         let px = ((pt * self.scale.get()).round() as u32).max(8);
-        let k = (key.to_owned(), px);
-        if let Some(hit) = self.cache.borrow().get(&k) {
-            return *hit;
+        self.kept((key.to_owned(), px), px, px, || make(px))
+    }
+
+    /// The picture kept under `k`, `w x h` pixels, made and added the first time. One the full page had no room for is
+    /// tried again as soon as it fits (F-394): it was remembered as empty until the app started again.
+    pub fn kept(
+        &self,
+        k: (String, u32),
+        w: u32,
+        h: u32,
+        make: impl FnOnce() -> Vec<u8>,
+    ) -> Option<ImageId> {
+        let tried = self.cache.borrow().get(&k).copied();
+        if let Some(Some(id)) = tried {
+            return Some(id);
         }
-        let id = self.cx.add_image(px, px, &make(px));
+        if tried.is_some() && !self.cx.images.borrow().fits(w, h) {
+            return None;
+        }
+        let id = self.cx.add_image(w, h, &make());
         if id.is_none() && std::env::var_os("SWIFTLY_ICON_REPORT").is_some() {
             let (x, y, row) = self.cx.images.borrow().cursor();
-            eprintln!("icon page full: {key} at {px} px, shelf cursor x {x} y {y} row {row}");
+            eprintln!(
+                "icon page full: {} at {w} x {h} px, shelf cursor x {x} y {y} row {row}",
+                k.0
+            );
         }
         self.cache.borrow_mut().insert(k, id);
         id
@@ -596,20 +614,9 @@ impl Icons {
     pub fn wordmark_layers(&self, height: f32, font: Color, accent: Color) -> (Node, Node) {
         let ((px_w, px_h), (width, height)) = self.wordmark_raster(height);
         let layer = |key: &str, d: &'static str, tint: Color| -> Node {
-            let k = (key.to_owned(), px_h);
-            let cached = self.cache.borrow().get(&k).copied();
-            let id = match cached {
-                Some(id) => id,
-                None => {
-                    let id = self.cx.add_image(
-                        px_w,
-                        px_h,
-                        &rasterize_box(d, px_w as usize, px_h as usize, WORDMARK_BOX),
-                    );
-                    self.cache.borrow_mut().insert(k, id);
-                    id
-                }
-            };
+            let id = self.kept((key.to_owned(), px_h), px_w, px_h, || {
+                rasterize_box(d, px_w as usize, px_h as usize, WORDMARK_BOX)
+            });
             match id {
                 Some(id) => {
                     let mut n = Node::image(id, width, height, 0.0);
@@ -645,18 +652,9 @@ impl Icons {
         let s = self.scale.get();
         let px = ((pt * s).round() as u32).max(8);
         let side = px as f32 / s;
-        let k = (key.to_owned(), px);
-        let cached = self.cache.borrow().get(&k).copied();
-        let id = match cached {
-            Some(id) => id,
-            None => {
-                let id = self
-                    .cx
-                    .add_image(px, px, &resample_rgba(src, src_w, src_h, px, px));
-                self.cache.borrow_mut().insert(k, id);
-                id
-            }
-        };
+        let id = self.kept((key.to_owned(), px), px, px, || {
+            resample_rgba(src, src_w, src_h, px, px)
+        });
         match id {
             Some(id) => Node::image(id, side, side, radius),
             None => Node::fixed(side, side),
@@ -678,18 +676,9 @@ impl Icons {
             ((w_pt * s).round() as u32).max(8),
             ((h_pt * s).round() as u32).max(8),
         );
-        let k = (key.to_owned(), pw);
-        let cached = self.cache.borrow().get(&k).copied();
-        let id = match cached {
-            Some(id) => id,
-            None => {
-                let id = self
-                    .cx
-                    .add_image(pw, ph, &resample_rgba(src, src_w, src_h, pw, ph));
-                self.cache.borrow_mut().insert(k, id);
-                id
-            }
-        };
+        let id = self.kept((key.to_owned(), pw), pw, ph, || {
+            resample_rgba(src, src_w, src_h, pw, ph)
+        });
         match id {
             Some(id) => Node::image(id, pw as f32 / s, ph as f32 / s, 0.0),
             None => Node::fixed(w_pt, h_pt),
@@ -767,6 +756,28 @@ mod tests {
         assert_eq!(stroke_suffix(18.0), "");
         assert_eq!(stroke_suffix(20.0), "");
         assert_eq!(stroke_suffix(52.0), ".light");
+    }
+
+    /// F-394: an icon the full page had no room for was remembered as empty and stayed away until the app started again.
+    #[test]
+    fn an_icon_without_room_is_tried_again_once_it_fits() {
+        let cx = Cx::deterministic();
+        let icons = Icons::new(&cx, 2.0);
+        let shown = |icons: &Icons| {
+            let n = icons.node("eye-slash", 20.0, true, Color::new(1.0, 1.0, 1.0, 1.0));
+            n.paint.iter().any(|p| matches!(p, Paint::Image { .. }))
+        };
+        for side in [256_u32, 16, 6] {
+            let block = vec![9_u8; (side * side * 4) as usize];
+            while cx.add_image(side, side, &block).is_some() {}
+        }
+        assert!(!shown(&icons), "no room");
+        assert!(!shown(&icons), "still none");
+        *cx.images.borrow_mut() = crate::cx::ImageStore::new(256);
+        assert!(shown(&icons), "room again");
+        let at = cx.images.borrow().cursor();
+        assert!(shown(&icons));
+        assert_eq!(cx.images.borrow().cursor(), at, "added once");
     }
 
     #[test]

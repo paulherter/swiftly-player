@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use swiftly_images::ImageAddress;
 use swiftly_jellyfin::{ClientConfig, JellyfinClient, ServerKind, Session};
 use swiftly_library::VideoPlaylist;
 use swiftly_library::client_ext::title_person_page;
@@ -88,7 +89,8 @@ pub fn make_client<T: HttpTransport + 'static>(
 }
 
 /// Builds the client for a stored session (`MediaServerFactory.make(session:deviceID:...)`):
-/// kind and address come from the session.
+/// kind and address come from the session. A session does not name the machine of a Plex server, so nothing searches for it:
+/// a stored Plex account goes through [`make_client`].
 ///
 /// # Errors
 /// [`ErrorKind::InvalidServerUrl`] if the address cannot be used.
@@ -109,6 +111,7 @@ pub fn make_client_from_session<T: HttpTransport + 'static>(
             device_id: device_id.into(),
             plex_machine_id: None,
             plex_account_token: None,
+            plex_is_local: None,
         },
     )
 }
@@ -137,6 +140,7 @@ pub fn make_signed_out_client<T: HttpTransport + 'static>(
                 device_id: device_id.into(),
                 plex_machine_id: None,
                 plex_account_token: None,
+                plex_is_local: None,
             },
         );
     }
@@ -167,6 +171,15 @@ impl<T: HttpTransport + 'static> ServerClient<T> {
             Self::Jellyfin(c) => c.base_url().to_string(),
             Self::Plex(c) => c.base_url().to_string(),
         }
+    }
+
+    /// Where pictures come from. `None` without a session. A fetch goes through [`crate::settled_picture`].
+    pub fn image_addresses(&self) -> Option<ImageAddress> {
+        let (base, token) = match self {
+            Self::Jellyfin(c) => (c.base_url().clone(), c.current_session()?.access_token),
+            Self::Plex(c) => c.picture_route(),
+        };
+        Some(ImageAddress::new(base, Some(token), self.kind()))
     }
 
     /// The signed-in session, if any.

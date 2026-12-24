@@ -234,7 +234,7 @@ pub fn response_head(
         404 => "Not Found",
         405 => "Method Not Allowed",
         502 => "Bad Gateway",
-        _ => "Status",
+        _ => "Status", // l10n:keep (HTTP reason phrase)
     };
     let mut s = format!("HTTP/1.1 {status} {reason}\r\n");
     for (n, w) in fields {

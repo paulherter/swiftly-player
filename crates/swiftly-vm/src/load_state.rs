@@ -12,8 +12,10 @@ pub enum FailKind {
     Server,
     /// The answer could not be read.
     Unreadable,
-    /// The server refused the account.
+    /// The server refused the sign-in.
     Denied,
+    /// The sign-in is fine, the server does not allow this (403): never a reason to sign in again.
+    Forbidden,
 }
 
 /// Where a load stands.
@@ -143,10 +145,22 @@ impl LoadFailure {
     /// answer get their own, because "does it still run?" is the wrong question for them.
     #[must_use]
     pub fn copy(self, server: &str) -> (&'static str, String) {
+        if self == Self::Failed(FailKind::Forbidden) {
+            // Our own sentence for the reason the server gave; for one we do not know the short neutral words, never its text.
+            return (
+                swiftly_l10n::tr("Nicht verfügbar"),
+                swiftly_net::refusal_sentence()
+                    .map_or_else(
+                        || swiftly_l10n::tr("Das hat nicht geklappt."),
+                        swiftly_l10n::tr,
+                    )
+                    .to_owned(),
+            );
+        }
         // Translated here, once for every screen: the desktop drew these as given, so 1.1.1 showed them in German in
         // every language (A21).
         let (title, sentence) = match self {
-            Self::Offline | Self::Failed(FailKind::Server) => (
+            Self::Offline | Self::Failed(FailKind::Server | FailKind::Forbidden) => (
                 // l10n:keep (keys: translated by `tr` / `t_args` below)
                 "Server ist abgetaucht",
                 "%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?",
@@ -182,9 +196,25 @@ impl LoadFailure {
         match topic {
             ErrorTopic::Network => Self::Offline,
             ErrorTopic::Auth => Self::Failed(FailKind::Denied),
+            ErrorTopic::Forbidden => Self::Failed(FailKind::Forbidden),
             ErrorTopic::Server => Self::Failed(FailKind::Server),
             ErrorTopic::Decode => Self::Failed(FailKind::Unreadable),
         }
+    }
+}
+
+/// The server did not answer at all: unreachable, or only the gateway in front of it spoke (502, 503, 504, a server that
+/// is still starting). Only then may a page ask again by itself. Everything else is an answer (a refusal, a missing
+/// title, a server error, an unreadable or untrusted one): asking again brings the same, so the viewer decides.
+/// The topic is no substitute: it files a bad certificate and Plex's "no file" under the network as well.
+#[must_use]
+pub fn server_silent(e: &swiftly_net::ErrorKind) -> bool {
+    use swiftly_net::{ErrorKind, TransportReason};
+    match e {
+        ErrorKind::Network { .. } | ErrorKind::Transport(TransportReason::NoHttpResponse) => true,
+        ErrorKind::Http { status, .. } => matches!(status, 502..=504),
+        ErrorKind::Transport(TransportReason::Other(what)) => what == "plex:serverUnreachable",
+        _ => false,
     }
 }
 

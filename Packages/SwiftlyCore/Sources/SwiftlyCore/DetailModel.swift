@@ -31,6 +31,13 @@ public final class DetailModel {
     public func setWatched(_ on: Bool) { vm.send(intent: .setWatched(on: on)) }
     public func setWatchlist(_ on: Bool) { vm.send(intent: .setWatchlist(on: on)) }
     public func retrySimilar() { vm.send(intent: .retrySimilar) }
+
+    /// The page stands on the silence of a server that is away, in whole or in one of its rows: the host asks again by itself
+    /// (F-433, `asksWhenServerSilent`). The core tells silence from a refusal; after a refusal only the retry button asks.
+    public var waitsForServer: Bool { bottom.waitsForServer }
+    /// One try the page makes by itself: everything it loads, because cast, extras, collections and watchers leave without a word.
+    public func askAgain() { load() }
+
     public func setDownloaded(_ on: Bool) { vm.send(intent: .downloaded(on: on)) }
     public func setOptions(_ options: DetailOptions) { vm.send(intent: .options(options: options)) }
     public func downloadState(_ state: DownloadState) { vm.send(intent: .downloadState(state: state)) }

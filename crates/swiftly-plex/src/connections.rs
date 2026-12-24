@@ -74,7 +74,6 @@ impl PlexConnector {
     pub fn with_transport<T: HttpTransport + 'static>(
         transport: Arc<T>,
         identity: PlexIdentity,
-        token: String,
         machine_identifier: String,
         timeout: Duration,
         sleep: Sleep,
@@ -82,7 +81,6 @@ impl PlexConnector {
         let probe: Probe = Arc::new(move |connection: PlexConnectionInfo| {
             let transport = Arc::clone(&transport);
             let identity = identity.clone();
-            let token = token.clone();
             let machine = machine_identifier.clone();
             Box::pin(async move {
                 let Ok(base) = Url::parse(&connection.uri) else {
@@ -93,8 +91,7 @@ impl PlexConnector {
                 } else {
                     timeout
                 };
-                Self::identity_matches(transport.as_ref(), &base, &identity, &token, &machine, wait)
-                    .await
+                Self::identity_matches(transport.as_ref(), &base, &identity, &machine, wait).await
             })
         });
         Self::new(Self::GRACE, sleep, probe)
@@ -150,6 +147,20 @@ impl PlexConnector {
         indexed.into_iter().map(|(_, _, c)| c.clone()).collect()
     }
 
+    /// The addresses that may be asked at all; each question carries the token. A server that requires https is never
+    /// asked over http. Else a public http address is left out as soon as there is any https one, the relay included;
+    /// without one it stays, or the server could not be reached. An http address on the LAN stays.
+    fn askable(
+        connections: Vec<PlexConnectionInfo>,
+        https_required: bool,
+    ) -> Vec<PlexConnectionInfo> {
+        let any_https = connections.iter().any(|c| c.is_https);
+        connections
+            .into_iter()
+            .filter(|c| c.is_https || (!https_required && (c.is_local || !any_https)))
+            .collect()
+    }
+
     // MARK: Choice
 
     /// Tries the remembered address alone first (one quick round trip on the usual path);
@@ -161,10 +172,13 @@ impl PlexConnector {
         server: &PlexServerResource,
         remembered: Option<&PlexChosenConnection>,
     ) -> Result<PlexChosenConnection, PlexError> {
-        let ordered = Self::ranked(
-            &server.connections,
+        let ordered = Self::askable(
+            Self::ranked(
+                &server.connections,
+                server.https_required,
+                remembered.map(|r| r.uri.as_str()),
+            ),
             server.https_required,
-            remembered.map(|r| r.uri.as_str()),
         );
         if ordered.is_empty() {
             return Err(PlexError::ServerUnreachable);
@@ -241,12 +255,11 @@ impl PlexConnector {
     // MARK: Probe
 
     /// `GET {base}/identity`; true if it answers `200` with the machine we look for
-    /// (PlexConnections.swift:154).
+    /// (PlexConnections.swift:154). Asked without the token: who answers is not known yet, and `/identity` needs no sign-in.
     pub async fn identity_matches<T: HttpTransport>(
         transport: &T,
         base: &Url,
         identity: &PlexIdentity,
-        token: &str,
         machine_identifier: &str,
         timeout: Duration,
     ) -> bool {
@@ -260,7 +273,7 @@ impl PlexConnector {
         };
         let mut request = HttpRequest::new(Method::Get, url);
         request.timeout = Some(timeout);
-        for (name, value) in identity.headers(Some(token), None) {
+        for (name, value) in identity.headers(None, None) {
             request.set_header(&name, &value);
         }
         let Ok(response) = transport.send(request).await else {

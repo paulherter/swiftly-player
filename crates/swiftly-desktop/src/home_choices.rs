@@ -1,4 +1,4 @@
-//! What the "Bibliothek hinzufügen" and "Genre hinzufügen" pages offer: the libraries and genres of the server of the
+//! What the "Reihe hinzufügen" page offers: the libraries, collections and genres of the server of the
 //! account (`AppModel.startSelection()` / `AppModel.genres()`). The page talks to [`HomeChoices`]; the demo uses
 //! [`ScriptedChoices`], the real app [`LiveChoices`], which asks the server on the Core runtime.
 
@@ -21,7 +21,7 @@ pub enum Offer<T> {
 
 /// The lists as the pages use them.
 pub trait HomeChoices {
-    /// The libraries the server has that carry a poster row.
+    /// The libraries the server has that carry a poster row, and its collections.
     fn libraries(&self) -> Offer<StartLibrary>;
     /// The genre names of the server.
     fn genres(&self) -> Offer<String>;
@@ -100,6 +100,25 @@ fn set<T>(m: &Mutex<Offer<T>>, v: Offer<T>) {
     }
 }
 
+/// The libraries that carry a poster row, then the collections (`AppModel.startSelection()`). What is on Home already is
+/// left out by the page, which knows the rows of the moment.
+fn offered(
+    views: Vec<swiftly_model::Item>,
+    directory: Option<swiftly_library::collection_directory::CollectionDirectory>,
+) -> Vec<StartLibrary> {
+    let libraries: Vec<_> = views
+        .into_iter()
+        .filter(StartLibraries::selectable)
+        .collect();
+    let collections: Vec<_> = directory
+        .map(|d| d.all.into_iter().map(|c| c.item).collect())
+        .unwrap_or_default();
+    StartLibraries::pick(&libraries, &collections, &[])
+        .iter()
+        .map(StartLibrary::from_item)
+        .collect()
+}
+
 impl HomeChoices for LiveChoices {
     fn libraries(&self) -> Offer<StartLibrary> {
         read(&self.libraries)
@@ -122,21 +141,24 @@ impl HomeChoices for LiveChoices {
         set(&out, Offer::Loading);
         let worker = Arc::clone(&core);
         core.spawn(async move {
-            let answer = match worker.server_for(&account) {
-                Ok(server) => crate::live_server::views_and_shares(&server)
-                    .await
-                    .map(|(views, _)| {
-                        if let Ok(mut g) = all_views.lock() {
-                            *g = views.clone();
-                        }
-                        views
-                            .iter()
-                            .filter(|v| StartLibraries::selectable(v))
-                            .map(StartLibrary::from_item)
-                            .collect::<Vec<_>>()
-                    })
-                    .ok(),
+            let views = match worker.server_for(&account) {
+                Ok(server) => crate::live_server::views_and_shares(&server).await.ok(),
                 Err(_) => None,
+            };
+            let answer = match views {
+                Some((views, _)) => {
+                    if let Ok(mut g) = all_views.lock() {
+                        *g = views.clone();
+                    }
+                    // The collections come from the account's shared directory, as on the library pages. Without it the
+                    // libraries alone are offered (the Mac does the same).
+                    let directory = match worker.client_for(&account) {
+                        Ok(c) => swiftly_vm::account_directory(&c, &worker.host(), &account).await,
+                        Err(_) => None,
+                    };
+                    Some(offered(views, directory))
+                }
+                None => None,
             };
             set(&out, answer.map_or(Offer::Failed, Offer::Ready));
         });

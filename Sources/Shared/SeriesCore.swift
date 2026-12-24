@@ -48,6 +48,7 @@ final class SeriesCore {
         self.model = model
         self.listItem = item
         send(options: app)
+        send(downloads: app)
     }
 
     // MARK: Items
@@ -113,6 +114,13 @@ final class SeriesCore {
                 downloadButton: app.downloadButtonShow, canOpenWeb: DetailCore.canOpenWeb,
                 maxBitrate: Int64(app.profileBitrate), together: SharedModel.shared.mayCreate,
                 playOn: DetailCore.playOnDevices(app), watchersShown: app.watchersShown))
+    }
+
+    /// The episodes of this series on the device: without a server the main button names and plays one of them. Sent again
+    /// whenever the list changes.
+    func send(downloads app: AppModel) {
+        let own = app.downloads.entries.filter { $0.seriesIdentifier == listItem.id }
+        model.setDownloads(CoreDownloadOrder.listJSON(own) ?? "[]")
     }
 
     /// Loads, then keeps the parts current until the calling task is cancelled.

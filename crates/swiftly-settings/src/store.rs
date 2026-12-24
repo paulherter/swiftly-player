@@ -31,6 +31,14 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+impl StoreError {
+    /// The file could not be written because the disk (or the person's share of it) is full.
+    pub fn is_disk_full(&self) -> bool {
+        use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+        matches!(self, Self::Io(e) if matches!(e.kind(), StorageFull | QuotaExceeded))
+    }
+}
+
 impl From<std::io::Error> for StoreError {
     fn from(e: std::io::Error) -> Self {
         Self::Io(e)
@@ -268,6 +276,8 @@ struct FileState {
 pub struct JsonFileStore {
     path: PathBuf,
     state: Mutex<FileState>,
+    /// Writes the file after the state's lock is let go (see [`swiftly_atomic::LatestWriter`]).
+    writer: swiftly_atomic::LatestWriter,
 }
 
 impl JsonFileStore {
@@ -304,6 +314,7 @@ impl JsonFileStore {
         Ok(Self {
             path,
             state: Mutex::new(state),
+            writer: swiftly_atomic::LatestWriter::new(),
         })
     }
 
@@ -324,6 +335,7 @@ impl JsonFileStore {
                 let store = Self {
                     path: path.to_path_buf(),
                     state: Mutex::new(FileState::default()),
+                    writer: swiftly_atomic::LatestWriter::new(),
                 };
                 Ok((store, Some(Recovered { reason, kept })))
             }
@@ -336,7 +348,21 @@ impl JsonFileStore {
         &self.path
     }
 
-    fn persist(&self, state: &FileState) -> Result<(), StoreError> {
+    /// Whether everything set so far is in the file: a write that failed (a full disk) is tried once more. Ask before telling
+    /// the person that something is kept, when the values were set by code that does not pass the error on.
+    ///
+    /// # Errors
+    /// The file still cannot be written; the values count for this run only.
+    pub fn flush(&self) -> Result<(), StoreError> {
+        if self.writer.is_clean() {
+            return Ok(());
+        }
+        let rendered = self.render(&lock(&self.state))?;
+        self.write_out(rendered)
+    }
+
+    /// The file's content for `state` and its write ticket; call with the state's lock held.
+    fn render(&self, state: &FileState) -> Result<(u64, String), StoreError> {
         let mut map = serde_json::Map::new();
         for (k, v) in &state.foreign {
             map.insert(k.clone(), v.clone());
@@ -346,7 +372,14 @@ impl JsonFileStore {
         }
         let text = serde_json::to_string_pretty(&serde_json::Value::Object(map))
             .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-        swiftly_atomic::write(&self.path, text.as_bytes())?;
+        Ok((self.writer.ticket(), text))
+    }
+
+    /// Writes what [`Self::render`] built. Call after the state's lock is let go: the disk (an `fsync`) may take a long
+    /// while, and a reader of the store must not wait for it.
+    fn write_out(&self, (ticket, text): (u64, String)) -> Result<(), StoreError> {
+        self.writer
+            .write(ticket, &self.path, text.as_bytes(), false)?;
         Ok(())
     }
 }
@@ -357,15 +390,32 @@ impl KeyValueStore for JsonFileStore {
     }
     fn set(&self, key: &str, value: Value) -> Result<(), StoreError> {
         value_to_json(&value)?;
-        let mut state = lock(&self.state);
-        state.foreign.remove(key);
-        state.values.insert(key.to_owned(), value);
-        self.persist(&state)
+        let rendered = {
+            let mut state = lock(&self.state);
+            // A value the store already holds (and the file already shows) needs no write: the start of the app sets a
+            // dozen defaults it has stored before, and each write is a flushed file.
+            if state.values.get(key) == Some(&value)
+                && !state.foreign.contains_key(key)
+                && self.writer.is_clean()
+            {
+                return Ok(());
+            }
+            state.foreign.remove(key);
+            state.values.insert(key.to_owned(), value);
+            self.render(&state)?
+        };
+        self.write_out(rendered)
     }
     fn remove(&self, key: &str) -> Result<(), StoreError> {
-        let mut state = lock(&self.state);
-        let had = state.values.remove(key).is_some() | state.foreign.remove(key).is_some();
-        if had { self.persist(&state) } else { Ok(()) }
+        let rendered = {
+            let mut state = lock(&self.state);
+            let had = state.values.remove(key).is_some() | state.foreign.remove(key).is_some();
+            if !had {
+                return Ok(());
+            }
+            self.render(&state)?
+        };
+        self.write_out(rendered)
     }
     fn keys(&self) -> Vec<String> {
         lock(&self.state).values.keys().cloned().collect()

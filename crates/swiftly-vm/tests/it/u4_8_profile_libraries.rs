@@ -62,6 +62,7 @@ fn sync(server: &Arc<Jellyfin>, store: &Arc<MemoryStore>, user: &str) -> StoreSy
         device_id: "device-1".into(),
         plex_machine_id: None,
         plex_account_token: None,
+        plex_is_local: None,
     };
     let core = SettingsSyncCore::new(server, &common::script::host(), &account).unwrap();
     let store: Arc<dyn KeyValueStore> = store.clone();

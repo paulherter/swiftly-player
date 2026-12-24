@@ -223,18 +223,37 @@ fn double_tap_chain_seeks_and_leaves_the_controls_alone() {
 fn scrubbing_the_bar_seeks_on_release() {
     let (mut s, mut now) = player(&DESKTOP, PlayerScenario::Playing);
     let _ = shot(&mut s, &mut now, 1000.0);
-    let y = DESKTOP.size.1 - 22.0 - 22.0;
+    // Reference is now Catalyst build 61: the time row's centre stands 96 over the bottom edge (was 20 + 22).
+    let y = DESKTOP.size.1 - 96.0;
+    let sought = |s: &PlayerScreen| {
+        s.engine_calls()
+            .iter()
+            .filter(|c| c.starts_with("seek "))
+            .count()
+    };
+    let (before, none) = (s.vm().transport().position, sought(&s));
+    // A press alone moves nothing; from 8 pt on it is a drag and the handle travels with the pointer from where it stood
+    // (`SwiftlyTimeSlider`, `dragDecision`).
     s.touch_down(640.0, y, now);
-    assert!(s.vm().controls().scrubbing);
+    s.touch_move(646.0, y, now + 8.0);
+    assert!(!s.vm().controls().scrubbing);
+    assert!((s.vm().transport().position - before).abs() < 1e-9);
     s.touch_move(900.0, y, now + 16.0);
+    assert!(s.vm().controls().scrubbing);
     let mid = s.vm().transport().position;
+    // 260 pt of a bar that is at most the window less its two edges of 20.
+    let least = 260.0 / f64::from(DESKTOP.size.0 - 40.0) * DURATION;
+    assert!(mid > before + least - 40.0, "{before} -> {mid}");
+    assert_eq!(sought(&s), none, "nothing is sought before the release");
     s.touch_up(900.0, y, now + 32.0);
     assert!(!s.vm().controls().scrubbing);
-    assert!(
-        mid > 1000.0 && s.engine_calls().iter().any(|c| c.starts_with("seek ")),
-        "{:?}",
-        s.engine_calls()
-    );
+    assert_eq!(sought(&s), none + 1, "{:?}", s.engine_calls());
+    // A press that did not move jumps to its place when it is released.
+    s.touch_down(120.0, y, now + 600.0);
+    assert_eq!(sought(&s), none + 1);
+    s.touch_up(120.0, y, now + 640.0);
+    assert_eq!(sought(&s), none + 2, "{:?}", s.engine_calls());
+    assert!(s.vm().transport().position < mid);
 }
 
 #[test]
@@ -269,6 +288,56 @@ fn desktop_keys() {
     assert!(s.key(PlayerKey::Escape, now + 90.0));
     assert!(s.vm().controls().layer.is_none());
     assert!(!s.is_closed());
+}
+
+/// Esc in a full-screen player asks the window to leave full screen first; only the next press closes the player.
+#[test]
+fn escape_leaves_the_full_screen_before_it_closes_the_player() {
+    let (mut s, mut now) = player(&DESKTOP, PlayerScenario::Playing);
+    let _ = shot(&mut s, &mut now, 1000.0);
+    s.set_fullscreen(true);
+    assert!(s.key(PlayerKey::Escape, now));
+    assert!(s.take_fullscreen_request());
+    assert!(!s.is_closed());
+    s.set_fullscreen(false);
+    assert!(s.key(PlayerKey::Escape, now + 500.0));
+    assert!(s.is_closed());
+}
+
+/// The controls and the pointer go on their own while the film plays, and any pointer movement brings them back.
+#[test]
+fn the_controls_go_while_playing_and_come_back_with_the_pointer() {
+    let (mut s, mut now) = player(&DESKTOP, PlayerScenario::Playing);
+    let _ = shot(&mut s, &mut now, 1000.0);
+    assert!(s.vm().controls().visible);
+    let _ = shot_for(&mut s, &mut now, 6000.0);
+    assert!(!s.vm().controls().visible);
+    s.pointer_move(500.0, 300.0, now);
+    s.pointer_move(520.0, 310.0, now + 16.0);
+    let _ = shot_for(&mut s, &mut now, 100.0);
+    assert!(s.vm().controls().visible);
+}
+
+/// The pointer goes with the controls and stays away while the mouse only lies there: a move event without a movement
+/// (the window sends one when what is under the pointer changes) or a tremble of a point brings nothing back.
+#[test]
+fn a_resting_mouse_keeps_the_controls_and_the_pointer_away() {
+    let (mut s, mut now) = player(&DESKTOP, PlayerScenario::Playing);
+    let _ = shot(&mut s, &mut now, 1000.0);
+    s.pointer_move(500.0, 300.0, now);
+    let _ = shot_for(&mut s, &mut now, 100.0);
+    assert!(s.vm().controls().visible);
+    assert!(!s.cursor_hidden(), "the pointer is there with the controls");
+    for _ in 0..12 {
+        s.pointer_move(500.0, 300.0, now);
+        s.pointer_move(501.0, 300.0, now + 16.0);
+        let _ = shot_for(&mut s, &mut now, 500.0);
+    }
+    assert!(!s.vm().controls().visible);
+    assert!(s.cursor_hidden(), "the pointer goes with the controls");
+    s.pointer_move(520.0, 310.0, now);
+    let _ = shot_for(&mut s, &mut now, 100.0);
+    assert!(!s.cursor_hidden(), "a movement brings it back");
 }
 
 #[test]
@@ -417,43 +486,133 @@ fn desktop_escape_order_and_volume_keys() {
     }
 }
 
+/// F-351: the whole picture is dimmed behind the next-episode card as behind the controls (`PlayerScreen.dimmed`): one dim
+/// for both, and none while the card's still grows into the picture.
+#[test]
+fn the_picture_is_dimmed_behind_the_next_card_as_behind_the_controls() {
+    use swiftly_desktop::player_card::{BOTTOM, CardLook, card_rect, thumb_rect};
+    // How strongly the flat veil (black 45 % over the whole window) shows, once for each time it is drawn.
+    let dims = |s: &mut PlayerScreen, now: f64| -> Vec<f32> {
+        let list = s.frame(now).0;
+        list.quads()
+            .iter()
+            .filter(|q| {
+                q.rect.w >= 1280.0
+                    && q.rect.h >= 800.0
+                    && q.color.r + q.color.g + q.color.b < 0.001
+                    && (q.color.a - 0.45).abs() < 0.001
+                    && q.opacity > 0.01
+            })
+            .map(|q| q.opacity)
+            .collect()
+    };
+    let with_card = || {
+        let (mut s, mut now) = player(&DESKTOP, PlayerScenario::Playing);
+        // The controls the start shows go after four seconds.
+        let _ = shot(&mut s, &mut now, 5000.0);
+        s.jump_clock(DURATION - 50.0, now);
+        let _ = shot_for(&mut s, &mut now, 1500.0);
+        assert!(matches!(s.vm().offer().view, OfferView::Card { .. }));
+        assert!(!s.vm().controls().visible, "only the card is up");
+        (s, now)
+    };
+    let (mut s, mut now) = with_card();
+    let seen = dims(&mut s, now);
+    assert!(seen.len() == 1 && seen[0] > 0.99, "{seen:?}");
+    // The controls take over: the dim stays as it is, once.
+    s.pointer_move(640.0, 300.0, now);
+    for _ in 0..40 {
+        now += FRAME_MS;
+        let seen = dims(&mut s, now);
+        assert!(seen.len() == 1 && seen[0] > 0.99, "{seen:?}");
+    }
+    assert!(s.vm().controls().visible, "the pointer woke them");
+
+    // A click on the still: it grows into the picture, and the dim goes.
+    let (mut s, mut now) = with_card();
+    let look = CardLook {
+        shown: true,
+        opacity: 1.0,
+        scale: 1.0,
+        ..CardLook::default()
+    };
+    let r = thumb_rect(
+        1280.0,
+        800.0,
+        card_rect(1280.0, 800.0, 20.0, BOTTOM, &look),
+        &look,
+    );
+    let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    s.touch_down(cx, cy, now);
+    s.touch_up(cx, cy, now + 20.0);
+    let mut seen = Vec::new();
+    for _ in 0..24 {
+        now += FRAME_MS;
+        seen = dims(&mut s, now);
+    }
+    assert!(seen.is_empty(), "{seen:?}");
+}
+
 #[test]
 fn next_card_drags_away_and_the_menu_takes_escape_first() {
-    use swiftly_desktop::player_card::{CardLook, card_rect};
+    use swiftly_desktop::player_card::{BOTTOM, CardLook, card_rect, thumb_rect};
     let (mut s, mut now) = player(&DESKTOP, PlayerScenario::Playing);
     let _ = shot(&mut s, &mut now, 500.0);
     s.jump_clock(DURATION - 50.0, now);
     let _ = shot_for(&mut s, &mut now, 1500.0);
     assert!(matches!(s.vm().offer().view, OfferView::Card { .. }));
-    let r = card_rect(
-        1280.0,
-        800.0,
-        28.0,
-        76.0,
-        &CardLook {
-            shown: true,
-            opacity: 1.0,
-            scale: 1.0,
-            ..CardLook::default()
-        },
-    );
+    let look = CardLook {
+        shown: true,
+        opacity: 1.0,
+        scale: 1.0,
+        ..CardLook::default()
+    };
+    // On the right margin of the controls (20), `playerBottom` 16 above the edge (`EpisodeNextLayer.card`).
+    let card = card_rect(1280.0, 800.0, 20.0, BOTTOM, &look);
+    let r = thumb_rect(1280.0, 800.0, card, &look);
     let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-    // A small click starts the next episode (the card zooms over the switch); a drag of more than 70 pt keeps the
-    // credits and removes the card.
+    // A click between the lines and the pills does nothing: only the still and the right pill start the next episode.
+    let (gx, gy) = (card.x + card.w - 6.0, card.y + card.h / 2.0);
+    s.touch_down(gx, gy, now);
+    s.touch_up(gx, gy, now + 20.0);
+    assert!(matches!(s.vm().offer().view, OfferView::Card { .. }));
+    // A click on the still starts it (the still grows over the switch); a drag of more than 70 pt to the right or down keeps
+    // the credits and removes the card (`EpisodeCard.swipedAway`), to the left or up it springs back.
+    now += 40.0;
     s.touch_down(cx, cy, now);
     s.touch_up(cx, cy, now + 20.0);
     assert!(
         !matches!(s.vm().offer().view, OfferView::Card { .. }),
-        "a click on the card starts the next episode"
+        "a click on the still starts the next episode"
     );
     let (mut s, mut now) = player(&DESKTOP, PlayerScenario::Playing);
     let _ = shot(&mut s, &mut now, 500.0);
     s.jump_clock(DURATION - 50.0, now);
     let _ = shot_for(&mut s, &mut now, 1500.0);
     assert!(matches!(s.vm().offer().view, OfferView::Card { .. }));
-    s.touch_down(cx, cy, now);
-    s.touch_move(cx - 60.0, cy + 60.0, now + 30.0);
-    s.touch_up(cx - 60.0, cy + 60.0, now + 60.0);
+    // Slowly, so that the way decides and not the speed.
+    let mut drag = |dx: f32, dy: f32| {
+        now += 100.0;
+        s.touch_down(cx, cy, now);
+        for step in 1..=10 {
+            now += 100.0;
+            let part = step as f32 / 10.0;
+            s.touch_move(cx + dx * part, cy + dy * part, now);
+        }
+        now += 1000.0;
+        s.touch_up(cx + dx, cy + dy, now);
+        matches!(s.vm().offer().view, OfferView::Card { .. })
+    };
+    assert!(drag(-60.0, 60.0), "60 down is not far enough");
+    let _ = shot_for(&mut s, &mut now, 600.0);
+    let mut drag = |dx: f32, dy: f32| {
+        now += 100.0;
+        s.touch_down(cx, cy, now);
+        s.touch_move(cx + dx, cy + dy, now + 100.0);
+        now += 1100.0;
+        s.touch_up(cx + dx, cy + dy, now);
+    };
+    drag(0.0, 80.0);
     assert!(
         !matches!(s.vm().offer().view, OfferView::Card { .. }),
         "{:?}",

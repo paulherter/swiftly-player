@@ -36,6 +36,18 @@ impl Words {
         self.translator.t(key)
     }
 
+    /// How far a "Gesehen von" viewer got: "3 von 10 Folgen" for a series that is not finished, "55 %" for a film that was
+    /// begun; nothing for everything watched or nothing begun.
+    pub(crate) fn watcher_progress(&self, w: &swiftly_jellyfin::Watcher) -> Option<String> {
+        if let (Some(done), Some(all)) = (w.watched_count, w.total_count)
+            && all > 0
+        {
+            return (done < all).then(|| self.text("%lld von %lld Folgen", &[done, all]));
+        }
+        let ring = w.ring();
+        (ring > 0.0 && ring < 1.0).then(|| format!("{} %", (ring * 100.0).round() as i64))
+    }
+
     /// Year, runtime and genre in one line (`Item.secondaryLine`), the line under the hold menu's preview.
     pub(crate) fn secondary_line(&self, item: &Item) -> String {
         swiftly_rules::info_line::secondary_line(
@@ -236,6 +248,37 @@ fn season_count(item: &Item, kind: RailKind) -> Option<i64> {
     }
 }
 
+/// The one mark of a library title's poster tile (`DisplayRules.tileMark(art:seasons:watched:openEpisodes:)`): the check once
+/// it is watched, for a series the open episodes, else its season count. Only a plain list's tile (the Seerr rails' own
+/// titles, a genre, the library) carries the series' own child count as seasons.
+pub fn library_mark(item: &Item) -> Option<Badge> {
+    if item.is_watched() {
+        return Some(Badge::Watched);
+    }
+    if item.type_.as_deref() != Some("Series") {
+        return None;
+    }
+    let open = item
+        .user_data
+        .as_ref()
+        .and_then(|d| d.unplayed_item_count)
+        .filter(|n| *n > 0);
+    if let Some(n) = open {
+        return Some(Badge::Unplayed {
+            count: u32::try_from(n).unwrap_or(u32::MAX),
+        });
+    }
+    item.child_count.filter(|n| *n > 0).map(|n| Badge::Seasons {
+        count: u32::try_from(n).unwrap_or(u32::MAX),
+    })
+}
+
+/// The second line of an episode under its series' name: "S1 · F3", or its own name when the server gives no numbers.
+pub(crate) fn episode_line(item: &Item, words: &Words) -> String {
+    item.episode_code_with(words)
+        .unwrap_or_else(|| item.name.clone())
+}
+
 fn build_tile(item: &Item, kind: RailKind, image: Option<ImageRef>, words: &Words) -> Tile {
     let episode = item.kind() == ItemKind::Episode;
     let title = if episode {
@@ -246,9 +289,9 @@ fn build_tile(item: &Item, kind: RailKind, image: Option<ImageRef>, words: &Word
         item.name.clone()
     };
     let subtitle = match kind {
-        RailKind::ContinueWatching | RailKind::NextEpisode if episode => item
-            .episode_code_with(words)
-            .or_else(|| Some(item.name.clone())),
+        RailKind::ContinueWatching | RailKind::NextEpisode if episode => {
+            Some(episode_line(item, words))
+        }
         RailKind::NewMovies | RailKind::NewSeries | RailKind::NewAnime | RailKind::NewArrivals => {
             item.new_arrivals_row_with(words)
         }
@@ -440,6 +483,38 @@ pub fn banner_of<T: HttpTransport>(items: &[Item], client: &JellyfinClient<T>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_library_title_on_a_seerr_rail_carries_the_one_mark_of_the_mac_tile() {
+        let mark = |json: &str| library_mark(&serde_json::from_str::<Item>(json).unwrap());
+        // `DisplayRules.tileMark`: open episodes beat the season count, the check beats both, a film has none unless seen.
+        assert_eq!(
+            mark(
+                r#"{"Id":"s","Name":"T","Type":"Series","ChildCount":1,"UserData":{"UnplayedItemCount":4,"Played":false}}"#
+            ),
+            Some(Badge::Unplayed { count: 4 })
+        );
+        assert_eq!(
+            mark(
+                r#"{"Id":"s","Name":"T","Type":"Series","ChildCount":3,"UserData":{"UnplayedItemCount":0,"Played":false}}"#
+            ),
+            Some(Badge::Seasons { count: 3 })
+        );
+        assert_eq!(
+            mark(
+                r#"{"Id":"s","Name":"T","Type":"Series","ChildCount":3,"UserData":{"UnplayedItemCount":2,"Played":true}}"#
+            ),
+            Some(Badge::Watched)
+        );
+        assert_eq!(
+            mark(r#"{"Id":"m","Name":"T","Type":"Movie","ChildCount":1}"#),
+            None
+        );
+        assert_eq!(
+            mark(r#"{"Id":"m","Name":"T","Type":"Movie","UserData":{"Played":true}}"#),
+            Some(Badge::Watched)
+        );
+    }
 
     #[test]
     fn a_series_tile_carries_its_season_count_for_the_mark() {

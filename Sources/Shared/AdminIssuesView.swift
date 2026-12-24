@@ -17,8 +17,7 @@ struct AdminIssuesView: View {
         if embedded {
             AdminIssuesContent(model: model, flow: flow)
                 .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
-                .opacity(flow.settled ? 1 : 0)
-                .animation(Theme.reveal, value: flow.settled)
+                .arrives(flow.settled)
                 .task { await flow.load(model) }
         } else {
             page
@@ -31,8 +30,7 @@ struct AdminIssuesView: View {
             ScrollView {
                 AdminIssuesContent(model: model, flow: flow)
                     .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
-                    .opacity(flow.settled ? 1 : 0)
-                    .animation(Theme.reveal, value: flow.settled)
+                    .arrives(flow.settled)
             }
             .scrollIndicators(.hidden)
             .fadingUnderSubpageHeader(title: String(localized: "Meine Meldungen")) { back() }
@@ -59,7 +57,11 @@ struct AdminIssuesContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let info = flow.issues {
+            if let error = flow.issuesError {
+                SwiftlyStatusPage(.offline, symbol: "wifi.slash", title: "Seerr antwortet gerade nicht", text: LocalizedStringKey(error),
+                           quiet: ("Erneut versuchen", { Task { await flow.load(model) } }))
+                    .frame(minHeight: 420)
+            } else if let info = flow.issues {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: SwiftlyTokens.Spacing.sm) {
                         ForEach(info.pills, id: \.pill) { pill in
@@ -72,7 +74,7 @@ struct AdminIssuesContent: View {
                     .padding(.horizontal, Theme.margin(wide: wide))
                 }
                 .padding(.vertical, SwiftlyTokens.Spacing.md)
-                if info.rows.isEmpty {
+                if info.rows.isEmpty, !SeerrAdminFlow.unread(info.load, rows: 0) {
                     SwiftlyStatusPage(symbol: "checkmark.circle", title: "Keine Meldungen",
                                text: "Was beim Schauen nicht stimmt, steht hier.")
                         .frame(minHeight: 320)
@@ -156,9 +158,9 @@ struct IssueDetailView: View {
         ZStack(alignment: .top) {
             Theme.reason.ignoresSafeArea()
             ScrollView {
-                content
-                    .opacity(settled ? 1 : 0)
-                    .animation(Theme.reveal, value: settled)
+                // In a stack: `content` is empty until the answer, and a modifier on an empty view never appears, so no ring did.
+                VStack(alignment: .leading, spacing: 0) { content }
+                    .arrives(settled, height: 420)
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
@@ -170,17 +172,22 @@ struct IssueDetailView: View {
         #endif
         .task {
             await flow.attach(model)
-            await flow.openIssue(id)
-            settled = true
+            await read()
         }
         .onDisappear { flow.closeIssue() }
+    }
+
+    private func read() async {
+        settled = false
+        await flow.openIssue(id)
+        settled = true
     }
 
     @ViewBuilder private var content: some View {
         if let detail {
             VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.lg) {
                 VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
-                    Text(verbatim: detail.row.title).growing(20, .bold).lineLimit(3)
+                    // The page header names the title (one title per object, as on the request's page; F-230).
                     Text(verbatim: [detail.row.kindWord, detail.row.place, detail.row.timeText]
                         .compactMap { $0 }.joined(separator: " · "))
                         .growing(14, .medium)
@@ -211,7 +218,8 @@ struct IssueDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if settled {
             SwiftlyStatusPage(.offline, symbol: "wifi.slash", title: "Seerr antwortet gerade nicht",
-                       text: "Diese Meldung lässt sich gerade nicht lesen.")
+                       text: "Diese Meldung lässt sich gerade nicht lesen.",
+                       quiet: ("Erneut versuchen", { Task { await read() } }))
                 .frame(minHeight: 420)
         }
     }
@@ -231,8 +239,9 @@ struct IssueDetailView: View {
                 guard !text.isEmpty, !sending else { return }
                 sending = true
                 Task {
-                    await flow.reply(text)
-                    reply = ""
+                    let sent = await flow.reply(text)
+                    // What was typed meanwhile stays, and so does a reply that did not get through.
+                    if sent, reply.trimmingCharacters(in: .whitespacesAndNewlines) == text { reply = "" }
                     sending = false
                 }
             } label: {

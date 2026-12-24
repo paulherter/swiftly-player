@@ -26,6 +26,13 @@ struct RequestDetailView: View {
     @State private var detail: SwiftlyCore.SeerrRequestDetail?
     @State private var settled = false
     @State private var declineOpen = false
+    #if os(tvOS)
+    /// `hold` is "Zurück" while the request loads, `failed` the page when it cannot be read, `back` "Zurück" with nothing to decide.
+    fileprivate enum Verb { case approve, retry, decline, withdraw, back, failed, hold }
+    @FocusState private var verb: Verb?
+    /// A button of the answer has the focus. Until then the hold keeps it (F-371).
+    @State private var landed = false
+    #endif
 
     var body: some View {
         #if os(tvOS)
@@ -40,9 +47,9 @@ struct RequestDetailView: View {
         ZStack(alignment: .top) {
             Theme.reason.ignoresSafeArea()
             ScrollView {
-                content
-                    .opacity(settled ? 1 : 0)
-                    .animation(Theme.reveal, value: settled)
+                // In a stack: `content` is empty until the answer, and a modifier on an empty view never appears, so no ring did.
+                VStack(alignment: .leading, spacing: 0) { content }
+                    .arrives(settled, height: 420)
             }
             .scrollIndicators(.hidden)
             #if os(macOS)
@@ -66,7 +73,7 @@ struct RequestDetailView: View {
             #endif
 
             DeclineHost(opened: $declineOpen, title: detail?.row.title ?? "") {
-                Task { await act { await flow.decline(id) } }
+                Task { await act(String(localized: "Wird abgelehnt…")) { await flow.decline(id) } }
             }
             .zIndex(20)
         }
@@ -76,8 +83,7 @@ struct RequestDetailView: View {
         #endif
         .task {
             await flow.attach(model)
-            detail = await flow.detail(id)
-            settled = true
+            await read()
         }
     }
 
@@ -143,7 +149,8 @@ struct RequestDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if settled {
             SwiftlyStatusPage(.offline, symbol: "wifi.slash", title: "Seerr antwortet gerade nicht",
-                       text: "Diese Anfrage lässt sich gerade nicht lesen.")
+                       text: "Diese Anfrage lässt sich gerade nicht lesen.",
+                       quiet: ("Erneut versuchen", { Task { await read() } }))
                 .frame(minHeight: 420)
         }
     }
@@ -154,42 +161,64 @@ struct RequestDetailView: View {
                 Text(verbatim: row.workText ?? "")
                     .font(.app(size: SwiftlyTokens.TypeScale.labelChip.size, weight: .medium))
                     .foregroundStyle(Theme.accent)
-            }
-            if row.canApprove {
-                Button { Task { await act { await flow.approve(id) } } } label: { Text("Freigeben") }
-                    .buttonStyle(.primary(stretches: true))
-                    .accessibilityIdentifier("detail-approve")
-            }
-            if row.canRetry {
-                Button { Task { await act { await flow.retry(id) } } } label: { Text("Nochmal") }
-                    .buttonStyle(.primary(stretches: true))
-            }
-            if row.canDecline {
-                Button { declineOpen = true } label: { Text("Ablehnen") }
-                    .buttonStyle(.secondary())
-                    .accessibilityIdentifier("detail-decline")
-            }
-            if row.canWithdraw {
-                Button {
-                    Task {
-                        await act { await flow.withdraw(id) }
-                        back()
-                    }
-                } label: { Text("Zurückziehen") }
-                    .buttonStyle(.secondary())
+            } else {
+                if row.canApprove {
+                    Button { Task { await act(String(localized: "Wird freigegeben…")) { await flow.approve(id) } } } label: { Text("Freigeben") }
+                        .buttonStyle(.primary(stretches: true))
+                        .accessibilityIdentifier("detail-approve")
+                }
+                if row.canRetry {
+                    Button { Task { await act(String(localized: "Wird neu gestartet…")) { await flow.retry(id) } } } label: { Text("Nochmal") }
+                        .buttonStyle(.primary(stretches: true))
+                }
+                if row.canDecline {
+                    Button { declineOpen = true } label: { Text("Ablehnen") }
+                        .buttonStyle(.secondary())
+                        .accessibilityIdentifier("detail-decline")
+                }
+                if row.canWithdraw {
+                    Button {
+                        Task { await act(String(localized: "Wird zurückgezogen…"), leaves: true) { await flow.withdraw(id) } }
+                    } label: { Text("Zurückziehen") }
+                        .buttonStyle(.secondary())
+                }
             }
         }
         .padding(.horizontal, Theme.margin(wide: wide))
     }
     #endif
 
-    /// Runs a verb, reads the card again and tells the list.
-    private func act(_ verb: () async -> Void) async {
+    private func read() async {
+        #if os(tvOS)
+        landed = false
+        #endif
+        settled = false
+        detail = await flow.detail(id)
+        settled = true
+    }
+
+    /// Runs a verb, reads the card again and tells the list. The card says at once what is on its way (`working`), as the row in
+    /// the list does; a second press meanwhile does nothing. `leaves`: the request is gone afterwards, so there is no card to
+    /// read again and the page goes back.
+    private func act(_ working: String, leaves: Bool = false, _ verb: () async -> Void) async {
+        guard detail?.row.work != .working else { return }
         #if !os(tvOS)
         Theme.jerk(.medium)
         #endif
+        detail?.row.work = .working
+        detail?.row.workText = working
         await verb()
-        detail = await flow.detail(id) ?? detail
+        if leaves {
+            changed()
+            back()
+            return
+        }
+        if let fresh = await flow.detail(id) {
+            detail = fresh
+        } else {
+            detail?.row.work = .idle
+            detail?.row.workText = nil
+        }
         changed()
     }
 
@@ -207,13 +236,24 @@ extension RequestDetailView {
         ZStack {
             Theme.reason.ignoresSafeArea()
             tvContent
-                .opacity(settled ? 1 : 0)
+                .arrives(settled, height: 480)
+            if !landed {
+                // `tvContent` is empty until the answer, and a modifier on an empty view never appears: the page stayed
+                // black, with nothing for the remote to act on (F-345). The hold goes only once a button of the answer has the
+                // focus: those fade in and cannot take it at once, so it fell to the page behind and never came back (F-371).
+                VStack(spacing: SwiftlyTokens.TV.Spacing.lg) {
+                    Color.clear.frame(height: 240).arrives(settled, height: 240)
+                    TVBackHold(focus: $verb, at: .hold) { back() }
+                }
+                // Not 0: a view at opacity 0 loses the focus.
+                .opacity(settled ? 0.02 : 1)
                 .animation(Theme.reveal, value: settled)
+            }
             if declineOpen, let row = detail?.row {
                 TVAskLayer(heading: "Anfrage ablehnen?", subject: row.title,
                            sentence: "Wer sie gestellt hat, sieht nur „Abgelehnt“.", actions: [
                     TitleAction(symbol: "xmark", text: "Ablehnen", cautionary: true) {
-                        Task { await act { await flow.decline(id) } }
+                        Task { await act(String(localized: "Wird abgelehnt…")) { await flow.decline(id) } }
                     },
                     TitleAction(symbol: "arrow.uturn.backward", text: "Abbrechen") {},
                 ], start: 1) { declineOpen = false }
@@ -221,10 +261,10 @@ extension RequestDetailView {
         }
         .animation(Theme.focusAnimation, value: declineOpen)
         .accessibilityIdentifier("request-detail")
+        .onChange(of: verb) { _, now in if settled, let now, now != .hold { landed = true } }
         .task {
             await flow.attach(model)
-            detail = await flow.detail(id)
-            settled = true
+            await read()
         }
     }
 
@@ -272,37 +312,78 @@ extension RequestDetailView {
             .disabled(declineOpen)
         } else if settled {
             SwiftlyStatusPage(.offline, symbol: "wifi.slash", title: "Seerr antwortet gerade nicht",
-                       text: "Diese Anfrage lässt sich gerade nicht lesen.")
+                       text: "Diese Anfrage lässt sich gerade nicht lesen.",
+                       primary: ("Erneut versuchen", { Task { await read() } }),
+                       quiet: ("Zurück", { back() }))
+                .environment(\.swiftlyStatusTakesFocus, true)
+                .focused($verb, equals: .failed)
         }
     }
 
     private func tvVerbs(_ row: SwiftlyCore.SeerrRequestRow) -> some View {
         HStack(spacing: SwiftlyTokens.Spacing.xl) {
             if row.canApprove {
-                Button { Task { await act { await flow.approve(id) } } } label: { Text("Freigeben") }
+                Button { Task { await act(String(localized: "Wird freigegeben…")) { await flow.approve(id) } } } label: { Text("Freigeben") }
                     .buttonStyle(.tv())
+                    .focused($verb, equals: .approve)
                     .accessibilityIdentifier("detail-approve")
             }
             if row.canRetry {
-                Button { Task { await act { await flow.retry(id) } } } label: { Text("Nochmal") }
+                Button { Task { await act(String(localized: "Wird neu gestartet…")) { await flow.retry(id) } } } label: { Text("Nochmal") }
                     .buttonStyle(.tv())
+                    .focused($verb, equals: .retry)
             }
             if row.canDecline {
                 Button { declineOpen = true } label: { Text("Ablehnen") }
                     .buttonStyle(.tv())
+                    .focused($verb, equals: .decline)
                     .accessibilityIdentifier("detail-decline")
             }
             if row.canWithdraw {
                 Button {
-                    Task {
-                        await act { await flow.withdraw(id) }
-                        back()
-                    }
+                    Task { await act(String(localized: "Wird zurückgezogen…"), leaves: true) { await flow.withdraw(id) } }
                 } label: { Text("Zurückziehen") }
                     .buttonStyle(.tv())
+                    .focused($verb, equals: .withdraw)
+            }
+            // Nothing left to decide (just approved, or done long ago): the way back holds the focus.
+            if !(row.canApprove || row.canRetry || row.canDecline || row.canWithdraw) {
+                TVBackHold(focus: $verb, at: .back) { back() }
             }
         }
         .focusSection()
+        .task {
+            let first: Verb? = row.canApprove ? .approve : row.canRetry ? .retry : row.canDecline ? .decline
+                : row.canWithdraw ? .withdraw : nil
+            guard let first else { return }
+            await swiftlyTakeFocus(free: { (verb == nil || verb == .hold) && !declineOpen }) { verb = first }
+        }
+    }
+}
+
+/// "Zurück" on a page that has no other button left. It takes the focus as it appears: without one the page shows no
+/// focus, and the remote has nothing to act on.
+private struct TVBackHold: View {
+    let focus: FocusState<RequestDetailView.Verb?>.Binding
+    let place: RequestDetailView.Verb
+    let back: () -> Void
+
+    init(focus: FocusState<RequestDetailView.Verb?>.Binding, at place: RequestDetailView.Verb, back: @escaping () -> Void) {
+        self.focus = focus
+        self.place = place
+        self.back = back
+    }
+
+    var body: some View {
+        Button(action: back) { Text("Zurück") }
+            .buttonStyle(.tv())
+            .focused(focus, equals: place)
+            .task {
+                await swiftlyTakeFocus(free: { focus.wrappedValue == nil || (place != .hold && focus.wrappedValue == .hold) }) {
+                    focus.wrappedValue = place
+                }
+            }
+            .accessibilityIdentifier("detail-back")
     }
 }
 #endif

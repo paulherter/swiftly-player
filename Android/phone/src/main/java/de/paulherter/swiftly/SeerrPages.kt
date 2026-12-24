@@ -1,38 +1,30 @@
 package de.paulherter.swiftly
 
 import de.paulherter.swiftly.rustcore.ServerKind
-import de.paulherter.swiftly.shared.FieldContent
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.design.SwiftlyTokens
-import de.paulherter.swiftly.shared.Strength
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
+import de.paulherter.swiftly.rustcore.SeerrMode
+import de.paulherter.swiftly.rustcore.SeerrLinkStart
 import de.paulherter.swiftly.rustcore.SeerrPasswordSource
+import de.paulherter.swiftly.rustcore.seerrModeFromSetting
 import de.paulherter.swiftly.rustcore.seerrPasswordSlot
-import de.paulherter.swiftly.shared.InputField
 import de.paulherter.swiftly.shared.PrimaryButton
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,11 +32,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
-import java.util.Locale
 import de.paulherter.swiftly.rustcore.PrimaryKind
+import de.paulherter.swiftly.rustcore.LinkState
+import de.paulherter.swiftly.rustcore.SeerrLinkInfo
 import de.paulherter.swiftly.rustcore.SeerrSetupInfo
+import de.paulherter.swiftly.rustcore.seerrModeSetting
+import de.paulherter.swiftly.design.parts.SwiftlySpinner
 import de.paulherter.swiftly.rustcore.SeerrSetupScreen
 import de.paulherter.swiftly.rustcore.SeerrTitleInfo
 import de.paulherter.swiftly.rustcore.SeerrTitleScreen
@@ -53,15 +46,8 @@ import de.paulherter.swiftly.rustcore.SetupPhase
 import de.paulherter.swiftly.rustcore.SignInMethod
 import de.paulherter.swiftly.rustcore.TitleLoad
 import de.paulherter.swiftly.shared.Texts
-import de.paulherter.swiftly.design.parts.SwiftlyNoticeLine
 import de.paulherter.swiftly.design.parts.SwiftlyRow
 import de.paulherter.swiftly.design.parts.SwiftlyRowMode
-import de.paulherter.swiftly.design.parts.SwiftlySettingGroup
-import de.paulherter.swiftly.design.parts.SwiftlyStatusAction
-import de.paulherter.swiftly.design.parts.SwiftlyStatusMode
-import de.paulherter.swiftly.design.parts.SwiftlyStatusPage
-import de.paulherter.swiftly.design.parts.SwiftlyStatusPlacement
-import androidx.compose.foundation.horizontalScroll
 import kotlinx.coroutines.isActive
 
 /** Heading of a result block with count, e.g. "On your server", "Can be requested". */
@@ -95,6 +81,12 @@ class SeerrSetupHost(private val app: SwiftlyApplication, private val run: kotli
     var screen by mutableStateOf<SeerrSetupScreen?>(null)
     var info by mutableStateOf<SeerrSetupInfo?>(null)
     var method by mutableStateOf<SignInMethod?>(null)
+    /** What the settings page's status row and mode picker show (the core's `link()`, read after every await). */
+    var link by mutableStateOf<SeerrLinkInfo?>(null)
+    /** The first `startLinked` has returned: only then does the page know whether it asks for the address. */
+    var opened by mutableStateOf(false)
+    /** A call is on its way; the page shows the loading line instead of the form. */
+    var working by mutableStateOf(false)
     /** The ways in as rows; "Mit Plex" only where the host has a plex.tv token, as on Apple (`SeerrSetupFlow.methods`). */
     fun methodsOf(i: SeerrSetupInfo) = i.methods.filter { it.method != SignInMethod.PLEX || app.plexAccountToken() != null }
     val connected: Boolean get() = info?.phase == SetupPhase.CONNECTED
@@ -105,13 +97,16 @@ class SeerrSetupHost(private val app: SwiftlyApplication, private val run: kotli
     private fun settle(s: SeerrSetupScreen) {
         val now = s.info()
         info = now
+        link = s.link()
+        app.seerrCarries.value = now.phase == SetupPhase.CONNECTED
         if (now.phase == SetupPhase.CONNECTED) {
             val connection = s.connection()
             if (connection != null) {
                 val access = SeerrScreens.accessOf(connection)
-                if (access != app.seerrStored()) app.seerrRemember(access) else app.seerrConnected.value = true
+                if (access == app.seerrStored()) app.seerrConnected.value = true
+                else if (!app.seerrMoveState.takeMoved(s)) app.seerrRemember(access)
             }
-            now.serverConfig?.let { app.store.remember(configKey, it) }
+            now.serverConfig?.let { if (app.store.rememberValue(configKey) != it) app.store.remember(configKey, it) }
         }
     }
 
@@ -126,16 +121,95 @@ class SeerrSetupHost(private val app: SwiftlyApplication, private val run: kotli
         return try { app.rk.core().isAdministrator(account) } catch (e: CancellationException) { throw e } catch (_: Exception) { true }
     }
 
+    /** The profile's mode for this server (`seerrModus`, synced; automatic until a person chose), as on Apple. */
+    private val mode: SeerrMode get() = seerrModeFromSetting(storedMode())
+    /** The core looks for Seerr next to the media server: the pages say so until it has ended. */
+    var looking by mutableStateOf(false)
+        private set
+
     /** Opens the screen with the stored session; the core checks it and either connects or shows the form. */
     suspend fun open() {
-        val s = withContext(Dispatchers.IO) { app.rk.core().seerrSetup(Texts.language, null) }
-        screen = s
-        val stored = app.seerrStored()?.let { SeerrScreens.connectionOf(it) }
-        // As on Apple: the media server account's name, the password kept on this device (secret store, read only when a
-        // sign-in is needed) and the plex.tv token of a Plex account go in; the core signs in by itself where Seerr allows it.
-        withContext(Dispatchers.IO) { try { s.start(mediaServerAdmin(), app.store.rememberValue(configKey), stored, app.seerrUserName(), app.seerrPasswordSource(), app.plexAccountToken()) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
-        settle(s)
+        val s = made(byHand = true)
+        startLinked(s, mode)
         method = method ?: methodsOf(s.info()).firstOrNull()?.method
+    }
+
+    /** "auto" or "manual": the profile's own choice, kept per media server and synced with the profile (`seerrModus` + the server). */
+    private val modeKey: String get() = "seerrModus|" + app.settings.serverKey()
+    fun storedMode(): String = app.store.rememberValue(modeKey) ?: "auto"
+    fun storeMode(raw: String) { if (app.store.rememberValue(modeKey) != raw) app.store.remember(modeKey, raw) }
+
+    /**
+     * Opens the settings page in a mode, as `SeerrSetupFlow.openLinked`: the stored session is checked, Seerr is looked for next to the
+     * media server (automatic, nothing set up yet) and signed in with the media server account; the core's status says how it ended.
+     * [byHand]: a person opened the page, so the next start may try the move to https again; not for the check behind the profile page.
+     */
+    suspend fun openLinked(mode: SeerrMode, byHand: Boolean = true) {
+        val s = made(byHand)
+        working = true
+        opened = false
+        info = s.info(); link = s.link()
+        startLinked(s, mode)
+        method = method ?: if (app.plexAccountToken() != null) SignInMethod.PLEX else methodsOf(s.info()).firstOrNull()?.method
+    }
+
+    private suspend fun made(byHand: Boolean): SeerrSetupScreen {
+        val s = withContext(Dispatchers.IO) {
+            if (byHand) app.seerrMoveRetry(app.seerrUserName().orEmpty())
+            app.rk.core().seerrSetup(Texts.language, null)
+        }
+        screen = s
+        return s
+    }
+
+    /**
+     * The core gets the media server's address, so it decides itself where the password may go and which stored session or
+     * address is of no use any more (`forgetSession`, `forgetServerConfig`): those are deleted here, when the stored session is
+     * still the one it was asked about. As on Apple the media server account's name, the password kept on this device (secret
+     * store, read only when a sign-in is needed) and the plex.tv token of a Plex account go in; not when [alone] (after a
+     * disconnect): then the core only looks.
+     */
+    private suspend fun startLinked(s: SeerrSetupScreen, mode: SeerrMode, alone: Boolean = false) {
+        looking = mode == SeerrMode.AUTO
+        val now = try {
+            forStoredSession({ app.seerrKey() to app.seerrStored() }) { stored ->
+                withContext(Dispatchers.IO) {
+                    try {
+                        s.startLinked(SeerrLinkStart(mode, app.seerrServer().ifEmpty { null }, mediaServerAdmin(), app.store.rememberValue(configKey),
+                                                     stored?.let { SeerrScreens.connectionOf(it) }, if (alone) null else app.seerrUserName(),
+                                                     app.plexAccountToken()), if (alone) null else app.seerrPasswordSource())
+                    } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                }
+                s.info()
+            }
+        } finally { looking = false }
+        working = false
+        opened = true
+        if (now == null) { info = s.info(); link = s.link(); return }
+        // The automatic mode did not trust what was stored (no origin, or an address of this device, e.g. left by a test run and carried
+        // here by the settings sync): delete it, also for the sync, and the session that belongs to it.
+        if (now.forgetServerConfig) app.store.forgetSynced(configKey)
+        if (now.forgetSession) app.seerrDrop()
+        settle(s)
+    }
+
+    /** The automatic mode's one field or button: the media server account signs in (name from the account, password stored or typed). */
+    fun signInAuto(address: String, password: String, done: () -> Unit) {
+        val s = screen ?: return
+        if (signing?.isActive == true) return
+        val name = app.seerrUserName().orEmpty()
+        val word = password.ifEmpty { app.seerrPasswordSource()?.password().orEmpty() }
+        val account = app.seerrKey()
+        signing = run.launch {
+            working = true
+            val call = launch(Dispatchers.IO) { try { s.signInJellyfin(address, emptyList(), name, word) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
+            while (call.isActive) { info = s.info(); link = s.link(); delay(150) }
+            working = false
+            // Another profile is active by now: the answer is not for it.
+            if (app.seerrKey() != account) { info = s.info(); link = s.link(); return@launch }
+            settle(s)
+            if (connected) { app.seerrPasswordRemember(name, word); done() }
+        }
     }
 
     /** One sign-in at a time; the core shows its busy line while it works. `done` runs afterwards (clear the password). */
@@ -145,28 +219,44 @@ class SeerrSetupHost(private val app: SwiftlyApplication, private val run: kotli
         if (signing?.isActive == true) return
         val typed = if (i.entry == SetupEntry.ASK_ADDRESS) address else i.address.orEmpty()
         val own = SeerrScreens.headersOf(headersJson)
+        val account = app.seerrKey()
         signing = run.launch {
+            this@SeerrSetupHost.working = true
             val working = launch(Dispatchers.IO) {
                 try {
                     when (method) {
                         SignInMethod.LOCAL -> s.signInLocal(typed, own, email, password)
                         SignInMethod.PLEX -> s.signInPlex(typed, own, app.plexAccountToken().orEmpty())
-                        else -> { s.signInJellyfin(typed, own, user, password); app.seerrPasswordRemember(user, password) }
+                        else -> s.signInJellyfin(typed, own, user, password)
                     }
                 } catch (e: CancellationException) { throw e } catch (_: Exception) {}
             }
             while (working.isActive) { info = s.info(); delay(150) }
-            settle(s); done()
+            this@SeerrSetupHost.working = false
+            // Another profile is active by now: the answer is not for it.
+            if (app.seerrKey() == account) {
+                settle(s)
+                // As on Apple: the password is kept only once Seerr took it (the automatic sign-in needs it later).
+                if (seerrKeepsPassword(connected, method, app.seerrUserName(), user)) app.seerrPasswordRemember(user, password)
+            } else { info = s.info(); link = s.link() }
+            done()
         }
     }
 
     fun editAddress() { screen?.let { s -> s.editAddress(); settle(s) } }
 
+    /** "Verbindung trennen" on the settings page: the core's status moves, the stored session and the password go (as `SeerrSetupFlow.disconnect`). */
+    fun disconnectLinked(done: () -> Unit) {
+        val s = screen ?: return
+        s.disconnect(); app.seerrDisconnect(); app.seerrPasswordSource()?.forget(); done()
+        info = s.info(); link = s.link()
+    }
+
     /** Forgets the connection (core, vault, platform cookies) and shows the form again. */
     fun disconnect(done: () -> Unit) {
         val s = screen ?: return
         s.disconnect(); app.seerrDisconnect(); app.seerrPasswordSource()?.forget(); done()
-        run.launch { withContext(Dispatchers.IO) { runCatching { s.start(mediaServerAdmin(), app.store.rememberValue(configKey), null, null, null, app.plexAccountToken()) } }; settle(s) }
+        run.launch { startLinked(s, mode, alone = true) }
     }
 }
 
@@ -178,101 +268,191 @@ fun rememberSeerrSetup(app: SwiftlyApplication): SeerrSetupHost {
     return host
 }
 
+/** The settings page's host: no `open()` of its own, the page opens it in a mode (`openLinked`). */
+@Composable
+fun rememberSeerrLinkHost(app: SwiftlyApplication): SeerrSetupHost {
+    val run = rememberCoroutineScope()
+    return remember { SeerrSetupHost(app, run) }
+}
+
+/** The glyph of the status row's state (iOS `SeerrSettingsView.symbol`; `person.crop.circle.badge.xmark` has no Lucide twin here: the person). */
+private fun linkGlyph(state: LinkState): Glyph = when (state) {
+    LinkState.SIGNED_IN -> Glyph.CheckmarkCircle
+    LinkState.UNREACHABLE -> Glyph.WlanDisruption
+    LinkState.DETECTING -> Glyph.Magnifier
+    LinkState.FAILED, LinkState.MANUAL -> Glyph.Person
+    LinkState.NEEDS_PASSWORD -> Glyph.Padlock
+    LinkState.NEEDS_ADDRESS -> Glyph.Chain
+}
+
 /**
- * Mirrors `SeerrSettingsView`: draws the core's `SeerrSetupScreen` through `SeerrSetupHost`, which the TV page uses as well.
+ * Mirrors `SeerrSettingsView`: the core's sign-in screen decides what shows (`SeerrSetupHost`). Automatic (the default): a status
+ * row says how it went (the core's `SeerrLinkInfo`), plus the one field or button it needs. Manual: the address and the login.
  */
 @Composable
 fun SeerrSettingsPage(app: SwiftlyApplication, back: () -> Unit) {
-    val host = rememberSeerrSetup(app)
+    val host = rememberSeerrLinkHost(app)
     var address by remember { mutableStateOf("") }
+    /** The Jellyfin name or the Seerr e-mail, whichever way is chosen. */
     var user by remember { mutableStateOf(app.username().takeIf { it != "?" }.orEmpty()) }
-    var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var arrival by remember { mutableStateOf(seerrArrivalOn(app)) }
+    var modeRaw by remember { mutableStateOf(host.storedMode()) }
+    /** "Erneut versuchen": counts up, the page opens again. */
+    var retry by remember { mutableIntStateOf(0) }
     /** "Advanced": custom headers for a service in front of Seerr. They end up in the credentials, i.e. the vault. */
     val headers = rememberHeaderRow()
-    val info = host.info
-    val connected = host.connected
-    val method = host.method
-    fun signIn() = host.signIn(address, headers.asJson(), user, email, password) { password = "" }
+    val mode = seerrModeFromSetting(modeRaw)
+    LaunchedEffect(modeRaw, retry, app.seerrServer()) { host.openLinked(mode) }
+    val link = host.link
+    val wide = LocalWide.current
+    val edge = Theme.edgeSpacing
+    val xl = SwiftlyTokens.Spacing.xl.dp
 
     SettingPage("Seerr", back) {
         // `formWidth`, centred in a wide window, at the start on the phone (iOS SeerrSettingsView `content`).
-        Column(Modifier.fillMaxWidth().wrapContentWidth(if (LocalWide.current) Alignment.CenterHorizontally else Alignment.Start).widthIn(max = Theme.formWidth)) {
-            Text(translated("Jellyseerr oder Overseerr. Dann zeigt die Suche auch Titel, die noch nicht auf deinem Server sind, und du kannst sie anfragen."),
+        Column(Modifier.fillMaxWidth().wrapContentWidth(if (wide) Alignment.CenterHorizontally else Alignment.Start).widthIn(max = Theme.formWidth)) {
+            Text(translated("Mit Seerr zeigt die Suche auch Titel, die noch nicht auf deinem Server sind, und du kannst sie anfragen."),
                  style = Theme.body.copy(lineHeight = 21.sp), color = Theme.fontQuiet,
-                 modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = SwiftlyTokens.Spacing.sm.dp))
-            val i = info
-            if (i != null && connected) {
-                // Each group one `xl` below the part above it (iOS `.padding(.top, Spacing.xl)`).
-                Spacer(Modifier.height(SwiftlyTokens.Spacing.xl.dp))
-                SettingGroup(translated("Verbunden")) {
-                    // The core only reports "connected" after it checked the session, so there is no separate "expired" state to draw.
-                    ValueRow(Glyph.Chain, app.seerrAddress().orEmpty(), value = translated("Aktiv"))
-                    SeparatorLine()
-                    ValueRow(Glyph.CrossCircle, translated("Verbindung trennen")) {
-                        host.disconnect { password = "" }
+                 modifier = Modifier.padding(horizontal = edge).padding(top = SwiftlyTokens.Spacing.sm.dp))
+
+            // Until the first automatic attempt has ended the page says "Sucht Seerr…", never a half-way state.
+            if (link != null && host.opened) {
+                // Status: what the core found out, checked live.
+                Spacer(Modifier.height(xl))
+                SettingGroup(translated("Status")) {
+                    ValueRow(linkGlyph(link.state), translated("Anmeldung"), value = link.status)
+                    if (link.state == LinkState.UNREACHABLE || (link.mode == SeerrMode.AUTO && link.state == LinkState.FAILED)) {
+                        SwiftlyRow(SwiftlyRowMode.Action, translated("Erneut versuchen"), icon = AppRow.icon(Glyph.Reload), look = AppRow.look,
+                                   action = { retry++ })
                     }
                 }
-                Spacer(Modifier.height(SwiftlyTokens.Spacing.xl.dp))
-                SettingGroup(translated("Home")) {
-                    ChoiceRow(Glyph.BellDot, translated("Ankunft-Hinweise anzeigen"), translated("Auf Home steht, wenn ein angefragter Titel da ist."), arrival) {
-                        arrival = it; seerrArrivalSet(app, it)
+                // Why it did not work: a sentence under the row, not squeezed next to the value.
+                link.detail?.let {
+                    Text(it, style = Theme.footnote, color = Theme.fontQuiet,
+                         modifier = Modifier.padding(horizontal = edge).padding(top = SwiftlyTokens.Spacing.sm.dp))
+                }
+                // Automatic mode asks only for what is missing: the address when no Seerr was found, the password when none is stored.
+                if (link.mode == SeerrMode.AUTO && (link.asksAddress || link.asksPassword)) {
+                    Column(Modifier.padding(horizontal = edge).padding(top = SwiftlyTokens.Spacing.md.dp),
+                           verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
+                        if (link.asksAddress) LoginField(address, { address = it }, Glyph.Chain, translated("seerr.example.de"), address = true)
+                        if (link.asksPassword) LoginField(password, { password = it }, Glyph.Padlock, translated("Passwort"), secret = true)
+                        host.info?.error?.let { Text(it, style = Theme.footnote, color = Theme.error) }
+                        if ((!link.asksAddress || address.isNotEmpty()) && (!link.asksPassword || password.isNotEmpty())) {
+                            LoginDock.Primary(translated("Anmelden")) { host.signInAuto(address, if (link.asksPassword) password else "") { password = ""; address = "" } }
+                        }
                     }
                 }
-            } else if (i != null) {
-                val methods = host.methodsOf(i)
-                val chosen = methods.firstOrNull { it.method == method } ?: methods.firstOrNull()
-                Column(Modifier.padding(top = 26.dp)) {
-                    Column(Modifier.padding(horizontal = Theme.edgeSpacing), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        i.notSetUp?.let { Text(it, style = Theme.body.copy(lineHeight = 21.sp), color = Theme.fontQuiet) }
-                        when (i.entry) {
-                            SetupEntry.ASK_ADDRESS -> {
-                                LoginField(address, { address = it }, Glyph.Chain, translated("seerr.example.de"), address = true)
-                                AdvancedSection(headers, designRows = true)
-                            }
-                            SetupEntry.KNOWN_ADDRESS -> {
-                                ValueRow(Glyph.Chain, i.address.orEmpty())
-                                if (i.canEditAddress) ValueRow(Glyph.Chain, translated("Adresse ändern")) { host.editAddress() }
-                            }
-                            SetupEntry.NOT_SET_UP -> {}
-                        }
-                        if (i.entry != SetupEntry.NOT_SET_UP) {
-                            // The ways the core offers, one row each with a tick on the chosen one (iOS `signInForm`).
-                            if (methods.size > 1) SettingGroup(translated("Anmelden")) {
-                                methods.forEach { m ->
-                                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).pressRow { host.method = m.method }.padding(horizontal = 16.dp),
-                                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
-                                        Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
-                                            if (m.method == chosen?.method) Symbol(Glyph.Checkmark, 17.dp, color = Theme.font)
-                                        }
-                                        Text(m.title, style = Theme.body, color = Theme.font)
-                                    }
-                                }
-                            }
-                            if (chosen != null) {
-                                if (chosen.method == SignInMethod.LOCAL) LoginField(email, { email = it }, Glyph.Person, chosen.userLabel ?: translated("E-Mail"))
-                                else if (chosen.method == SignInMethod.JELLYFIN) LoginField(user, { user = it }, Glyph.Person, chosen.userLabel ?: translated("Name"))
-                                if (chosen.needsPassword) LoginField(password, { password = it }, Glyph.Padlock, translated("Passwort"), secret = true) { signIn() }
-                            }
+                Spacer(Modifier.height(xl))
+                SettingGroup(translated("Modus")) {
+                    link.modes.forEach { row ->
+                        SwiftlyRow(SwiftlyRowMode.ListEntry, row.title, selected = link.mode == row.mode, look = AppRow.look,
+                                   action = { modeRaw = seerrModeSetting(row.mode); host.storeMode(modeRaw) })
+                    }
+                }
+            } else {
+                Row(Modifier.padding(horizontal = edge).padding(top = xl), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
+                    SwiftlySpinner()
+                    Text(translated("Sucht Seerr…"), style = Theme.body, color = Theme.fontQuiet)
+                }
+            }
+
+            // Automatic mode is one status line (plus the one field or button it needs): no address, no "disconnect". Those belong to the manual mode.
+            if (mode == SeerrMode.MANUAL) {
+                if (host.connected) {
+                    Spacer(Modifier.height(xl))
+                    SettingGroup(translated("Verbunden")) {
+                        ValueRow(Glyph.Chain, app.seerrAddress().orEmpty())
+                        // Not "Sign out" but "Disconnect": on Seerr's side everything stays as it is.
+                        ValueRow(Glyph.CrossCircle, translated("Verbindung trennen")) {
+                            host.disconnectLinked { address = ""; password = "" }
                         }
                     }
-                    Column(Modifier.padding(horizontal = Theme.edgeSpacing)) {
-                        i.error?.let { Box(Modifier.padding(top = 12.dp)) { SwiftlyNoticeLine(it, glyph = AppLogin.glyph(Glyph.Warning, 14f)) } }
-                        val ready = i.entry != SetupEntry.NOT_SET_UP && methods.isNotEmpty() && (i.entry != SetupEntry.ASK_ADDRESS || address.isNotBlank()) &&
-                            (chosen?.passwordRequired != true || password.isNotBlank())
-                        // No disabled button: it appears as soon as everything is there.
-                        when {
-                            i.busy != null -> Text(i.busy.orEmpty(), style = Theme.body, color = Theme.fontQuiet, modifier = Modifier.padding(top = 20.dp))
-                            ready -> Box(Modifier.padding(top = 20.dp)) { LoginDock.Primary(translated("Anmelden")) { signIn() } }
+                    Spacer(Modifier.height(xl))
+                    SettingGroup(translated("Home")) {
+                        ChoiceRow(Glyph.BellDot, translated("Ankunft-Hinweise anzeigen"), null, seerrArrivalOn(app)) {
+                            seerrArrivalSet(app, it)
                         }
-                        if (i.entry != SetupEntry.NOT_SET_UP) {
-                            Text(translated("Swiftly speichert dein Passwort nicht, nur die Anmeldung bei Seerr."), style = Theme.small, color = Theme.fontVeryQuiet,
-                                 modifier = Modifier.padding(top = 12.dp))
+                    }
+                } else {
+                    SeerrSignInForm(host, address, { address = it }, user, { user = it }, password, { password = it }, headers, app.username().takeIf { it != "?" }.orEmpty())
+                }
+            }
+            Spacer(Modifier.height(40.dp))
+        }
+    }
+}
+
+/** What the core's sign-in screen shows: loading, one sentence (not set up), or the form with the ways it offers (iOS `formSheet`). */
+@Composable
+private fun SeerrSignInForm(host: SeerrSetupHost, address: String, setAddress: (String) -> Unit, user: String, setUser: (String) -> Unit,
+                            password: String, setPassword: (String) -> Unit, headers: SnapshotStateList<HeaderRow>, sessionName: String) {
+    val edge = Theme.edgeSpacing
+    val xl = SwiftlyTokens.Spacing.xl.dp
+    val i = host.info
+    if (i == null || !host.opened || host.working) {
+        Row(Modifier.padding(horizontal = edge).padding(top = xl), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
+            SwiftlySpinner()
+            Text(i?.busy.orEmpty(), style = Theme.body, color = Theme.fontQuiet)
+        }
+        return
+    }
+    if (i.entry == SetupEntry.NOT_SET_UP) {
+        Text(i.notSetUp.orEmpty(), style = Theme.body.copy(lineHeight = 21.sp), color = Theme.fontQuiet,
+             modifier = Modifier.padding(horizontal = edge).padding(top = xl))
+        return
+    }
+    val methods = host.methodsOf(i)
+    val chosen = methods.firstOrNull { it.method == host.method } ?: methods.firstOrNull()
+    val ready = chosen != null && (i.entry != SetupEntry.ASK_ADDRESS || address.isNotEmpty()) &&
+        (chosen.userLabel == null || user.isNotEmpty()) && (!chosen.passwordRequired || password.isNotEmpty())
+    Column(Modifier.padding(top = xl)) {
+        Column(Modifier.padding(horizontal = edge), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
+            // The address: asked once per server of the admin only. Everyone else sees it as a line.
+            if (i.entry == SetupEntry.ASK_ADDRESS) {
+                LoginField(address, setAddress, Glyph.Chain, translated("seerr.example.de"), address = true)
+                AdvancedSection(headers)
+            } else if (i.address != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(i.address.orEmpty(), style = Theme.body, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
+                         modifier = Modifier.weight(1f, fill = false))
+                    Spacer(Modifier.width(12.dp))
+                    if (i.canEditAddress) Text(translated("Adresse ändern"), style = Theme.body, color = Theme.font,
+                                               modifier = Modifier.pressRow { host.editAddress() })
+                }
+            }
+            // The ways the core offers, one row each with a tick on the chosen one (iOS `signInForm`).
+            if (methods.size > 1) SettingGroup(translated("Anmelden")) {
+                methods.forEach { m ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).pressRow {
+                        host.method = m.method
+                        // The Jellyfin name is the media server's; an e-mail is typed.
+                        setUser(if (m.method == SignInMethod.JELLYFIN) sessionName else "")
+                    }.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
+                        Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
+                            if (m.method == chosen?.method) Symbol(Glyph.Checkmark, 17.dp, color = Theme.font)
                         }
+                        Text(m.title, style = Theme.body, color = Theme.font)
                     }
                 }
             }
+            if (chosen != null) {
+                chosen.userLabel?.let { LoginField(user, setUser, Glyph.Person, it) }
+                if (chosen.needsPassword) LoginField(password, setPassword, Glyph.Padlock, translated("Passwort"), secret = true)
+            }
+        }
+        Column(Modifier.padding(horizontal = edge)) {
+            // The sign-in failed, it is not waiting: `error`.
+            i.error?.let { Text(it, style = Theme.footnote, color = Theme.error, modifier = Modifier.padding(top = SwiftlyTokens.Spacing.md.dp)) }
+            // No disabled button: while nothing is entered there is nothing to do, and a gray button claims the opposite.
+            if (ready) Box(Modifier.padding(top = SwiftlyTokens.Spacing.page.dp)) {
+                LoginDock.Primary(translated("Anmelden")) { host.signIn(address, headers.asJson(), user, user, password) { setPassword("") } }
+            }
+            Text(translated("Swiftly speichert dein Passwort nicht, nur die Anmeldung bei Seerr."), style = Theme.footnote, color = Theme.fontVeryQuiet,
+                 modifier = Modifier.padding(top = SwiftlyTokens.Spacing.md.dp))
         }
     }
 }
@@ -296,7 +476,7 @@ fun SeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Destina
     val run = rememberCoroutineScope()
     val jerk = rememberJerk()
     LaunchedEffect(target.id, retry) {
-        val s = withContext(Dispatchers.IO) { app.seerr.title(art, tmdb) }
+        val s = withContext(Dispatchers.IO) { app.seerr.ready().title(art, tmdb) }
         screen = s
         info = withContext(Dispatchers.IO) { try { s.load() } catch (e: CancellationException) { throw e } catch (_: Exception) { s.info() } }
     }
@@ -320,17 +500,13 @@ fun SeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Destina
             DetailHeader(title, { ((scroll.value / density - 150f) / 70f).coerceIn(0f, 1f) }, back,
                          right = shareRight(title, "https://www.themoviedb.org/${if (art == "tv") "tv" else "movie"}/$tmdb"))
         }) { _ ->
-        Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+        Column(Modifier.fillMaxSize().verticalScroll(scroll, flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling())) {
+            // The page's frame stands from the first moment with what the tile knew (iOS `SeriesPageFrame`); a failure is a hint under it.
+            Hero(i?.let { tmdbImage(it.backdrop ?: it.poster, 780) }, title, secondaryLine)
             when {
-                i == null || i.load == TitleLoad.LOADING -> Box(Modifier.fillMaxWidth().height(420.dp), contentAlignment = Alignment.Center) { Spinner(28.dp) }
-                i.load != TitleLoad.CONTENT -> Box(Modifier.fillMaxWidth().height(420.dp)) {
-                    SwiftlyStatusPage(SwiftlyStatusMode.Error, Modifier.fillMaxSize(), SwiftlyStatusPlacement.Page,
-                        symbol = AppLogin.glyph(Glyph.WlanDisruption), title = i.error ?: translated("Seerr antwortet gerade nicht."),
-                        text = translated("Deine Bibliothek läuft normal."), look = AppLogin.status,
-                        primary = SwiftlyStatusAction(translated("Erneut versuchen")) { retry++ })
-                }
+                i == null || i.load == TitleLoad.LOADING -> {}
+                i.load != TitleLoad.CONTENT -> DisturbHint(app.seerrAddress(), null, retry = { retry++ })
                 else -> {
-                    Hero(tmdbImage(i.backdrop ?: i.poster, 780), title, secondaryLine)
                     // The library title page's frame (iOS `SeriesPageFrame`): `xs` on top, `blockGap` between the blocks, 8 under the button block.
                     // Wide: the text column stands at the form width, the button at the play button's share (iOS `titleColumn`, `titleActionBlock`).
                     val wide = LocalWide.current
@@ -355,13 +531,10 @@ fun SeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Destina
                                     }
                                     QuotaLine(quota, warning = false)
                                 }
-                                PrimaryKind.BUSY -> PlayButton(Glyph.Plus, i.primary.text, an = false, main = true) {
-                                    jerk(Jerk.Medium)
-                                    screen?.let { s -> seerrSheetShow(app, s, null) { info = s.info() } }
-                                }
+                                PrimaryKind.BUSY -> PrimaryButton(i.primary.text, released = false) {}
                                 PrimaryKind.REQUESTED -> PlayButton(Glyph.Checkmark, i.primary.text, an = false, main = true) {}
                                 PrimaryKind.LOCKED -> Column(verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
-                                    HintBox(i.primary.text)
+                                    PrimaryButton(i.primary.text, released = false) {}
                                     QuotaLine(quota, warning = true)
                                 }
                                 PrimaryKind.HIDDEN -> {}
@@ -381,7 +554,7 @@ fun SeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Destina
                             firstChevron = menu, chevronOpen = app.sheet.value?.title == translated("Staffel wählen"),
                             onReselect = {
                                 val sc = screen
-                                if (menu && sc != null) app.sheet.value = SheetRequest(translated("Staffel wählen"), emptyList(), null, carrier = true, content = { close ->
+                                if (menu && sc != null) app.sheet.value = SheetRequest(translated("Staffel wählen"), emptyList(), null, content = { close ->
                                     // No library seasons here: every row asks for a request, as `SeasonPickerHost(library: [])` on iOS.
                                     SeerrSeasonPicker(picker, emptyList(), null, select = { close() }, cancel = close, request = { number ->
                                         close(); picked = number
@@ -403,7 +576,7 @@ fun SeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Destina
                     }
                 }
             }
-            Spacer(Modifier.navigationBarsPadding().height(30.dp))
+            Spacer(Modifier.navigationBarsPadding().height(32.dp))
         }
         }
     }
@@ -412,7 +585,7 @@ fun SeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Destina
 /** The cast rail (iOS `SeerrDetailView.cast`): TMDB's heads, twelve at most; a tap opens the person page. */
 @Composable
 private fun SeerrCast(i: SeerrTitleInfo, open: (Destination) -> Unit) {
-    if (i.cast.isNotEmpty()) Segment(translated("Besetzung"), 14.dp) {
+    if (i.cast.isNotEmpty()) Segment(translated("Besetzung"), SwiftlyTokens.Spacing.md.dp) {
         tilesWithKey(i.cast.take(12), { it.name + it.role }) { p -> CastTile(WithAct(p.name, p.name, p.role, tmdbImage(p.image, 185))) { open(seerrPersonTarget(p, i.title)) } }
     }
 }
@@ -421,14 +594,10 @@ private fun SeerrCast(i: SeerrTitleInfo, open: (Destination) -> Unit) {
 @Composable
 private fun SeerrSimilar(app: SwiftlyApplication, i: SeerrTitleInfo, open: (Destination) -> Unit) {
     val run = rememberCoroutineScope()
+    val wide = LocalWide.current
     if (i.similar.isNotEmpty()) Segment(translated("Ähnliche Titel"), Theme.tileSpacing) {
-        tilesWithKey(i.similar, { it.key }) { t -> SeerrCardTile(t, Modifier.width(Theme.tileWidth)) { run.launch { openSeerrCard(app, t, open) } } }
+        tilesWithKey(i.similar, { it.key }) { t -> SeerrCardTile(t, Modifier.width(Theme.railsWidth(wide))) { run.launch { openSeerrCard(app, t, open) } } }
     }
-}
-
-@Composable
-private fun HintBox(text: String) {
-    SwiftlyStatusPage(SwiftlyStatusMode.Empty, Modifier, SwiftlyStatusPlacement.Card, symbol = AppLogin.glyph(Glyph.Clock), title = text, look = AppLogin.status)
 }
 
 /** The quota under the request button (iOS `QuotaLine`): one small quiet line; empty it keeps its height and is invisible. */

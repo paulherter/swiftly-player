@@ -71,8 +71,10 @@ class AndroidSettingsStore(
     private fun kindOf(key: String): Kind {
         TYPES[key]?.let { return it }
         if (key.startsWith("sortierung.") || key.startsWith("filter.")) return Kind.TEXT
-        val base = key.substringBefore('|', "")
-        if (base.isNotEmpty()) TYPES[base]?.let { return it }
+        val base = key.substringBefore('|')
+        TYPES[base]?.let { return it }
+        // The value of a profile that is not in front (`<name>Parked|...`) or the one from before the update (`<name>Kept...`).
+        for (end in KEPT_ELSEWHERE) if (base.endsWith(end)) TYPES[base.removeSuffix(end)]?.let { return it }
         return Kind.TEXT
     }
 
@@ -117,13 +119,23 @@ class AndroidSettingsStore(
         /** The old Android name of `gesehenVonAn`; only [migrate] knows it. */
         private const val OLD_WATCHERS = "gesehenVon"
 
-        /** Once: a value stored under the old name moves to the core's key (a value already there wins). Idempotent. */
+        private const val DISMISSED = "seerrArrivalDismissed"
+
+        /**
+         * Once: a value stored under the old name moves to the core's key (a value already there wins), and the closed arrival cards
+         * of every profile, written as `70,71` up to 1.2.0-beta.8, become the list the core reads and syncs (F-418). Idempotent.
+         */
         fun migrate(prefs: StringPrefs) {
+            for (key in prefs.keys()) if (key.startsWith(DISMISSED)) prefs.get(key)?.let { raw ->
+                if (raw.isNotEmpty() && raw.all { it.isDigit() || it == ',' })
+                    prefs.put(key, JSONArray(raw.split(',').filter { it.isNotEmpty() }).toString())
+            }
             val old = prefs.get(OLD_WATCHERS) ?: return
             if (prefs.get("gesehenVonAn") == null) prefs.put("gesehenVonAn", old)
             prefs.remove(OLD_WATCHERS)
         }
 
+        private val KEPT_ELSEWHERE = listOf("Parked", "Kept")
         private const val B64 = "\u0000b64:"
         private const val PLUGIN_PREFIX = "gesehenVonPlugin|"
         private const val SERVER_LIST_KEY = "gesehenVonServer"
@@ -166,6 +178,8 @@ class AndroidSettingsStore(
         "naechsteWiederschauen" to Kind.BOOL,
         "naechsteMaxTage" to Kind.INT,
         "bibliothekenAus" to Kind.LIST,
+        "anfragenAn" to Kind.BOOL,
+        "seerrModus" to Kind.TEXT,
         "seerrRequestsRail" to Kind.BOOL,
         "seerrArrivalExpanded" to Kind.BOOL,
         "gattung.merkliste" to Kind.TEXT,
@@ -181,12 +195,12 @@ class AndroidSettingsStore(
         "support.plan" to Kind.TEXT,
         "support.key" to Kind.TEXT,
         "support.keyChecked" to Kind.TEXT,
-        "support.appIcon" to Kind.TEXT,
         "support.preview.profileIntroShown" to Kind.BOOL,
         "support.debug.simulatePurchases" to Kind.BOOL,
         "seerrArrivalHint" to Kind.BOOL,
         "seerrArrivalDismissed" to Kind.LIST,
         "seerrServer" to Kind.DATA,
+        "seerrModus" to Kind.TEXT,
         "leereSerienAusblenden" to Kind.BOOL,
         "loeschenSperren" to Kind.BOOL,
         "fehlendeFolgenAn" to Kind.BOOL,
@@ -230,7 +244,6 @@ class AndroidSettingsStore(
         "support.plan" to Kind.TEXT,
         "support.key" to Kind.TEXT,
         "support.keyChecked" to Kind.TEXT,
-        "support.appIcon" to Kind.TEXT,
         "support.preview.profileIntroShown" to Kind.BOOL,
         "support.debug.simulatePurchases" to Kind.BOOL,
         "liveLetzterSender" to Kind.TEXT,

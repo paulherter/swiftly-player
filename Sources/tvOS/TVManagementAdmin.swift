@@ -14,10 +14,20 @@ struct TVAdminIssues: View {
 
     @State private var flow = SeerrAdminFlow()
     @State private var openId: Int64?
+    /// The answer for the opened problem is there, or did not come: until then the ring turns.
+    @State private var threadSettled = false
     /// The reply being typed, and whether it is on its way (a second press must not send it twice).
     @State private var reply = ""
     @State private var sending = false
+    /// 0 and 1 are the verbs of the problem, `failed` the page when it cannot be read, `hold` "Zurück" until the answer has the focus.
     @FocusState private var focusedVerb: Int?
+    /// A button of the answer has the focus. Until then the hold keeps it (F-371).
+    @State private var landed = false
+    private static let hold = 2, failed = 3
+    @FocusState private var focusedRow: Int64?
+    /// The problem that was open: closing it leads back to its row, not to the pills above (F-398).
+    @State private var closed: Int64?
+    @State private var closedAt = 0
 
     var body: some View {
         // A stack, not a `Group`: the content is empty until the first answer, and a modifier on an empty view never appears, so its `.task` never ran.
@@ -28,13 +38,15 @@ struct TVAdminIssues: View {
                 list
             }
         }
-        .opacity(flow.settled ? 1 : 0)
-        .animation(Theme.reveal, value: flow.settled)
+        .arrives(flow.settled, height: 240)
         .task { await flow.load(model) }
     }
 
     @ViewBuilder private var list: some View {
-        if let info = flow.issues {
+        if let error = flow.issuesError {
+            SwiftlyStatusPage(.offline, symbol: "wifi.slash", title: "Seerr antwortet gerade nicht", text: LocalizedStringKey(error),
+                       quiet: ("Erneut versuchen", { Task { await flow.load(model) } }))
+        } else if let info = flow.issues {
             ScrollView {
                 VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                     HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
@@ -48,28 +60,60 @@ struct TVAdminIssues: View {
                     }
                     .focusSection()
                     .padding(.bottom, SwiftlyTokens.TV.Spacing.xs)
-                    if info.rows.isEmpty {
+                    if info.rows.isEmpty, !SeerrAdminFlow.unread(info.load, rows: 0) {
                         SwiftlyStatusPage(symbol: "checkmark.circle", title: "Keine Meldungen",
                                    text: "Was beim Schauen nicht stimmt, steht hier.")
                             .frame(maxWidth: .infinity, minHeight: 360)
                     }
                     ForEach(info.rows) { row in
                         Button {
+                            landed = false
+                            closedAt = info.rows.firstIndex { $0.id == row.id } ?? 0
                             openId = row.id
-                            Task { await flow.openIssue(row.id) }
+                            Task { await read(row.id) }
                         } label: { IssueEntryView(row: row) }
-                            .buttonStyle(HubRowStyle())
+                            .buttonStyle(.tvRow(tall: true))
+                            .focused($focusedRow, equals: row.id)
                     }
                 }
                 .padding(.bottom, SwiftlyTokens.TV.Spacing.page)
             }
             .scrollClipDisabled()
+            .defaultFocus($focusedRow, rowToReturn(info.rows), priority: .userInitiated)
+            .task {
+                guard let row = rowToReturn(info.rows) else { return }
+                await swiftlyTakeFocus(free: { focusedRow == nil && closed != nil }) { focusedRow = row }
+                closed = nil
+            }
+            .onChange(of: focusedRow) { _, now in if now != nil { closed = nil } }
         } else if flow.settled {
             SwiftlyStatusPage(symbol: "tray", title: "Keine Meldungen", text: "Was beim Schauen nicht stimmt, steht hier.")
         }
     }
 
-    @ViewBuilder private func thread(_ id: Int64) -> some View {
+    /// The opened problem, over it "Zurück" from the press on the row until a button of the answer has the focus. The answer fades
+    /// in and cannot take the focus at once: without the hold it fell to the tab bar, and Menu left the hub (F-371).
+    private func thread(_ id: Int64) -> some View {
+        let answered = threadSettled || flow.issue?.row.id == id
+        return ZStack(alignment: .top) {
+            threadContent(id)
+            if !landed {
+                VStack(spacing: SwiftlyTokens.TV.Spacing.lg) {
+                    Color.clear.arrives(answered, height: 240)
+                    verb("Zurück", at: Self.hold) { closeThread() }
+                        .task { await swiftlyTakeFocus(free: { focusedVerb == nil }) { focusedVerb = Self.hold } }
+                }
+                .frame(maxWidth: .infinity, minHeight: 360)
+                // Not 0: a view at opacity 0 loses the focus.
+                .opacity(answered ? 0.02 : 1)
+                .animation(Theme.reveal, value: answered)
+            }
+        }
+        .onExitCommand { closeThread() }
+        .onChange(of: answered && focusedVerb != nil && focusedVerb != Self.hold) { _, there in if there { landed = true } }
+    }
+
+    @ViewBuilder private func threadContent(_ id: Int64) -> some View {
         if let detail = flow.issue, detail.row.id == id {
             ScrollView {
                 VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
@@ -108,9 +152,18 @@ struct TVAdminIssues: View {
             }
             .scrollClipDisabled()
             .defaultFocus($focusedVerb, 0)
-            .onExitCommand { closeThread() }
-        } else {
-            Color.clear.onExitCommand { closeThread() }
+            .task {
+                let first = detail.canResolve || detail.canReopen ? 0 : 1
+                await swiftlyTakeFocus(free: { focusedVerb == nil || focusedVerb == Self.hold }) { focusedVerb = first }
+            }
+        } else if threadSettled {
+            SwiftlyStatusPage(.offline, symbol: "wifi.slash", title: "Seerr antwortet gerade nicht",
+                       text: "Diese Meldung lässt sich gerade nicht lesen.",
+                       primary: ("Erneut versuchen", { retry(id) }),
+                       quiet: ("Zurück", { closeThread() }))
+                .environment(\.swiftlyStatusTakesFocus, true)
+                .focused($focusedVerb, equals: Self.failed)
+                .frame(maxWidth: .infinity, minHeight: 360)
         }
     }
 
@@ -136,10 +189,13 @@ struct TVAdminIssues: View {
         let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !sending else { return }
         sending = true
+        let thread = openId
         Task {
-            await flow.reply(text)
-            reply = ""
+            let sent = await flow.reply(text)
+            // Another problem may be open by now, with a text of its own; a reply that did not get through stays.
+            guard openId == thread else { return }
             sending = false
+            if sent, reply.trimmingCharacters(in: .whitespacesAndNewlines) == text { reply = "" }
         }
     }
 
@@ -151,8 +207,35 @@ struct TVAdminIssues: View {
         .focused($focusedVerb, equals: index)
     }
 
+    /// Reads a problem again. "Zurück" takes the focus while the failed page still stands: gone together with its button, the focus
+    /// fell to the hub's tabs, and Menu left the hub while it loaded (F-388).
+    private func retry(_ id: Int64) {
+        landed = false
+        Task {
+            await swiftlyTakeFocus(free: { focusedVerb != Self.hold }) { focusedVerb = Self.hold }
+            guard openId == id else { return }
+            await read(id)
+        }
+    }
+
+    private func read(_ id: Int64) async {
+        threadSettled = false
+        landed = false
+        await flow.openIssue(id)
+        // Another problem may be open by now; its own answer settles it.
+        if openId == id { threadSettled = true }
+    }
+
+    /// The row of the problem just closed; a solved one may have left the list, then the row in its place.
+    private func rowToReturn(_ rows: [SwiftlyCore.SeerrIssueRow]) -> Int64? {
+        guard let closed, !rows.isEmpty else { return nil }
+        return rows.contains { $0.id == closed } ? closed : rows[min(closedAt, rows.count - 1)].id
+    }
+
     private func closeThread() {
         reply = ""
+        sending = false
+        closed = openId
         flow.closeIssue()
         openId = nil
     }
@@ -163,14 +246,13 @@ private struct IssueEntryView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: SwiftlyTokens.TV.Spacing.titleGap) {
-            Picture(url: row.poster.flatMap { URL(string: $0) }, width: 80, height: 120, symbolText: "film")
-                .accessibilityHidden(true)
+            hubPoster(row.poster)
             VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.guideCellGap) {
-                Text(verbatim: row.title).font(Theme.rail).foregroundStyle(Theme.font).lineLimit(1)
+                Text(verbatim: row.title).font(Theme.rail).tvRowInk(Theme.font).lineLimit(1)
                 Text(verbatim: [row.kindWord, row.place, row.timeText].compactMap { $0 }.joined(separator: " · "))
-                    .font(Theme.body).foregroundStyle(Theme.fontVeryQuiet).lineLimit(1)
+                    .font(Theme.body).tvRowInk(Theme.fontVeryQuiet, quiet: true).lineLimit(1)
                 Text(verbatim: [row.statusWord, row.reporter].compactMap { $0 }.joined(separator: " · "))
-                    .font(Theme.body).foregroundStyle(row.isOpen ? Theme.warning : Theme.fontVeryQuiet).lineLimit(1)
+                    .font(Theme.body).tvRowInk(row.isOpen ? Theme.warning : Theme.fontVeryQuiet).lineLimit(1)
             }
             Spacer(minLength: 0)
         }
@@ -372,16 +454,16 @@ private struct TVServerEntry: View {
         Button(action: perform) {
             HStack(spacing: SwiftlyTokens.TV.Spacing.railTitle) {
                 VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
-                    Text(verbatim: title).font(Theme.body).foregroundStyle(Theme.font).lineLimit(1)
-                    if let under { Text(verbatim: under).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet).lineLimit(1) }
+                    Text(verbatim: title).font(Theme.body).tvRowInk(Theme.font).lineLimit(1)
+                    if let under { Text(verbatim: under).font(Theme.small).tvRowInk(Theme.fontVeryQuiet, quiet: true).lineLimit(1) }
                 }
                 Spacer(minLength: 0)
-                if chevron { Image(icon: "chevron.right").font(.app(size: SwiftlyTokens.TV.Metrics.capFont, weight: .semibold)).foregroundStyle(Theme.fontQuiet) }
+                if chevron { Image(icon: "chevron.right").font(.app(size: SwiftlyTokens.TV.Metrics.capFont, weight: .semibold)).tvRowInk(Theme.fontQuiet, quiet: true) }
             }
             .padding(.horizontal, SwiftlyTokens.TV.Spacing.md).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(HubRowStyle())
+        .buttonStyle(.tvRow(tall: true))
     }
 }
 

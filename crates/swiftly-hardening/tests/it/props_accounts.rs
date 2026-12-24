@@ -79,9 +79,11 @@ impl MBundle {
 struct Model {
     bundles: [Option<MBundle>; 3],
     kind: ServerKind,
-    /// A kind whose last account a revoked answer signed out stays listed as "Neu anmelden nötig" (u7-5b): the
-    /// store keeps a marker for it and the pointer, until an account of that kind is added again.
-    revoked: [bool; 3],
+    /// The servers a revoked answer signed the last account out of, the latest last: each stays listed as "Neu anmelden
+    /// nötig" until an account of that server is there again, also while another server of its kind is signed in (F-52).
+    /// plex.tv signs in without an address, so Plex keeps only the latest, until any Plex account is added. The store
+    /// keeps a marker for them, and the pointer.
+    waiting: [Vec<String>; 3],
 }
 
 impl Model {
@@ -103,7 +105,26 @@ impl Model {
 
     /// The stored pointer stays while a kind waits for a new sign-in.
     fn keeps_pointer(&self) -> bool {
-        !self.is_empty() || self.revoked.iter().any(|r| *r)
+        !self.is_empty() || self.waiting.iter().any(|w| !w.is_empty())
+    }
+
+    fn signed_in_at(&self, kind: ServerKind, server: &str) -> bool {
+        self.bundles[slot(kind)].as_ref().is_some_and(|b| {
+            b.accounts
+                .iter()
+                .any(|a| identity(&a.session.server_url) == server)
+        })
+    }
+
+    /// The server at `address` refused the account that was just removed.
+    fn refuse(&mut self, kind: ServerKind, address: &str) {
+        let server = identity(address);
+        if self.signed_in_at(kind, &server) {
+            return;
+        }
+        let list = &mut self.waiting[slot(kind)];
+        list.retain(|w| kind != ServerKind::Plex && *w != server);
+        list.push(server);
     }
 
     fn add(&mut self, acc: Account) -> (bool, bool) {
@@ -117,6 +138,9 @@ impl Model {
         let kind = acc.session.kind;
         let key = key_of(&acc);
         let was_switch = self.bundles[slot(kind)].is_some();
+        let known = self.bundles[slot(kind)]
+            .as_ref()
+            .is_some_and(|b| b.accounts.iter().any(|a| key_of(a) == key));
         match &mut self.bundles[slot(kind)] {
             None => {
                 self.bundles[slot(kind)] = Some(MBundle {
@@ -133,7 +157,9 @@ impl Model {
             }
         }
         self.kind = kind;
-        self.revoked[slot(kind)] = false;
+        let mut waiting = std::mem::take(&mut self.waiting[slot(kind)]);
+        waiting.retain(|w| !self.signed_in_at(kind, w) && (known || kind != ServerKind::Plex));
+        self.waiting[slot(kind)] = waiting;
         (was_switch, new_server)
     }
 
@@ -293,6 +319,17 @@ fn check(step: usize, tail: &str, m: &Model, all: &ServerBundles) {
             ),
         }
     }
+    // Every server that waits for a new sign-in has its row, and no other one.
+    let rows: Vec<(ServerKind, Option<String>)> = all
+        .sign_in_rows()
+        .into_iter()
+        .map(|r| (r.kind, r.hint.map(|h| identity(&h.server_url))))
+        .collect();
+    let waiting: Vec<(ServerKind, Option<String>)> = KINDS
+        .into_iter()
+        .flat_map(|k| m.waiting[slot(k)].iter().map(move |w| (k, Some(w.clone()))))
+        .collect();
+    assert_eq!(rows, waiting, "{}", ctx("servers that need a sign-in"));
     let _ = all_keys(m);
 }
 
@@ -331,7 +368,7 @@ fn case(seed: u64) {
     let mut model = Model {
         bundles: [None, None, None],
         kind: ServerKind::Jellyfin,
-        revoked: [false; 3],
+        waiting: Default::default(),
     };
     let mut all = ServerBundles::default();
     let store = MemorySecretStore::new();
@@ -405,6 +442,15 @@ fn case(seed: u64) {
                     && model.bundles[slot(kind)]
                         .as_ref()
                         .is_some_and(|b| b.active == key);
+                let refused_at = model.bundles[slot(kind)]
+                    .as_ref()
+                    .filter(|_| expect_drop)
+                    .map(|b| {
+                        b.accounts[b.find(&b.active).unwrap()]
+                            .session
+                            .server_url
+                            .clone()
+                    });
                 let name_before = model.bundles[slot(kind)]
                     .as_ref()
                     .filter(|_| expect_drop)
@@ -432,9 +478,7 @@ fn case(seed: u64) {
                         "step {step}: dropped name; tail: {tail}"
                     );
                     model.remove(kind, &key);
-                    if model.bundles[slot(kind)].is_none() {
-                        model.revoked[slot(kind)] = true;
-                    }
+                    model.refuse(kind, &refused_at.expect("the active account"));
                     let now = model.bundles[slot(model.kind)]
                         .as_ref()
                         .map(|b| &b.accounts[b.find(&b.active).unwrap()]);

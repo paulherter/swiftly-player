@@ -47,6 +47,11 @@ public enum SwiftlyPlayerTheme {
         }
     }
 
+    /// The number inside a skip arrow, as shares of the symbol's size: its font size, and how far it sits below the ring's middle
+    /// (the arrow's tongue reaches into the ring from above, so the free room's middle lies lower).
+    static let secondsShare: CGFloat = 0.36
+    static let secondsDrop: CGFloat = 0.04
+
     /// Gap between the time, the scrubber and the remaining time.
     public static let timeGap: CGFloat = 14
     public static func timeGap(_ device: SwiftlyDevice) -> CGFloat { device == .tv ? SwiftlyTokens.TV.Spacing.md : timeGap }
@@ -76,6 +81,13 @@ public enum SwiftlyPlayerTheme {
         case .pad: 200
         case .tv: 200 * SwiftlyTokens.TV.factor
         }
+    }
+
+    // A cold sheet must not move the time towards the edge and back when the still arrives.
+    static func previewCenter(target: CGFloat, track: CGFloat, labelHalf: CGFloat, imageWidth: CGFloat,
+                              hasTrickplay: Bool) -> CGFloat {
+        let half = hasTrickplay ? imageWidth / 2 : max(labelHalf, 40)
+        return min(max(target, half), max(track - half, half))
     }
 
     /// The next-episode card's pills.
@@ -170,8 +182,9 @@ public struct SwiftlyPlayerTransportButton: View {
                 .overlay {
                     if let seconds {
                         Text(seconds)
-                            .modifier(SwiftlyPlayerSizedFont(size: size * 0.28, weight: .semibold))
-                            .monospacedDigit()
+                            // Proportional digits: the tabular "1" pushed "10" apart and to the right of the ring's middle.
+                            .modifier(SwiftlyPlayerSizedFont(size: size * SwiftlyPlayerTheme.secondsShare, weight: .bold))
+                            .offset(y: size * SwiftlyPlayerTheme.secondsDrop)
                     }
                 }
                 .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
@@ -187,9 +200,9 @@ public struct SwiftlyPlayerTransportButton: View {
         .animation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: reduceMotion), value: hovers)
         // One element with the button's own box in every state. At the end of the file (paused, the symbol swapped by
         // its content transition) the play button was listed as a container with the icon as its child and took the
-        // whole screen as its frame (0, 0, 874, 402 on the landscape phone, 08.12.): a tap anywhere resolved onto it.
+        // whole screen as its frame (0, 0, 874, 402 on the landscape phone): a tap anywhere resolved onto it.
         // Nothing wraps this element from outside (no opacity, no full-screen frame): this button is the one place its
-        // frame comes from. The full-screen frame of 08.12. came from the iPhone player wrapping the whole transport in
+        // frame comes from. The full-screen frame of that kind came from the iPhone player wrapping the whole transport in
         // `.frame(maxWidth/maxHeight: .infinity)`; the transport now sits as an overlay with its own size (PlayerScreen).
         .accessibilityElement(children: .combine)
         .accessibilityLabel(label)
@@ -382,21 +395,25 @@ public struct SwiftlyPlayerTimeRow<Scrubber: View, Remaining: View>: View {
     private let held: Bool
     private let share: Double
     private let previewImage: CGImage?
+    private let hasTrickplay: Bool
     private let chapterName: String
     private let previewTime: String
     private let scrubber: Scrubber
-    private let leading: AnyView?
+    private let sign: AnyView?
+    private let signShown: Bool
     private let elapsedReserve: String
     private let remainingReserve: String
 
     /// - `elapsedReserve` / `remainingReserve`: the widest text each time can take (digits as 8). Their width is kept
     ///   once, so the scrubber does not shrink when "9:59" turns "10:00".
-    /// - `leading`: a sign before the elapsed time (the pause icon on Apple TV).
+    /// - `sign`: a sign between the elapsed time and the bar (the pause icon on Apple TV). It has its room in every state,
+    ///   and `signShown` only fades it: times and bar stand still. Not left of the time: that is outside the TV safe area.
     public init(device: SwiftlyDevice = .current, elapsed: String, held: Bool, share: Double, previewImage: CGImage?,
-                chapterName: String, previewTime: String, leading: AnyView? = nil,
+                hasTrickplay: Bool = false, chapterName: String, previewTime: String, sign: AnyView? = nil, signShown: Bool = false,
                 elapsedReserve: String = "", remainingReserve: String = "",
                 @ViewBuilder remaining: () -> Remaining, @ViewBuilder scrubber: () -> Scrubber) {
-        self.leading = leading
+        self.sign = sign
+        self.signShown = signShown
         self.elapsedReserve = elapsedReserve
         self.remainingReserve = remainingReserve
         self.device = device
@@ -404,6 +421,7 @@ public struct SwiftlyPlayerTimeRow<Scrubber: View, Remaining: View>: View {
         self.held = held
         self.share = share
         self.previewImage = previewImage
+        self.hasTrickplay = hasTrickplay
         self.chapterName = chapterName
         self.previewTime = previewTime
         self.remaining = remaining()
@@ -413,15 +431,17 @@ public struct SwiftlyPlayerTimeRow<Scrubber: View, Remaining: View>: View {
     public var body: some View {
         HStack(spacing: SwiftlyPlayerTheme.timeGap(device)) {
             HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
-                if let leading { leading }
                 // The slider already speaks both times to VoiceOver; read as digits they would be said twice.
                 ZStack(alignment: .leading) {
                     Text(verbatim: elapsedReserve).hidden()
                     Text(verbatim: elapsed)
                 }
                 .lineLimit(1).fixedSize(horizontal: true, vertical: false).accessibilityHidden(true)
+                if let sign {
+                    sign.fixedSize().opacity(signShown ? 1 : 0).accessibilityHidden(true)
+                        .swiftlyAnimation(SwiftlyMotion.select, value: signShown)
+                }
             }
-            .swiftlyAnimation(SwiftlyMotion.select, value: leading == nil)
             scrubber.overlay(alignment: .topLeading) { if held { previewBox } }
             ZStack(alignment: .trailing) {
                 Text(verbatim: remainingReserve).hidden()
@@ -438,7 +458,8 @@ public struct SwiftlyPlayerTimeRow<Scrubber: View, Remaining: View>: View {
 
     private var previewBox: some View {
         SwiftlyPlayerPreviewBox(device: device, share: share,
-                                content: SwiftlyPlayerPreview(image: previewImage, chapterName: chapterName, time: previewTime))
+                                content: SwiftlyPlayerPreview(image: previewImage, chapterName: chapterName, time: previewTime),
+                                hasTrickplay: hasTrickplay)
     }
 }
 
@@ -460,9 +481,11 @@ public struct SwiftlyPlayerPreviewBox: View {
     private let device: SwiftlyDevice
     private let share: Double
     private let content: SwiftlyPlayerPreview
+    private let hasTrickplay: Bool
     @State private var boxWidth: CGFloat = 0
 
-    public init(device: SwiftlyDevice, share: Double, content: SwiftlyPlayerPreview) {
+    public init(device: SwiftlyDevice, share: Double, content: SwiftlyPlayerPreview, hasTrickplay: Bool = false) {
+        self.hasTrickplay = hasTrickplay
         self.device = device
         self.share = share
         self.content = content
@@ -473,8 +496,9 @@ public struct SwiftlyPlayerPreviewBox: View {
         GeometryReader { g in
             let width = SwiftlyPlayerTheme.previewWidth(device)
             let height = width * 9 / 16
-            let half = previewImage != nil ? width / 2 : max(chapterName.isEmpty ? 40 : boxWidth / 2, 40)
-            let x = min(max(g.size.width * share, half), max(g.size.width - half, half))
+            let x = SwiftlyPlayerTheme.previewCenter(target: g.size.width * share, track: g.size.width,
+                labelHalf: chapterName.isEmpty ? 40 : boxWidth / 2, imageWidth: width,
+                hasTrickplay: hasTrickplay || previewImage != nil)
             let line = SwiftlyPlayerTheme.timeToken(device).size
             VStack(spacing: SwiftlyTokens.Spacing.xs + 2) {
                 if let previewImage {
@@ -498,8 +522,8 @@ public struct SwiftlyPlayerPreviewBox: View {
                 .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
                 // Its own surface: no scrim lies here, and over a white still bare text would not be readable.
                 .padding(.horizontal, SwiftlyTokens.Spacing.sm)
-                .padding(.vertical, SwiftlyTokens.Spacing.xs - 1)
-                .background(Capsule().fill(SwiftlyTokens.Colors.surfaceBase.color.opacity(0.82)))
+                .padding(.vertical, SwiftlyTokens.Size.playerLabelPadV)
+                .background(Capsule().fill(SwiftlyTokens.Colors.playerLabelSurface.color))
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { boxWidth = $0 }
             .frame(maxWidth: width)
@@ -598,7 +622,7 @@ public struct SwiftlyPlayerGlyphButton: View {
         Button(action: action) {
             icon(symbol, glyph)
                 .font(.system(size: glyph, weight: .medium))
-                .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
+                .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
                 .scaleEffect(optical)
                 .frame(width: glyph, height: glyph)
                 .frame(width: form == .half ? SwiftlyPlayerTheme.capsuleHalfWidth : side, height: side)
@@ -729,15 +753,15 @@ public struct SwiftlyPlayerSkipPill: View {
                 .lineLimit(1)
         }
         .foregroundStyle(ink)
-        .padding(.leading, compact ? 12 : 14)
-        .padding(.trailing, compact ? 16 : 18)
+        .padding(.leading, compact ? SwiftlyTokens.Size.playerPillLeadCompact : SwiftlyTokens.Size.playerPillLead)
+        .padding(.trailing, compact ? SwiftlyTokens.Size.playerPillTrailCompact : SwiftlyTokens.Size.playerPillTrail)
         .frame(height: height)
     }
 
     public var body: some View {
         Button(action: action) {
             ZStack(alignment: .leading) {
-                content(ink: SwiftlyTokens.Colors.textPrimary.color.opacity(SwiftlyPending.playerPillOpacity))
+                content(ink: SwiftlyTokens.Colors.textOnGlass.color)
                 if let fill {
                     content(ink: SwiftlyPending.playerNextPillInk.color)
                         .background(SwiftlyPending.playerSkipLit.color, in: Capsule())
@@ -813,7 +837,7 @@ struct SkipPillFill: View {
         still.disablesAnimations = true
         withTransaction(still) { scale = CGFloat(p.share) }
         guard phase.running, p.speed > 0 else { return }
-        withAnimation(.linear(duration: max((1 - p.share) / p.speed, 0.01))) { scale = 1 }
+        withAnimation(SwiftlyMotion.follow(seconds: (1 - p.share) / p.speed)) { scale = 1 }
     }
 
     var body: some View {

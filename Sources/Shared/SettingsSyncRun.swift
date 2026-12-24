@@ -26,6 +26,11 @@ final class SettingsSyncRun {
     private static let timeKey = "einstellungenSyncZeit"
     private static let accountKey = "einstellungenSyncKonto"
     private static let remoteKey = "einstellungenSyncServer"
+    /// The account whose user made the change that waits to be sent (the same key as the core's `keys::SET_BY`).
+    private static let changedByKey = "einstellungenSyncVorKonto"
+    /// The time of a waiting change while another account is signed in, and the server's time an account last agreed on.
+    private static func parkedTimeKey(_ account: String) -> String { timeKey + "Parked|" + account }
+    private static func remoteKey(_ account: String) -> String { remoteKey + "|" + account }
 
     /// The switch in the settings. **On by default.**
     var on: Bool {
@@ -104,25 +109,128 @@ final class SettingsSyncRun {
         request(after: nil)
     }
 
+    /// From `AppModel.session`'s `didSet` when the account changes, **before** anything of the next one is stored: `move` puts
+    /// the next profile's values in place of the last one's. Everything that belongs to the account being left is read and put
+    /// aside here, while the stored values are still its own; `bind` comes later, when they no longer are (F-405).
+    func accountChanges(to next: Session?, move: () -> Void) {
+        waiting?.cancel()
+        waiting = nil
+        // Only a change of the user's goes out for the account being left. A mere run that was due writes nothing for it.
+        if on, let old = session, let client, changedBy == old.accountKey {
+            let pending = Pending(values: values(for: old), stamp: UserDefaults.standard.object(forKey: Self.timeKey) as? Double,
+                                  remoteSeen: UserDefaults.standard.object(forKey: Self.remoteKey) as? Double,
+                                  otherAccount: serverWins(for: old.accountKey))
+            Task { await self.inLine(old.accountKey) { await self.runOnce(client: client, session: old, leaving: pending) } }
+        }
+        if let next { handStamps(to: next.accountKey) }
+        quietly(move)
+        // Nobody to talk to until `bind` brings the next account's client; should none come, nothing runs under a wrong name.
+        client = nil
+        session = next
+        finishedOnce = false
+        lastSnapshot = snapshot()
+    }
+
     /// From `AppModel.client`'s `didSet`: every sign-in, switch, restore and sign-out.
     func bind(client: (any MediaServer)?, session: Session?) {
-        // A change that is still waiting belongs to the account that is leaving; it goes
-        // out now instead of being lost or sent under the new name.
-        if waiting != nil, on, let old = self.client, let oldSession = self.session {
-            waiting?.cancel()
-            waiting = nil
-            // Read now: the defaults are shared, and the new account's run may apply its
-            // values before this one's answer is back.
-            let pending = Pending(values: values(for: oldSession), changed: localChanged)
-            Task { await self.runOnce(client: old, session: oldSession, leaving: pending) }
-        }
+        if self.session?.accountKey != session?.accountKey { accountChanges(to: session) {} }
         self.client = session == nil || client?.capabilities.contains(.settingsSync) != true ? nil : client as? any DisplayPreferencesServer
-        if self.session?.accountKey != session?.accountKey { finishedOnce = false }
         self.session = session
         report(.accountSwitched(storedOn: on, last: lastSyncSeconds))
         // The per-server entry has another device key now; that is no change by the user.
         lastSnapshot = snapshot()
         if self.client != nil { request(after: nil) }
+    }
+
+    // MARK: Whose change it is
+
+    /// The account whose change waits to be sent, `nil` when none does.
+    private var changedBy: String? { UserDefaults.standard.string(forKey: Self.changedByKey) }
+
+    /// Whether the server's copy wins whatever the times say: the device last agreed with another account, unless the waiting
+    /// change is this account's own and it has agreed with its server here before.
+    private func serverWins(for account: String) -> Bool {
+        let store = UserDefaults.standard
+        guard store.string(forKey: Self.accountKey) != account else { return false }
+        return !(changedBy == account && store.object(forKey: Self.remoteKey(account)) != nil)
+    }
+
+    /// The change time and the server's last time are one entry each for the device. They go with the account: a waiting change
+    /// of the one being left keeps its time under that account's name and goes out when it is signed in again (its server may
+    /// be away right now); the next account gets its own back.
+    private func handStamps(to account: String) {
+        let store = UserDefaults.standard
+        Self.stamp {
+            if let last = store.string(forKey: Self.accountKey), store.object(forKey: Self.remoteKey(last)) == nil,
+               let seen = store.object(forKey: Self.remoteKey) {
+                store.set(seen, forKey: Self.remoteKey(last))
+                // Without a time of its own that account was last used in 1.1.1, which did not note whose change waits. Newer than
+                // the server's (in whole milliseconds, as the core compares) with the account still in front: it is this one's (F-450).
+                if last == account, changedBy == nil, let seen = seen as? Double,
+                   let time = store.object(forKey: Self.timeKey) as? Double, time.rounded() > seen.rounded() {
+                    store.set(account, forKey: Self.changedByKey)
+                }
+            }
+            // What was changed before the very first sign-in goes to the first account; later it belongs to nobody.
+            if store.string(forKey: Self.accountKey) == nil, store.object(forKey: Self.timeKey) == nil,
+               let time = store.object(forKey: Self.parkedTimeKey("")) { store.set(time, forKey: Self.timeKey) }
+            store.removeObject(forKey: Self.parkedTimeKey(""))
+            if let by = changedBy, by != account {
+                if let time = store.object(forKey: Self.timeKey) { store.set(time, forKey: Self.parkedTimeKey(by)) }
+                store.removeObject(forKey: Self.timeKey)
+                store.removeObject(forKey: Self.changedByKey)
+            }
+            if changedBy == nil, let time = store.object(forKey: Self.parkedTimeKey(account)) {
+                store.set(time, forKey: Self.timeKey)
+                store.set(account, forKey: Self.changedByKey)
+            }
+            store.removeObject(forKey: Self.parkedTimeKey(account))
+            if let seen = store.object(forKey: Self.remoteKey(account)) { store.set(seen, forKey: Self.remoteKey) }
+        }
+    }
+
+    /// The device and this account's server agree. Without `changed` since the run began nothing of the user's waits any more.
+    private func agreed(_ account: String, changed: Bool) {
+        let store = UserDefaults.standard
+        Self.stamp {
+            store.set(account, forKey: Self.accountKey)
+            if let seen = store.object(forKey: Self.remoteKey) { store.set(seen, forKey: Self.remoteKey(account)) }
+            if !changed, changedBy == account { store.removeObject(forKey: Self.changedByKey) }
+        }
+    }
+
+    /// The change of an account that was left has reached its server (or lost against a newer one). Is the account signed in
+    /// again by now, its own next run finds that out.
+    private func leftSettled(_ account: String, stamp: Double?, remote: Double) {
+        guard session?.accountKey != account else { return }
+        let store = UserDefaults.standard
+        Self.stamp {
+            if store.object(forKey: Self.parkedTimeKey(account)) as? Double == stamp { store.removeObject(forKey: Self.parkedTimeKey(account)) }
+            if remote > 0 { store.set(remote * 1000, forKey: Self.remoteKey(account)) }
+        }
+    }
+
+    /// Writes that come from the app itself: no change of the user's.
+    private func quietly(_ write: () -> Void) {
+        let outer = applying
+        applying = true
+        write()
+        applying = outer
+        if !outer { lastSnapshot = snapshot() }
+    }
+
+    /// The last run of each account. Two runs of one account never overlap: the older one would write its values over the newer.
+    @ObservationIgnored private var line: [String: Task<Void, Never>] = [:]
+
+    private func inLine(_ account: String, _ run: @escaping @MainActor () async -> Void) async {
+        let before = line[account]
+        let mine = Task { @MainActor in
+            await before?.value
+            await run()
+        }
+        line[account] = mine
+        await mine.value
+        if line[account] == mine { line[account] = nil }
     }
 
     /// The one sync state lives in the core (`syncEvent`); the shell only reports what happened.
@@ -134,8 +242,20 @@ final class SettingsSyncRun {
 
     // MARK: Local changes
 
+    /// True while a stamp of this class is written. `UserDefaults` tells its observers inside the write, so the stamp would call
+    /// `defaultsChanged` from within itself; with several models each stamp started all the others, one inside the other.
+    private static var stamping = false
+
+    /// Writes a stamp of the sync; that is no change of the user's.
+    private static func stamp(_ write: () -> Void) {
+        let outer = stamping
+        stamping = true
+        defer { stamping = outer }
+        write()
+    }
+
     private func defaultsChanged() {
-        guard !applying, model != nil else { return }
+        guard !Self.stamping, !applying, model != nil else { return }
         let now = snapshot()
         guard now != lastSnapshot else { return }
         lastSnapshot = now
@@ -143,7 +263,15 @@ final class SettingsSyncRun {
         let remoteSeen = store.object(forKey: Self.remoteKey) as? Double
         let stamp = SettingsSync.changeTime(now: Date(),
                                             lastKnownRemote: remoteSeen.map { Date(timeIntervalSince1970: $0 / 1000) })
-        store.set(stamp.timeIntervalSince1970 * 1000, forKey: Self.timeKey)
+        Self.stamp {
+            if let session {
+                store.set(stamp.timeIntervalSince1970 * 1000, forKey: Self.timeKey)
+                store.set(session.accountKey, forKey: Self.changedByKey)
+            } else {
+                // Nobody is signed in: the time is kept apart, never as that of the account used last (see `handStamps`).
+                store.set(stamp.timeIntervalSince1970 * 1000, forKey: Self.parkedTimeKey(""))
+            }
+        }
         if on { request(after: .seconds(2)) }
     }
 
@@ -217,11 +345,6 @@ final class SettingsSyncRun {
 
     private func snapshot() -> [String: String] { values(for: session).mapValues(\.encoded) }
 
-    private var localChanged: Date? {
-        (UserDefaults.standard.object(forKey: Self.timeKey) as? Double)
-            .map { Date(timeIntervalSince1970: $0 / 1000) }
-    }
-
     // MARK: Talking to the server
 
     private func request(after delay: Duration?) {
@@ -244,7 +367,7 @@ final class SettingsSyncRun {
         repeat {
             again = false
             guard on, let client, let session else { break }
-            await runOnce(client: client, session: session)
+            await inLine(session.accountKey) { await self.runOnce(client: client, session: session) }
         } while again
         running = false
         finishedOnce = true
@@ -277,8 +400,8 @@ final class SettingsSyncRun {
     /// The whole rule of `settled`, apart so a unit test can call it: a start waits only for the first run of an account.
     nonisolated static func startWaits(underWay: Bool, finishedOnce: Bool) -> Bool { underWay && !finishedOnce }
 
-    /// What the leaving account still had to send, read before the switch.
-    private struct Pending { let values: [String: SettingsSync.Value]; let changed: Date? }
+    /// What the leaving account still had to send, read before the switch (times in milliseconds, as stored).
+    private struct Pending { let values: [String: SettingsSync.Value]; let stamp: Double?; let remoteSeen: Double?; let otherAccount: Bool }
 
     /// `pending`: the account is already being left; then only its pending change goes out,
     /// nothing is taken in and no local stamp is touched (they belong to the new account).
@@ -287,80 +410,127 @@ final class SettingsSyncRun {
     /// `SettingsSyncModel.runWithSeerr`; this only reads the device before and keeps the stamps after.
     private func runOnce(client: any DisplayPreferencesServer, session: Session, leaving pending: Pending? = nil) async {
         let leaving = pending != nil
+        let accountKey = session.accountKey
+        // It may have waited for a run of the same account; meanwhile another one can be signed in.
+        guard leaving || client === self.client else { return }
         // The change stamp belongs to the account that left: this account's first run starts without one, so the old
-        // account's values are not written into its server copy (the rule is the core's).
-        if !leaving, settingsSyncAccountSwitched(stored: UserDefaults.standard.string(forKey: Self.accountKey),
-                                                 account: session.accountKey) {
-            UserDefaults.standard.removeObject(forKey: Self.timeKey)
+        // account's values are not written into its server copy (the rule is the core's). Its own waiting change keeps it.
+        if !leaving, changedBy != accountKey, settingsSyncAccountSwitched(stored: UserDefaults.standard.string(forKey: Self.accountKey),
+                                                                         account: accountKey) {
+            Self.stamp { UserDefaults.standard.removeObject(forKey: Self.timeKey) }
         }
-        if !leaving { model?.scopeProfileSlots() }
-        let localChanged = pending.map(\.changed) ?? self.localChanged
+        if !leaving { quietly { model?.scopeProfileSlots() } }
         lastRun = Date()
         #if DEBUG
         LiveRun.note(["kind": "sync-run", "what": "start", "leaving": leaving])
         #endif
         let store = UserDefaults.standard
-        let started = store.object(forKey: Self.timeKey) as? Double
+        let started = pending.map(\.stamp) ?? store.object(forKey: Self.timeKey) as? Double
+        // A run this one waited for may have seen a later state of the server than the one read at the switch.
+        let remoteSeen = leaving
+            ? [pending?.remoteSeen, store.object(forKey: Self.remoteKey(accountKey)) as? Double].compactMap { $0 }.max()
+            : store.object(forKey: Self.remoteKey) as? Double
         guard let account = AppCore.shared.account(session),
               let core = try? AppCore.shared.raw.settingsSyncModel(account: account, locale: AppCore.language)
         else { return }
         let current = pending?.values ?? values(for: session)
         let seerr = seerrState(session: session)
-        let accountKey = session.accountKey
-        let other = store.string(forKey: Self.accountKey) != accountKey
+        let other = pending?.otherAccount ?? serverWins(for: accountKey)
         let round: SettingsSyncRound
         do {
-            round = try await core.runWithSeerr(
+            round = try await core.runWithSeerr(state: SettingsSyncState(
                 local: current.map { SyncSetting(name: $0.key, value: $0.value.encoded) },
-                localChanged: localChanged.map(\.timeIntervalSince1970),
-                remoteSeen: (store.object(forKey: Self.remoteKey) as? Double).map { $0 / 1000 },
+                localChanged: started.map { $0 / 1000 },
+                remoteSeen: remoteSeen.map { $0 / 1000 },
                 otherAccount: other, now: Date().timeIntervalSince1970,
-                seerr: seerr.json, seerrChanged: seerr.changed)
+                seerr: seerr.json, seerrChanged: seerr.changed))
         } catch {
             AppLog.writeOut("[Abgleich] übersprungen: \(error.localizedDescription)")
             report(.failed(now: Date().timeIntervalSince1970, fail: .net))
             return
         }
-        guard leaving || client === self.client else { return }
+        guard leaving || client === self.client else {
+            // The account was left during its own write. That write is not another device's: unknown, its time would let the
+            // server's value stand against the change that follows.
+            if case .pushed(let changed) = round.settings {
+                Self.stamp {
+                    store.set(changed * 1000, forKey: Self.remoteKey(accountKey))
+                    if self.session?.accountKey == accountKey { store.set(changed * 1000, forKey: Self.remoteKey) }
+                }
+            }
+            return
+        }
         if !leaving, round.remoteChanged > 0 { store.set(round.remoteChanged * 1000, forKey: Self.remoteKey) }
-        seerrDone(round.seerr, session: session, onServer: seerr.onServer, leaving: leaving)
         #if DEBUG
         LiveRun.note(["kind": "sync-run", "what": "answer", "result": "\(round.settings)".prefix(24).description])
         #endif
+        if leaving {
+            seerrDone(round.seerr, session: session, onServer: seerr.onServer, leaving: true)
+            switch round.settings {
+            case .pushed(let changed):
+                leftSettled(accountKey, stamp: started, remote: changed)
+                AppLog.writeOut("[Abgleich] Einstellungen des alten Kontos geschrieben")
+            case .apply(_, let changed):
+                leftSettled(accountKey, stamp: started, remote: changed)
+            case .nothing:
+                leftSettled(accountKey, stamp: started, remote: round.remoteChanged)
+            case .unreachable, .readOnly, .noCapability:
+                // The change keeps waiting under its account's name.
+                AppLog.writeOut("[Abgleich] Änderung des alten Kontos wartet auf seinen Server")
+            }
+            return
+        }
+        take(round, session: session, started: started, onServer: seerr.onServer)
+    }
+
+    /// What the answer changes here, for the account in front. `started`: the change stamp the run began with.
+    /// Internal, not private, for `SeerrStartMoveTests`.
+    func take(_ round: SettingsSyncRound, session: Session, started: Double?, onServer: Bool) {
+        let store = UserDefaults.standard
+        let accountKey = session.accountKey
+        // The server's Seerr session comes after the settings of the same answer: they say where Seerr is and how it is looked for, and
+        // only with them the model knows that an http session moves to https before anything asks with it (F-464).
+        let arrives = if case .adopt = round.seerr { true } else { false }
+        if !arrives { seerrDone(round.seerr, session: session, onServer: onServer, leaving: false) }
         switch round.settings {
         case .unreachable:
             // Offline, an old server or no right: nothing to tell anyone. The next run
             // (account change, front, next change) tries again.
             AppLog.writeOut("[Abgleich] übersprungen: Server antwortet nicht")
-            if !leaving { report(.failed(now: Date().timeIntervalSince1970, fail: .net)) }
+            report(.failed(now: Date().timeIntervalSince1970, fail: .net))
         case .readOnly, .noCapability:
             // The core says this server cannot take or give the settings (Emby without the capability, a read-only
             // account): the settings page shows "Kann nicht abgleichen" from the core's sync state.
             AppLog.writeOut("[Abgleich] übersprungen: Server kann nicht abgleichen")
-            if !leaving { report(.capability(available: false, storedOn: on, last: lastSyncSeconds)) }
+            report(.capability(available: false, storedOn: on, last: lastSyncSeconds))
         case .apply(let remote, let changed):
-            guard !leaving else { return }
             // Changed here while the answer was on its way: that change must not be overwritten. The run
             // starts again; the device is newer then and goes out.
             let step = settingsSyncSettle(kind: .applied, changed: changed, started: started,
                                           current: store.object(forKey: Self.timeKey) as? Double)
-            if !step.applyValues { again = step.again; return }
+            if !step.applyValues {
+                again = step.again
+                // The session does not wait for that run, so it needs these two now; an own choice stays.
+                if arrives {
+                    let here = Self.values(of: remote).filter { ["seerrServer", "seerrModus"].contains($0.key) && values(for: session)[$0.key] == nil }
+                    quietly { model?.applySynced(here) }
+                    seerrDone(round.seerr, session: session, onServer: onServer, leaving: false)
+                }
+                return
+            }
             apply(Self.values(of: remote), changed: Date(timeIntervalSince1970: changed))
-            store.set(accountKey, forKey: Self.accountKey)
+            if changed > 0 { store.set(changed * 1000, forKey: Self.remoteKey) }
+            agreed(accountKey, changed: false)
             AppLog.writeOut("[Abgleich] Einstellungen vom Server übernommen")
             report(.pulled(now: Date().timeIntervalSince1970, firstOnDevice: false))
         case .pushed(let changed):
-            guard !leaving else {
-                AppLog.writeOut("[Abgleich] Einstellungen des alten Kontos geschrieben")
-                return
-            }
             // Changed here while the push was on its way: its stamp stays, and the next run sends it.
             let step = settingsSyncSettle(kind: .pushed, changed: changed, started: started,
                                           current: store.object(forKey: Self.timeKey) as? Double)
-            if let time = step.writeTime { store.set(time, forKey: Self.timeKey) }
+            if let time = step.writeTime { Self.stamp { store.set(time, forKey: Self.timeKey) } }
             if step.again { again = true }
             store.set(changed * 1000, forKey: Self.remoteKey)
-            store.set(accountKey, forKey: Self.accountKey)
+            agreed(accountKey, changed: step.again)
             AppLog.writeOut("[Abgleich] Einstellungen zum Server geschrieben")
             report(.pushed(now: Date().timeIntervalSince1970))
         case .readOnly, .noCapability:
@@ -368,10 +538,8 @@ final class SettingsSyncRun {
             // the settings tree says so from the core; this run has nothing to apply or send.
             AppLog.writeOut("[Abgleich] Server nimmt keine Einstellungen an")
         case .nothing:
-            if !leaving {
-                store.set(accountKey, forKey: Self.accountKey)
-                report(.agreed(now: Date().timeIntervalSince1970))
-            }
+            agreed(accountKey, changed: store.object(forKey: Self.timeKey) as? Double != started)
+            report(.agreed(now: Date().timeIntervalSince1970))
         case .readOnly:
             // The account may not save settings: nothing to send, nothing to apply.
             AppLog.writeOut("[Abgleich] übersprungen: das Konto darf keine Einstellungen speichern")
@@ -379,6 +547,7 @@ final class SettingsSyncRun {
             // The server cannot hold display preferences: the settings stay on this device.
             AppLog.writeOut("[Abgleich] übersprungen: der Server kann keine Einstellungen speichern")
         }
+        if arrives { seerrDone(round.seerr, session: session, onServer: onServer, leaving: false) }
     }
 
     /// The core's text values back to typed ones; what does not fit its kind is dropped.
@@ -392,12 +561,14 @@ final class SettingsSyncRun {
         return out
     }
 
-    private func apply(_ values: [String: SettingsSync.Value], changed: Date) {
+    /// Internal, not private, for `OneModelSettingsTests`.
+    func apply(_ values: [String: SettingsSync.Value], changed: Date) {
         applying = true
         model?.applySynced(values)
         applying = false
         let store = UserDefaults.standard
-        store.set(changed.timeIntervalSince1970 * 1000, forKey: Self.timeKey)
+        // Not noticed as a change: the values above are noted only below, so the server's values got the time of now and went back.
+        Self.stamp { store.set(changed.timeIntervalSince1970 * 1000, forKey: Self.timeKey) }
         // What the model just wrote is not a change of the user's.
         lastSnapshot = snapshot()
     }
@@ -430,16 +601,27 @@ extension AppModel {
             case ("sammlungenQuer", .bool(let b)): collectionsLandscape = b
             case ("merklisteAn", .bool(let b)): watchlistShown = b
             case ("alphabetAn", .bool(let b)): alphabetShown = b
+            case ("gesehenVonAn", .bool(let b)): watchersShown = b
             case ("neuGetrennt", .bool(let b)): newAccessDisconnected = b
             case ("genreChips", .bool(let b)): genreChips = b
             case ("startReihen", .list(let l)): startRails = StartRailsEpisode.applicable(stored: l)
             case ("startAus", .list(let l)): startOut = Set(l.compactMap(StartRail.init(rawValue:)))
             case ("startGenres", .list(let l)): startGenres = l
             case ("bibliothekenAus", .list(let l)): store.set(l, forKey: "bibliothekenAus" + (session?.serverSuffix ?? "")); refreshLibrariesOff()
-            case ("liveVersteckt", .list(let l)): store.set(l, forKey: "liveVersteckt" + (session?.serverSuffix ?? ""))
+            case ("liveVersteckt", .list(let l)):
+                store.set(l, forKey: "liveVersteckt" + (session?.serverSuffix ?? ""))
+                // Live TV that was opened already holds the list it was made with.
+                if let account = session?.accountKey {
+                    #if os(tvOS)
+                    TVLiveModel.hiddenArrived(l, account: account)
+                    #elseif os(iOS)
+                    LiveStore.hiddenArrived(l, account: account)
+                    #endif
+                }
             case ("liveSortierung", .text(let s)): store.set(s, forKey: "liveSortierung" + (session?.serverSuffix ?? ""))
             case ("seitenleisteBibliotheken", .list(let l)): store.set(l, forKey: "seitenleisteBibliotheken" + (session?.serverSuffix ?? ""))
-            case ("startReihenfolge", .list(let l)): store.set(l, forKey: "startReihenfolge" + (session?.serverSuffix ?? ""))
+            // Through the model, which stores it: with the stored value alone Home kept its old order until the next start.
+            case ("startReihenfolge", .list(let l)): startOrder = l
             case ("seerrArrivalDismissed", .list(let l)): store.set(l, forKey: SeerrArrival.dismissedKey)
             // Live TV switched off (or on) on another device: the stored value alone left this device's tab and Start row
             // as they were until the settings page or a restart read it again.
@@ -447,6 +629,7 @@ extension AppModel {
             case ("utJeTitel", .json(let d)): storeTrackMemory(d, forKey: "utJeTitel")
             case ("tonJeTitel", .json(let d)): storeTrackMemory(d, forKey: "tonJeTitel")
             case ("startBibliotheken", .json(let d)): startLibraries = StartLibraries.read(d)
+            case ("seerrModus", .text(let s)): store.set(s, forKey: "seerrModus" + (session?.serverSuffix ?? ""))
             case ("seerrServer", .json(let d)): store.set(d, forKey: "seerrServer" + (session?.serverSuffix ?? ""))
             case ("droppedneedleServer", .json(let d)): store.set(d, forKey: "droppedneedleServer" + (session?.serverSuffix ?? ""))
             // The ones the views keep with `@AppStorage` (intro skip, remaining time as
@@ -457,5 +640,7 @@ extension AppModel {
             default: break
             }
         }
+        // A delete lock switched on at another device counts here at once, not only when the settings page is opened (F-411).
+        loadCoreSwitches()
     }
 }

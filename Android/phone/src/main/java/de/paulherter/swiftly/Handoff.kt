@@ -51,7 +51,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
-import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
@@ -570,7 +569,7 @@ private fun ArrivalStage(e: Handoff.Arrival) {
                                 else (e.coverage?.coverage(time, 0) ?: 0f)
                     }
                     .background(Theme.area)) {
-                if (e.image != null) AsyncImage(e.image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                if (e.image != null) ServerPicture(e.image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
             // Title and episode below; the loading line on top if the image is slow.
             Rows(e.title, e.under, l.idle[2], l, line = {

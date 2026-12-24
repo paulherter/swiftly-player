@@ -171,6 +171,9 @@ impl LabelText for LabelWords {
     fn original_suffix(&self) -> String {
         self.translator.t_package("(Original)")
     }
+    fn line(&self, key: &str) -> String {
+        self.translator.t(key)
+    }
 }
 
 #[cfg(test)]

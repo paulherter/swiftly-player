@@ -44,17 +44,23 @@ impl LegacyDetail {
     /// `Kern.title`.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn title(&self, id: String) -> Result<String, CoreError> {
-        Ok(self.inner.title(&id).await?)
+        self.inner.title(&id).await.map_err(|e| CoreError::page(&e))
     }
     /// `Kern.series`.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn series(&self, id: String) -> Result<String, CoreError> {
-        Ok(self.inner.series(&id).await?)
+        self.inner
+            .series(&id)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.episodes`.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn episodes(&self, series: String, season: String) -> Result<String, CoreError> {
-        Ok(self.inner.episodes(&series, &season).await?)
+        self.inner
+            .episodes(&series, &season)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.playerEpisodes`: the player's episode strip, without placeholders for missing episodes.
     #[uniffi::method(async_runtime = "tokio")]
@@ -63,12 +69,18 @@ impl LegacyDetail {
         series: String,
         season: String,
     ) -> Result<String, CoreError> {
-        Ok(self.inner.player_episodes(&series, &season).await?)
+        self.inner
+            .player_episodes(&series, &season)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.titleField`: similar titles and extras.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn title_field(&self, id: String) -> Result<String, CoreError> {
-        Ok(self.inner.title_field(&id).await?)
+        self.inner
+            .title_field(&id)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.trailers`.
     #[uniffi::method(async_runtime = "tokio")]
@@ -78,7 +90,10 @@ impl LegacyDetail {
     /// `Kern.person`.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn person(&self, id: String) -> Result<String, CoreError> {
-        Ok(self.inner.person(&id).await?)
+        self.inner
+            .person(&id)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.episodeAfter`.
     #[uniffi::method(async_runtime = "tokio")]
@@ -132,7 +147,10 @@ impl LegacyDetail {
         series: String,
         season: String,
     ) -> Result<String, CoreError> {
-        Ok(self.inner.load_selection_episodes(&series, &season).await?)
+        self.inner
+            .load_selection_episodes(&series, &season)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
 
     // ---- downloads (the server calls; the queue itself is `DownloadsVm`) ---------------------------------------------
@@ -165,6 +183,7 @@ impl LegacyDetail {
             .download_with_audio(&crate::downloads::TrackNames::new(&locale), &list, &choice)
     }
     /// The external subtitle files that go with a finished download: `[{"index","adresse","endung"}]`.
+    /// Empty text when the server could not be asked: the download stays open, never "this title has none" (`[]`).
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn download_subtitle_files(
         &self,
@@ -174,8 +193,9 @@ impl LegacyDetail {
     ) -> Result<String, CoreError> {
         Ok(self
             .inner
-            .download_subtitle_files(&id, source.as_deref(), converted)
-            .await)
+            .download_subtitle_files_checked(&id, source.as_deref(), converted)
+            .await
+            .unwrap_or_default())
     }
     /// `Kern.downloadHeaderImage`.
     #[uniffi::method(async_runtime = "tokio")]
@@ -373,4 +393,85 @@ pub fn next_episode_after(listed: Vec<EpisodeOrderEntry>, current: String) -> St
     swiftly_model::next_episode_id(&keys, &current)
         .unwrap_or_default()
         .to_owned()
+}
+
+#[cfg(test)]
+mod subtitle_listing_tests {
+    //! A finished download asks which subtitle files belong to it. The host keeps the title open on empty text and settles it on a
+    //! list, so a silent server must never read as "this title has none" (F-432: the subtitle then never came).
+    use super::*;
+    use crate::transport::{HttpClient, HttpFailure, NetRequest, NetResponse};
+    use swiftly_jellyfin::ServerKind;
+    use swiftly_vm::{AccountRef, Host, Spawner, SystemClock};
+
+    struct Spawn;
+    impl Spawner for Spawn {
+        fn spawn(&self, task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>) {
+            drop(tokio::spawn(task));
+        }
+    }
+
+    struct NoStore;
+    impl swiftly_library::Store for NoStore {
+        fn read(&self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+        fn write(&self, _: &str, _: &[u8]) {}
+        fn remove(&self, _: &str) {}
+    }
+
+    /// Answers every request with this body; `None`: no server there.
+    struct Server(Option<&'static str>);
+    #[async_trait::async_trait]
+    impl HttpClient for Server {
+        async fn send(&self, _: NetRequest) -> Result<NetResponse, HttpFailure> {
+            let body = self.0.ok_or(HttpFailure::Network { code: -1004 })?;
+            Ok(NetResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: body.as_bytes().to_vec(),
+                url: None,
+            })
+        }
+    }
+
+    async fn listing(body: Option<&'static str>) -> String {
+        let host = Host {
+            spawner: Arc::new(Spawn),
+            clock: Arc::new(SystemClock),
+            store: Arc::new(NoStore),
+            locale: swiftly_l10n::Locale::parse("en"),
+            device_name: "test".into(),
+            client_version: "1".into(),
+            zone: swiftly_vm::utc_zone(),
+            cache: None,
+        };
+        let account = AccountRef {
+            base_url: "https://one.example".into(),
+            user_id: "u".into(),
+            token: "TOKEN".into(),
+            server_kind: ServerKind::Jellyfin,
+            device_id: "d".into(),
+            plex_machine_id: None,
+            plex_account_token: None,
+            plex_is_local: None,
+        };
+        let transport = Arc::new(CoreTransport::new(Arc::new(Server(body))));
+        let inner = swiftly_vm::LegacyDetail::new(&transport, &host, &account).unwrap();
+        LegacyDetail::new(inner)
+            .download_subtitle_files("film".into(), None, false)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn silence_leaves_the_download_open() {
+        assert_eq!(listing(None).await, "", "no answer is not an empty list");
+    }
+
+    #[tokio::test]
+    async fn a_title_without_subtitle_files_is_settled() {
+        let none = r#"{"MediaSources":[{"Id":"s1","Container":"mkv","SupportsDirectPlay":true,"MediaStreams":[]}],"PlaySessionId":"p"}"#;
+        assert_eq!(listing(Some(none)).await, "[]");
+    }
 }

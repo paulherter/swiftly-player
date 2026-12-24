@@ -106,7 +106,7 @@ fn subtitles_the_server_could_not_be_asked_for_arrive_at_the_next_start() {
             Box::pin(async move {
                 if !reachable {
                     // What `Core::subtitle_lister` answers when its request fails: no answer from the server.
-                    return Err(LookupFailed);
+                    return Err(LookupFailed::Silent);
                 }
                 Ok(vec![(
                     3,
@@ -132,13 +132,20 @@ fn subtitles_the_server_could_not_be_asked_for_arrive_at_the_next_start() {
     // The film finishes while the server cannot be asked for its subtitle files.
     let first = engine(false);
     add(&first, "film", body.len() as i64);
-    // The file is whole, but the title does not count as finished while its subtitle lookup is open (`untertitelOffen`).
+    // The file is whole and plays, so the row is finished; the list keeps the lookup open (`untertitelOffen`).
     wait("list file says done, subtitles open", || {
         std::fs::read_to_string(dir.join("liste.json"))
             .is_ok_and(|s| s.contains("fertig") && s.contains("untertitelOffen"))
     });
-    assert_ne!(state(&first), Some(RowState::Done));
+    wait("the film can be played without its subtitles", || {
+        state(&first) == Some(RowState::Done)
+    });
     std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        std::fs::read_to_string(dir.join("liste.json"))
+            .is_ok_and(|s| s.contains("untertitelOffen")),
+        "a failed lookup stays open for the next start"
+    );
     drop(first);
     // Next app start, the server answers again.
     let second = engine(true);
@@ -180,4 +187,74 @@ fn a_real_answer_of_no_subtitles_clears_the_pending_flag() {
         std::fs::read_to_string(dir.join("liste.json"))
             .is_ok_and(|s| s.contains("fertig") && !s.contains("untertitelOffen"))
     });
+}
+
+/// An engine whose film is whole while the first subtitle lookup fails with `failure` and every later one answers with
+/// one file; counts the lookups.
+fn first_lookup_fails(
+    dir: &std::path::Path,
+    rt: &tokio::runtime::Runtime,
+    failure: LookupFailed,
+) -> (DownloadsVm<Dyn>, Arc<std::sync::atomic::AtomicU32>) {
+    let body: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
+    let cue_url = serve(b"1\n00:00:01,000 --> 00:00:02,000\nHallo\n".to_vec())
+        .replace("v.mkv", "Stream.srt?api_key=x");
+    let media = serve(body.clone());
+    let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let resolver: Resolver = Arc::new(move |_, _, _, _| Ok(media.clone()));
+    let count = Arc::clone(&asked);
+    let lister: SubtitleLister = Arc::new(move |_, _, _| {
+        let first = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        let url = cue_url.clone();
+        Box::pin(async move {
+            if first {
+                return Err(failure);
+            }
+            let meta = swiftly_vm::subtitle_sidecar::SubtitleMeta {
+                index: 3,
+                ..Default::default()
+            };
+            Ok(vec![(3, url, "srt".to_owned(), meta)])
+        })
+    });
+    let vm = build_with(
+        dir.to_path_buf(),
+        "acc",
+        rt.handle().clone(),
+        resolver,
+        Some(lister),
+    );
+    add(&vm, "film", body.len() as i64);
+    wait("done", || state(&vm) == Some(RowState::Done));
+    wait("the first lookup", || {
+        asked.load(std::sync::atomic::Ordering::SeqCst) > 0
+    });
+    (vm, asked)
+}
+
+/// F-432: the app stays open while the server comes back.
+#[test]
+fn subtitles_a_silent_server_owes_arrive_without_a_restart() {
+    let rt = runtime();
+    let dir = TestDir::path_only("swiftly-f432-silent");
+    let (_vm, _) = first_lookup_fails(&dir, &rt, LookupFailed::Silent);
+    let file = dir
+        .join(item("film", 0).subtitle_folder_name())
+        .join("3.srt");
+    wait("the subtitles of the finished film", || file.is_file());
+    wait("nothing is owed any more", || {
+        std::fs::read_to_string(dir.join("liste.json"))
+            .is_ok_and(|s| s.contains("fertig") && !s.contains("untertitelOffen"))
+    });
+}
+
+/// F-432: a refusal is an answer, the app does not ask for ever.
+#[test]
+fn a_refused_subtitle_lookup_is_not_repeated_by_itself() {
+    let rt = runtime();
+    let dir = TestDir::path_only("swiftly-f432-refused");
+    let (_vm, asked) = first_lookup_fails(&dir, &rt, LookupFailed::Refused);
+    // The first pause of the schedule is 3 s.
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

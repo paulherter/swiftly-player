@@ -3,11 +3,12 @@ package de.paulherter.swiftly.rustcore.host
 import de.paulherter.swiftly.rustcore.SeerrSyncOutcome
 import de.paulherter.swiftly.rustcore.SettingsSyncModel
 import de.paulherter.swiftly.rustcore.SettingsSyncOutcome
+import de.paulherter.swiftly.rustcore.SettingsSyncState
 import de.paulherter.swiftly.rustcore.SyncSetting
 import org.json.JSONObject
 
 /**
- * `Kern.settingsSyncRun` on the Rust core: the same arguments (times in milliseconds, 0 = never), the same answer JSON
+ * `Kern.settingsSyncRun` on the Rust core: the same arguments (times in milliseconds, 0 = never; `seerrChanged` below zero = given up or moved by the app itself), the same answer JSON
  * (`decision`, `remote`, `stamp`, `values`, `seerr`, `seerrAccess`, `seerrStamp`), so `SettingsSyncRun.kt` does not
  * change. Differences that the caller already treats alike: a run with nothing of the device's own to write answers
  * `nothing` where the Swift facade said `empty`; an unreachable server is `error` as before.
@@ -16,10 +17,10 @@ class SettingsSyncAdapter(private val model: SettingsSyncModel) {
     suspend fun run(local: String, localChanged: Double, remoteSeen: Double, otherAccount: Boolean, seerr: String, seerrChanged: Double): String {
         val values = JSONObject(local.ifBlank { "{}" }).let { o -> o.keys().asSequence().map { SyncSetting(it, o.getString(it)) }.toList() }
         val round = runCatching {
-            model.runWithSeerr(
+            model.runWithSeerr(SettingsSyncState(
                 values, localChanged.takeIf { it > 0 }?.div(1000.0), remoteSeen.takeIf { it > 0 }?.div(1000.0), otherAccount,
-                System.currentTimeMillis() / 1000.0, seerr.takeIf { it.isNotEmpty() }, seerrChanged.takeIf { it > 0 }?.div(1000.0),
-            )
+                System.currentTimeMillis() / 1000.0, seerr.takeIf { it.isNotEmpty() }, seerrChanged.takeIf { it != 0.0 }?.div(1000.0),
+            ))
         }.getOrNull() ?: return answer("error")
         val remoteMs = round.remoteChanged * 1000
         var out = JSONObject()

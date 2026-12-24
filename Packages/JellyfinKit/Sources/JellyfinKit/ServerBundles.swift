@@ -63,6 +63,23 @@ public struct ServerBundles: Sendable, Equatable {
         return ServerBundles(bundles: found, activeKind: pointer ?? .jellyfin)
     }
 
+    /// The stored accounts as an app start reads them: every kind, plus the single session of the time before multiple accounts,
+    /// which belongs into an empty Jellyfin bundle. `adopted` says that it came from there.
+    ///
+    /// **A read that fails is no missing entry.** `read` returns `nil` only when there is none and throws when the store cannot be
+    /// read (a locked keychain); the error goes on to the caller, so "could not read" never looks like "nobody is signed in" and
+    /// nothing is written or deleted on the strength of it.
+    public static func stored(singleSession: String, read: (String) throws -> Data?) rethrows -> (bundles: ServerBundles, adopted: Bool) {
+        var found = try load(read: read)
+        guard found.bundle(for: .jellyfin) == nil,
+              let old = AccountBundle.outStore(bundle: nil, individual: try read(singleSession)) else { return (found, false) }
+        let active = found.activeKind
+        found.set(old, for: .jellyfin)
+        // A kind that was current stays so; otherwise the adopted one is.
+        if found.bundle(for: active) != nil { found.switchTo(active) }
+        return (found, true)
+    }
+
     /// Writes every kind (`nil` data removes the entry) and the pointer.
     public func save(write: (String, Data?) throws -> Void) throws {
         for kind in ServerKind.allCases {
@@ -70,4 +87,19 @@ public struct ServerBundles: Sendable, Equatable {
         }
         try write(Self.pointerKey, bundles.isEmpty ? nil : Data(activeKind.rawValue.utf8))
     }
+}
+
+/// **Whether this device had an account the last time the key store could be read.** A key store that cannot be read does not say
+/// whether there is one, so a page may only claim "it is still there" on the strength of this note. The note says yes or no,
+/// never who or where. Without a note (a new install, an update, the settings not readable either) the answer is no.
+public enum StoredAccountsNote {
+    static let key = "accounts.stored"
+
+    /// Call after every successful read of the stored accounts.
+    public static func remember(_ read: ServerBundles, in defaults: UserDefaults = .standard) {
+        let any = !read.kinds.isEmpty
+        if defaults.object(forKey: key) as? Bool != any { defaults.set(any, forKey: key) }
+    }
+
+    public static func known(in defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: key) }
 }

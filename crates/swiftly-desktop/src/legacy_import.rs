@@ -7,6 +7,9 @@
 //! then leaves a marker `legacy-import.done`. **The old files are only read, never changed or deleted**, so the old app
 //! keeps working next to the new one.
 //!
+//! The supporter key in the old app's `support.json` is taken over on its own terms ([`take_key`]), also when the sign-ins
+//! came over long ago; so are the look, the settings and the downloads ([`take_settings`], [`crate::old_app_settings`]).
+//!
 //! One decision function ([`decide`]) with a test table; the I/O around it is thin.
 
 use crate::store::config_dir;
@@ -23,6 +26,8 @@ pub const MARKER: &str = "legacy-import.done";
 pub enum Step {
     /// The take-over ran before (marker there): never again, a sign-out in the new app must stay a sign-out.
     AlreadyDone,
+    /// The new store cannot be read now: what is in there is not known, so nothing is written. The next start looks again.
+    NotNow,
     /// The new store has sign-ins of its own: keep them, write the marker.
     KeepNew,
     /// Nothing old to take over: leave no marker (an old store may still appear).
@@ -36,6 +41,8 @@ pub enum Step {
 pub struct Facts {
     /// The marker file exists.
     pub marker: bool,
+    /// The new store, or a part of it, cannot be read now.
+    pub new_unreadable: bool,
     /// The new store already holds an account bundle.
     pub new_has_accounts: bool,
     /// The old files hold a readable sign-in.
@@ -46,6 +53,10 @@ pub struct Facts {
 pub fn decide(f: Facts) -> Step {
     match f {
         Facts { marker: true, .. } => Step::AlreadyDone,
+        Facts {
+            new_unreadable: true,
+            ..
+        } => Step::NotNow,
         Facts {
             new_has_accounts: true,
             ..
@@ -111,9 +122,11 @@ pub fn run_in(dir: &Path, secrets: &dyn SecretStore, settings: &JsonFileStore) -
         })
     };
     let old = old_bundles(&read);
+    let new = load_bundles(secrets);
     let facts = Facts {
         marker: dir.join(MARKER).exists(),
-        new_has_accounts: !load_bundles(secrets).is_empty(),
+        new_unreadable: new.any_unreadable(),
+        new_has_accounts: !new.is_empty(),
         old_has_accounts: !old.is_empty(),
     };
     let step = decide(facts);
@@ -124,7 +137,7 @@ pub fn run_in(dir: &Path, secrets: &dyn SecretStore, settings: &JsonFileStore) -
         headers: false,
     };
     match step {
-        Step::AlreadyDone | Step::NothingOld => return report,
+        Step::AlreadyDone | Step::NotNow | Step::NothingOld => return report,
         Step::KeepNew => {
             let _ = std::fs::write(dir.join(MARKER), "kept: the new store had accounts\n");
             return report;
@@ -132,6 +145,11 @@ pub fn run_in(dir: &Path, secrets: &dyn SecretStore, settings: &JsonFileStore) -
         Step::Import => {}
     }
     save_bundles(secrets, &old);
+    if !secrets.flush() {
+        // Nothing is lost: the old files stay, and without a marker the next start takes them over.
+        report.kinds = old.kinds().len();
+        return report;
+    }
     report.kinds = old.kinds().len();
     // Seerr: the same JSON the new app keeps (`{"adresse","keks"}`), checked before it is taken.
     if settings.get("seerr").is_none()
@@ -168,6 +186,67 @@ pub fn run_at_start(secrets: &dyn SecretStore, settings: &JsonFileStore) {
             "swiftly-desktop: took over {} sign-in kind(s) of the old app (old files untouched)",
             r.kinds
         );
+    }
+}
+
+/// Where the old app kept `support.json` and `wahlen.json`: always `~/.config/swiftly`, whatever `XDG_CONFIG_HOME` says. A test
+/// or a check run that chose its folder is looked at there and nowhere else.
+fn old_home() -> std::path::PathBuf {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    match home {
+        Some(home) if !crate::store::config_dir_is_chosen() => {
+            Path::new(&home).join(".config/swiftly")
+        }
+        _ => config_dir(),
+    }
+}
+
+/// The start hook for the supporter key, before the looks are read. It does not ask for [`MARKER`]: people who updated earlier
+/// have that already and lost their key.
+#[cfg(feature = "supporter-key")]
+pub fn take_key(settings: &std::sync::Arc<JsonFileStore>) {
+    use crate::support_key::{keeper, take_old_key, wall_ms};
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let store = crate::support_card::Shared(std::sync::Arc::clone(settings));
+    if take_old_key(
+        &store,
+        &keeper(&store),
+        &old_home().join("support.json"),
+        wall_ms(),
+    ) {
+        eprintln!("swiftly-desktop: took over the supporter key of the old app");
+    }
+}
+
+/// The start hook for what the old app kept besides its sign-ins. After [`take_key`]: without the support a look goes back to
+/// the original.
+pub fn take_settings(
+    secrets: &dyn SecretStore,
+    settings: &JsonFileStore,
+    lists: &dyn swiftly_library::KeyValue,
+) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let bundles = load_bundles(secrets);
+    let accounts: Vec<(String, String)> = bundles
+        .kinds()
+        .into_iter()
+        .filter_map(|kind| bundles.bundle(kind))
+        .flat_map(AccountBundle::accounts)
+        .map(|a| (a.session.server_url.clone(), a.session.user_id.clone()))
+        .collect();
+    let taken = crate::old_app_settings::run(&crate::old_app_settings::Places {
+        old_home: &old_home(),
+        config: &config_dir(),
+        settings,
+        lists,
+        accounts: &accounts,
+    });
+    if !taken.is_empty() {
+        eprintln!("swiftly-desktop: took over {taken:?} of the old app (old files untouched)");
     }
 }
 
@@ -209,6 +288,7 @@ mod tests {
         let f = |marker, new_has_accounts, old_has_accounts| {
             decide(Facts {
                 marker,
+                new_unreadable: false,
                 new_has_accounts,
                 old_has_accounts,
             })
@@ -312,5 +392,42 @@ mod tests {
         assert_eq!(run_in(&dir, &secrets, &settings).step, Step::NothingOld);
         assert!(!dir.join(MARKER).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A store that cannot be read (a locked vault, a disk error) is not an empty one: the old sign-ins must not go over what
+    /// is in there.
+    #[test]
+    fn an_unreadable_new_store_is_left_alone_until_it_can_be_read() {
+        struct Locked(MemorySecretStore, std::sync::atomic::AtomicBool);
+        impl SecretStore for Locked {
+            fn get(&self, name: &str) -> Option<String> {
+                let locked = self.1.load(std::sync::atomic::Ordering::SeqCst);
+                (!locked).then(|| self.0.get(name)).flatten()
+            }
+            fn read(&self, name: &str) -> swiftly_accounts::SecretRead {
+                if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+                    return swiftly_accounts::SecretRead::Unreadable;
+                }
+                self.0.read(name)
+            }
+            fn set(&self, name: &str, value: &str) {
+                self.0.set(name, value);
+            }
+            fn remove(&self, name: &str) {
+                self.0.remove(name);
+            }
+        }
+        let dir = tmp("locked");
+        std::fs::write(dir.join("konten.json"), KONTEN).unwrap();
+        let settings = JsonFileStore::open(dir.join("settings.json")).unwrap();
+        let store = Locked(MemorySecretStore::new(), true.into());
+        let new = KONTEN.replace("tok-a", "tok-new");
+        store.0.set("konten", &new);
+        assert_eq!(run_in(&dir, &store, &settings).step, Step::NotNow);
+        assert!(!dir.join(MARKER).exists());
+        assert_eq!(store.0.get("konten").as_deref(), Some(new.as_str()));
+        store.1.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(run_in(&dir, &store, &settings).step, Step::KeepNew);
+        assert!(store.0.get("konten").unwrap().contains("tok-new"));
     }
 }

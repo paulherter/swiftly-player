@@ -1,94 +1,163 @@
-//! The Mac value table of the desktop motion, pinned on both sides. The Mac side is read from `Sources/` (the SwiftUI
-//! text must still be there); the desktop side is the value the Rust code runs with. If either side moves, this fails:
-//! a change of a Mac curve must be taken over on purpose, and a desktop value cannot drift away from the Mac.
-//! The values come from measurements of the Mac app.
+//! The value table of the desktop motion, pinned on both sides. One side is read from today's app (`Packages/SwiftlyDesign`,
+//! `Sources/Shared`, the Swift text must still be there); the other is the value the Rust code runs with. If either side
+//! moves, this fails: a change of the app must be taken over on purpose, and a desktop value cannot drift away from it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
 
 use swiftly_motion::catalogue::Id;
+use swiftly_motion::curve::{Curve, Ease};
 use swiftly_motion::profile::{Glide, Os, ScrollTuning};
-use swiftly_motion::{scroll, tuning};
+use swiftly_motion::{scroll, swift_tokens, tuning};
+use swiftly_ui::feel;
 use swiftly_ui::nav::tuning as nav;
 
-fn mac(file: &str) -> String {
+fn app(file: &str) -> String {
     let root = common::manifest_dir().join("../..");
     std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"))
 }
 
-/// The Mac side: (file, text that must stand in it). Everything the desktop page, panel and section motion copies.
-const MAC_TEXT: &[(&str, &str)] = &[
+/// The app's side: (file, text that must stand in it). Everything the desktop page, panel and section motion copies.
+const APP_TEXT: &[(&str, &str)] = &[
+    // The roles and their numbers: one table for every device (`SwiftlyMotion.look(for:)`).
     (
-        "Sources/macOS/Style.swift",
-        "static let durationPagesPush: Double = 0.45",
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/TokensLook.generated.swift",
+        "static let quick = MotionRole(name: \"motion.quick\", kind: .spring, response: 0.12, damping: 1.0, exit: nil, scale: nil, curve: nil, duration: 0.0",
     ),
     (
-        "Sources/macOS/Style.swift",
-        "static let timePagesPush = Animation.easeInOut(duration: durationPagesPush)",
-    ),
-    // The leap is the token `motion.leap` (snappy, 0.22 s) since the macOS token move; `.token` runs `.snappy` on the Mac.
-    (
-        "Sources/Shared/Tokens.generated.swift",
-        "static let motionLeapCurve: String = \"snappy\"",
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/TokensLook.generated.swift",
+        "static let press = MotionRole(name: \"motion.press\", kind: .spring, response: 0.14, damping: 1.0, exit: 0.14, scale: nil, curve: nil, duration: 0.0",
     ),
     (
-        "Sources/Shared/Tokens.generated.swift",
-        "static let motionLeapDuration: Double = 0.22",
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/TokensLook.generated.swift",
+        "static let leap = MotionRole(name: \"motion.leap\", kind: .spring, response: 0.22, damping: 1.0, exit: nil, scale: nil, curve: nil, duration: 0.0",
     ),
     (
-        "Sources/Shared/Motion.swift",
-        "return .snappy(duration: duration)",
-    ),
-    // Hover: a computed property since reduced motion swaps in the linear fade; the full motion stays `motion.quick`.
-    (
-        "Sources/macOS/Style.swift",
-        "static var timeFloat: Animation",
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/TokensLook.generated.swift",
+        "static let standard = MotionRole(name: \"motion.standard\", kind: .spring, response: 0.24, damping: 1.0, exit: nil, scale: nil, curve: nil, duration: 0.0",
     ),
     (
-        "Sources/macOS/Style.swift",
-        "SwiftlyDesignTokens.Desktop.motionQuickDuration)   // token motion.quick",
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/TokensLook.generated.swift",
+        "static let section = MotionRole(name: \"motion.section\", kind: .spring, response: 0.2, damping: 1.0, exit: nil, scale: 0.995, curve: nil, duration: 0.0",
     ),
     (
-        "Sources/macOS/MainView.swift",
-        "let withGait = -width * 0.3",
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/TokensLook.generated.swift",
+        "static let sheet = MotionRole(name: \"motion.sheet\", kind: .spring, response: 0.38, damping: 1.0, exit: 0.21, scale: nil, curve: nil, duration: 0.0",
     ),
     (
-        "Sources/macOS/MainView.swift",
-        "Theme.reason.opacity(shown && !uppermost ? 0.28 : 0)",
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/TokensLook.generated.swift",
+        "static let page = MotionRole(name: \"motion.page\", kind: .spring, response: 0.18, damping: 1.0, exit: nil, scale: nil, curve: nil, duration: 0.0",
     ),
     (
-        "Sources/macOS/MainView.swift",
-        "LinearGradient(colors: [Theme.reason.opacity(0.45), .clear]",
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/TokensLook.generated.swift",
+        "static let push = MotionRole(name: \"motion.push\", kind: .spring, response: 0.3, damping: 1.0, exit: nil, scale: nil, curve: nil, duration: 0.0",
     ),
-    ("Sources/macOS/MainView.swift", ".frame(width: 28)"),
-    // The account picker spring is the token `motion.sheet` (response 0.38, damping 1.0) since the shared token move.
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/TokensLook.generated.swift",
+        "static let menu = MotionRole(name: \"motion.menu\", kind: .spring, response: 0.22, damping: 1.0, exit: nil, scale: 0.94, curve: nil, duration: 0.0",
+    ),
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/TokensLook.generated.swift",
+        "desktop: MotionOverride(response: 0.16, scale: 0.96)",
+    ),
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/SwiftlyMotion.swift",
+        "case .sheet: return L.sheet",
+    ),
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/SwiftlyMotion.swift",
+        "public static let quick = animation(.quick)",
+    ),
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/SwiftlyMotion.swift",
+        "public static let press = animation(.press)",
+    ),
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/SwiftlyMotion.swift",
+        "public static let sheetExit = animation(.sheet, exit: true)",
+    ),
+    // Less motion: the design's ease-out in 0.14 s, no travel.
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/SwiftlyMotion.swift",
+        "public static let reducedFade: Animation = easeOut(SwiftlyTokens.Motion.reduced.response)",
+    ),
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Tokens.generated.swift",
+        "static let reduced = MotionToken(response: 0.14, damping: 1.0)",
+    ),
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/TokensPending.swift",
+        "static let curveEaseOut = (x1: 0.23, y1: 1.0, x2: 0.32, y2: 1.0)",
+    ),
+    // A page opens over the ground and closes by fading; nothing slides (`SwiftlyMacPush`).
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/ZoomTransition.swift",
+        "static let seconds = SwiftlyLook.Motion.push.response * slow",
+    ),
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/ZoomTransition.swift",
+        "static let out = SwiftlyLook.Motion.page.response * slow",
+    ),
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/ZoomTransition.swift",
+        "static let fadeIn = SwiftlyMotion.easeOut(seconds).delay(out)",
+    ),
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/ZoomTransition.swift",
+        "UIView.animate(withDuration: SwiftlyMacZoom.out, delay: 0, options: .curveEaseOut)",
+    ),
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/ZoomTransition.swift",
+        "UIView.animate(withDuration: SwiftlyMacZoom.seconds, delay: 0, options: .curveEaseInOut)",
+    ),
+    // The names the pages use.
     (
         "Sources/Shared/Transitions.swift",
         "motionReduced ? fadeReduced : SwiftlyMotion.sheet",
     ),
-    // `SwiftlyMotion.sheet` is the spring of the token `sheet` (checked against the desktop spring below).
     (
-        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/SwiftlyMotion.swift",
-        "public static let sheet = animation(.sheet)",
+        "Sources/Shared/Style.swift",
+        "motionReduced ? fadeReduced : SwiftlyMotion.leap",
     ),
     (
-        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/SwiftlyMotion.swift",
-        "case .sheet: return M.sheet",
+        "Sources/Shared/Style.swift",
+        "motionReduced ? fadeReduced : SwiftlyMotion.section",
+    ),
+    (
+        "Sources/Shared/Style.swift",
+        "static let pressRelease: Animation = SwiftlyMotion.press",
+    ),
+    ("Sources/Shared/Motion.swift", "role(.standard, mac:"),
+    (
+        "Sources/Shared/Picture.swift",
+        "withAnimation(SwiftlyMotion.easeOut(Self.fadeDuration)",
+    ),
+    // Hover, press and menus.
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/Tile.swift",
+        "public static let padHoverScale: CGFloat = 1.025",
     ),
     (
         "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Tokens.generated.swift",
-        "public static let sheet = MotionToken(response: 0.38, damping: 1.0, exitResponse: 0.21)",
-    ),
-    // The Mac sheet is the token `motion.emphasized` (drawer bezier, 0.32 s), no longer a spring; the desktop sheet
-    // (`Id::Sheet`) still runs the old spring until the desktop wave takes the drawer bezier over (feel.rs).
-    (
-        "Sources/Shared/Tokens.generated.swift",
-        "static let motionEmphasizedCurve: String = \"drawer\"",
+        "static let pressedScale = CGFloat(0.97)",
     ),
     (
-        "Sources/Shared/Tokens.generated.swift",
-        "static let motionEmphasizedDuration: Double = 0.32",
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Tokens.generated.swift",
+        "static let pressedOpacity = CGFloat(1.0)",
+    ),
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/Button.swift",
+        "if shown { return SwiftlyPartsTheme.washPressed * 1.6 }",
+    ),
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/Sheet.swift",
+        ".animation(opened ? SwiftlyMotion.menu : SwiftlyMotion.quick, value: opened)",
+    ),
+    // The paging arrows and the old section fade: the times the app keeps for its desktop windows.
+    (
+        "Packages/JellyfinKit/Sources/JellyfinKit/FadeTimes.swift",
+        "public static let arrows = 0.18",
     ),
     (
         "Packages/JellyfinKit/Sources/JellyfinKit/FadeTimes.swift",
@@ -101,11 +170,11 @@ const MAC_TEXT: &[(&str, &str)] = &[
 ];
 
 #[test]
-fn the_mac_side_of_the_table_is_still_in_the_sources() {
-    for (file, text) in MAC_TEXT {
+fn the_apps_side_of_the_table_is_still_in_the_sources() {
+    for (file, text) in APP_TEXT {
         assert!(
-            mac(file).contains(text),
-            "{file} no longer contains `{text}`: take the new Mac value over (table and Rust)"
+            app(file).contains(text),
+            "{file} no longer contains `{text}`: take the new value of the app over (table and Rust)"
         );
     }
 }
@@ -115,12 +184,44 @@ fn spring(id: Id) -> (f64, f64) {
         .curve()
         .as_spring()
         .unwrap_or_else(|| panic!("{id:?} is not a spring"));
-    (s.stiffness, s.damping)
+    (round(s.stiffness), round(s.damping))
 }
 
+/// A role's `(stiffness, damping)`, read from the Swift token source, not copied.
+fn token(name: &str) -> (f64, f64) {
+    let (k, c) = swift_tokens::motion_token(&swift_tokens::token_source(), name)
+        .unwrap_or_else(|| panic!("token {name} in the token source"))
+        .spring();
+    (round(k), round(c))
+}
+
+/// The `(stiffness, damping)` of a response in seconds without overshoot.
+fn settled(response: f64) -> (f64, f64) {
+    let w = std::f64::consts::TAU / response;
+    (round(w * w), round(2.0 * w))
+}
+
+/// Six decimals: the two sides work the same numbers out in a different order.
+fn round(x: f64) -> f64 {
+    (x * 1e6).round() / 1e6
+}
+
+/// Pages open and close as `SwiftlyMacZoom` does: 0.18 s to the ground, then the content in 0.3 s; closing 0.3 s.
 #[test]
-fn page_push_pop_and_the_layer_below() {
-    // Mac: easeInOut 0.45 s, page below -0.3 x width, scrim 28 %, 28 pt edge gradient from 45 % (MainView.swift:417,571-580).
+fn a_page_opens_over_the_ground_and_closes_by_fading() {
+    assert_eq!(Id::TitleGround.curve(), Curve::tween(Ease::Out, 0.18));
+    assert_eq!(
+        Id::TitleContent.curve(),
+        Curve::tween(Ease::DesignOut, 0.3).delayed(0.18)
+    );
+    assert_eq!(Id::TitleClose.curve(), Curve::tween(Ease::InOut, 0.3));
+    // Sign-in to library is a spring of the same 0.18 s (`SwiftlyLook.Motion.page`).
+    assert_eq!(spring(Id::Page), settled(0.18));
+}
+
+/// The page stack itself (`Nav`) has no counterpart in the app's window. Its numbers are held so none changes by accident.
+#[test]
+fn the_page_stack_and_the_layer_below() {
     assert_eq!(nav::DESKTOP_PUSH_SECONDS, 0.45);
     assert_eq!(nav::DESKTOP_BELOW_SHIFT, 0.30);
     assert_eq!(nav::DESKTOP_DIM, 0.28);
@@ -138,42 +239,52 @@ fn page_push_pop_and_the_layer_below() {
 }
 
 #[test]
-fn panels_sheets_and_the_section_switch() {
-    // leap: snappy(0.22) -> k 815.7, c 48.55; sheet: spring(0.35, 0.86) -> k 322.3, c 30.88; picker: spring(0.38, 1.0) -> k 273.4, c 33.07.
-    let (k, c) = spring(Id::Leap);
-    assert!(
-        (k - 815.7).abs() < 0.1 && (c - 48.55).abs() < 0.05,
-        "{k} {c}"
-    );
-    let (k, c) = spring(Id::Sheet);
-    assert!(
-        (k - 322.3).abs() < 0.1 && (c - 30.88).abs() < 0.05,
-        "{k} {c}"
-    );
-    // The picker is `Theme.spring` = `SwiftlyMotion.sheet` = the shared token `sheet`: read from the token source, not copied.
-    let token = swiftly_motion::swift_tokens::motion_token(
-        &swiftly_motion::swift_tokens::token_source(),
-        "sheet",
-    )
-    .expect("token sheet in the token source");
-    let (k, c) = spring(Id::AccountPicker);
-    let (tk, tc) = token.spring();
-    assert!(
-        (k - tk).abs() < 1e-6 * tk && (c - tc).abs() < 1e-6 * tc,
-        "desktop {k} {c} vs token {tk} {tc}"
-    );
-    // Section switch: the old section leaves in 0.12 s (easeIn), the new one arrives in 0.22 s (easeOut) after it.
+fn panels_sheets_menus_and_the_section_switch() {
+    for (id, name) in [
+        (Id::Leap, "leap"),
+        (Id::Sheet, "sheet"),
+        (Id::AccountPicker, "sheet"),
+        (Id::Reveal, "standard"),
+        (Id::Change, "standard"),
+        (Id::Select, "select"),
+        (Id::Land, "emphasizedLand"),
+        (Id::ArrivalStack, "emphasized"),
+        (Id::Section, "section"),
+        (Id::Float, "quick"),
+        (Id::PressRelease, "press"),
+        (Id::TileHover, "standard"),
+    ] {
+        assert_eq!(spring(id), token(name), "{id:?} is not motion.{name}");
+        // Damping 1: no overshoot anywhere, c = 2 sqrt(k).
+        let (k, c) = spring(id);
+        assert!((c - 2.0 * k.sqrt()).abs() < 1e-3, "{id:?}: {k} {c}");
+    }
+    // In a desktop window a menu opens with a response of 0.16 s; a sheet leaves with 0.21 s.
+    assert_eq!(spring(Id::Menu), settled(0.16));
+    assert_eq!(spring(Id::SheetExit), settled(0.21));
+    // The old fade of two sections: a change of section runs on `Section` alone, the rows are held until they are removed.
     assert_eq!(Id::SectionOut.curve().settle_seconds(), 0.12);
     let e = Id::SectionIn.entry();
     assert_eq!(
         (e.delay, Id::SectionIn.curve().settle_seconds()),
         (0.12, 0.22 + 0.12)
     );
-    // Hover and press: easeOut 0.12 s.
-    assert_eq!(Id::Float.curve().settle_seconds(), 0.12);
-    assert_eq!(Id::PressRelease.curve().settle_seconds(), 0.12);
+    assert_eq!(Id::Arrow.curve().settle_seconds(), 0.18);
     // The panel in and out of the settings page uses the AppKit sheet time (0.2 s) on the desktop.
     assert_eq!(Id::SheetNative.curve().settle_seconds(), 0.2);
+}
+
+#[test]
+fn hover_press_pictures_and_less_motion() {
+    assert_eq!(feel::HOVER_TILE_SCALE, 1.025);
+    assert_eq!(feel::PRESS_BUTTON_SCALE, 0.97);
+    assert_eq!(feel::PRESS_ROW_GAIN, 1.6);
+    // A drop-down grows from 0.94 about its button, a box at the click from 0.96 about the click.
+    assert_eq!(feel::PANEL_EXPAND_SCALE, 0.94);
+    assert_eq!(feel::BOX_EXPAND_SCALE, 0.96);
+    // A picture dissolves in the length of `motion.select`; less motion is the same bezier in 0.14 s.
+    assert_eq!(Id::Picture.curve(), Curve::tween(Ease::DesignOut, 0.2));
+    assert_eq!(Id::Reduced.curve(), Curve::tween(Ease::DesignOut, 0.14));
 }
 
 #[test]
@@ -212,6 +323,6 @@ fn scroll_feel_of_the_desktop() {
         "{}",
         scroll::rubber_band(100.0, 800.0)
     );
-    // The Mac's poster rails page by 3 x (150 + 16) pt with easeInOut 0.28 s (`Reveal`).
-    assert_eq!(Id::Reveal.curve().settle_seconds(), 0.28);
+    // A poster rail pages with the curve of arriving content (`Theme.reveal`): `motion.standard`, response 0.24.
+    assert_eq!(spring(Id::Reveal), token("standard"));
 }

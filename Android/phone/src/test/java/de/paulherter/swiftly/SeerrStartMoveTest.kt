@@ -1,0 +1,340 @@
+package de.paulherter.swiftly
+
+import de.paulherter.swiftly.rustcore.Core
+import de.paulherter.swiftly.rustcore.HttpClient
+import de.paulherter.swiftly.rustcore.HttpFailure
+import de.paulherter.swiftly.rustcore.NetHeader
+import de.paulherter.swiftly.rustcore.NetRequest
+import de.paulherter.swiftly.rustcore.NetResponse
+import de.paulherter.swiftly.rustcore.SeerrLinkStart
+import de.paulherter.swiftly.rustcore.SeerrMode
+import de.paulherter.swiftly.rustcore.SeerrPasswordSource
+import de.paulherter.swiftly.rustcore.host.AndroidKeyValueStore
+import de.paulherter.swiftly.rustcore.host.AndroidPlatform
+import de.paulherter.swiftly.rustcore.host.AndroidSecretStore
+import de.paulherter.swiftly.rustcore.host.GcmSealer
+import de.paulherter.swiftly.rustcore.host.StringPrefs
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * The start with a Seerr session an earlier search left on http, next to a media server on https: the move ([SeerrHttpsMove])
+ * and the gate the first Seerr requests wait at ([SeerrStartGate]). The real core over a scripted network, no server.
+ * Not covered: that every page asks through `app.seerr.ready()`.
+ *
+ * Green (host core from `Werkzeuge/rust-kern-android.sh host direct` and `bindings direct`), in `Android/`:
+ * `./gradlew :phone:testDirectDebugUnitTest --tests '*SeerrStartMoveTest*'`
+ * Red: the same command after one of these, each undone with `git checkout -- <file>`; <file> is
+ * `phone/src/main/java/de/paulherter/swiftly/SeerrStartMove.kt`:
+ * - no move, the `move...` tests fail: `perl -pi -e 's/if \(!needed\(\)\) return/if (true) return/' <file>`
+ * - no gate, `theFirstRequestWaitsForTheMove` fails: `perl -pi -e 's/\{ decided\?\.await\(\) \}/{ }/' <file>`
+ * - a refused session stays, `aRefusedSessionAndAccountAreGivenUp` fails: `perl -pi -e 's/-> state\.drop\(\)/-> Unit/' <file>`
+ * - no look back, `anotherProfileASignInOrADisconnectMeanwhileKeepsWhatIsStored` fails:
+ *   `perl -pi -e 's/if \(state.server != media.*$/if (false) return/' <file>`
+ * - no look back on the page, `thePageKeepsNothingOfAnAnswerAboutAnotherSession` fails:
+ *   `perl -pi -e 's/if \(now == read\) return answer/return answer/' <file>`
+ * - the page's move told to the sync, `thePageMovesTheSessionLikeTheStart` fails:
+ *   `perl -pi -e 's/if \(!now\.moved\) return false/if (true) return false/' <file>`
+ */
+class SeerrStartMoveTest {
+    private val old = """{"adresse":"$HTTP","keks":"connect.sid=alt"}"""
+    private val found = """{"address":"$HTTP","source":"found"}"""
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    @After fun end() = scope.cancel()
+
+    @Test fun movesWhenSeerrIsOnHttpsAndTakesTheAccount() = runBlocking {
+        val net = Net()
+        val state = State()
+        withTimeout(20_000) { move(net, state).run() }
+        val now = JSONObject(state.session!!)
+        assertEquals(HTTPS, now.getString("adresse"))
+        assertEquals("connect.sid=s%3Aneu", now.getString("keks"))
+        assertEquals(HTTPS, JSONObject(state.config!!).getString("address"))
+        assertEquals(emptyList<String>(), net.overHttp())
+    }
+
+    @Test fun moveChangesNothingWhenSeerrIsOnlyOnHttp() = runBlocking {
+        val net = Net(onHttps = false)
+        val state = State()
+        withTimeout(20_000) { move(net, state).run() }
+        assertTrue("Seerr was looked for on https", net.seen.any { it.endsWith("/status") })
+        assertEquals(emptyList<String>(), net.signIns())
+        assertEquals(old, state.session)
+        assertEquals(found, state.config)
+        assertEquals(emptyList<String>(), net.overHttp())
+    }
+
+    /** The same server takes its own session on https: nobody notices, no password is needed. */
+    @Test fun movesWithTheOldSessionAlone() = runBlocking {
+        val net = Net(takesOld = true)
+        val state = State(null)
+        withTimeout(20_000) { move(net, state).run() }
+        val now = JSONObject(state.session!!)
+        assertEquals(HTTPS, now.getString("adresse"))
+        assertEquals("connect.sid=alt", now.getString("keks"))
+        assertEquals(HTTPS, JSONObject(state.config!!).getString("address"))
+        assertEquals(emptyList<String>(), net.signIns())
+        assertEquals(emptyList<String>(), net.overHttp())
+    }
+
+    @Test fun aRefusedSessionAndAccountAreGivenUp() = runBlocking {
+        for (password in listOf("made-up", null)) {
+            val net = Net(signIn = 401)
+            val state = State(password)
+            val core = core(net)
+            withTimeout(20_000) { move(net, state, core).run() }
+            assertEquals(if (password == null) 0 else 1, net.signIns().size)
+            assertEquals(null, state.session)
+            assertEquals(found, state.config)
+            assertFalse("the stored password stays", state.forgotten)
+            // A screen that was built before.
+            runCatching { withTimeout(10_000) { ask(core, old) } }
+            assertEquals(emptyList<String>(), net.overHttp())
+        }
+    }
+
+    /** The core's note is in its store, so a later start of the app (another core over the same store) knows it too. */
+    @Test fun moveIsNotTriedAgainAfterARefusalButAfterNoAnswer() = runBlocking {
+        val refusing = Net(signIn = 401)
+        val state = State()
+        val store = Prefs()
+        // Every start has the old session again: the account is known to be refused all the same.
+        suspend fun twice() = withTimeout(20_000) { repeat(2) { state.session = old; move(refusing, state, core(refusing, store)).run() } }
+        twice()
+        assertEquals("one attempt in two starts", 1, refusing.signIns().size)
+        core(refusing, store).seerrMoveRetry(state.server, state.user)
+        twice()
+        assertEquals("one more after the password was saved or the page opened", 2, refusing.signIns().size)
+
+        val silent = Net(signIn = null)
+        val other = core(silent)
+        state.session = old
+        withTimeout(20_000) { repeat(2) { move(silent, state, other).run() } }
+        assertEquals("no answer is no refusal", 2, silent.signIns().size)
+        assertEquals(old, state.session)
+        // Until then the session is asked about on https only.
+        withTimeout(10_000) { ask(other, state) }
+        assertEquals("$HTTPS/api/v1/auth/me", silent.seen.last())
+        assertEquals(emptyList<String>(), silent.overHttp())
+        assertFalse(state.forgotten)
+    }
+
+    @Test fun anotherProfileASignInOrADisconnectMeanwhileKeepsWhatIsStored() = runBlocking {
+        val byHand = """{"adresse":"https://typed.example.de","keks":"connect.sid=hand"}"""
+        val changes = listOf<(State) -> Unit>(
+            // The same session text on purpose: the profile alone has to be enough.
+            { it.user = "other" }, { it.server = "https://other.example.de" }, { it.session = byHand }, { it.session = null },
+        )
+        for (change in changes) {
+            val held = CompletableDeferred<Unit>()
+            val net = Net(held = held)
+            val state = State()
+            val core = core(net)
+            val moving = scope.async { move(net, state, core).run() }
+            withTimeout(20_000) { while (net.seen.isEmpty()) delay(10) }
+            change(state)
+            val session = state.session
+            held.complete(Unit)
+            withTimeout(20_000) { moving.await() }
+            assertEquals(session, state.session)
+            assertEquals(found, state.config)
+            assertFalse(state.forgotten)
+            assertEquals(emptyList<String>(), net.overHttp())
+        }
+    }
+
+    @Test fun thePageKeepsNothingOfAnAnswerAboutAnotherSession() = runBlocking {
+        var stored: Pair<String, String?> = "a" to old
+        val asked = mutableListOf<String?>()
+        // Nothing changed: the answer counts.
+        assertEquals("ok", forStoredSession({ stored }) { asked += it; "ok" })
+        // Another session came in: asked again about that one.
+        assertEquals("new", forStoredSession({ stored }) { asked += it; stored = "a" to "new"; it.orEmpty() })
+        // A disconnect counts as a change as well.
+        stored = "a" to old
+        assertEquals("none", forStoredSession({ stored }) { asked += it; stored = "a" to null; it ?: "none" })
+        assertEquals(listOf(old, old, "new", old, null), asked)
+        // Another profile: nothing is kept, and it is not asked with that profile's session here.
+        stored = "a" to old
+        asked.clear()
+        assertEquals(null, forStoredSession({ stored }) { asked += it; stored = "b" to old; "ok" })
+        assertEquals(listOf<String?>(old), asked)
+    }
+
+    /** The page keeps a moved session through the start's own [SeerrMoveState.take]; a screen built before asks over https. */
+    @Test fun thePageMovesTheSessionLikeTheStart() = runBlocking {
+        val net = Net(takesOld = true)
+        val state = State()
+        val core = core(net)
+        val before = core.seerrModel(SeerrScreens.connectionOf(old)!!, null)
+        val page = core.seerrSetup("de", null)
+        withTimeout(20_000) {
+            page.startLinked(SeerrLinkStart(SeerrMode.AUTO, state.server, false, state.config, SeerrScreens.connectionOf(old), state.user, null), state.password)
+        }
+        assertTrue(state.takeMoved(page))
+        assertEquals(HTTPS, JSONObject(state.session!!).getString("adresse"))
+        assertEquals(HTTPS, JSONObject(state.config!!).getString("address"))
+        assertFalse(state.forgotten)
+        withTimeout(10_000) { before.applies() }
+        assertEquals(emptyList<String>(), net.overHttp())
+        // Signed in by hand afterwards: that is for the sync, not the start's way.
+        page.disconnect()
+        withTimeout(20_000) { page.signInJellyfin("", emptyList(), "tester", "made-up") }
+        assertFalse(state.takeMoved(page))
+    }
+
+    @Test fun onlyAFoundHttpSessionInAutomaticModeNeedsTheMove() {
+        val net = Net()
+        assertTrue(move(net, State()).needed())
+        // Another device moved first, and the sync brought its address.
+        assertTrue(move(net, State().apply { config = found.replace(HTTP, HTTPS) }).needed())
+        assertFalse(move(net, State().apply { config = found.replace("found", "typed") }).needed())
+        assertFalse(move(net, State().apply { config = """{"address":"$HTTP"}""" }).needed())
+        assertFalse(move(net, State().apply { config = null }).needed())
+        assertFalse(move(net, State().apply { mode = SeerrMode.MANUAL }).needed())
+        assertFalse(move(net, State().apply { server = "http://media.example.de" }).needed())
+        assertFalse(move(net, State().apply { session = null }).needed())
+    }
+
+    @Test fun theFirstRequestWaitsForTheMove() = runBlocking {
+        val held = CompletableDeferred<Unit>()
+        val net = Net(held = held)
+        val state = State()
+        val core = core(net)
+        val gate = SeerrStartGate()
+        gate.begin(scope) { move(net, state, core).run() }
+        val first = scope.async { gate.await(); ask(core, state) }
+        withTimeout(20_000) { while (net.seen.isEmpty()) delay(10) }
+        // Longer than the three seconds after which it once went out over http.
+        delay(3_500)
+        assertFalse("the request waits while Seerr on https has not answered", first.isCompleted)
+        assertEquals(emptyList<String>(), net.overHttp())
+        held.complete(Unit)
+        withTimeout(20_000) { first.await() }
+        assertEquals("$HTTPS/api/v1/auth/me", net.seen.last())
+        assertEquals("nothing went to the old address", emptyList<String>(), net.overHttp())
+    }
+
+    @Test fun theGateIsOpenWithoutAMoveAndOpensWhenItFailsOrThePageGoes() = runBlocking {
+        withTimeout(2_000) { SeerrStartGate().await() }
+
+        val failed = SeerrStartGate()
+        failed.begin(scope) { error("offline") }
+        withTimeout(10_000) { failed.await() }
+
+        val page = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val left = SeerrStartGate()
+        left.begin(page) { awaitCancellation() }
+        page.cancel()
+        withTimeout(10_000) { left.await() }
+        // Gone before it could run at all.
+        val never = SeerrStartGate()
+        never.begin(page) { }
+        withTimeout(10_000) { never.await() }
+    }
+
+    private suspend fun ask(core: Core, state: State) = ask(core, state.session!!)
+
+    private suspend fun ask(core: Core, session: String) {
+        core.seerrModel(SeerrScreens.connectionOf(session)!!, null).applies()
+    }
+
+    private fun move(net: Net, state: State, core: Core = core(net)) = SeerrHttpsMove(state) { core }
+
+    private fun core(net: HttpClient, store: StringPrefs = Prefs()) = Core(
+        AndroidPlatform("Test", null) { },
+        AndroidSecretStore(Prefs(), GcmSealer { SecretKeySpec(ByteArray(32) { 9 }, "AES") }),
+        AndroidKeyValueStore(store),
+        net,
+    )
+
+    private inner class State(stored: String? = "made-up") : SeerrMoveState {
+        override var server = "https://media.example.de"
+        @Volatile override var session: String? = old
+        @Volatile override var config: String? = found
+        override var mode = SeerrMode.AUTO
+        override var user = "tester"
+        override val plexToken: String? = null
+        override val password: SeerrPasswordSource = object : SeerrPasswordSource {
+            override fun password(): String? = stored
+            override fun remember(password: String) {}
+            override fun forget() { forgotten = true }
+        }
+        @Volatile var forgotten = false
+        override fun take(session: String, config: String) {
+            this.config = config
+            this.session = session
+        }
+        override fun drop() { session = null }
+    }
+
+    private class Prefs : StringPrefs {
+        private val map = HashMap<String, String>()
+        override fun get(key: String) = map[key]
+        override fun put(key: String, value: String) { map[key] = value }
+        override fun remove(key: String) { map.remove(key) }
+    }
+
+    /** Seerr next to the media server: always on http, on https as told; [held] keeps the search on https waiting. */
+    private class Net(
+        private val onHttps: Boolean = true,
+        /** The status of the sign-in; `null`: no answer. */
+        private val signIn: Int? = 200,
+        /** Whether it knows the old session on https; the one it gives out itself always. */
+        private val takesOld: Boolean = false,
+        private val held: CompletableDeferred<Unit>? = null,
+    ) : HttpClient {
+        val seen = CopyOnWriteArrayList<String>()
+        fun signIns() = seen.filter { it.contains("/auth/jellyfin") }
+        fun overHttp() = seen.filter { !it.startsWith("https://") }
+
+        override suspend fun send(request: NetRequest): NetResponse {
+            val url = request.url
+            seen += url
+            fun answer(status: Int, body: String, headers: List<NetHeader> = emptyList()) =
+                NetResponse(status.toUShort(), headers, body.toByteArray(), url)
+            if (url.endsWith("/status")) held?.await()
+            val there = url.startsWith("$HTTP/") || onHttps && url.startsWith("$HTTPS/")
+            if (!there) throw HttpFailure.Network(-1004)
+            return when {
+                url.endsWith("/status") -> answer(200, """{"version":"2.0.0"}""")
+                url.startsWith(HTTPS) && url.endsWith("/auth/me") && !takesOld &&
+                    request.headers.any { it.name.equals("Cookie", true) && it.value == "connect.sid=alt" } -> answer(401, "{}")
+                !url.contains("/auth/jellyfin") -> answer(200, """{"id":1,"displayName":"Tester"}""")
+                signIn == 200 -> answer(200, "{}", listOf(NetHeader("Set-Cookie", "connect.sid=s%3Aneu; Path=/")))
+                signIn == null -> throw HttpFailure.Network(-1001)
+                else -> answer(signIn, "{}")
+            }
+        }
+    }
+
+    /** What the app does with the session by itself (a move, giving it up) keeps the time below zero, however often. */
+    @Test fun theAppsOwnDoingKeepsTheTimeBelowZero() {
+        assertEquals("-2000", ownDoing("2000"))
+        assertEquals("-2000", ownDoing("-2000"))
+        assertEquals(null, ownDoing(null))
+        assertEquals(null, ownDoing("0"))
+    }
+
+    private companion object {
+        const val HTTP = "http://media.example.de:5055"
+        const val HTTPS = "https://media.example.de:5055"
+    }
+}

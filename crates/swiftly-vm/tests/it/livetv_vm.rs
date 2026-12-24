@@ -29,7 +29,7 @@ use swiftly_playback::track_label::LabelText;
 use swiftly_vm::app_tabs::{ActiveDownloads, AppTab, TabInputs, TabLayout, TabsIntent};
 use swiftly_vm::channels_vm::{ChannelsInput, ChannelsIntent, ChannelsVm, FavouriteMode};
 use swiftly_vm::guide_vm::{Activation, GuideIntent};
-use swiftly_vm::live_session_vm::{LiveSessionVm, SessionStore, SpecFor, TuneFor};
+use swiftly_vm::live_session_vm::{LiveIntent, LiveSessionVm, SessionStore, SpecFor, TuneFor};
 use swiftly_vm::livetv_vm::LiveTvVm;
 use swiftly_vm::{
     Clock, Host, OutcomeFn, PlayerPrefs, PlayerSpec, PlayerVm, ReportMessage, Reporter, Sleeper,
@@ -571,6 +571,20 @@ fn a_refused_end_stays_with_the_busy_part_and_does_not_retry() {
             .is_some_and(|b| b.failure == Some(EndFailure::NotOnThisServer) && !b.ending)
     });
     assert_eq!(t.fp.opened(), vec!["c001"], "no retry after a refused end");
+    // The failure of the channel says so, in the words every shell shows.
+    let de = swiftly_l10n::Translator::new(swiftly_l10n::Locale::parse("de"));
+    let busy = TuneFailure::TunerBusy {
+        holder: None,
+        can_end: true,
+    };
+    let words = |t: &T| t.vm.tune_failure_text(&de, &busy).detail;
+    assert_eq!(
+        words(&t).as_deref(),
+        Some("Auf diesem Server kannst du den anderen Stream nicht beenden.")
+    );
+    // The next try starts without it.
+    t.vm.send_session(LiveIntent::Retry);
+    assert_eq!(words(&t), None);
 }
 
 #[test]

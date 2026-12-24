@@ -33,7 +33,7 @@ struct MusicMacPlaylist: View {
                           play: { model?.play(from: $0.index); played() }, cover: cover,
                           menuRows: menuRows, run: run,
                           move: editable ? { model?.moveSong(from: $0, to: $1) } : nil,
-                          remove: editable ? { removeRow(index: $0.index, id: $0.id, title: $0.title) } : nil)
+                          remove: editable ? { removeRow(index: $0.index, id: $0.trackId, title: $0.title) } : nil)
             .task(id: source) {
                 let session = AppCore.shared.session
                 let made: TrackListModel
@@ -149,8 +149,8 @@ struct MusicMacPlaylist: View {
         case "next": model?.playNext(at: row.index)
         case "queue": model?.addToQueue(at: row.index)
         case "mix": model?.songMix(at: row.index)
-        case "remove": removeRow(index: row.index, id: row.id, title: row.title)
-        case "playlist": AppCore.shared.session.playlistEditModel().openAdd(.songs(ids: [row.id]))
+        case "remove": removeRow(index: row.index, id: row.trackId, title: row.title)
+        case "playlist": AppCore.shared.session.playlistEditModel().openAdd(.songs(ids: [row.trackId]))
         case "album": if let id = row.albumId { onOpenAlbum(id) }
         case "artist": if let id = row.artistId { onOpenArtist(id) }
         default: break

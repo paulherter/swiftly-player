@@ -437,7 +437,7 @@ impl DownloadItem {
     /// The name of the folder of external subtitles for a file: a separate folder, not next to
     /// the file (VLC would load them twice).
     pub fn subtitle_folder_name(&self) -> String {
-        format!("{}.untertitel", self.file_name())
+        self.file_name() + ".untertitel"
     }
 }
 

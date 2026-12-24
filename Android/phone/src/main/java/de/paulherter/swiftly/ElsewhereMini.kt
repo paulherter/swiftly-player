@@ -1,24 +1,24 @@
 package de.paulherter.swiftly
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
+import de.paulherter.swiftly.design.SwiftlyVisibility
+import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.SwiftlyPending
+import de.paulherter.swiftly.design.SwiftlyTokens
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,10 +29,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -42,15 +42,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -61,9 +58,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import de.paulherter.swiftly.design.parts.LocalSwiftlyMiniLook
 import de.paulherter.swiftly.design.parts.LocalSwiftlyMiniOpenIdentifier
+import de.paulherter.swiftly.design.parts.LocalSwiftlyZoomLevel
+import de.paulherter.swiftly.design.parts.SwiftlyZoomDestination
+import de.paulherter.swiftly.design.parts.SwiftlyZoomFlight
+import de.paulherter.swiftly.design.parts.SwiftlyZoomSlot
+import de.paulherter.swiftly.design.parts.swiftlyZoomPick
+import de.paulherter.swiftly.design.parts.swiftlyZoomSource
 import de.paulherter.swiftly.design.parts.SwiftlyButton
 import de.paulherter.swiftly.design.parts.SwiftlyButtonMode
 import de.paulherter.swiftly.design.parts.SwiftlyButtonStyle
@@ -80,7 +82,6 @@ import de.paulherter.swiftly.design.parts.SwiftlyPlayerTimeRow
 import de.paulherter.swiftly.design.parts.SwiftlyPlayerTimeText
 import de.paulherter.swiftly.design.parts.SwiftlyPlayerTransport
 import de.paulherter.swiftly.design.parts.SwiftlyPlayerTransportLabels
-import de.paulherter.swiftly.design.parts.SwiftlySheetPhysics
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.motionReduced
@@ -99,7 +100,10 @@ import kotlin.math.min
 fun ElsewhereMini(app: SwiftlyApplication, offering: Offering, modifier: Modifier = Modifier) {
     val live = app.remoteLive.value?.takeIf { it.session == offering.session }
     val paused = app.remoteAsked.value ?: (live?.paused ?: false)
-    val look = remember { SwiftlyMiniLook(icon = { name -> { AppIcons(name, de.paulherter.swiftly.design.parts.LocalSwiftlyGlyphSize.current) } }) }
+    val look = remember { SwiftlyMiniLook(pause = translated("Pause"), play = translated("Abspielen"), next = translated("Nächster Titel"),
+        previous = translated("Vorheriger Titel"), loading = translated("Lädt"), open = translated("Wiedergabe öffnen"),
+        toggle = translated("Wiedergabe"), statePlaying = translated("Läuft"), statePaused = translated("Pause"),
+        icon = { name -> { AppIcons(name, de.paulherter.swiftly.design.parts.LocalSwiftlyGlyphSize.current) } }) }
     val scope = rememberCoroutineScope()
     androidx.compose.runtime.CompositionLocalProvider(
         LocalSwiftlyMiniLook provides look, LocalSwiftlyMiniOpenIdentifier provides "elsewhere-mini",
@@ -111,7 +115,7 @@ fun ElsewhereMini(app: SwiftlyApplication, offering: Offering, modifier: Modifie
             toggle = { scope.launch { app.remoteToggle(offering.session, !paused) } },
             // The title's own picture at the capsule's size (iOS `imageURL(for:maxHeight: 120)`): the wide card picture, scaled down to a 32 high
             // cover, aliased its fine detail into a frayed look.
-            cover = { posterOf(offering.image, 120)?.let { AsyncImage(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } },
+            cover = { posterOf(offering.image, 120)?.let { ServerPicture(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } },
             modifier = modifier, device = SwiftlyDevice.Phone,
             deviceGlyph = { Symbol(takeoverIcon(offering.art), de.paulherter.swiftly.design.parts.LocalSwiftlyGlyphSize.current.dp, color = LocalContentColor.current) },
             open = { app.remoteSheet.value = offering.session },
@@ -134,15 +138,9 @@ fun ElsewhereMiniPlace(app: SwiftlyApplication, shown: Boolean, bottom: androidx
     val offering = app.offerings.value.firstOrNull()
     val kept = remember { arrayOfNulls<Offering>(1) }
     if (offering != null) kept[0] = offering
-    val calm = motionReduced()
-    val rise = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.9f, stiffness = 322f)
     Box(modifier.zIndex(2f).padding(bottom = bottom).fillMaxWidth().height(ElsewhereMiniRoom).clipToBounds(), contentAlignment = Alignment.BottomCenter) {
-        AnimatedVisibility(
-            visible = shown && offering != null,
-            modifier = Modifier.fillMaxWidth(),
-            enter = if (calm) fadeIn() else slideInVertically(rise) { it + 40 } + fadeIn(),
-            exit = if (calm) fadeOut() else slideOutVertically(rise) { it + 40 } + fadeOut(),
-        ) {
+        // Rises and fades as one, on the standard role (iOS `.move(edge: .bottom).combined(with: .opacity)`); with Reduce Motion it only fades.
+        CapsuleArrival(shown && offering != null, Modifier.fillMaxWidth()) {
             kept[0]?.let { o ->
                 // On the phone the capsule stands in the tab bar's veil: its glass takes the veil's tone at its height.
                 val screenBottom = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height.toFloat()
@@ -150,16 +148,26 @@ fun ElsewhereMiniPlace(app: SwiftlyApplication, shown: Boolean, bottom: androidx
                 val veil = remember(screenBottom, drop) {
                     de.paulherter.swiftly.design.parts.SwiftlyGlassVeil({ 1f }, { screenBottom + drop }, edge = de.paulherter.swiftly.design.parts.SwiftlyEdge.Bottom)
                 }
-                androidx.compose.runtime.CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlyGlassVeil provides (if (wide) null else veil)) {
+                // The capsule is one source whatever tab it stands on: it registers outside the tab's own place.
+                androidx.compose.runtime.CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlyGlassVeil provides (if (wide) null else veil),
+                                                                  LocalSwiftlyZoomLevel provides "") {
                     // iOS: the capsule at most 560 wide, centred in the area beside the sidebar, the side margin outside it.
                     Box(Modifier.fillMaxWidth().padding(horizontal = SwiftlyMiniTheme.side.dp).padding(bottom = SwiftlyMiniTheme.aboveBar.dp),
                         contentAlignment = Alignment.BottomCenter) {
-                        ElsewhereMini(app, o, if (wide) Modifier.widthIn(max = WideCapsuleWidth).fillMaxWidth() else Modifier.fillMaxWidth())
+                        ElsewhereMini(app, o, (if (wide) Modifier.widthIn(max = WideCapsuleWidth).fillMaxWidth() else Modifier.fillMaxWidth())
+                            .swiftlyZoomSource(RemoteSlot.id, RemoteSlot.row))
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun CapsuleArrival(visible: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
+    val rise = SwiftlyMotion.spec<androidx.compose.ui.unit.IntOffset>(SwiftlyMotion.Role.Standard)
+    val fade = SwiftlyMotion.spec<Float>(SwiftlyMotion.Role.Standard)
+    SwiftlyVisibility(visible, modifier, enter = slideInVertically(rise) { it + 40 } + fadeIn(fade), exit = slideOutVertically(rise) { it + 40 } + fadeOut(fade), content = content)
 }
 
 /** While something plays elsewhere: asks that session's state every two seconds (the other side reports a pause at once). */
@@ -175,8 +183,12 @@ fun RemoteLivePoll(app: SwiftlyApplication) {
     }
 }
 
+/** The capsule as the source the remote player grows out of (iOS `remoteZoomSource`). */
+private val RemoteSlot = SwiftlyZoomSlot("elsewhere", "elsewhere-mini")
+
 /**
- * The player in the state "läuft auf <device>": a sheet from below that is pulled down. The title's picture, the title with where it
+ * The player in the state "läuft auf <device>": the whole page grows out of the capsule and goes back into it, by the X, the back gesture
+ * or a pull down (iOS `RemoteZoom.swift`, phone and iPad alike). The title's picture, the title with where it
  * runs, the X; the middle and the timeline steer the other device; "Hier weiterschauen" is the one clear button, a second choice.
  */
 @Composable
@@ -184,20 +196,47 @@ fun RemoteSheet(app: SwiftlyApplication) {
     val openId = app.remoteSheet.value
     val kept = remember { arrayOfNulls<Offering>(1) }
     app.offerings.value.firstOrNull { it.session == openId }?.let { kept[0] = it }
+    val pick = swiftlyZoomPick() ?: return
+    val flights = rememberCoroutineScope()
+    var flight by remember { mutableStateOf<SwiftlyZoomFlight?>(null) }
+    // The local player opens over it: the capsule must not stay hidden.
+    DisposableEffect(Unit) { onDispose { flight?.end() } }
     val offering = kept[0] ?: return
     val calm = motionReduced()
     val context = LocalContext.current
     val density = LocalDensity.current
-    // Outlives the sheet: "Hier weiterschauen" starts the player after the sheet has gone, when nothing of it is composed any more.
+    // Outlives the page: "Hier weiterschauen" starts the player after the page has gone, when nothing of it is composed any more.
     val lasting = app.applicationRun
     val open = openId != null && app.offerings.value.any { it.session == openId }
-    // The session ended on the other side (the list lost it): the sheet goes down with it and the id is dropped.
+    // The session ended on the other side (the list lost it): the page goes back with it and the id is dropped.
     LaunchedEffect(open, openId) { if (!open && openId != null) app.remoteSheet.value = null }
     fun close() { app.remoteSheet.value = null }
-    // The card from below of the profile and the watchlist, edge to edge: it follows the finger, a release goes on from where it
-    // is with the finger's speed, and its top corners are the screen's while it moves.
-    PlaceSheet(open, close = { close() }, onGone = { kept[0] = null }, edgeToEdge = true) {
-        RemoteSheetContent(app, offering, calm, context, density, lasting, ::close)
+    LaunchedEffect(open) {
+        if (open) (flight ?: SwiftlyZoomFlight(RemoteSlot, pick, flights, calm).also { flight = it }).open()
+        else flight?.close { flight = null; kept[0] = null }
+    }
+    val going = flight ?: return
+    PredictiveBackHandler(enabled = open) { events ->
+        var begun = false
+        try {
+            events.collect { e ->
+                if (calm || e.touchX.isNaN()) return@collect
+                val finger = Offset(e.touchX, e.touchY)
+                if (!begun) { begun = true; going.dragBegin(finger) }
+                going.dragTo(finger)
+            }
+            close()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (begun) going.letGo()
+            throw e
+        }
+    }
+    SwiftlyZoomDestination(going, Modifier.fillMaxSize(), onPullDismiss = { close() }, onReopen = { app.remoteSheet.value = offering.session },
+                           bar = true, sourceCorner = SwiftlyMiniTheme.height / 2) {
+        // Nothing here scrolls: every vertical drag is left over, so it pulls the page (`SwiftlyZoomDestination`), and no touch falls through.
+        Box(Modifier.fillMaxSize().background(Theme.reason).scrollable(rememberScrollableState { 0f }, Orientation.Vertical)) {
+            RemoteSheetContent(app, offering, calm, context, density, lasting, ::close)
+        }
     }
 }
 
@@ -225,28 +264,26 @@ private fun RemoteSheetContent(app: SwiftlyApplication, offering: Offering, calm
     }
 
     Box(Modifier.fillMaxSize()) {
-        // The title's picture large and blurred behind the upper part, fading into the ground, darkened.
-        Box(Modifier.fillMaxWidth().fillMaxHeight(0.66f)) {
-            if (offering.image != null) AsyncImage(offering.image, null, Modifier.fillMaxSize().blur(60.dp).graphicsLayer { alpha = 0.5f }, contentScale = ContentScale.Crop)
-            Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Theme.reason))))
-        }
+        // The same backdrop as the player's start, darkened once more (iOS `RemotePlayerScreen`).
+        PlayerBackdrop(offering.itemID, wide = offering.image)
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            Box(Modifier.fillMaxWidth().padding(top = 20.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().padding(top = SwiftlyTokens.Spacing.sm.dp), contentAlignment = Alignment.Center) {
                 Box(Modifier.width(36.dp).height(5.dp).clip(CircleShape).background(Theme.fontQuiet.copy(alpha = 0.5f)))
             }
             // Wide (tablet): one centred column of sensible width, not a stretched screen (iOS `RemotePlayerScreen`, 520).
             val wide = LocalWide.current
             Column(Modifier.weight(1f).align(Alignment.CenterHorizontally).then(if (wide) Modifier.widthIn(max = 520.dp) else Modifier).fillMaxWidth()) {
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 22.dp), verticalAlignment = Alignment.Top) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = SwiftlyPending.playerMenuSide.dp).padding(top = SwiftlyPending.playerTop.dp),
+                horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.lg.dp), verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
                     Text(offering.series?.takeIf { it.isNotEmpty() } ?: offering.name.ifEmpty { offering.titleLine },
-                        style = TextStyle(fontFamily = de.paulherter.swiftly.shared.AppFont, fontSize = de.paulherter.swiftly.design.SwiftlyPending.playerHeadSize.sp,
+                        style = TextStyle(fontFamily = de.paulherter.swiftly.shared.AppFont, fontSize = SwiftlyPending.playerHeadSize.sp,
                             fontWeight = FontWeight.SemiBold), color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(de.paulherter.swiftly.design.SwiftlyPending.playerTitleGap.dp))
+                    Spacer(Modifier.height(SwiftlyPending.playerTitleGap.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Symbol(takeoverIcon(offering.art), 13.dp, color = Theme.fontQuiet)
-                        // iOS `Theme.small` is the `caption.default` token (13), not Android's `caption.small`.
-                        Text(translated("Läuft auf „%@“", offering.device.orEmpty()), style = Theme.caption, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(translated("Läuft auf „%@“", offering.device.orEmpty()), style = Theme.small, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 SwiftlyCloseButton(translated("Player schließen"), AppIcons, { close() })
@@ -257,7 +294,7 @@ private fun RemoteSheetContent(app: SwiftlyApplication, offering: Offering, calm
                     .shadow(24.dp, smoothRoundedShape(Theme.cornerArea), ambientColor = Color.Black, spotColor = Color.Black)
                     .clip(smoothRoundedShape(Theme.cornerArea)).background(Theme.area)) {
                     val poster = offering.poster ?: remember(offering.image) { posterOf(offering.image) }
-                    if (poster != null) AsyncImage(poster, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    if (poster != null) ServerPicture(poster, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 }
             }
             Spacer(Modifier.weight(1f))
@@ -272,7 +309,8 @@ private fun RemoteSheetContent(app: SwiftlyApplication, offering: Offering, calm
                         translated("%lld Sekunden vor", forward)),
                     icon = AppIcons, device = SwiftlyDevice.Phone,
                     onBack = { jump(position - back) },
-                    onToggle = { scope.launch { app.remoteToggle(offering.session, !paused) } },
+                    // The clock stays where it is at the press (iOS `sample = (position(at: .now), .now)`).
+                    onToggle = { jumped = position to System.currentTimeMillis(); scope.launch { app.remoteToggle(offering.session, !paused) } },
                     onForward = { jump(position + forward) },
                 )
             }
@@ -300,7 +338,7 @@ private fun RemoteSheetContent(app: SwiftlyApplication, offering: Offering, calm
                     onClick = {
                         close()
                         lasting.launch {
-                            // After the sheet has gone back, so the player does not open under a closing sheet.
+                            // After the page has gone back, so the player does not open under it.
                             delay(600)
                             hereContinueWatching(app, context, offering, Offset.Zero, density.density, calm)
                         }

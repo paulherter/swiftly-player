@@ -510,6 +510,41 @@ fn changed(ids: &str) -> swiftly_cache::Invalidation {
     swiftly_cache::parse_ws(&message).unwrap()
 }
 
+/// F-443: a film put on the watchlist, then opened without the server from a place that knows nothing of it ("Downloads"):
+/// the stored title carries the new state. A write the server refuses leaves it as it was.
+#[test]
+fn the_stored_title_follows_the_watchlist() {
+    for (refused, stored) in [(false, true), (true, false)] {
+        let (host_a, cache) = cached_host();
+        let healthy = server(up());
+        let net = Script::new(move |r| {
+            if refused && r.url.path().contains("UserFavoriteItems") {
+                return None;
+            }
+            healthy.answer(r)
+        });
+        let first = vm_for(&net, entry(), host_a, Some(account("TOKEN-A")));
+        first.send(DetailIntent::Load);
+        wait_for("page", || first.bottom().ready && !first.busy());
+        first.send(DetailIntent::SetWatchlist { on: true });
+        wait_for("the write", || !first.busy());
+        assert_eq!(first.actions().favorite, !refused);
+
+        net.offline.store(true, Ordering::SeqCst);
+        let mut unknown = entry();
+        unknown.user_data = None;
+        let later = Host {
+            cache: Some(cache),
+            ..host()
+        };
+        let second = vm_for(&net, unknown, later, Some(account("TOKEN-A")));
+        second.send(DetailIntent::Load);
+        wait_for("no answer", || !second.busy());
+        assert_eq!(second.actions().favorite, stored, "refused: {refused}");
+        assert_eq!(second.hero().overview.as_deref(), Some("Text"));
+    }
+}
+
 #[test]
 fn a_second_visit_paints_the_stored_title_while_the_server_is_gone() {
     let (host_a, cache) = cached_host();
@@ -833,4 +868,73 @@ fn a_cache_event_of_the_account_refreshes_once_per_burst_and_other_accounts_do_n
         .entity_cache()
         .apply_event(&scope, &changed(r#""f1""#));
     assert_eq!(path_count(&net, "/Items/f1"), before + 1);
+}
+
+/// A film on the device, the server away: the error page would lie over the only button that works.
+#[test]
+fn a_copy_on_the_device_keeps_the_page_when_the_server_is_away() {
+    let net = Script::new(|_| None);
+    let vm = vm_for(&net, entry(), host(), Some(account("TOKEN-A")));
+    vm.send(DetailIntent::Downloaded { on: true });
+    vm.send(DetailIntent::Load);
+    wait_for("bottom", || vm.bottom().ready);
+    assert_eq!(vm.hero().failure, None);
+    assert!(vm.actions().play.ready.is_ready());
+    assert!(matches!(vm.play(None), PlayAction::Start { .. }));
+
+    // The copy is removed while the page is open: nothing is left to play, so the page says why.
+    vm.send(DetailIntent::Downloaded { on: false });
+    wait_for("failure", || vm.hero().failure.is_some());
+    vm.send(DetailIntent::Downloaded { on: true });
+    assert_eq!(vm.hero().failure, None);
+}
+
+/// F-433: the page asks again by itself only when the server was silent; a refusal waits for the retry button.
+#[test]
+fn a_film_page_waits_for_a_silent_server_and_not_after_a_refusal() {
+    let net = server(up());
+    net.offline.store(true, Ordering::SeqCst);
+    let vm = signed_in(&net);
+    assert!(!vm.bottom().waits_for_server, "nothing was asked yet");
+    vm.send(DetailIntent::Load);
+    wait_for("silent", || {
+        vm.bottom().ready && vm.bottom().waits_for_server && vm.hero().failure.is_some()
+    });
+    assert!(vm.bottom().similar_failed);
+
+    net.offline.store(false, Ordering::SeqCst);
+    vm.send(DetailIntent::Load);
+    wait_for("everything there", || {
+        !vm.bottom().waits_for_server && vm.bottom().similar.len() == 1
+    });
+
+    for status in [401_u16, 403, 404, 500] {
+        let net = server(up());
+        *net.force.lock().unwrap() = Some((status, String::new()));
+        let vm = signed_in(&net);
+        vm.send(DetailIntent::Load);
+        wait_for("refused", || {
+            vm.bottom().ready && vm.bottom().similar_failed && vm.hero().failure.is_some()
+        });
+        assert!(!vm.bottom().waits_for_server, "{status} is an answer");
+    }
+}
+
+/// The similar titles alone: silent (a gateway without its server) and refused.
+#[test]
+fn similar_titles_alone_decide_whether_the_film_page_waits() {
+    for (status, waits) in [(503_u16, true), (500, false)] {
+        let net = server(up());
+        *net.force_path.lock().unwrap() = Some(("/Similar".into(), status, String::new()));
+        let vm = signed_in(&net);
+        vm.send(DetailIntent::Load);
+        wait_for("bottom", || vm.bottom().ready);
+        assert!(vm.bottom().similar_failed);
+        assert_eq!(vm.bottom().waits_for_server, waits, "{status}");
+        // The retry button hears the other answer: the page follows it.
+        let other = if waits { 500 } else { 503 };
+        *net.force_path.lock().unwrap() = Some(("/Similar".into(), other, String::new()));
+        vm.send(DetailIntent::RetrySimilar);
+        wait_for("the new reason", || vm.bottom().waits_for_server != waits);
+    }
 }

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use swiftly_settings::sync::*;
+use swiftly_settings::{KeyValueStore, MemoryStore};
 
 fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
@@ -292,14 +293,61 @@ fn the_android_phone_names_every_synced_key() {
     // catch-all over the keys it did not read, and the sync run hands it the core's per-server and bool key sets.
     assert!(
         apply.contains("if (name in used) continue")
-            && apply.contains("coreSwitchesChanged?.invoke()"),
+            && apply.contains("if (rest) { reloadAll(); coreSwitchesTell() }"),
         "Settings.applySynced must end in a catch-all for every synced key it does not handle by hand"
     );
+    // One call tells the core its switches and lets the open pages ask again (F-411): it must still reach the core.
     assert!(
-        run.contains("applySynced(values,")
-            && run.contains("it.perServer")
-            && run.contains("SyncKind.BOOL"),
-        "SettingsSyncRun.kt must pass the core's per-server and bool keys to applySynced"
+        apply.contains("fun coreSwitchesTell() { coreSwitchesChanged?.invoke();"),
+        "Settings.coreSwitchesTell must hand the stored switches to the core"
+    );
+    // Since the sync belongs to a profile (F-405) the core writes the server's values into the phone's store itself: every
+    // entry must land under the name the phone reads, and the phone must read its settings again after a run.
+    let device = MemoryStore::new();
+    let sent: std::collections::BTreeMap<_, _> = ENTRIES
+        .iter()
+        .filter(|e| e.name != "seerrServer")
+        .map(|e| {
+            let text = match e.kind {
+                Kind::Bool => "true",
+                Kind::Int => "20",
+                Kind::Text => "x",
+                Kind::List => "[\"7\"]",
+                Kind::Json => "{\"a\":\"1\"}",
+            };
+            let value = SyncValue::decode(text, e.kind).expect("a value of the entry's kind");
+            (e.name.to_owned(), value)
+        })
+        .collect();
+    let _ = apply_to_store(&device, "|https://jf.test", &sent);
+    for entry in ENTRIES.iter().filter(|e| e.name != "seerrServer") {
+        let key = if entry.per_server {
+            format!("{}|https://jf.test", entry.name)
+        } else {
+            entry.name.to_owned()
+        };
+        assert!(device.get(&key).is_some(), "{key} did not reach the store");
+    }
+    let taken = run
+        .split("private fun taken()")
+        .nth(1)
+        .and_then(|t| t.split("\n    }\n").next())
+        .unwrap_or_default();
+    assert!(
+        run.contains("profileSyncRun(")
+            && run.contains("ProfileSyncRan.APPLIED -> {\n                if (isFront) taken()")
+            && taken.contains("settings.reloadAll()")
+            && taken.contains("app.settings.coreSwitchesTell()"),
+        "SettingsSyncRun.kt must let the core write the values and read every setting again afterwards"
+    );
+    // The same over the real app, store and server answer, key by key.
+    let proof = std::fs::read_to_string(
+        root.join("../../../../../test/java/de/paulherter/swiftly/ProfileSwitchSyncTest.kt"),
+    )
+    .unwrap_or_default();
+    assert!(
+        proof.contains("@Test fun everySyncedSettingReachesTheDevice()"),
+        "the phone's own test over every synced key is gone"
     );
     for entry in ENTRIES.iter() {
         if matches!(entry.name, "seerrServer") {
@@ -317,6 +365,7 @@ fn the_android_phone_names_every_synced_key() {
                 | "loeschenSperren"
                 | "seerrArrivalDismissed"
                 | "startReihenfolge"
+                | "seerrModus"
         ) {
             continue;
         }

@@ -1,5 +1,7 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.rustcore.LoginFlowEntry
+import de.paulherter.swiftly.rustcore.ServerKind as CoreKind
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -21,18 +23,28 @@ class SignInAgainDestinationTest {
 
     /** u7-5 prefill r3: the user name rides along as its own field, so an address-less destination can still carry it. */
     @Test fun theUserNameOfTheRefusedAccountIsCarried() {
-        val d = signInAgainDestination(ServerKind.Emby, "https://emby.example:8920", "paul")
-        assertEquals("paul", d.user)
+        val d = signInAgainDestination(ServerKind.Emby, "https://emby.example:8920", "user")
+        assertEquals("user", d.user)
         assertEquals(null, signInAgainDestination(ServerKind.Emby, "https://emby.example:8920", "").user)
     }
 
-    /** The Emby form starts with the kept name; the single-user shortcut of the server's list never overwrites it. */
-    @Test fun theEmbyFormStartsWithTheKeptUserName() {
-        val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
-        val app = unsafe.javaClass.getMethod("allocateInstance", Class::class.java).invoke(unsafe, SwiftlyApplication::class.java) as SwiftlyApplication
-        val m = EmbySignInModel(app, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
-            "https://emby.example:8920", {}, {}, userName = "paul")
-        assertEquals("paul", m.user)
-        assertEquals("", m.password)
+    /** A second account on a known Emby server goes through the add-account entry as Emby, so its people are listed first. */
+    @Test fun aKnownEmbyServerAddsAnAccountOrSignsInAgain() {
+        assertEquals(LoginFlowEntry.AddAccount("https://emby.example", CoreKind.EMBY), knownServerEntry(ServerKind.Emby, "https://emby.example", null))
+        assertEquals(LoginFlowEntry.SignInAgain("", "https://emby.example", CoreKind.EMBY), knownServerEntry(ServerKind.Emby, "https://emby.example", null, firstStart = true))
+        assertEquals(LoginFlowEntry.SignInAgain("user", "https://emby.example", CoreKind.EMBY), knownServerEntry(ServerKind.Emby, "https://emby.example", "user"))
     }
+
+    @Test fun plexNeverSignsInAtAnAddress() {
+        assertEquals(null, knownServerEntry(ServerKind.Plex, "https://plex.example", "user"))
+        assertEquals(null, knownServerEntry(ServerKind.Plex, "https://plex.example", null, firstStart = true))
+    }
+
+    @Test fun aKnownJellyfinServerAddsAnAccountOrSignsInAgain() {
+        assertEquals(LoginFlowEntry.AddAccount("https://jf.example", CoreKind.JELLYFIN), knownServerEntry(ServerKind.Jellyfin, "https://jf.example", ""))
+        assertEquals(LoginFlowEntry.SignInAgain("user", "https://jf.example", CoreKind.JELLYFIN), knownServerEntry(ServerKind.Jellyfin, "https://jf.example", "user"))
+        assertEquals(LoginFlowEntry.SignInAgain("", "https://jf.example", CoreKind.JELLYFIN), knownServerEntry(ServerKind.Jellyfin, "https://jf.example", null, firstStart = true))
+    }
+
+    @Test fun withoutAnAddressTheFlowAsksForIt() = assertEquals(null, knownServerEntry(ServerKind.Emby, "", "user"))
 }

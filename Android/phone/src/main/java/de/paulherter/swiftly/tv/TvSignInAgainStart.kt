@@ -37,13 +37,13 @@ internal fun TvSignInAgainStartContent(found: UnreadableAccounts, open: (ServerK
     Box(Modifier.fillMaxSize().background(Theme.reason), contentAlignment = Alignment.Center) {
         Column(Modifier.width(TvSpec.messageWidth), verticalArrangement = Arrangement.spacedBy(TvSpec.pickerCardSpacing)) {
             // Like the phone: the core's own notice, no extra text of ours.
-            found.notice?.let { Text(it, style = TvTheme.body, color = Theme.font) }
+            found.notice?.let { Text(it, style = TvTheme.body, color = Theme.fontText) }
             Column(Modifier.padding(top = TvSpec.pickerCardsTop)) {
-                found.kinds.forEachIndexed { index, raw ->
-                    val kind = ServerKind.from(raw)
-                    TvAction(name = kind.displayName, glyph = Glyph.Server, value = found.label,
+                found.rows.forEachIndexed { index, row ->
+                    val kind = ServerKind.from(row.kind)
+                    TvAction(name = kind.displayName, glyph = Glyph.Server, value = row.under,
                              modifier = if (index == 0) Modifier.focusRequester(first) else Modifier) {
-                        open(kind, found.addressFor(raw), found.userNameFor(raw))
+                        open(kind, row.address, row.user)
                     }
                 }
             }

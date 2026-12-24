@@ -1,11 +1,16 @@
-//! The Downloads page of the shared Rust UI, drawn from `DownloadsVm` parts after `Sources/macOS/MacDownloads.swift`:
-//! "Lädt gerade" rows with the progress ring and a 10 Hz estimate, the finished titles grouped by series, edit mode
-//! (check circles, trash beside the pencil), the series page with its hero and the context menu of an episode row.
-//! Differences from the Swift screens are noted in the code.
+//! The Downloads page of the shared Rust UI, drawn from `DownloadsVm` parts after the app's own page
+//! (`Sources/Shared/DownloadsView.swift`, the tab of the wide layout): the title with the pencil at its right, the storage
+//! bar under it, the rows still loading under "L\u{00E4}dt gerade", the finished titles grouped by series, and in edit mode the
+//! check circles and the delete button at the foot, which asks before it removes anything.
+//!
+//! A finished film opens its title page and a series its series page (`openItem`), the same pages as everywhere; there a
+//! downloaded episode plays from its file. One thing differs on purpose: a right click on a row offers "Bearbeiten" and
+//! "Download entfernen".
 
 use crate::browse;
 use crate::forms::{self, Fm};
 use crate::home::{Form, ins, rgba, text};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -15,22 +20,24 @@ use swiftly_downloads::{
     Art, DownloadItem, DownloadManagerState, DownloadRules, DownloadState, DownloadTransport,
     Effect, Intent, ProgressEstimator, RunningTransfer, TaskParts,
 };
-use swiftly_layout::{Align, Alignment, Point, Rect};
+use swiftly_layout::{Align, Alignment, Point};
+use swiftly_motion::catalogue::Id;
 use swiftly_ui::a11y::{A11yNode, Role};
 use swiftly_ui::components::color;
 use swiftly_ui::icons::Icons;
-use swiftly_ui::popover::{self, Anchor, MenuController, MenuEntry, MenuItem, MenuOutcome};
-use swiftly_ui::{Action, Cx, Env, ImageId, Motion, Node, Paint, PressStyle, Ui, UiEvent, feel};
+use swiftly_ui::popover::{self, MenuController, MenuEntry, MenuItem, MenuOutcome};
+use swiftly_ui::{Action, Animated, Cx, Env, ImageId, Motion, Node, PressStyle, Ui, UiEvent, feel};
 use swiftly_vm::{
     DownloadRow, DownloadServices, DownloadsIntent, DownloadsVm, ListPart, OrphansPart, RowState,
-    StoragePart,
+    StoragePart, Tile,
 };
 
+use crate::live_downloads::{file_stamp, saved_picture};
 use crate::load_sheets::{AddSheet, SeasonSheet, Sheet};
 pub use crate::load_sheets::{LoadRequest, Look, Pictures};
 
 #[path = "downloads_widgets.rs"]
-mod widgets;
+pub(crate) mod widgets;
 use widgets::st;
 
 /// The open sheet as the view reads it; the revision tells the view when it changed.
@@ -130,7 +137,8 @@ fn episode(n: i64, state: DownloadState, loaded: i64) -> DownloadItem {
         format!("e{n}"),
         "u1",
         Art::Episode,
-        format!("Folge {n}"),
+        // The made-up server names its episodes in the language of the app, as a real one does without metadata.
+        swiftly_l10n::t_args("Folge %lld", &[n.into()]),
         900_000_000,
         20.0 + n as f64,
     );
@@ -296,15 +304,13 @@ struct Parts {
     storage: Arc<StoragePart>,
     /// The stored titles with everything the sub lines read (container, quality, runtime).
     items: Arc<Vec<DownloadItem>>,
-    /// The estimated byte count of every loading or paused title, refreshed at 10 Hz.
+    /// The estimated byte count of every loading or paused title, refreshed 30 times a second.
     shown: Vec<(String, i64)>,
+    /// What the ring of each of them shows: it glides after the estimate (`Theme.progressTravel`).
+    rings: Vec<(String, f32)>,
     edit: bool,
     selected: Vec<String>,
-    /// The series page (`DownloadSeriesView`) that is pushed, by group id.
-    series: Option<String>,
-    /// The title whose ring the pointer is over.
-    hover: Option<String>,
-    /// The context menu of a series episode row.
+    /// The question over the delete button, or a list of the add sheet.
     menu: MenuController,
     /// The add popover or the season sheet.
     sheet: Option<SheetPart>,
@@ -312,10 +318,14 @@ struct Parts {
     settled: bool,
     /// Only the sheet draws: the page it floats over is the title page the sheet was opened from.
     sheet_only: bool,
+    /// The page stands in the right column of the profile ([`DownloadsScreen::embedded`]).
+    embedded: bool,
     /// Finished files no list entry claims (u2-1b), read from the core.
     orphans: Arc<OrphansPart>,
-    /// "Unbekannte Dateien entfernen" asked: the row shows the confirmation instead of the button.
-    confirm_orphans: bool,
+    /// How many covers have been saved: a cover that arrives draws the page again.
+    covers: u64,
+    /// The free space on the disk, for the storage bar.
+    free: i64,
 }
 
 struct Ctx {
@@ -324,36 +334,47 @@ struct Ctx {
     posters: Vec<ImageId>,
     /// The folder the engine saved the covers in (`MacDownloads.imageAddress`: disk first); `None` in the demo.
     covers: Option<std::path::PathBuf>,
-    /// Covers read from disk so far, by file name (`None`: no such file).
-    loaded: std::cell::RefCell<HashMap<String, Option<ImageId>>>,
+    /// What is known of the cover files, by file name, since the last cover was saved: the file's stamp, and whether it gave
+    /// a picture. A file that is not there is not in it, so the next build looks again.
+    seen: RefCell<HashMap<String, (u64, bool)>>,
+    /// The count of saved covers `seen` belongs to (`live_downloads::covers_saved`).
+    seen_at: Cell<u64>,
 }
 
-/// The longest edge a cover is decoded to (the row picture at 3x).
-const COVER_EDGE: u32 = 480;
-
 impl Ctx {
-    /// The saved cover of `id` (`account`'s download folder), as the Mac shows it. Over real downloads a title without a
-    /// file gets no picture (the caller draws the ground and the symbol); only the demo list uses generated art.
-    fn picture(&self, cx: &Cx, account: &str, id: &str) -> Option<ImageId> {
+    /// A build of the page begins; `saved`: how many covers have been saved so far. A new one lets every file count again.
+    fn begin_build(&self, cx: &Cx, saved: u64) {
+        cx.kept.borrow_mut().begin_build();
+        if self.seen_at.replace(saved) != saved {
+            self.seen.borrow_mut().clear();
+        }
+    }
+
+    /// The saved cover of `id` (`account`'s download folder), as the Mac shows it (`.fill`): cut to the shape of the
+    /// `space` in pixels it is drawn in, never squeezed into it. Over real
+    /// downloads a title without a file gets no picture (the caller draws the ground and the symbol); only the demo list
+    /// uses generated art. The decoded pictures are kept with the services (`Cx::kept`), not with this screen: the image
+    /// page is never given back, and a page that added its covers on every visit filled it until no new one had room.
+    fn picture(&self, cx: &Cx, account: &str, id: &str, space: (u32, u32)) -> Option<ImageId> {
         let Some(dir) = &self.covers else {
             let h = id.bytes().fold(7_usize, |a, b| {
                 a.wrapping_mul(31).wrapping_add(usize::from(b))
             });
             return self.posters.get(h % self.posters.len().max(1)).copied();
         };
-        let name = DownloadItem::image_name(account, id);
-        if let Some(known) = self.loaded.borrow().get(&name) {
-            return *known;
-        }
-        let read = std::fs::read(dir.join(&name))
-            .ok()
-            .and_then(|b| swiftly_images::decode::decode(&b, COVER_EDGE).ok())
-            .and_then(|d| cx.add_image(d.width, d.height, &d.rgba));
-        // A file that is not there yet stays unknown, so the next frame looks again.
-        if read.is_some() || dir.join(&name).exists() {
-            self.loaded.borrow_mut().insert(name, read);
-        }
-        read
+        let file = DownloadItem::image_name(account, id);
+        let name = format!("{file}@{}x{}", space.0, space.1);
+        let seen = self.seen.borrow().get(&name).copied();
+        let stamp = match seen {
+            Some((_, false)) => return None,
+            Some((stamp, true)) => stamp,
+            None => file_stamp(&dir.join(&file))?,
+        };
+        let picture = saved_picture(cx, dir, &file, stamp, space);
+        self.seen
+            .borrow_mut()
+            .insert(name, (stamp, picture.is_some()));
+        picture
     }
 }
 
@@ -361,19 +382,17 @@ impl Ctx {
 struct Line {
     key: String,
     ring_key: Option<String>,
-    hover_key: String,
     title: String,
     sub: String,
     state: RowState,
     /// A single title that was watched: the picture is dimmed and carries the check (`watchedCheckmark`).
     watched: bool,
     share: Option<f32>,
+    /// The share the ring shows.
+    ring_share: f32,
     picked: Option<bool>,
     group: bool,
     landscape: bool,
-    /// The id for the context menu (series page episode rows only).
-    menu_id: Option<String>,
-    hovered: bool,
     picture: Option<String>,
     /// The account of the download (the cover's file name).
     account: String,
@@ -384,34 +403,64 @@ struct Line {
 /// The width of the content column.
 fn col_w(env: &Env, f: &Fm) -> f32 {
     if f.form == Form::Desktop {
-        (900.0 + 72.0_f32).min(env.size.w) - 72.0
+        env.size.w - 2.0 * browse::metrics(env).edge
     } else {
         env.size.w.min(f.col + 2.0 * f.edge) - 2.0 * f.edge
     }
 }
 
-/// `MacDownloadRow`: image, two lines and the thin bar in a button, the ring beside it (a button of its own); spacing 16,
-/// padding 12 / 10; in edit mode the check circle comes in first and the row takes the area colour on hover.
+/// The picture of a row: a film's or a series' poster and an episode's still (`DownloadRow.packageRow`).
+const POSTER: (f32, f32) = (64.0, 96.0);
+const STILL: (f32, f32) = (148.0, 83.0);
+/// `Radius.thumb`.
+const THUMB_RADIUS: f32 = 8.0;
+/// The gap between the parts of a row (`Spacing.md`).
+const ROW_GAP: f32 = 12.0;
+/// The check circle of edit mode (`SwiftlyDownloadRow` sets the mark in `headingCategory`).
+const CHECK: f32 = 17.0;
+/// The arrow at the end of a series row: `Image(icon:size:)` without a font of its own stands in the body's 17, the size in
+/// the call only picks the stroke.
+const CHEVRON: f32 = 17.0;
+
+/// The width of a row's words: what the picture, the circle and the control at the end leave.
+fn words_width(col: f32, picture: f32, editing: bool, trailing: f32) -> f32 {
+    let check = if editing { CHECK + ROW_GAP } else { 0.0 };
+    let end = if trailing > 0.0 {
+        trailing + ROW_GAP
+    } else {
+        0.0
+    };
+    (col - check - picture - ROW_GAP - end).max(80.0)
+}
+
+/// `SwiftlyDownloadRow`: picture, title, one line and the thin bar in a button, the ring beside it (a button of its own);
+/// 12 between the parts, 8 above and below, no line between rows; in edit mode the check circle comes in first.
 fn line(cx: &Cx, ctx: &Ctx, f: &Fm, env: &Env, l: &Line) -> Node {
     let icons = &ctx.icons;
-    let (iw, ih) = if l.landscape {
-        (142.0, 80.0)
+    let (iw, ih) = if l.landscape { STILL } else { POSTER };
+    let trailing = if l.group {
+        CHEVRON
+    } else if l.picked.is_none() {
+        widgets::RING_HIT
     } else {
-        (76.0, 114.0)
+        0.0
     };
-    let edit_w = if l.picked.is_some() { 18.0 + 16.0 } else { 0.0 };
-    let text_w = (col_w(env, f) - 20.0 - edit_w - iw - 16.0 - 16.0 - 36.0).max(80.0);
+    let text_w = words_width(col_w(env, f), iw, l.picked.is_some(), trailing);
     let sub_colour = match l.state {
         RowState::Loading => crate::look_glow::accent(),
-        RowState::Failed => color::STATE_WARNING,
-        _ => color::TEXT_SECONDARY,
+        RowState::Failed => color::STATE_ERROR,
+        _ => color::TEXT_TERTIARY,
     };
-    let sub_style = swiftly_text::TextStyle::from(st(12.0, 400)).with_tabular();
+    let tracked = |size: f32, weight: u16, tracking: f32| swiftly_design::TextStyle {
+        tracking,
+        ..st(size, weight)
+    };
+    let sub_style = swiftly_text::TextStyle::from(tracked(13.0, 400, 0.09)).with_tabular();
     let mut col = vec![
         text(
             cx,
             &l.title,
-            st(15.0, 600),
+            tracked(15.0, 600, 0.14),
             color::TEXT_PRIMARY,
             Some(1),
             swiftly_text::Align::Start,
@@ -433,7 +482,7 @@ fn line(cx: &Cx, ctx: &Ctx, f: &Fm, env: &Env, l: &Line) -> Node {
         let check = icons
             .node(
                 if on { "check-circle.fill" } else { "circle" },
-                18.0,
+                CHECK,
                 !on,
                 color(if on {
                     crate::look_glow::accent()
@@ -453,12 +502,20 @@ fn line(cx: &Cx, ctx: &Ctx, f: &Fm, env: &Env, l: &Line) -> Node {
                 .opacity(1.0, feel::leap()),
         );
     }
-    let pic = match ctx.picture(cx, &l.account, l.picture.as_deref().unwrap_or(&l.key)) {
-        Some(id) => Node::image(id, iw, ih, touch::CORNER_TILE),
-        // `Theme.area` and the symbol of `tileCharacter`: a series and an episode are "tv", a film "film".
+    // Decoded to the pixels the row shows, so a long list fits the image page.
+    let pixels = |pt: f32| (pt * env.scale).ceil().max(1.0) as u32;
+    let space = (pixels(iw), pixels(ih));
+    let pic = match ctx.picture(
+        cx,
+        &l.account,
+        l.picture.as_deref().unwrap_or(&l.key),
+        space,
+    ) {
+        Some(id) => Node::image(id, iw, ih, THUMB_RADIUS),
+        // `NetworkImage(symbolText: landscape ? "tv" : "film")` on `Theme.area`.
         None => icons
             .node(
-                if l.landscape || l.group {
+                if l.landscape {
                     "television"
                 } else {
                     "film-strip"
@@ -469,45 +526,36 @@ fn line(cx: &Cx, ctx: &Ctx, f: &Fm, env: &Env, l: &Line) -> Node {
             )
             .frame(Some(iw), Some(ih), Alignment::CENTER)
             .background(
-                Node::rect(color(color::SURFACE_CONTROL), touch::CORNER_TILE),
+                Node::rect(color(color::SURFACE_CONTROL), THUMB_RADIUS),
                 Alignment::CENTER,
             ),
     };
     let pic = if l.watched {
-        // `watchedCheckmark(border: 20, spacing: 6)`: the still darker (multiplied by 0.6), a 20 pt disc in the page colour
-        // at 78 % with the check, 6 pt from the top right corner.
-        let dim = Node::rect(
-            swiftly_render::Color::new(0.0, 0.0, 0.0, 0.4),
-            touch::CORNER_TILE,
-        );
+        // `watchedCheckmark` (18, 5): the picture keeps its full colour, the check on its dark disc alone says "gesehen".
         let check = icons
-            .node("check", 11.0, true, color(color::TEXT_PRIMARY))
-            .frame(Some(20.0), Some(20.0), Alignment::CENTER)
+            .node("check", 10.0, true, color(color::TEXT_PRIMARY))
+            .frame(Some(18.0), Some(18.0), Alignment::CENTER)
             .background(
-                Node::rect(rgba(color::SURFACE_BASE, 0.78), 10.0),
+                Node::rect(rgba(color::SURFACE_BASE, 0.78), 9.0),
                 Alignment::CENTER,
             )
-            .padding(ins(6.0, 6.0, 0.0, 0.0));
-        pic.overlay(dim, Alignment::CENTER)
-            .overlay(check, Alignment::TOP_TRAILING)
+            .padding(ins(5.0, 5.0, 0.0, 0.0));
+        pic.overlay(check, Alignment::TOP_TRAILING)
     } else {
         pic
     };
-    inner.push(pic.paint(Paint::Stroke {
-        color: color(color::BORDER_TILE),
-        width: 1.0,
-        radius: touch::CORNER_TILE,
-    }));
-    inner.push(Node::vstack(Align::Start, Some(4.0), col).frame(
+    inner.push(pic);
+    // The words take exactly the room that is left. No spacer behind them: with its gap and its least length it made the row,
+    // and with it the page and the pencil, 20 wider than the window.
+    inner.push(Node::vstack(Align::Start, Some(2.0), col).frame(
         Some(text_w),
         None,
         Alignment::LEADING,
     ));
-    inner.push(Node::spacer());
     // Playing, unfolding and selecting hang on one button; the ring beside it is a button itself.
     let mut main = forms::tappable(
         browse::wide(
-            Node::hstack(Align::Center, Some(16.0), inner),
+            Node::hstack(Align::Center, Some(ROW_GAP), inner),
             Alignment::LEADING,
         ),
         f,
@@ -550,32 +598,22 @@ fn line(cx: &Cx, ctx: &Ctx, f: &Fm, env: &Env, l: &Line) -> Node {
     if l.group {
         parts.push(
             icons
-                .node("caret-right", 13.0, true, color(color::TEXT_TERTIARY))
-                .frame(Some(36.0), None, Alignment::CENTER)
+                .node("caret-right", CHEVRON, true, color(color::TEXT_PRIMARY))
                 .a11y_hidden(),
         );
-    } else if let Some(k) = &l.ring_key {
+    } else if let (Some(k), None) = (&l.ring_key, l.picked) {
         parts.push(widgets::ring(
             cx,
             icons,
             f,
             Some(l.state),
-            l.share.unwrap_or(0.0),
-            l.hovered,
+            l.ring_share,
             k,
-            &l.hover_key,
             l.reveal,
         ));
     }
-    let mut row =
-        Node::hstack(Align::Center, Some(16.0), parts).padding(ins(12.0, 10.0, 12.0, 10.0));
-    if l.picked.is_some() {
-        row = row.hover_surface(color(color::SURFACE_CONTROL), 12.0);
-    }
-    if let Some(id) = &l.menu_id {
-        row = row.on_secondary(Action::from(format!("ctx:{id}").as_str()));
-    }
-    browse::wide(row, Alignment::LEADING)
+    let row = Node::hstack(Align::Center, Some(ROW_GAP), parts).padding(ins(8.0, 0.0, 8.0, 0.0));
+    browse::wide(row, Alignment::LEADING).listed(format!("list.{}", l.key).as_str())
 }
 
 /// The state a title's ring shows: the one the list already put the row under (`ItemRow.state`), so a finished video
@@ -589,7 +627,7 @@ fn ring_state(rows: &[DownloadRow], d: &DownloadItem) -> RowState {
 }
 
 /// The line of a stored title, with the estimated progress.
-fn item_line(p: &Parts, d: &DownloadItem, pick: Option<bool>, menu: bool) -> Line {
+fn item_line(p: &Parts, d: &DownloadItem, pick: Option<bool>) -> Line {
     let loaded = p
         .shown
         .iter()
@@ -604,42 +642,40 @@ fn item_line(p: &Parts, d: &DownloadItem, pick: Option<bool>, menu: bool) -> Lin
     Line {
         key: format!("row:{}", d.id),
         ring_key: Some(format!("ring:{}", d.id)),
-        hover_key: format!("hv:{}", d.id),
         title: d.title.clone(),
         sub: widgets::subline(d, loaded),
         state,
         watched: d.watched,
         share,
+        ring_share: p
+            .rings
+            .iter()
+            .find(|r| r.0 == d.id)
+            .map_or(share.unwrap_or(0.0), |r| r.1),
         picked: pick,
         group: false,
         landscape: d.art == Art::Episode,
-        menu_id: menu.then(|| d.id.clone()),
-        hovered: p.hover.as_deref() == Some(d.id.as_str()),
         picture: Some(d.id.clone()),
         account: d.account.clone(),
         reveal: p.settled,
     }
 }
 
-/// The 1 px hairline between two rows (`Theme.line`).
-fn hairline() -> Node {
-    browse::wide(
-        Node::rect(color(color::BORDER_HAIRLINE), 0.0).frame(None, Some(1.0), Alignment::CENTER),
-        Alignment::CENTER,
-    )
-}
-
+/// `GroupsTitle`: the size of a rail's title, 4 above and 8 below.
 fn heading(cx: &Cx, s: &str) -> Node {
     browse::wide(
         text(
             cx,
             s,
-            st(20.0, 600),
+            swiftly_design::TextStyle {
+                tracking: touch::text::RAIL.tracking,
+                ..st(20.0, 600)
+            },
             color::TEXT_PRIMARY,
             Some(1),
             swiftly_text::Align::Start,
         )
-        .padding(ins(26.0, 0.0, 10.0, 0.0)),
+        .padding(ins(4.0, 0.0, 8.0, 0.0)),
         Alignment::LEADING,
     )
 }
@@ -692,63 +728,22 @@ fn empty_state(cx: &Cx, ctx: &Ctx) -> Node {
     )
 }
 
-/// The Mac's empty state (`EmptyState` in `MacComponents.swift`): a 78 pt disc with a 44 pt symbol, 22, the headline,
-/// 7, the text at most 262 wide. It is centred in the whole content area, not in the page body.
+/// The Mac's empty state: `SwiftlyStatusPage(symbol: "arrow.down.circle", title:, text:)` without an action, the same page
+/// the library family draws (`home::status_page_mac`: disc 64, symbol 28, title 20/600, text 15 within 300). It is
+/// centred in the whole content area, not in the page body.
 fn mac_empty_state(cx: &Cx, ctx: &Ctx) -> Node {
-    let disc = ctx
-        .icons
-        .node(
-            "arrow-circle-down",
-            44.0,
-            true,
-            color(color::TEXT_SECONDARY),
-        )
-        .frame(Some(78.0), Some(78.0), Alignment::CENTER)
-        .background(
-            Node::rect(color(color::SURFACE_CONTROL), 39.0),
-            Alignment::CENTER,
-        );
-    let block = Node::vstack(
-        Align::Center,
-        Some(0.0),
-        vec![
-            disc.padding(ins(0.0, 0.0, 22.0, 0.0)),
-            text(
-                cx,
-                swiftly_l10n::tr("Noch nichts geladen"),
-                st(20.0, 600),
-                color::TEXT_PRIMARY,
-                Some(1),
-                swiftly_text::Align::Center,
-            )
-            .padding(ins(0.0, 0.0, 7.0, 0.0)),
-            text(
-                cx,
-                swiftly_l10n::tr("Lad was runter, bevor der Zug ins Funkloch f\u{00E4}hrt."),
-                st(15.0, 400),
-                color::TEXT_SECONDARY,
-                Some(3),
-                swiftly_text::Align::Center,
-            )
-            .frame(Some(262.0), None, Alignment::CENTER),
-        ],
+    let block = crate::home::status_page_mac(
+        cx,
+        &ctx.icons,
+        "arrow-circle-down",
+        swiftly_l10n::tr("Noch nichts geladen"),
+        swiftly_l10n::tr("Lad was runter, bevor der Zug ins Funkloch f\u{00E4}hrt."),
+        "",
+        false,
+        false,
+        "retry",
     );
     crate::home::fill_frame(block, Alignment::CENTER)
-}
-
-/// Rows of one section with a hairline after each but the last.
-fn with_lines(rows: Vec<Node>) -> Vec<Node> {
-    let n = rows.len();
-    rows.into_iter()
-        .enumerate()
-        .flat_map(|(i, r)| {
-            if i + 1 < n {
-                vec![r, hairline()]
-            } else {
-                vec![r]
-            }
-        })
-        .collect()
 }
 
 fn body(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
@@ -776,38 +771,26 @@ fn body(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
         .filter_map(|i| find(&i.id))
         .collect();
     if !running.is_empty() {
-        // Only failed titles in the group: it must not say they are loading.
-        let all_failed = p
-            .list
-            .rows
-            .iter()
-            .flat_map(|r| r.items.iter())
-            .filter(|i| i.state != RowState::Done)
-            .all(|i| i.state == RowState::Failed);
-        out.push(heading(
-            cx,
-            if all_failed {
-                swiftly_l10n::tr("Fehlgeschlagen")
-            } else if s.offline {
-                swiftly_l10n::tr("Wartet auf Netz")
-            } else {
-                swiftly_l10n::tr("L\u{00E4}dt gerade")
-            },
-        ));
-        out.extend(with_lines(
+        out.push(
+            heading(
+                cx,
+                if s.offline {
+                    swiftly_l10n::tr("Wartet auf Netz")
+                } else {
+                    swiftly_l10n::tr("L\u{00E4}dt gerade")
+                },
+            )
+            .listed("list.running"),
+        );
+        out.extend(
             running
                 .iter()
-                .map(|d| {
-                    line(
-                        cx,
-                        ctx,
-                        f,
-                        env,
-                        &item_line(p, d, pick(&[d.id.as_str()]), false),
-                    )
-                })
-                .collect(),
-        ));
+                .map(|d| line(cx, ctx, f, env, &item_line(p, d, pick(&[d.id.as_str()])))),
+        );
+    }
+    // Between what still loads and what is there (`DownloadOrphanBlock`).
+    if has_orphans(p) {
+        out.push(orphan_rows(cx, ctx, f, p).listed("list.orphans"));
     }
     let mut done_rows = Vec::new();
     for r in &p.list.rows {
@@ -835,17 +818,15 @@ fn body(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
                 &Line {
                     key: format!("grp:{}", r.id),
                     ring_key: None,
-                    hover_key: String::new(),
                     title: r.title.clone(),
                     sub: widgets::group_subline(&done),
                     state: RowState::Done,
                     watched: false,
                     share: None,
+                    ring_share: 0.0,
                     picked: pick(&ids),
                     group: true,
                     landscape: false,
-                    menu_id: None,
-                    hovered: false,
                     picture: Some(r.id.strip_prefix("serie-").unwrap_or(&r.id).to_owned()),
                     account: done.first().map(|d| d.account.clone()).unwrap_or_default(),
                     reveal: false,
@@ -858,7 +839,7 @@ fn body(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
                     ctx,
                     f,
                     env,
-                    &item_line(p, d, pick(&[d.id.as_str()]), false),
+                    &item_line(p, d, pick(&[d.id.as_str()])),
                 ));
             }
         }
@@ -869,13 +850,18 @@ fn body(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
             0.0,
             if running.is_empty() { 4.0 } else { 26.0 },
         ));
-        out.extend(with_lines(done_rows));
-    }
-    if has_orphans(p) {
-        out.push(Node::fixed(0.0, 26.0));
-        out.push(orphan_rows(cx, ctx, f, p));
+        out.extend(done_rows);
     }
     out
+}
+
+/// "N Dateien l\u{00F6}schen? Das geht nicht r\u{00FC}ckg\u{00E4}ngig." for the files no entry claims.
+fn unknown_question(orphans: &OrphansPart) -> String {
+    swiftly_l10n::plural(
+        "%lld Dateien l\u{00F6}schen? Das geht nicht r\u{00FC}ckg\u{00E4}ngig.",
+        orphans.unknown.len() as i64,
+        &[],
+    )
 }
 
 /// Files in the downloads folder that no list entry claims (`DownloadsVm::orphans`, u2-1b).
@@ -885,8 +871,7 @@ fn has_orphans(p: &Parts) -> bool {
 
 /// The rows for files in the downloads folder that no list entry claims (the Apple and Android rows, u2-1b):
 /// "Fertige Downloads gefunden" offers them again, "Unbekannte Dateien entfernen" cleans up the rest. The button of the
-/// second first turns into "N Dateien l\u{00F6}schen? Das geht nicht r\u{00FC}ckg\u{00E4}ngig." with Delete and Cancel; nothing is
-/// deleted before that confirmation.
+/// second asks first ([`DownloadsScreen::ask_unknown`]); nothing is deleted before that question is answered.
 fn orphan_rows(cx: &Cx, _ctx: &Ctx, f: &Fm, p: &Parts) -> Node {
     let pill = |key: &str, label: &str, tone: swiftly_design::Colour| {
         let n = text(
@@ -906,15 +891,15 @@ fn orphan_rows(cx: &Cx, _ctx: &Ctx, f: &Fm, p: &Parts) -> Node {
         .hover_surface(color(color::SURFACE_HOVER), 10.0);
         forms::tappable_kb(n, f, key, 10.0).a11y(A11yNode::new("", Role::Button, label))
     };
-    let row = |title: &str, explain: &str, error: bool, trail: Node| {
+    let row = |title: &str, explain: &str, trail: Node| {
         let words = Node::vstack(
             Align::Start,
-            Some(3.0),
+            Some(0.0),
             vec![
                 text(
                     cx,
                     title,
-                    st(17.0, 600),
+                    st(15.0, 600),
                     color::TEXT_PRIMARY,
                     Some(1),
                     swiftly_text::Align::Start,
@@ -923,32 +908,22 @@ fn orphan_rows(cx: &Cx, _ctx: &Ctx, f: &Fm, p: &Parts) -> Node {
                     cx,
                     explain,
                     st(13.0, 400),
-                    if error {
-                        color::STATE_ERROR
-                    } else {
-                        color::TEXT_SECONDARY
-                    },
+                    color::TEXT_SECONDARY,
                     Some(3),
                     swiftly_text::Align::Start,
                 ),
             ],
         );
         browse::wide(
-            Node::hstack(
-                Align::Center,
-                Some(14.0),
-                vec![words, Node::spacer(), trail],
-            ),
+            Node::hstack(Align::Center, Some(12.0), vec![words, Node::rest(), trail]),
             Alignment::LEADING,
         )
-        .padding(ins(12.0, 14.0, 12.0, 14.0))
     };
     let mut rows = Vec::new();
     if !p.orphans.offers.is_empty() {
         rows.push(row(
             swiftly_l10n::tr("Fertige Downloads gefunden"),
             swiftly_l10n::tr("Die Dateien sind noch da, nur die Liste kennt sie nicht mehr."),
-            false,
             pill(
                 "orphans.reclaim",
                 swiftly_l10n::tr("Wieder aufnehmen"),
@@ -957,416 +932,306 @@ fn orphan_rows(cx: &Cx, _ctx: &Ctx, f: &Fm, p: &Parts) -> Node {
         ));
     }
     if !p.orphans.unknown.is_empty() {
-        let count = p.orphans.unknown.len() as i64;
-        let (explain, trail) = if p.confirm_orphans {
-            (
-                swiftly_l10n::plural(
-                    "%lld Dateien l\u{00F6}schen? Das geht nicht r\u{00FC}ckg\u{00E4}ngig.",
-                    count,
-                    &[],
-                ),
-                Node::hstack(
-                    Align::Center,
-                    Some(10.0),
-                    vec![
-                        pill(
-                            "orphans.cancel",
-                            swiftly_l10n::tr("Abbrechen"),
-                            color::TEXT_PRIMARY,
-                        ),
-                        pill(
-                            "orphans.delete",
-                            swiftly_l10n::tr("L\u{00F6}schen"),
-                            color::STATE_ERROR,
-                        ),
-                    ],
-                ),
-            )
-        } else {
-            (
-                swiftly_l10n::tr(
-                    "Diese Dateien liegen im Download-Ordner, aber in deiner Liste fehlt der Eintrag dazu.",
-                )
-                .to_owned(),
-                pill(
-                    "orphans.ask",
-                    swiftly_l10n::tr("Entfernen"),
-                    color::TEXT_PRIMARY,
-                ),
-            )
-        };
         rows.push(row(
             swiftly_l10n::tr("Unbekannte Dateien entfernen"),
-            &explain,
-            p.confirm_orphans,
-            trail,
+            swiftly_l10n::tr(
+                "Diese Dateien liegen im Download-Ordner, aber in deiner Liste fehlt der Eintrag dazu.",
+            ),
+            pill(
+                "orphans.ask",
+                swiftly_l10n::tr("Entfernen"),
+                color::TEXT_PRIMARY,
+            ),
         ));
     }
-    Node::vstack(Align::Start, Some(8.0), rows)
+    Node::vstack(Align::Start, Some(12.0), rows).padding(ins(12.0, 0.0, 12.0, 0.0))
 }
 
-/// The episodes of one series by season ("Staffel N"), each row with its own still and the context menu.
-fn series_body(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx, id: &str) -> Vec<Node> {
-    let mut out = Vec::new();
-    if !p.list.rows.iter().any(|r| r.id == id) {
-        return out;
-    }
-    // The core order (`DownloadRules::episode_order`): seasons in the order they first appear in it.
-    let ordered = episodes_of(p, id);
-    let mut seasons: Vec<Option<i64>> = Vec::new();
-    for d in &ordered {
-        if !seasons.contains(&d.season) {
-            seasons.push(d.season);
-        }
-    }
-    for season in seasons {
-        if let Some(n) = season {
-            let t = swiftly_design::TextStyle {
-                tracking: -0.2,
-                ..st(22.0, 700)
-            };
-            out.push(browse::wide(
-                text(
-                    cx,
-                    &swiftly_l10n::t_args("Staffel %lld", &[swiftly_l10n::Arg::Int(n)]),
-                    t,
-                    color::TEXT_PRIMARY,
-                    Some(1),
-                    swiftly_text::Align::Start,
-                )
-                .padding(ins(26.0, 0.0, 10.0, 0.0)),
-                Alignment::LEADING,
-            ));
-        }
-        let rows: Vec<Node> = ordered
-            .iter()
-            .filter(|d| d.season == season)
-            .map(|d| {
-                line(
-                    cx,
-                    ctx,
-                    f,
-                    env,
-                    &item_line(p, d, p.edit.then(|| p.selected.contains(&d.id)), true),
-                )
-            })
-            .collect();
-        out.extend(with_lines(rows));
-    }
-    out
-}
-
-/// The episodes of a series in play order (finished and not).
-fn episodes_of<'a>(p: &'a Parts, id: &str) -> Vec<&'a DownloadItem> {
-    let Some(r) = p.list.rows.iter().find(|r| r.id == id) else {
-        return Vec::new();
-    };
-    let mut v: Vec<&DownloadItem> = r
-        .items
-        .iter()
-        .filter_map(|i| p.items.iter().find(|d| d.id == i.id))
-        .collect();
-    let all: Vec<DownloadItem> = v.iter().map(|d| (*d).clone()).collect();
-    let order: Vec<String> = DownloadRules::episode_order(&all)
-        .iter()
-        .map(|d| d.id.clone())
-        .collect();
-    v.sort_by_key(|d| order.iter().position(|id| *id == d.id));
-    v
-}
-
-/// The label of the series button ("Abspielen S2 F6", "Weiter mit ..."): the core's `Item.seriesButton`, as the Mac
-/// takes it from `DownloadRules.nextEpisode` and `TitleText`.
-fn next_label(next: Option<&DownloadItem>) -> String {
-    let Some(next) = next else {
-        return swiftly_l10n::tr("Abspielen").to_owned();
-    };
-    let list = serde_json::to_string(&[next]).unwrap_or_default();
-    let answer = swiftly_vm::download_next_episode(&list, swiftly_l10n::current_locale());
-    serde_json::from_str::<serde_json::Value>(&answer)
-        .ok()
-        .and_then(|v| v["knopftext"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| swiftly_l10n::tr("Abspielen").to_owned())
-}
-
-/// Pencil / cross and, with a selection, the trash button (`EditButton`, `MacDownloadsPage.header`).
-fn buttons(ctx: &Ctx, f: &Fm, p: &Parts, spacing: f32) -> Node {
-    let mut v = Vec::new();
-    if p.edit && !p.selected.is_empty() {
-        v.push(
-            widgets::action_button(
-                &ctx.icons,
-                f,
-                "delete",
-                "trash",
-                false,
-                swiftly_l10n::tr("Entfernen"),
-                false,
-            )
-            .appear_from(1.0, 0.0)
-            .exit_to(1.0, 0.0)
-            .opacity(1.0, feel::leap()),
-        );
-    }
-    v.push(widgets::action_button(
-        &ctx.icons,
-        f,
-        "edit",
-        if p.edit { "x" } else { "pencil-simple.fill" },
-        !p.edit,
-        if p.edit {
-            swiftly_l10n::tr("Fertig")
-        } else {
-            swiftly_l10n::tr("Bearbeiten")
-        },
-        p.edit,
-    ));
-    Node::hstack(Align::Center, Some(spacing), v)
-}
-
-/// The fade of a hero edge: `bands` strips of the page colour, opaque at the edge.
-fn fade(horizontal: bool, len: f32, bands: usize) -> Node {
-    let strips: Vec<Node> = (0..bands)
-        .map(|i| {
-            let a = 1.0 - i as f32 / bands as f32;
-            let r = Node::rect(rgba(color::SURFACE_BASE, a * a), 0.0);
-            if horizontal {
-                r.frame(Some(len / bands as f32), None, Alignment::CENTER)
-            } else {
-                r.frame(None, Some(len / bands as f32), Alignment::CENTER)
-            }
-        })
-        .collect();
-    if horizontal {
-        Node::hstack(Align::Start, Some(0.0), strips)
+/// `DownloadsEditToggle`: the pencil, in edit mode the cross in the accent; a glyph without a field.
+fn edit_toggle(ctx: &Ctx, f: &Fm, p: &Parts) -> Node {
+    let (symbol, tint, label) = if p.edit {
+        ("x", crate::look_glow::accent(), swiftly_l10n::tr("Fertig"))
     } else {
-        Node::vstack(Align::End, Some(0.0), strips.into_iter().rev().collect())
-    }
-}
-
-/// The header of a series page on the Mac: the picture on the right, name, "N Folgen \u{00B7} size" and the buttons.
-fn series_hero(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx, id: &str, title: &str) -> Node {
-    let hero_h = 350.0;
-    let eps = episodes_of(p, id);
-    let owned: Vec<DownloadItem> = eps.iter().map(|d| (*d).clone()).collect();
-    let next = DownloadRules::next_episode(&owned);
-    let backdrop_w = (hero_h * 1.62_f32).min(env.size.w);
-    let mut base = browse::wide(
-        Node::rect(color(color::SURFACE_BASE), 0.0).frame(
-            None,
-            Some(hero_h),
-            Alignment::TOP_LEADING,
-        ),
-        Alignment::TOP_LEADING,
-    );
-    let account = eps.first().map(|d| d.account.as_str()).unwrap_or_default();
-    let first = eps.first();
-    let sid = first
-        .and_then(|d| d.series_identifier.as_deref())
-        .unwrap_or_else(|| id.strip_prefix("serie-").unwrap_or(id));
-    // The header image of the series, else its poster, else the first episode's own picture (`headerImage`).
-    let cover = ctx
-        .picture(cx, account, &format!("{sid}-kopf"))
-        .or_else(|| ctx.picture(cx, account, sid))
-        .or_else(|| first.and_then(|d| ctx.picture(cx, account, &d.id)));
-    if let Some(img) = cover {
-        let pic = Node::image(img, backdrop_w, hero_h, 0.0).opacity(0.75, Motion::Instant);
-        let pic = pic
-            .overlay(fade(true, 220.0, 44), Alignment::LEADING)
-            .overlay(fade(false, 140.0, 28), Alignment::BOTTOM);
-        base = base.overlay(pic, Alignment::TOP_TRAILING);
-    }
-    let count: Vec<&DownloadItem> = eps.clone();
-    let total: i64 = count.iter().map(|d| d.bytes).sum();
-    let sub_style = swiftly_text::TextStyle::from(st(12.0, 400)).with_tabular();
-    let mut rail = vec![widgets::primary_button(
-        cx,
-        f,
-        "next",
-        &next_label(next),
-        next.is_some(),
-    )];
-    rail.push(buttons(ctx, f, p, 12.0));
-    // The header column is 640 pt, but never wider than the page between the 36 pt margins.
-    let edge = 36.0;
-    let col_w = crate::detail_screen::capped(640.0, env.size.w, edge);
-    // `minimumScaleFactor(0.62)` in a 640 x 42 frame: a long name shrinks to fit, down to 62 %, and only then truncates.
-    let t = fitted_title(cx, title, col_w, 0.62);
-    let block = Node::vstack(
-        Align::Start,
-        Some(0.0),
-        vec![
-            text(
-                cx,
-                title,
-                t,
-                color::TEXT_PRIMARY,
-                Some(1),
-                swiftly_text::Align::Start,
-            )
-            .frame(Some(col_w), Some(42.0), Alignment::LEADING),
-            Node::text(
-                cx,
-                &format!(
-                    "{} \u{00B7} {}",
-                    swiftly_l10n::plural("%lld Folgen", count.len() as i64, &[]),
-                    DownloadRules::size(total, widgets::SEP)
-                ),
-                &sub_style,
-                color(color::TEXT_SECONDARY),
-                Some(1),
-                swiftly_text::Align::Start,
-            )
-            .padding(ins(12.0, 0.0, 0.0, 0.0)),
-            Node::hstack(Align::Center, Some(12.0), rail).padding(ins(22.0, 0.0, 0.0, 0.0)),
-        ],
-    )
-    .padding(ins(52.0 + 98.0, edge, 0.0, 0.0));
-    // No back control of its own: the window's back button (and Esc, the mouse back button) is the one way back, as on the
-    // Mac, where the pushed `DownloadSeriesOverviewPage` has only the toolbar's chevron (`go_back` closes the page).
-    base.overlay(block, Alignment::TOP_LEADING)
-}
-
-/// The hero title style (30 bold, tracking -0.5) scaled down so the line fits `width`, never below `min` of its size.
-fn fitted_title(cx: &Cx, title: &str, width: f32, min: f32) -> swiftly_design::TextStyle {
-    let full = swiftly_design::TextStyle {
-        tracking: -0.5,
-        ..st(30.0, 700)
-    };
-    let natural = cx
-        .measure_text(
-            title,
-            &swiftly_text::TextStyle::from(full),
-            Some(1),
-            swiftly_layout::Proposal::NIL,
+        (
+            "pencil-simple.fill",
+            color::TEXT_PRIMARY,
+            swiftly_l10n::tr("Bearbeiten"),
         )
-        .w;
-    if natural <= width {
-        return full;
-    }
-    let k = (width / natural).max(min);
-    swiftly_design::TextStyle {
-        size: full.size * k,
-        tracking: full.tracking * k,
-        ..full
-    }
+    };
+    // The slot of 44 ends at the page's margin (`headerSlot`), so the glyph stands over the rings of the rows.
+    let glyph = ctx
+        .icons
+        .node(symbol, EDIT_GLYPH, p.edit, color(tint))
+        .frame(Some(EDIT_HIT), Some(EDIT_HIT), Alignment::CENTER);
+    forms::tappable(glyph, f, "edit", EDIT_HIT / 2.0)
+        .a11y(A11yNode::new("", Role::Button, label).with_selected(p.edit))
+        .hover_grow()
+}
+
+/// The glyph of the pencil (`Theme.actionSymbol`) and its hit area.
+const EDIT_GLYPH: f32 = 22.0;
+const EDIT_HIT: f32 = 44.0;
+
+/// The height of the delete button (`Size.primaryHeight`), its corner and the ground under it.
+const DELETE_H: f32 = 52.0;
+const DELETE_RADIUS: f32 = 16.0;
+const DELETE_BOTTOM: f32 = 8.0;
+
+/// The words of the delete button and of its question: "3 entfernen \u{00B7} 7,42 GB" (`DeleteBar.title`).
+fn delete_title(items: &[DownloadItem], selected: &[String]) -> String {
+    let bytes: i64 = items
+        .iter()
+        .filter(|d| selected.contains(&d.id))
+        .map(|d| d.bytes)
+        .sum();
+    format!(
+        "{} \u{00B7} {}",
+        // l10n:keep (plural reads the key)
+        swiftly_l10n::plural("%lld entfernen", selected.len() as i64, &[]),
+        DownloadRules::size(bytes, widgets::sep())
+    )
+}
+
+/// `DeleteBar`: the button at the foot of the page in edit mode, grey while nothing is chosen.
+fn delete_bar(cx: &Cx, f: &Fm, p: &Parts, edge: f32) -> Node {
+    let active = !p.selected.is_empty();
+    let label = delete_title(&p.items, &p.selected);
+    // `.primary`: pure white under the dark word, the control grey while nothing is chosen.
+    let (ground, word) = if active {
+        (
+            forms::white_ground(DELETE_RADIUS),
+            crate::look_glow::on_accent(),
+        )
+    } else {
+        (
+            Node::rect(color(color::SURFACE_CONTROL), DELETE_RADIUS),
+            color::TEXT_TERTIARY,
+        )
+    };
+    let style = swiftly_design::TextStyle {
+        tracking: 0.15,
+        ..st(17.0, 600)
+    };
+    let face = browse::wide(
+        text(
+            cx,
+            &label,
+            style,
+            word,
+            Some(1),
+            swiftly_text::Align::Center,
+        ),
+        Alignment::CENTER,
+    )
+    .frame(None, Some(DELETE_H), Alignment::CENTER)
+    .background(ground, Alignment::CENTER);
+    let button = if active {
+        forms::tappable_kb(face, f, "delete", DELETE_RADIUS).hoverable()
+    } else {
+        face.key("delete").disabled(true)
+    };
+    browse::wide(
+        button
+            .a11y(A11yNode::new("", Role::Button, label).disabled(!active))
+            .padding(ins(0.0, edge, DELETE_BOTTOM, edge)),
+        Alignment::CENTER,
+    )
+    .background(
+        Node::rect(color(color::SURFACE_BASE), 0.0),
+        Alignment::CENTER,
+    )
+}
+
+/// `cacheBar`: how much of the room these downloads take, 6 high; the loaded part in the accent, the rest raised.
+fn storage_bar(items: &[DownloadItem], free: i64, w: f32) -> Node {
+    let share = storage_share(items, free);
+    let own = Node::rect(color(crate::look_glow::accent()), 0.0).frame(
+        Some(w * share),
+        Some(6.0),
+        Alignment::LEADING,
+    );
+    own.frame(Some(w), Some(6.0), Alignment::LEADING)
+        .background(
+            Node::rect(color(color::SURFACE_RAISED), 0.0),
+            Alignment::CENTER,
+        )
+        .clipped_rounded(3.0)
+        .a11y_hidden()
+}
+
+/// The loaded part of what the downloads and the free space make together, 0 to 1.
+fn storage_share(items: &[DownloadItem], free: i64) -> f32 {
+    let own = DownloadRules::allocation(items).1.max(0) as f64;
+    (own / (own + free.max(0) as f64).max(1.0)) as f32
 }
 
 fn view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>) -> Node {
     let f = forms::fm(env);
-    // A sheet covers the page; its picker menus come on top of it.
-    let menu = p.menu.overlay(cx, env);
     let overlay = match &p.sheet {
         Some(s) => {
             let sheet = crate::load_sheets::sheet_node(cx, &ctx.icons, env, &s.data);
-            // The quality and sound menus hang over the sheet.
-            Some(match menu {
-                Some(m) => Node::zstack(Alignment::TOP_LEADING, vec![sheet, m]),
-                None => sheet,
-            })
+            // The list of the qualities or sound tracks is a box of its own over the sheet.
+            let list = p
+                .menu
+                .boxed()
+                .map(|m| crate::load_panel::pick_box(cx, env, &m, s.data.spot()));
+            Some(crate::desk::over(sheet, list, Alignment::TOP_LEADING))
         }
-        None => menu,
+        None => match p.menu.boxed() {
+            // The question over the delete button is a sheet of the page (`SwiftlySheet`), its action has a symbol.
+            Some(m) if matches!(m.entries, [MenuEntry::Item(i)] if i.icon.is_some()) => {
+                Some(crate::load_panel::menu_sheet(cx, env, &m))
+            }
+            // The question before unknown files are deleted.
+            Some(m) => Some(crate::load_panel::ask_box(cx, env, &m)),
+            None => p.menu.overlay(cx, env),
+        },
     };
     if p.sheet_only {
-        // The add sheet over a title page: nothing of the Downloads page itself is drawn.
+        // The add sheet over another page: nothing of the Downloads page itself is drawn.
         let none = || Node::fixed(0.0, 0.0);
         return crate::home::fill_frame(none(), Alignment::TOP_LEADING)
             .overlay(overlay.unwrap_or_else(none), Alignment::TOP_LEADING);
     }
-    let series = p
-        .series
-        .as_deref()
-        .and_then(|id| p.list.rows.iter().find(|r| r.id == id));
+    ctx.begin_build(cx, p.covers);
     let any = !p.list.rows.is_empty();
     if f.form != Form::Desktop {
         // Touch and tv keep the shared page with the back header.
-        let (title, mut b) = match series {
-            Some(r) => {
-                let eps = episodes_of(p, &r.id);
-                let owned: Vec<DownloadItem> = eps.iter().map(|d| (*d).clone()).collect();
-                let next = DownloadRules::next_episode(&owned);
-                let mut b = vec![
-                    widgets::primary_button(cx, &f, "next", &next_label(next), next.is_some())
-                        .padding(ins(0.0, 0.0, 8.0, 0.0)),
-                ];
-                b.extend(series_body(cx, env, &f, p, ctx, &r.id));
-                (r.title.clone(), b)
-            }
-            None => (
-                swiftly_l10n::tr("Downloads").to_owned(),
-                body(cx, env, &f, p, ctx),
-            ),
-        };
-        b.push(Node::fixed(0.0, 8.0));
-        return forms::page(
+        let mut b = body(cx, env, &f, p, ctx);
+        b.push(Node::fixed(0.0, if p.edit { 84.0 } else { 8.0 }));
+        let page = forms::page(
             cx,
             &ctx.icons,
             env,
             &f,
-            &title,
-            (any || series.is_some()).then(|| buttons(ctx, &f, p, 14.0)),
+            swiftly_l10n::tr("Downloads"),
+            any.then(|| edit_toggle(ctx, &f, p)),
             b,
             overlay,
         );
+        return if p.edit {
+            page.overlay(delete_bar(cx, &f, p, f.edge), Alignment::BOTTOM)
+        } else {
+            page
+        };
     }
-    match series {
-        Some(r) => mac_series(cx, env, &f, p, ctx, r, overlay),
-        None => {
-            let t = swiftly_design::TextStyle {
-                tracking: -0.5,
-                ..st(30.0, 700)
-            };
-            let mut row = vec![
-                text(
-                    cx,
-                    swiftly_l10n::tr("Downloads"),
-                    t,
-                    color::TEXT_PRIMARY,
-                    Some(1),
-                    swiftly_text::Align::Start,
-                ),
-                Node::spacer(),
-            ];
-            if any {
-                row.push(buttons(ctx, &f, p, 14.0));
-            }
-            let head = browse::wide(
-                Node::hstack(Align::Center, Some(14.0), row),
-                Alignment::LEADING,
-            )
-            .padding(ins(58.0, 0.0, 0.0, 0.0));
-            if any || has_orphans(p) {
-                widgets::mac_page(env, None, head, body(cx, env, &f, p, ctx), overlay)
-            } else {
-                // The empty state sits in the page; a sheet or menu comes over it.
-                let page = widgets::mac_page(env, None, head, Vec::new(), None)
-                    .overlay(mac_empty_state(cx, ctx), Alignment::CENTER);
-                match overlay {
-                    Some(o) => page.overlay(o, Alignment::TOP_LEADING),
-                    None => page,
-                }
-            }
-        }
+    // `TabPage`: the title row every root page has, the pencil at its far edge as soon as there are downloads (it lies over
+    // the row, so the title stands still), then the storage bar 12 under the row and the list 12 under that.
+    let m = browse::metrics(env);
+    let edge = m.edge;
+    if p.embedded {
+        return column_view(p, env, cx, ctx, &f, edge, overlay);
+    }
+    let mut head = browse::wide(
+        browse::title_word(cx, swiftly_l10n::tr("Downloads")),
+        Alignment::LEADING,
+    );
+    if any {
+        head = head.overlay(edit_toggle(ctx, &f, p), Alignment::TRAILING);
+    }
+    let mut rows = vec![head.padding(ins(m.root_top(), 0.0, 0.0, 0.0))];
+    if any {
+        rows.push(
+            storage_bar(&p.items, p.free, env.size.w - 2.0 * edge)
+                .padding(ins(BAR_TOP, 0.0, 0.0, 0.0)),
+        );
+    }
+    rows.push(Node::fixed(0.0, HEAD_BOTTOM));
+    let head = Node::vstack(Align::Start, Some(0.0), rows);
+    if any {
+        widgets::mac_page(
+            env,
+            edge,
+            head,
+            over_the_bar(p, body(cx, env, &f, p, ctx)),
+            foot(cx, &f, env, p, edge, overlay),
+        )
+    } else {
+        // The empty state sits in the page over what the folder still holds; a sheet or menu comes over it.
+        let found = if has_orphans(p) {
+            vec![orphan_rows(cx, ctx, &f, p)]
+        } else {
+            Vec::new()
+        };
+        let page = widgets::mac_page(env, edge, head, found, None)
+            .overlay(mac_empty_state(cx, ctx), Alignment::CENTER);
+        crate::desk::over(page, overlay, Alignment::TOP_LEADING)
     }
 }
 
-fn mac_series(
-    cx: &Cx,
-    env: &Env,
-    f: &Fm,
+/// The list in the right column of the profile (`DownloadsView(subpage: true)` in `PadProfile`): the column's title like
+/// "Konto" beside it, the edit button as a glass disc clear of the X (`closeOverColumn`), no storage bar and no way back.
+/// The column has no ground: the profile and its X lie under it.
+fn column_view(
     p: &Parts,
-    ctx: &Ctx,
-    r: &DownloadRow,
+    env: &Env,
+    cx: &Cx,
+    ctx: &Rc<Ctx>,
+    f: &Fm,
+    edge: f32,
     overlay: Option<Node>,
 ) -> Node {
-    let hero = series_hero(cx, env, f, p, ctx, &r.id, &r.title);
-    widgets::mac_page(
-        env,
-        Some(hero),
-        Node::fixed(0.0, 0.0),
-        series_body(cx, env, f, p, ctx, &r.id),
-        overlay,
-    )
+    let clear = swiftly_render::Color::new(0.0, 0.0, 0.0, 0.0);
+    let any = !p.list.rows.is_empty();
+    let mut title = forms::place_pane_title(cx, swiftly_l10n::tr("Downloads"));
+    if any {
+        let (symbol, label) = if p.edit {
+            ("x", swiftly_l10n::tr("Fertig"))
+        } else {
+            ("pencil-simple.fill", swiftly_l10n::tr("Bearbeiten"))
+        };
+        let disc = forms::glass_glyph(
+            &ctx.icons,
+            f,
+            (symbol, EDIT_GLASS_GLYPH, 0.0),
+            label,
+            "edit",
+        )
+        .frame(Some(EDIT_HIT), Some(EDIT_HIT), Alignment::CENTER)
+        .padding(ins(0.0, 0.0, 0.0, EDIT_CLEAR_OF_X));
+        title = title.overlay(disc, Alignment::TRAILING);
+    }
+    let head = title.padding(ins(forms::PLACE_TOP_PAGE, 0.0, HEAD_BOTTOM, 0.0));
+    if any {
+        let rows = over_the_bar(p, body(cx, env, f, p, ctx));
+        let foot = foot(cx, f, env, p, edge, overlay);
+        return widgets::mac_page_on(clear, env, edge, head, rows, foot);
+    }
+    let found = if has_orphans(p) {
+        vec![orphan_rows(cx, ctx, f, p)]
+    } else {
+        Vec::new()
+    };
+    let page = widgets::mac_page_on(clear, env, edge, head, found, None)
+        .overlay(mac_empty_state(cx, ctx), Alignment::CENTER);
+    crate::desk::over(page, overlay, Alignment::TOP_LEADING)
+}
+
+/// The glyph on the glass disc, and the room the X takes beside it (`Size.controlHeight` and `Spacing.md`).
+const EDIT_GLASS_GLYPH: f32 = 20.0;
+const EDIT_CLEAR_OF_X: f32 = 44.0 + 12.0;
+
+/// From the title's line to the storage bar and from the header to the list. The line is 40 high in a row of 44, so 12
+/// under the row are 14 under the line, as at the library's chips.
+const BAR_TOP: f32 = 14.0;
+const HEAD_BOTTOM: f32 = 12.0;
+
+/// The rows with the room the delete button takes at the foot, so the last one can be scrolled clear of it.
+fn over_the_bar(p: &Parts, mut rows: Vec<Node>) -> Vec<Node> {
+    if p.edit {
+        rows.push(Node::fixed(0.0, 2.0 * (DELETE_H + DELETE_BOTTOM)));
+    }
+    rows
+}
+
+/// What lies over the page: in edit mode the delete button at its foot, and over that a sheet or menu.
+fn foot(cx: &Cx, f: &Fm, env: &Env, p: &Parts, edge: f32, overlay: Option<Node>) -> Option<Node> {
+    if !p.edit {
+        return overlay;
+    }
+    let bar =
+        Node::fixed(env.size.w, env.size.h).overlay(delete_bar(cx, f, p, edge), Alignment::BOTTOM);
+    Some(crate::desk::over(bar, overlay, Alignment::TOP_LEADING))
 }
 
 /// The Downloads page: a UI over a `DownloadsVm`.
@@ -1376,15 +1241,14 @@ pub struct DownloadsScreen {
     edit: bool,
     selected: Vec<String>,
     menu: MenuController,
-    hover: Option<String>,
-    series: Option<String>,
-    opened: Vec<String>,
+    titles: Vec<Tile>,
     closed: bool,
     items: Arc<Vec<DownloadItem>>,
     seen: u64,
     estimators: HashMap<String, ProgressEstimator>,
     reported: HashMap<String, i64>,
     shown: Vec<(String, i64)>,
+    rings: HashMap<String, Animated>,
     last_tick: f64,
     counting: bool,
     sheet: Option<Sheet>,
@@ -1396,9 +1260,17 @@ pub struct DownloadsScreen {
     sheet_dirty: bool,
     settled: bool,
     sheet_only: bool,
-    confirm_orphans: bool,
+    embedded: bool,
+    /// Where the pointer was last, in the page's points.
+    pointer: (f32, f32),
     /// "Wieder aufnehmen" was pressed: the host fetches the server items of the offers ([`Self::take_reclaim`]).
     reclaim_wanted: bool,
+    /// "Erneut versuchen" of the season sheet was pressed: the host reads the seasons again ([`Self::take_season_retry`]).
+    season_retry: bool,
+    /// The pictures are the covers on disk (not the demo's art): the page follows the covers that arrive.
+    real_covers: bool,
+    /// The count of saved covers the page was drawn with last.
+    covers_drawn: u64,
 }
 
 impl DownloadsScreen {
@@ -1440,32 +1312,39 @@ impl DownloadsScreen {
         ] {
             let _ = vm.send(DownloadsIntent::Engine(Box::new(intent)));
         }
-        Self::build(env, cx, vm, false)
+        Self::build(env, cx, vm, None)
     }
 
     /// The page over a view model that is already running (the real app's file downloads).
     pub fn over(env: Env, cx: Cx, vm: DownloadsVm<Dyn>) -> DownloadsScreen {
-        Self::build(env, cx, vm, true)
+        Self::build(env, cx, vm, Some(crate::live_downloads::downloads_dir()))
     }
 
-    /// The page over `vm`; `covers`: the pictures are the saved covers on disk (the real app), not generated demo art.
-    fn build(env: Env, cx: Cx, vm: DownloadsVm<Dyn>, covers: bool) -> DownloadsScreen {
+    /// The page over `vm`; `folder`: the pictures are the covers saved in it (the real app), not generated demo art.
+    fn build(
+        env: Env,
+        cx: Cx,
+        vm: DownloadsVm<Dyn>,
+        folder: Option<std::path::PathBuf>,
+    ) -> DownloadsScreen {
+        let covers = folder.is_some();
         let items = Arc::new(vm.entries());
         let parts = Parts {
             list: vm.list(),
             storage: vm.storage(),
             items: Arc::clone(&items),
             shown: Vec::new(),
+            rings: Vec::new(),
             edit: false,
             selected: Vec::new(),
-            series: None,
-            hover: None,
             menu: MenuController::new(),
             sheet: None,
             settled: false,
             sheet_only: false,
+            embedded: false,
             orphans: vm.orphans(),
-            confirm_orphans: false,
+            covers: 0,
+            free: vm.free(),
         };
         let ctx = Rc::new(Ctx {
             icons: Icons::new(&cx, env.scale),
@@ -1474,8 +1353,9 @@ impl DownloadsScreen {
             } else {
                 crate::art::posters(&cx)
             },
-            covers: covers.then(crate::live_downloads::downloads_dir),
-            loaded: Default::default(),
+            covers: folder,
+            seen: RefCell::default(),
+            seen_at: Cell::new(0),
         });
         let ui = Ui::new(
             move |p: &Parts, env: &Env, cx: &Cx| view(p, env, cx, &ctx),
@@ -1490,15 +1370,14 @@ impl DownloadsScreen {
             edit: false,
             selected: Vec::new(),
             menu: MenuController::new(),
-            hover: None,
-            series: None,
-            opened: Vec::new(),
+            titles: Vec::new(),
             closed: false,
             items,
             seen,
             estimators: HashMap::new(),
             reported: HashMap::new(),
             shown: Vec::new(),
+            rings: HashMap::new(),
             last_tick: f64::NEG_INFINITY,
             counting: false,
             sheet: None,
@@ -1510,8 +1389,12 @@ impl DownloadsScreen {
             sheet_dirty: false,
             settled: false,
             sheet_only: false,
-            confirm_orphans: false,
+            embedded: false,
+            pointer: (-1.0, -1.0),
             reclaim_wanted: false,
+            season_retry: false,
+            real_covers: covers,
+            covers_drawn: 0,
         };
         s.clock(0.0);
         s.sync();
@@ -1534,6 +1417,27 @@ impl DownloadsScreen {
             .unwrap_or_default()
     }
 
+    /// Makes the page the right column of the profile. The host gives it the column's size (`set_env`) and shifts what it
+    /// draws.
+    #[must_use]
+    pub fn embedded(mut self) -> Self {
+        self.embedded = true;
+        self.sync();
+        self
+    }
+
+    /// Closes what lies over the list (a menu, a sheet) or ends the editing. False when there is nothing to close.
+    pub(crate) fn close_front(&mut self) -> bool {
+        self.go_back()
+    }
+
+    /// A wheel notch over the list.
+    pub fn wheel_scroll(&mut self, x: f32, y: f32, dx: f32, dy: f32, now: f64) -> bool {
+        let moved = self.ui.wheel_scroll(x, y, dx, dy, now);
+        self.drain();
+        moved
+    }
+
     /// The view model.
     pub fn vm(&self) -> &DownloadsVm<Dyn> {
         &self.vm
@@ -1542,26 +1446,19 @@ impl DownloadsScreen {
     pub fn editing(&self) -> bool {
         self.edit
     }
-    /// Whether the context menu is open.
+    /// Switches edit mode (tests).
+    #[doc(hidden)]
+    pub fn set_editing(&mut self, on: bool) {
+        self.edit = on;
+        self.selected.clear();
+    }
+    /// Whether the question over the delete button or a list of the add sheet is open.
     pub fn sheet_open(&self) -> bool {
         self.menu.is_open()
     }
-    /// Finished titles tapped to play (ids).
-    pub fn opened(&self) -> &[String] {
-        &self.opened
-    }
-    /// Takes the finished titles that were tapped to play (the host opens the player for them).
-    pub fn take_opened(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.opened)
-    }
-    /// The series page that is pushed, if any (group id).
-    pub fn series(&self) -> Option<&str> {
-        self.series.as_deref()
-    }
-    /// Opens the context menu of a row (`row:<id>`), for tests and goldens.
-    pub fn show_menu(&mut self, key: &str) {
-        let id = key.trim_start_matches("row:").trim_start_matches("grp:");
-        self.open_menu(id, Point::new(260.0, 240.0));
+    /// Takes the finished titles and the series that were tapped in the list (the host opens their pages).
+    pub fn take_titles(&mut self) -> Vec<Tile> {
+        std::mem::take(&mut self.titles)
     }
     /// The ids of the finished files the list lost, once after "Wieder aufnehmen": the host reads their server items and
     /// hands them to [`Self::reclaim`].
@@ -1586,7 +1483,7 @@ impl DownloadsScreen {
             .send(DownloadsIntent::Engine(Box::new(Intent::Reclaim(items))));
     }
 
-    /// Presses a control by its key (`edit`, `delete`, `row:<id>`, `ring:<id>`, `grp:<id>`, `next`), for tests.
+    /// Presses a control by its key (`edit`, `delete`, `row:<id>`, `ring:<id>`, `grp:<id>`), for tests.
     pub fn press(&mut self, key: &str) {
         self.tapped(&Action::from(key));
     }
@@ -1596,6 +1493,7 @@ impl DownloadsScreen {
     }
     /// The pointer moved over the window (hover, tooltips).
     pub fn pointer_move(&mut self, x: f32, y: f32, now: f64) {
+        self.pointer = (x, y);
         self.ui.pointer_move(x, y, now);
         self.drain();
     }
@@ -1604,24 +1502,57 @@ impl DownloadsScreen {
         self.ui.pointer_leave(now);
         self.drain();
     }
-    /// A right click: opens the context menu of a series episode row.
+    /// A right click: nothing here takes one, as on the Mac (the pencil removes downloads).
     pub fn secondary_click(&mut self, x: f32, y: f32, now: f64) -> bool {
         let used = self.ui.secondary_click(x, y, now);
         self.drain();
         used
     }
 
-    fn open_menu(&mut self, id: &str, at: Point) {
-        let item = MenuItem::new(
-            Action::from(format!("ctxdel:{id}").as_str()),
-            swiftly_l10n::tr("Download entfernen"),
-        )
-        .destructive();
-        self.menu.open(
-            vec![MenuEntry::Item(item)],
-            Anchor::Pointer(at),
-            feel::DROPDOWN_WIDTH,
-            false,
+    /// The question over the delete button (`SwiftlySheet(title: deleteTitle)`): the same words and "Entfernen".
+    fn ask_delete(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        let remove = MenuItem::new("delete.go", swiftly_l10n::tr("Entfernen"))
+            .icon("trash")
+            .destructive();
+        let title = delete_title(&self.items, &self.selected);
+        let at = self.spot_on("delete");
+        self.menu
+            .open_boxed(vec![MenuEntry::Item(remove)], title, at);
+    }
+
+    /// Where the box of a button hangs: at the click on it, else (the keyboard) in its middle.
+    fn spot_on(&self, key: &str) -> Point {
+        let Some([x, y, w, h]) = self.ui.frame_of(key) else {
+            return Point::new(260.0, 240.0);
+        };
+        let (px, py) = self.pointer;
+        if (x..=x + w).contains(&px) && (y..=y + h).contains(&py) {
+            Point::new(px, py)
+        } else {
+            Point::new(x + w / 2.0, y + h / 2.0)
+        }
+    }
+
+    /// The question before the unknown files are deleted (`DownloadOrphanBlock`): a box at the button that asked, with
+    /// "L\u{00F6}schen" alone. Esc or a click beside it deletes nothing.
+    fn ask_unknown(&mut self) {
+        let orphans = self.vm.orphans();
+        if orphans.unknown.is_empty() {
+            return;
+        }
+        let at = self.spot_on("orphans.ask");
+        self.open_unknown_question(&orphans, at);
+    }
+
+    fn open_unknown_question(&mut self, orphans: &OrphansPart, at: Point) {
+        let delete = MenuItem::new("orphans.delete", swiftly_l10n::tr("L\u{00F6}schen"));
+        self.menu.open_boxed(
+            vec![MenuEntry::Item(delete.destructive())],
+            unknown_question(orphans),
+            at,
         );
     }
 
@@ -1632,9 +1563,8 @@ impl DownloadsScreen {
             self.seen = v;
             self.items = Arc::new(self.vm.entries());
         }
-        let storage = self.vm.storage();
         if (changed || self.sheet_dirty) && self.sheet.is_some() {
-            let no_wlan = storage.only_over_wlan && storage.waiting_for_wlan;
+            let no_wlan = !self.vm.may_load();
             match self.sheet.as_mut() {
                 Some(Sheet::Add(a)) => a.refresh(&self.vm, no_wlan),
                 Some(Sheet::Season(s)) => s.refresh(&self.vm),
@@ -1644,29 +1574,39 @@ impl DownloadsScreen {
             self.sheet_dirty = false;
         }
         let orphans = self.vm.orphans();
-        if orphans.unknown.is_empty() {
-            self.confirm_orphans = false;
+        // The open question names what would be deleted now: it goes with the last file and follows a new count.
+        if self.sheet.is_none()
+            && let Some(asked) = self.menu.boxed()
+            && matches!(asked.entries, [MenuEntry::Item(i)] if i.action == Action::from("orphans.delete"))
+            && (orphans.unknown.is_empty() || asked.title != unknown_question(&orphans))
+        {
+            let at = asked.at;
+            if orphans.unknown.is_empty() {
+                self.menu.close();
+            } else {
+                self.open_unknown_question(&orphans, at);
+            }
         }
         let list = self.vm.list();
-        // The last episode gone, the page gone.
-        if self
-            .series
-            .as_deref()
-            .is_some_and(|id| !list.rows.iter().any(|r| r.id == id))
-        {
-            self.series = None;
-        }
         self.selected
             .retain(|s| self.items.iter().any(|i| &i.id == s));
+        let covers = self.covers_now();
+        self.covers_drawn = covers;
         self.ui.set_parts(Parts {
             list,
             storage: self.vm.storage(),
             items: Arc::clone(&self.items),
             shown: self.shown.clone(),
+            rings: self
+                .shown
+                .iter()
+                .filter_map(|(id, _)| {
+                    let ring = self.rings.get(id)?;
+                    Some((id.clone(), widgets::ring_step(ring.value() as f32)))
+                })
+                .collect(),
             edit: self.edit,
             selected: self.selected.clone(),
-            series: self.series.clone(),
-            hover: self.hover.clone(),
             menu: self.menu.clone(),
             sheet: self.sheet.clone().map(|s| SheetPart {
                 rev: self.sheet_rev,
@@ -1674,14 +1614,17 @@ impl DownloadsScreen {
             }),
             settled: self.settled,
             sheet_only: self.sheet_only,
+            embedded: self.embedded,
             orphans,
-            confirm_orphans: self.confirm_orphans,
+            covers,
+            free: self.vm.free(),
         });
     }
 
     /// Opens the add popover or the season sheet. This is the hook of the download buttons on Detail and Series: they
     /// build a [`LoadRequest`] and the host hands it to the Downloads page in front (the page opens first if it is not).
     pub fn request_load(&mut self, request: LoadRequest) {
+        self.season_retry = false;
         self.menu.close();
         let audio_language = self.audio_language();
         self.sheet = Some(match request {
@@ -1730,7 +1673,7 @@ impl DownloadsScreen {
         self.sync();
     }
 
-    /// Draws only the sheet (it floats over the title page it was opened from, not over the Downloads page).
+    /// Draws only the sheet (it floats over the page it was opened from, not over the Downloads page).
     pub fn set_sheet_only(&mut self, on: bool) {
         self.sheet_only = on;
         self.sheet_dirty = true;
@@ -1739,6 +1682,12 @@ impl DownloadsScreen {
     /// Whether only the sheet draws (see [`DownloadsScreen::set_sheet_only`]).
     pub fn is_sheet_only(&self) -> bool {
         self.sheet_only
+    }
+
+    /// Whether the page is the root of the Downloads section (not the add sheet alone):
+    /// the window's top row stands over it.
+    pub fn is_root(&self) -> bool {
+        !self.sheet_only
     }
 
     /// Whether the add popover or the season sheet is open.
@@ -1751,6 +1700,19 @@ impl DownloadsScreen {
         match &self.sheet {
             Some(Sheet::Season(s)) => s.sel.batches(),
             _ => Vec::new(),
+        }
+    }
+
+    /// "Erneut versuchen" was pressed in the season sheet since last asked.
+    pub fn take_season_retry(&mut self) -> bool {
+        std::mem::take(&mut self.season_retry)
+    }
+
+    /// The seasons are read once more: the sheet is back to "wird gelesen …", whatever the read before left in it.
+    pub fn season_restarted(&mut self) {
+        if let Some(Sheet::Season(s)) = self.sheet.as_mut() {
+            s.sel.begin_load();
+            self.sheet_dirty = true;
         }
     }
 
@@ -1770,7 +1732,7 @@ impl DownloadsScreen {
         }
     }
 
-    /// The Delete key: removes the selected rows in edit mode (also on the series page). True when it did something.
+    /// The Delete key: removes the selected rows in edit mode. True when it did something.
     pub fn delete_key(&mut self) -> bool {
         if self.sheet.is_some() || !self.edit || self.selected.is_empty() {
             return false;
@@ -1797,7 +1759,7 @@ impl DownloadsScreen {
             self.selected.clear();
             true
         } else {
-            self.series.take().is_some()
+            false
         }
     }
 
@@ -1824,21 +1786,17 @@ impl DownloadsScreen {
         }
     }
 
-    /// Opens the menu of a picker button of the sheet under that button (`Ui::frame_of(key)`). False when the sheet has
-    /// no such menu or the button has not been laid out yet.
+    /// Opens the list of a choice of the sheet; the page draws it as a box over the sheet. False when the sheet has none.
     fn open_sheet_menu(&mut self, key: &str) -> bool {
         let Some(entries) = self.sheet.as_ref().and_then(|s| s.menu(key)) else {
             return false;
         };
-        let Some(f) = self.ui.frame_of(key) else {
-            return false;
+        let title = if key.ends_with("sound") {
+            swiftly_l10n::tr("Ton")
+        } else {
+            swiftly_l10n::tr("Qualit\u{00E4}t")
         };
-        self.menu.open(
-            entries,
-            Anchor::Button(Rect::new(f[0], f[1], f[2], f[3])),
-            feel::DROPDOWN_WIDTH,
-            false,
-        );
+        self.menu.open_boxed(entries, title, Point::new(0.0, 0.0));
         true
     }
 
@@ -1853,7 +1811,6 @@ impl DownloadsScreen {
                 self.sheet = None;
                 return;
             }
-            // A picker button opens its menu under itself (quality, sound); without a laid-out button the old cycling stays.
             if let Some(t) = Sheet::TRIGGERS.into_iter().find(|t| is(t))
                 && self.open_sheet_menu(t)
             {
@@ -1862,12 +1819,39 @@ impl DownloadsScreen {
             let keys = self.sheet.as_ref().map(Sheet::keys).unwrap_or_default();
             if let Some(k) = keys.into_iter().find(|k| is(k)) {
                 self.menu.close();
+                if k == "load.cell"
+                    && let Some(store) = self.settings.as_deref()
+                {
+                    // `model.onlyOverWLAN = false`: the answer holds from now on, like the switch in the settings.
+                    let off = swiftly_settings::Value::Bool(false);
+                    crate::store::set_logged(store, "nurUeberWLAN", off);
+                }
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0.0, |d| d.as_secs_f64());
+                // "Laden" of the selection: the download sheet of the chosen episodes takes its place (`LoadFlow`).
+                if k == "sel.go"
+                    && let Some(Sheet::Season(s)) = &self.sheet
+                {
+                    self.sheet = s.confirmation(now).map(|a| Sheet::Add(Box::new(a)));
+                    self.sheet_dirty = true;
+                    return;
+                }
+                if k == "load.cell"
+                    && let Some(store) = self.settings.as_deref()
+                {
+                    crate::store::set_logged(
+                        store,
+                        "nurUeberWLAN",
+                        swiftly_settings::Value::Bool(false),
+                    );
+                }
+                if k == "sel.retry" {
+                    self.season_retry = true;
+                }
                 let done = match self.sheet.as_mut() {
                     Some(Sheet::Add(s)) => s.act(&k, &self.vm),
-                    Some(Sheet::Season(s)) => s.act(&k, &self.vm, now),
+                    Some(Sheet::Season(s)) => s.act(&k),
                     None => None,
                 };
                 if done == Some(true) {
@@ -1881,39 +1865,24 @@ impl DownloadsScreen {
         if is("orphans.reclaim") {
             self.reclaim_wanted = true;
         } else if is("orphans.ask") {
-            self.confirm_orphans = true;
-        } else if is("orphans.cancel") {
-            self.confirm_orphans = false;
+            self.ask_unknown();
         } else if is("orphans.delete") {
-            // Only after the confirmation row: the core deletes the files it listed as unknown.
-            self.confirm_orphans = false;
+            // Only the row of the question reports it: the core deletes the files it listed as unknown.
+            self.menu.close();
             let _ = self.vm.send(DownloadsIntent::Engine(Box::new(
                 Intent::RemoveUnknownFiles,
             )));
         } else if is("edit") {
+            self.menu.close();
             self.edit = !self.edit;
             self.selected.clear();
         } else if is("delete") {
+            self.ask_delete();
+        } else if is("delete.go") {
+            self.menu.close();
             let ids = std::mem::take(&mut self.selected);
             self.remove(&ids);
             self.edit = false;
-        } else if is("next") {
-            let owned: Vec<DownloadItem> = self
-                .series
-                .as_deref()
-                .map(|id| {
-                    self.vm
-                        .list()
-                        .rows
-                        .iter()
-                        .find(|r| r.id == id)
-                        .map(|r| r.items.iter().filter_map(|i| self.vm.item(&i.id)).collect())
-                        .unwrap_or_default()
-                })
-                .unwrap_or_default();
-            if let Some(n) = DownloadRules::next_episode(&owned) {
-                self.opened.push(n.id.clone());
-            }
         }
         let list = self.vm.list();
         for r in &list.rows {
@@ -1927,8 +1896,7 @@ impl DownloadsScreen {
                 if self.edit {
                     self.toggle(&group_ids);
                 } else {
-                    // Pushes `DownloadSeriesView`.
-                    self.series = Some(r.id.clone());
+                    self.titles.push(crate::live_offline::series_tile(r));
                 }
             }
             for i in &r.items {
@@ -1937,23 +1905,17 @@ impl DownloadsScreen {
                     if self.edit {
                         self.toggle(std::slice::from_ref(id));
                     } else if i.state == RowState::Done {
-                        self.opened.push(id.clone());
+                        // A single title leads to its title page (`openItem`).
+                        self.titles.extend(
+                            self.vm
+                                .item(id)
+                                .map(|d| crate::live_offline::title_tile(&d)),
+                        );
                     }
-                } else if is(&format!("ring:{id}")) {
-                    // `ringClick`: loading pauses, paused, failed and waiting resume, finished does nothing.
-                    let intent = match i.state {
-                        RowState::Loading => Some(DownloadsIntent::Pause(id.clone())),
-                        RowState::Waiting | RowState::Paused | RowState::Failed => {
-                            Some(DownloadsIntent::Resume(id.clone()))
-                        }
-                        RowState::Done => None,
-                    };
-                    if let Some(intent) = intent {
-                        let _ = self.vm.send(intent);
-                    }
-                } else if is(&format!("ctxdel:{id}")) {
-                    self.menu.close();
-                    self.remove(std::slice::from_ref(id));
+                } else if is(&format!("ring:{id}"))
+                    && let Some(intent) = crate::live_downloads::ring_press(i.state, id)
+                {
+                    let _ = self.vm.send(intent);
                 }
             }
         }
@@ -1971,28 +1933,45 @@ impl DownloadsScreen {
         }
     }
 
-    /// The 10 Hz timeline of `MacDownloadRow`: while bytes arrive the number, bar and ring read the estimate between
-    /// two reports; paused titles stand at the larger of estimate and report.
+    /// The timeline of `DownloadRow` (`TimelineView(.animation(minimumInterval: 1.0 / 30))`): while bytes arrive the number
+    /// and the bar read the estimate between two reports, and the ring glides after it; paused titles stand at the larger of
+    /// estimate and report.
     fn clock(&mut self, now: f64) {
+        for ring in self.rings.values_mut() {
+            ring.advance(now);
+        }
         let t = now / 1000.0;
-        if t - self.last_tick < 0.1 {
+        // Half a millisecond of tolerance, or every second frame of a 60 Hz screen comes a hair too early.
+        if t - self.last_tick < 1.0 / 30.0 - 0.000_5 {
             return;
         }
         self.last_tick = t;
         let storage = self.vm.storage();
         let no_network = storage.offline || storage.waiting_for_wlan;
+        // Without motion the arc is simply where it belongs.
+        let travel = if self.ui.env().reduce_motion {
+            Motion::Instant
+        } else {
+            feel::of(Id::Follow)
+        };
         let mut shown = Vec::new();
         let mut counting = false;
         for d in self.vm.entries() {
             if !matches!(d.state, DownloadState::Loads | DownloadState::Halted) {
                 self.estimators.remove(&d.id);
                 self.reported.remove(&d.id);
+                self.rings.remove(&d.id);
                 continue;
             }
             let comes = d.state == DownloadState::Loads && !no_network;
             let e = self.estimators.entry(d.id.clone()).or_default();
-            if self.reported.get(&d.id) != Some(&d.loaded) {
-                e.report(d.loaded, d.bytes, t);
+            let before = self.reported.get(&d.id);
+            if before != Some(&d.loaded) {
+                if before.is_none() {
+                    e.begin(d.loaded, d.bytes, t);
+                } else {
+                    e.report(d.loaded, d.bytes, t);
+                }
                 self.reported.insert(d.id.clone(), d.loaded);
             }
             if !comes {
@@ -2004,6 +1983,14 @@ impl DownloadsScreen {
                 e.value(t).max(d.loaded)
             };
             counting |= comes;
+            if d.bytes > 0 {
+                let share = (v as f64 / d.bytes as f64).clamp(0.0, 1.0);
+                let ring = self
+                    .rings
+                    .entry(d.id.clone())
+                    .or_insert_with(|| Animated::new(share));
+                ring.set_target(share, now, travel);
+            }
             shown.push((d.id.clone(), v));
         }
         self.shown = shown;
@@ -2022,7 +2009,7 @@ impl DownloadsScreen {
     pub fn covers(&self) -> bool {
         true
     }
-    /// Back: closes the menu, then edit mode, then the series page, then the page.
+    /// Back: closes the menu, then edit mode, then the page.
     pub fn back(&mut self, _now: f64) -> bool {
         if !self.go_back() {
             self.closed = true;
@@ -2035,6 +2022,7 @@ impl DownloadsScreen {
     }
     /// A finger goes down.
     pub fn touch_down(&mut self, x: f32, y: f32, now: f64) {
+        self.pointer = (x, y);
         self.ui.touch_down(x, y, now);
         self.drain();
     }
@@ -2087,9 +2075,26 @@ impl DownloadsScreen {
         let wants = self.wants_frame();
         (list, wants)
     }
-    /// Another frame is wanted (the loading rows count at 10 Hz).
+    /// Another frame is wanted (the loading rows count, a ring is on its way).
     pub fn wants_frame(&self) -> bool {
-        self.ui.needs_frame() || self.counting
+        // A closed page waits for no transfer and no cover: until it asks for no frame it stays in front, unseen, and takes
+        // the clicks.
+        self.ui.needs_frame()
+            || !self.closed
+                && (self.counting
+                    || self.rings.values().any(Animated::is_active)
+                    || self.real_covers
+                        && (crate::live_downloads::covers_coming()
+                            || self.covers_drawn != crate::live_downloads::covers_saved()))
+    }
+
+    /// The count of saved covers this page follows (the demo list has none).
+    fn covers_now(&self) -> u64 {
+        if self.real_covers {
+            crate::live_downloads::covers_saved()
+        } else {
+            0
+        }
     }
     /// The services the renderers read.
     pub fn cx(&self) -> &Cx {
@@ -2106,33 +2111,8 @@ impl DownloadsScreen {
 
     fn drain(&mut self) {
         for ev in self.ui.take_events() {
-            match ev {
-                UiEvent::Tap(a) => self.tapped(&a),
-                UiEvent::HoverChanged { action, entered } => {
-                    let found = self
-                        .items
-                        .iter()
-                        .find(|i| action == Action::from(format!("hv:{}", i.id).as_str()))
-                        .map(|i| i.id.clone());
-                    if let Some(id) = found {
-                        if entered {
-                            self.hover = Some(id);
-                        } else if self.hover.as_deref() == Some(id.as_str()) {
-                            self.hover = None;
-                        }
-                    }
-                }
-                UiEvent::Secondary { action, x, y } => {
-                    let found = self
-                        .items
-                        .iter()
-                        .find(|i| action == Action::from(format!("ctx:{}", i.id).as_str()))
-                        .map(|i| i.id.clone());
-                    if let Some(id) = found {
-                        self.open_menu(&id, Point::new(x, y));
-                    }
-                }
-                _ => {}
+            if let UiEvent::Tap(a) = ev {
+                self.tapped(&a);
             }
         }
     }
@@ -2142,22 +2122,75 @@ impl DownloadsScreen {
 mod core_rule_tests {
     use super::*;
 
+    /// As on the Mac a row has no menu: a right click does nothing, and the pencil leads to removing.
     #[test]
-    fn the_series_button_text_and_the_group_rule_are_the_cores() {
+    fn a_row_has_no_menu_and_the_pencil_removes_what_is_chosen() {
+        let env = Env::new(
+            swiftly_layout::Size::new(1280.0, 800.0),
+            1.0,
+            swiftly_ui::Idiom::Desktop,
+        );
+        let mut s = DownloadsScreen::new(env, Cx::deterministic(), Scenario::Mixed);
+        let _ = s.frame(0.0);
+        for key in ["row:f1", "grp:serie-s1"] {
+            let [x, y, w, h] = s.ui.frame_of(key).expect(key);
+            assert!(!s.secondary_click(x + w / 2.0, y + h / 2.0, 10.0), "{key}");
+        }
+        assert!(!s.sheet_open());
+        assert!(s.ui.frame_of("edit").is_some(), "the pencil is on the page");
+        s.press("edit");
+        assert!(s.editing());
+        s.press("row:f1");
+        let _ = s.frame(40.0);
+        s.press("delete");
+        assert!(s.sheet_open(), "the question of the Mac");
+        let _ = s.frame(60.0);
+        // The box of the page with its title and "Entfernen", not a list at the button.
+        let card = s.ui.frame_of("load-card").expect("the box");
+        assert_eq!(card[2], crate::load_panel::CLICK_W);
+        assert!(s.ui.frame_of("delete.go").is_some());
+        assert!(s.ui.frame_of("menu-panel").is_none());
+        s.back(70.0);
+        assert!(!s.sheet_open() && s.editing(), "Esc removes nothing");
+        assert_eq!(s.selected(), ["f1".to_owned()]);
+        s.press("delete");
+        s.press("delete.go");
+        assert!(!s.editing() && !s.sheet_open(), "removed, back to the list");
+    }
+
+    #[test]
+    fn the_group_rule_is_the_cores_and_a_group_opens_its_series() {
         let e = episode(2, DownloadState::Done, 900_000_000);
-        assert_eq!(next_label(Some(&e)), "Abspielen S1 · F2");
-        assert_eq!(next_label(None), "Abspielen");
         // A series with one finished episode is still a series group on the Mac (`DownloadRules.grouped`).
         assert!(matches!(
             DownloadRules::grouped(std::slice::from_ref(&e)).as_slice(),
             [swiftly_downloads::DownloadGroup::Series { .. }]
         ));
+        // `DownloadsView.rowFor`: the row of a series hands on the id and the name of the series, never the group's own id.
+        let mut now = 0.0;
+        let env = Env::new(
+            swiftly_layout::Size::new(1280.0, 800.0),
+            1.0,
+            swiftly_ui::Idiom::Desktop,
+        );
+        let mut s = DownloadsScreen::new(env, Cx::deterministic(), Scenario::Mixed);
+        let _ = s.frame(now);
+        s.press("grp:serie-s1");
+        now += 20.0;
+        let _ = s.frame(now);
+        let taken = s.take_titles();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].id, "s1");
+        assert_eq!(taken[0].title, "Die Nachbarn");
+        assert_eq!(taken[0].facts.kind.as_deref(), Some("Series"));
+        assert!(s.take_titles().is_empty(), "it is handed on once");
     }
 }
 
 #[cfg(test)]
 mod cover_tests {
     use super::*;
+    use swiftly_render::Atlas;
 
     fn png(w: u32, h: u32) -> Vec<u8> {
         let mut out = Vec::new();
@@ -2183,28 +2216,244 @@ mod cover_tests {
             icons: Icons::new(&cx, 1.0),
             posters: Vec::new(),
             covers: Some(dir.clone()),
-            loaded: Default::default(),
+            seen: RefCell::default(),
+            seen_at: Cell::new(0),
         };
         assert!(
-            live.picture(&cx, "u1", "f1").is_some(),
+            live.picture(&cx, "u1", "f1", (64, 96)).is_some(),
             "the saved cover is read"
         );
         assert!(
-            live.picture(&cx, "u1", "f2").is_none(),
+            live.picture(&cx, "u1", "f2", (64, 96)).is_none(),
             "no file: no generated art"
         );
         assert!(
-            live.picture(&cx, "u2", "f1").is_none(),
+            live.picture(&cx, "u2", "f1", (64, 96)).is_none(),
             "another account's cover is not shared"
         );
         let demo = Ctx {
             icons: Icons::new(&cx, 1.0),
             posters: crate::art::posters(&cx),
             covers: None,
-            loaded: Default::default(),
+            seen: RefCell::default(),
+            seen_at: Cell::new(0),
         };
-        assert!(demo.picture(&cx, "u1", "f2").is_some());
+        assert!(demo.picture(&cx, "u1", "f2", (64, 96)).is_some());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An opaque magenta poster: a colour nothing else on the page has.
+    fn poster() -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut e = png::Encoder::new(&mut out, 320, 480);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        let mut wr = e.write_header().expect("header");
+        wr.write_image_data(&[255_u8, 0, 255, 255].repeat(320 * 480))
+            .expect("data");
+        drop(wr);
+        out
+    }
+
+    /// The page over the downloads of the sample list, with the covers of `dir`; nothing loads, so nothing but a cover
+    /// draws the page again.
+    fn page(cx: &Cx, dir: &std::path::Path) -> DownloadsScreen {
+        let env = Env::new(
+            swiftly_layout::Size::new(1280.0, 800.0),
+            1.0,
+            swiftly_ui::Idiom::Desktop,
+        );
+        let mut list = DownloadsScreen::new(env, Cx::deterministic(), Scenario::Mixed);
+        list.press("ring:f1");
+        DownloadsScreen::build(env, cx.clone(), list.vm().clone(), Some(dir.to_path_buf()))
+    }
+
+    /// The names of every cover the page can ask for.
+    fn names(s: &DownloadsScreen) -> Vec<String> {
+        s.items
+            .iter()
+            .flat_map(|d| {
+                std::iter::once(&d.id)
+                    .chain(d.series_identifier.as_ref())
+                    .map(|id| DownloadItem::image_name(&d.account, id))
+            })
+            .collect()
+    }
+
+    /// Draws the page for a second and says how many pixels are the poster's.
+    fn drawn(s: &mut DownloadsScreen, now: &mut f64) -> usize {
+        let mut list = s.frame(*now).0;
+        for _ in 0..60 {
+            *now += 1000.0 / 60.0;
+            list = s.frame(*now).0;
+        }
+        s.render_software(&list)
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 200 && p[1] < 60 && p[2] > 200)
+            .count()
+    }
+
+    /// Full width, like every other page: the pencil's slot of 44 ends at the page's own right margin, in a wide window too,
+    /// and the glyph stands over the rings of the rows (measured in the app on the Mac, 22.12.). The column used to stop at
+    /// 900 and the pencil hung in the middle of the page.
+    #[test]
+    fn the_pencil_stands_at_the_far_edge_of_a_wide_page() {
+        for w in [1087.0, 1280.0, 1920.0] {
+            let env = Env::new(
+                swiftly_layout::Size::new(w, 800.0),
+                1.0,
+                swiftly_ui::Idiom::Desktop,
+            );
+            let mut s = DownloadsScreen::new(env, Cx::deterministic(), Scenario::Mixed);
+            let _ = s.frame(0.0);
+            let [x, _, hit, _] = s.ui.frame_of("edit").expect("the pencil");
+            assert!((hit - EDIT_HIT).abs() < 0.1, "{w}: the slot is {hit} wide");
+            let end = x + hit;
+            let edge = browse::metrics(&env).edge;
+            assert!(
+                (end - (w - edge)).abs() < 1.0,
+                "{w}: the pencil ends at {end}, the margin is {edge}"
+            );
+        }
+    }
+
+    /// A film whose cover comes after the page was drawn shows it without a new visit: the file alone changed nothing the
+    /// page draws from, so the symbol stood until something else moved (Linux package of 22.12.).
+    #[test]
+    fn a_cover_that_arrives_later_is_drawn_at_once() {
+        let dir = crate::testdir::TestDir::new("swiftly-cover-later");
+        let cx = Cx::deterministic();
+        let mut s = page(&cx, &dir);
+        let mut now = 0.0;
+        assert_eq!(drawn(&mut s, &mut now), 0, "no cover yet");
+        assert!(!s.counting, "a loading row would draw the page anyway");
+        for name in names(&s) {
+            crate::live_downloads::save_cover(&dir, &name, &poster());
+        }
+        assert!(s.wants_frame(), "the page asks for a frame by itself");
+        assert!(drawn(&mut s, &mut now) > 1000, "the symbol stays");
+    }
+
+    /// Back from Downloads while a transfer counts and a cover is on its way: the page that left waits for neither.
+    #[test]
+    fn a_closed_page_waits_for_no_transfer_and_no_cover() {
+        let dir = crate::testdir::TestDir::new("swiftly-cover-closed");
+        let cx = Cx::deterministic();
+        let mut s = page(&cx, &dir);
+        let mut now = 0.0;
+        let _ = drawn(&mut s, &mut now);
+        for name in names(&s) {
+            crate::live_downloads::save_cover(&dir, &name, &poster());
+        }
+        s.counting = true;
+        assert!(s.wants_frame());
+        s.closed = true;
+        assert_eq!(s.wants_frame(), s.ui.needs_frame());
+    }
+
+    /// An episode without a still of its own has the portrait poster: its row cuts it to its shape
+    /// and never squeezes it, as the Mac's `.fill` (the poster lay flat in the row, Linux package of 22.12.).
+    #[test]
+    fn a_poster_in_a_landscape_space_is_cut_and_not_squeezed() {
+        let dir = crate::testdir::TestDir::new("swiftly-cover-shape");
+        // 320 x 480: a magenta square of 160 in the middle of black.
+        let (w, h) = (320_u32, 480_u32);
+        let mut px = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let inside = (80..240).contains(&x) && (160..320).contains(&y);
+                px.extend(if inside {
+                    [255_u8, 0, 255, 255]
+                } else {
+                    [0, 0, 0, 255]
+                });
+            }
+        }
+        let mut file = Vec::new();
+        let mut e = png::Encoder::new(&mut file, w, h);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        let mut wr = e.write_header().expect("header");
+        wr.write_image_data(&px).expect("data");
+        drop(wr);
+        let cx = Cx::deterministic();
+        let ctx = Ctx {
+            icons: Icons::new(&cx, 1.0),
+            posters: Vec::new(),
+            covers: Some(dir.to_path_buf()),
+            seen: RefCell::default(),
+            seen_at: Cell::new(0),
+        };
+        crate::live_downloads::save_cover(&dir, &DownloadItem::image_name("u1", "e1"), &file);
+        for space in [(116, 65), (64, 96), (148, 83)] {
+            let id = ctx.picture(&cx, "u1", "e1", space).expect("a picture");
+            let images = cx.images.borrow();
+            let (pw, ph) = images.page.size();
+            let (iw, ih) = (
+                (id.uv[2] - id.uv[0]) * pw as f32,
+                (id.uv[3] - id.uv[1]) * ph as f32,
+            );
+            let (shape, wanted) = (iw / ih, space.0 as f32 / space.1 as f32);
+            assert!(
+                (shape / wanted - 1.0).abs() < 0.03,
+                "{space:?}: the picture is {iw} x {ih} and would be squeezed"
+            );
+        }
+    }
+
+    /// A file that could not be read once is not given up for good: the cover saved after it is drawn.
+    #[test]
+    fn a_broken_cover_is_read_again_when_a_whole_one_is_saved() {
+        let dir = crate::testdir::TestDir::new("swiftly-cover-broken");
+        let cx = Cx::deterministic();
+        let mut s = page(&cx, &dir);
+        let whole = poster();
+        for name in names(&s) {
+            std::fs::write(dir.join(name), &whole[..40]).expect("half a file");
+        }
+        let mut now = 0.0;
+        assert_eq!(drawn(&mut s, &mut now), 0, "half a picture is none");
+        for name in names(&s) {
+            crate::live_downloads::save_cover(&dir, &name, &whole);
+        }
+        assert!(drawn(&mut s, &mut now) > 1000, "the symbol stays");
+    }
+
+    /// Every visit of the page added all its covers to the image page again, and that page is never given back: after some
+    /// visits it was full and a fresh film showed the symbol until the app started again.
+    #[test]
+    fn many_visits_leave_room_for_the_cover_of_a_new_film() {
+        let dir = crate::testdir::TestDir::new("swiftly-cover-visits");
+        let cx = Cx::deterministic();
+        let list = page(&cx, &dir);
+        let film = list.items.iter().find(|d| d.series_identifier.is_none());
+        let film = film.expect("the list has a film");
+        let fresh = DownloadItem::image_name(&film.account, &film.id);
+        for name in names(&list).iter().filter(|n| **n != fresh) {
+            crate::live_downloads::save_cover(&dir, name, &poster());
+        }
+        let mut now = 0.0;
+        let first = drawn(&mut page(&cx, &dir), &mut now);
+        assert!(first > 0, "the known covers are drawn");
+        let filled = cx.images.borrow().cursor();
+        for _ in 0..12 {
+            assert_eq!(drawn(&mut page(&cx, &dir), &mut now), first);
+        }
+        assert_eq!(
+            cx.images.borrow().cursor(),
+            filled,
+            "twelve visits take no more room than one"
+        );
+        crate::live_downloads::save_cover(&dir, &fresh, &poster());
+        let mut s = page(&cx, &dir);
+        let _ = drawn(&mut s, &mut now);
+        assert!(
+            cx.images.borrow().cursor() != filled,
+            "the new film's cover found room"
+        );
     }
 }
 
@@ -2261,11 +2510,94 @@ mod ring_state_tests {
 }
 
 #[cfg(test)]
+mod page_rule_tests {
+    use super::*;
+
+    /// The arc runs to a new share in 0.24 s at an even pace (`SwiftlyMotion.glide`); without motion it is there at once.
+    #[test]
+    fn the_ring_glides_after_its_share() {
+        for reduce in [false, true] {
+            let mut env = Env::new(
+                swiftly_layout::Size::new(1280.0, 800.0),
+                1.0,
+                swiftly_ui::Idiom::Desktop,
+            );
+            env.reduce_motion = reduce;
+            let mut s = DownloadsScreen::new(env, Cx::deterministic(), Scenario::States);
+            s.rings.insert("a3".to_owned(), Animated::new(0.0));
+            let at = |s: &DownloadsScreen| s.rings["a3"].value();
+            s.clock(1000.0);
+            let share = s.rings["a3"].target();
+            assert!(
+                (share - 1.0 / 3.0).abs() < 1e-6,
+                "a third is loaded: {share}"
+            );
+            s.clock(1120.0);
+            let half = if reduce { share } else { share / 2.0 };
+            assert!((at(&s) - half).abs() < 1e-6, "reduce {reduce}: {}", at(&s));
+            s.clock(1250.0);
+            assert!((at(&s) - share).abs() < 1e-9 && !s.rings["a3"].is_active());
+        }
+    }
+
+    /// The words get what the picture, the circle and the control at the end leave (`SwiftlyDownloadRow`, 12 between them).
+    #[test]
+    fn the_words_take_the_rest_of_the_row() {
+        assert_eq!(
+            words_width(1000.0, 64.0, false, 44.0),
+            1000.0 - 64.0 - 12.0 - 44.0 - 12.0
+        );
+        assert_eq!(
+            words_width(1000.0, 148.0, true, 0.0),
+            1000.0 - 17.0 - 12.0 - 148.0 - 12.0
+        );
+        assert_eq!(
+            words_width(100.0, 148.0, true, 0.0),
+            80.0,
+            "never less than 80"
+        );
+    }
+
+    /// The bar says the share of what is loaded and free together; a title that still loads is not in it.
+    #[test]
+    fn the_storage_bar_counts_finished_titles_only() {
+        let item = |id: &str, state, bytes| {
+            let mut d = DownloadItem::new(id, "u1", Art::Film, id, bytes, 0.0);
+            d.state = state;
+            d
+        };
+        let items = [
+            item("a", DownloadState::Done, 25),
+            item("b", DownloadState::Loads, 500),
+        ];
+        assert!((storage_share(&items, 75) - 0.25).abs() < 1e-6);
+        assert_eq!(
+            storage_share(&[], 0),
+            0.0,
+            "nothing loaded, nothing measured"
+        );
+        assert_eq!(
+            storage_share(&items, -1),
+            1.0,
+            "a free space nobody measured is none"
+        );
+    }
+}
+
+#[cfg(test)]
 mod orphan_tests {
     use super::*;
 
     fn labels(s: &DownloadsScreen) -> Vec<String> {
-        s.a11y_nodes().into_iter().map(|n| n.label).collect()
+        fn all(nodes: Vec<A11yNode>, out: &mut Vec<String>) {
+            for n in nodes {
+                out.push(n.label);
+                all(n.children, out);
+            }
+        }
+        let mut out = Vec::new();
+        all(s.a11y_nodes(), &mut out);
+        out
     }
 
     fn page_with_stray_file() -> DownloadsScreen {
@@ -2302,8 +2634,9 @@ mod orphan_tests {
         let _ = s.frame(16.0);
         assert_eq!(s.vm().orphans().unknown.len(), 1, "asking deletes nothing");
         assert!(labels(&s).iter().any(|l| l == "L\u{00F6}schen"));
-        s.press("orphans.cancel");
+        s.back(20.0);
         let _ = s.frame(32.0);
+        assert!(!s.sheet_open() && s.is_open(), "Esc closes the question");
         assert_eq!(s.vm().orphans().unknown.len(), 1, "cancel deletes nothing");
         s.press("orphans.ask");
         s.press("orphans.delete");
@@ -2317,6 +2650,94 @@ mod orphan_tests {
                 .iter()
                 .any(|l| l == "Unbekannte Dateien entfernen")
         );
+    }
+
+    /// F-320: the question is a box of its own at the button, as on the Mac: the whole question, "L\u{00F6}schen" and no
+    /// "Abbrechen". Esc, Enter without a chosen row and a click beside the box delete nothing; only "L\u{00F6}schen" does.
+    #[test]
+    fn the_question_is_a_box_and_every_way_out_of_it_deletes_nothing() {
+        use swiftly_ui::NavKey;
+        let k = crate::desk::BASE_FACTOR;
+        let mut s = page_with_stray_file();
+        let button = s.ui.frame_of("orphans.ask").expect("the button");
+        let click = |s: &mut DownloadsScreen, x: f32, y: f32, now: f64| {
+            s.touch_down(x, y, now);
+            s.touch_up(x, y, now + 40.0);
+            let _ = s.frame(now + 60.0);
+            let _ = s.frame(now + 900.0);
+        };
+        let (bx, by) = (button[0] + button[2] / 2.0, button[1] + button[3] / 2.0);
+        click(&mut s, bx, by, 1000.0);
+        assert!(s.sheet_open(), "the question is open");
+        let question = unknown_question(&s.vm().orphans());
+        let asked = s.menu.boxed().expect("a box");
+        assert_eq!((asked.title, asked.entries.len()), (question.as_str(), 1));
+        assert!(!labels(&s).iter().any(|l| l == "Abbrechen"));
+        assert!(
+            s.ui.frame_of("orphans.ask").is_some(),
+            "the row behind stays as it was"
+        );
+        let card = s.ui.frame_of("load-card").expect("the box");
+        let row = s.ui.frame_of("orphans.delete").expect("the row");
+        assert!((card[2] * k - 320.0).abs() < 0.1, "{card:?}");
+        assert!((row[3] * k - 44.0).abs() < 0.1, "{row:?}");
+        // The question wraps instead of being cut: two lines of 20 at least over the row.
+        assert!(
+            (row[1] - card[1]) * k > 18.0 + 2.0 * 20.0,
+            "{card:?} {row:?}"
+        );
+
+        s.nav_key(NavKey::Enter, true, 2000.0);
+        assert_eq!(s.vm().orphans().unknown.len(), 1, "Enter on nothing");
+        s.nav_key(NavKey::Escape, true, 2100.0);
+        let _ = s.frame(3000.0);
+        assert!(
+            !s.sheet_open() && s.is_open(),
+            "Esc closes the question only"
+        );
+        assert_eq!(s.vm().orphans().unknown.len(), 1, "Esc deletes nothing");
+
+        click(&mut s, bx, by, 4000.0);
+        assert!(s.sheet_open());
+        click(&mut s, card[0] - 30.0, card[1] + 30.0, 6000.0);
+        assert!(!s.sheet_open(), "a click beside it closes the question");
+        assert_eq!(s.vm().orphans().unknown.len(), 1, "and deletes nothing");
+
+        click(&mut s, bx, by, 8000.0);
+        click(
+            &mut s,
+            row[0] + row[2] / 2.0,
+            row[1] + row[3] / 2.0,
+            10000.0,
+        );
+        assert!(!s.sheet_open());
+        assert!(s.vm().orphans().unknown.is_empty(), "answered: deleted");
+    }
+
+    /// The open question counts what would be deleted now, and goes when nothing is left to delete.
+    #[test]
+    fn the_open_question_follows_the_files() {
+        let mut s = page_with_stray_file();
+        let list = |s: &mut DownloadsScreen, names: &[&str], now: f64| {
+            let files = names
+                .iter()
+                .map(|n| swiftly_downloads::FolderFile::new(*n, 1))
+                .collect();
+            let _ = s
+                .vm()
+                .send(DownloadsIntent::Engine(Box::new(Intent::FolderListed(
+                    files,
+                ))));
+            let _ = s.frame(now);
+        };
+        s.press("orphans.ask");
+        let one = s.menu.boxed().expect("asked").title.to_owned();
+        list(&mut s, &["stray.mkv", "other.mkv"], 100.0);
+        let two = s.menu.boxed().expect("still asked").title.to_owned();
+        assert_ne!(one, two);
+        assert_eq!(two, unknown_question(&s.vm().orphans()));
+        list(&mut s, &[], 200.0);
+        assert!(!s.sheet_open());
     }
 
     /// u2-1b: finished files the list lost are offered again; the host gets their ids and hands the server items back.

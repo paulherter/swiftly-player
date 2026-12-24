@@ -23,7 +23,8 @@ import de.paulherter.swiftly.rustcore.PlayerEngine as CoreEngine
  * - **Server indexes.** The core speaks Jellyfin stream indexes, Media3 has its own track ids (group x 100 + track).
  *   [audioOrder]/[subtitleOrder] are the server indexes of the title's audio and text streams in container order; Media3
  *   lists its tracks in the same order, so position n is server index `order[n]`. An attached subtitle file carries
- *   its server index in its id (`datei:<index>`), which wins. With no order set the server index is the position.
+ *   its server index in its id (`datei:<index>`), which wins. With no order set (a channel) the number is
+ *   [LIVE_TRACK_BASE] plus the position, and the core finds the server's track.
  * - **Clock.** While a title is open the position goes out every [clockMs] on the main thread (`Clock`), the duration
  *   once it is known.
  */
@@ -35,7 +36,7 @@ class Media3EngineHost(
     @Volatile var sink: ((PlayerEngineEvent) -> Unit)? = null
     @Volatile var audioOrder: List<Long> = emptyList()
     @Volatile var subtitleOrder: List<Long> = emptyList()
-    /** Applies the settings that fix how Media3 is built (`PlayerEngine.media3Configure`) before every load. */
+    /** Applies the settings that fix how Media3 is built (`PlayerEngine.media3Configure`) before every load, on the main thread. */
     @Volatile var configure: ((PlayerLoad) -> Unit)? = null
 
     private val main = Handler(Looper.getMainLooper())
@@ -87,7 +88,7 @@ class Media3EngineHost(
     // ---- track mapping --------------------------------------------------------------------------------------------
 
     private fun serverIndexOf(order: List<Long>, position: Int, detail: PlayerEngine.TrackDetail?): Long =
-        detail?.file ?: order.getOrNull(position) ?: position.toLong()
+        detail?.file ?: order.getOrNull(position) ?: (LIVE_TRACK_BASE + position)
 
     private fun announceTracks() {
         val details = engine.trackDetails()
@@ -96,7 +97,7 @@ class Media3EngineHost(
             return tracks.mapIndexed { position, t ->
                 val d = details[t.id]
                 PlayerTrack(
-                    id = serverIndexOf(order, position, d), codec = d?.let { fourcc(it.fourcc) }.orEmpty(), language = d?.language,
+                    id = serverIndexOf(order, position, d), codec = d?.codec.orEmpty(), language = d?.language,
                     name = t.name.orEmpty(), channels = (d?.channels ?: 0).toLong(), isDefault = false, isForced = false,
                 )
             }
@@ -112,16 +113,13 @@ class Media3EngineHost(
         ))
     }
 
-    private fun fourcc(code: Int): String = if (code == 0) "" else
-        String(byteArrayOf((code shr 24).toByte(), (code shr 16).toByte(), (code shr 8).toByte(), code.toByte())).trim()
-
     /** The Media3 track id for a server index, or `null`. */
     private fun engineId(audio: Boolean, serverIndex: Int): Int? {
         val order = if (audio) audioOrder else subtitleOrder
         val tracks = (if (audio) engine.audioTracks else engine.spuTracks).orEmpty()
         val details = engine.trackDetails()
         tracks.firstOrNull { details[it.id]?.file == serverIndex.toLong() }?.let { return it.id }
-        val position = if (order.isEmpty()) serverIndex else order.indexOf(serverIndex.toLong())
+        val position = if (order.isEmpty()) serverIndex - LIVE_TRACK_BASE.toInt() else order.indexOf(serverIndex.toLong())
         return tracks.getOrNull(position)?.id?.takeIf { position >= 0 }
     }
 
@@ -133,14 +131,14 @@ class Media3EngineHost(
         wantedAudio = request.audioServerIndex
         lastState = null
         state(PlayerEngineState.Loading)
-        configure?.invoke(request)
         main.post {
+            configure?.invoke(request)
             val files = request.externalSubtitles.mapIndexedNotNull { i, s ->
                 // The core hands the files in the order of their engine track ids; the server index sits in the name.
                 (subtitleOrder.getOrNull(i) ?: (-1L - i)) to s.url
             }
             // A live channel has no start and no probe of a duration: the engine plays it from its live edge.
-            engine.openMedia3(request.url, if (request.live != null) null else request.start, files)
+            engine.openMedia3(request.url, if (request.live != null) null else request.start, files, channel = request.live != null)
             emit(PlayerEngineEvent.LoadFinished(n.toUInt()))
         }
     }
@@ -157,6 +155,8 @@ class Media3EngineHost(
 
     override fun selectAudio(serverIndex: Int): Boolean {
         val id = engineId(true, serverIndex) ?: return false
+        // A track no renderer of this device plays would only silence the picture.
+        if (!engine.trackPlayable(id)) return false
         engine.audioTrack = id
         return true
     }
@@ -170,8 +170,7 @@ class Media3EngineHost(
     }
 
     override fun setFill(on: Boolean) = engine.fillFrameSet(on)
-    /** Zoom (cutting burnt-in bars) is not on Android yet: it shows the whole picture. */
-    override fun setPicture(mode: PlayerPictureMode) = engine.fillFrameSet(mode == PlayerPictureMode.FILL)
+    override fun setPicture(mode: PlayerPictureMode) = engine.pictureSet(mode)
     /** The Android surface fills its own frame; the layout decides the place (the Compose side). */
     override fun place(rect: PlayerRect) {}
     override fun stop(resetDisplay: Boolean) { ticking = false; engine.stopMedia3(); }

@@ -340,6 +340,29 @@ mod search_t {
         );
     }
 
+    /// The menu key opens the menu of the result the keyboard stands on.
+    #[test]
+    fn the_menu_key_opens_the_menu_of_the_focused_result() {
+        crate::common::pin_german();
+        let (mut s, mut now) = typed(&DESKTOP, Scenario::Ready, "nord");
+        s.unfocus();
+        assert!(!s.open_menu_at_focus(now), "nothing has the focus yet");
+        let mut took = false;
+        for _ in 0..60 {
+            s.nav_key(NavKey::Tab, true, now);
+            s.nav_key(NavKey::Tab, false, now + 8.0);
+            run_to_by(&mut s, &mut now, 100.0);
+            if s.open_menu_at_focus(now) {
+                took = true;
+                break;
+            }
+        }
+        assert!(took && s.menu_open(), "the menu key opened nothing");
+        assert!(!s.open_menu_at_focus(now), "one menu at a time");
+        s.nav_key(NavKey::Escape, true, now);
+        assert!(!s.menu_open(), "Escape closes it");
+    }
+
     #[test]
     fn search_frames_touch_phone() {
         scenes(&TOUCH);

@@ -115,20 +115,35 @@ enum Keychain {
     /// Snapshot tests only (`Tests/SwiftUIParity`): the key store is not touched, so a headless render never waits
     /// on the system's key service. Does not exist in release builds.
     nonisolated(unsafe) static var snapshotBlind = false
+
+    /// Tests and proof runs only: the entries this answers `true` for read like a locked keychain, for the core too
+    /// (`SecretGate.locked`).
+    static var locked: (String) -> Bool {
+        get { SecretGate.locked }
+        set { SecretGate.locked = newValue }
+    }
     #endif
 
-    static func load(key: String) -> Data? {
+    /// `nil` also when the entry could not be read. Whoever decides, writes or deletes because "there is nothing" asks
+    /// ``find(key:)`` instead.
+    static func load(key: String) -> Data? { try? find(key: key) }
+
+    /// `nil` only when there is no entry; a keychain that cannot be read (locked before the first unlock, a system error)
+    /// throws `Failure.read`.
+    static func find(key: String) throws -> Data? {
         #if DEBUG
         if snapshotBlind { return nil }
         #endif
-        if let data = read(key) { return data }
+        // A failed read ends here: the old store below may hold an older state, and the migration would write it over the
+        // entry that is only unreadable right now.
+        if let data = try read(key) { return data }
 
         #if os(macOS)
         // **One-time migration.** Nothing is in the new store, perhaps something in the
         // old one, then it should be brought here. The old entry stays: someone who
         // starts an older version again should not suddenly be signed out. The same
         // form as taking over the single session in `AppModel.loadBundle()`.
-        guard let alt = read(key, oldCache: true) else { return nil }
+        guard let alt = try read(key, oldCache: true) else { return nil }
         log.info("Umzug aus dem alten Schlüsselbund: \(key, privacy: .public)")
         do {
             try save(alt, key: key)
@@ -143,16 +158,25 @@ enum Keychain {
         #endif
     }
 
-    private static func read(_ key: String, oldCache: Bool = false) -> Data? {
+    private static func read(_ key: String, oldCache: Bool = false) throws -> Data? {
         var query = query(key, oldCache: oldCache)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
         let status = gate.copyMatching(query as CFDictionary, &out)
-        if status != errSecSuccess, status != errSecItemNotFound {
+        switch status {
+        case errSecSuccess:
+            // Success without the bytes says that there is an entry, not that there is none.
+            guard let data = out as? Data else { throw Failure.read(errSecDecode) }
+            return data
+        case errSecItemNotFound: return nil
+        default:
             log.error("Lesen: \(text(status), privacy: .public)")
+            // A build without the entitlement never had an entry in the new store. The old one of the Mac counts as unreadable
+            // only while it is locked; its other errors say that there is no such store.
+            if status == errSecMissingEntitlement || (oldCache && status != errSecInteractionNotAllowed) { return nil }
+            throw Failure.read(status)
         }
-        return out as? Data
     }
 
     /// Deletes in **both** stores.
@@ -160,13 +184,20 @@ enum Keychain {
     /// Otherwise the old entry would remain after signing out and the next launch
     /// would bring it back via the migration, leaving the user signed in again
     /// without doing anything.
-    static func delete(key: String) {
+    ///
+    /// `false` when the entry is still there. No entry, and no such keychain for this build, count as gone.
+    @discardableResult
+    static func delete(key: String) -> Bool {
         #if DEBUG
-        if snapshotBlind { return }
+        if snapshotBlind { return true }
         #endif
-        gate.delete(query(key) as CFDictionary)
+        let status = gate.delete(query(key) as CFDictionary)
         #if os(macOS)
+        // An old entry belongs to the program that made it and may refuse; that must not stop a sign-out for good.
         gate.delete(query(key, oldCache: true) as CFDictionary)
         #endif
+        if [errSecSuccess, errSecItemNotFound, errSecMissingEntitlement].contains(status) { return true }
+        log.error("Löschen: \(text(status), privacy: .public)")
+        return false
     }
 }

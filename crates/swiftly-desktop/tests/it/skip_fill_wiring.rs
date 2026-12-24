@@ -112,6 +112,11 @@ struct Rig {
 impl Rig {
     /// A live screen with "skip automatically" on and an intro from 20 s to 80 s, playing at 25 s.
     fn new() -> Rig {
+        Rig::on(Idiom::Desktop, Size::new(1280.0, 720.0))
+    }
+
+    /// The same on another kind of device.
+    fn on(idiom: Idiom, size: Size) -> Rig {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "skip-fill-wiring-{}-{}",
@@ -123,7 +128,7 @@ impl Rig {
         store.set("introAbspannAuto", Value::Bool(true)).unwrap();
         let engine = Arc::new(Still::default());
         let mut screen = PlayerScreen::live(
-            Env::new(Size::new(1280.0, 720.0), 1.0, Idiom::Desktop),
+            Env::new(size, 1.0, idiom),
             Cx::deterministic(),
             0.0,
             spec(),
@@ -230,37 +235,218 @@ fn the_fill_runs_while_the_film_plays_and_stands_while_it_is_paused() {
     );
 }
 
+/// The desktop's pill is one button (`SwiftlyPlayerSkipPill`: the whole pill skips, it has no X). On a phone the pill still
+/// carries the X that stops the countdown, with a target of its own.
 #[test]
-fn the_x_of_the_auto_skip_button_has_a_target_of_at_least_32_pt() {
-    let mut r = Rig::new();
-    r.run(1500.0);
-    let f = r
-        .screen
-        .frame_of("offer-x")
-        .expect("the X shows on the auto-skip button");
+fn every_target_of_the_auto_skip_button_is_at_least_32_pt() {
+    let mut desk = Rig::new();
+    desk.run(1500.0);
     assert!(
-        f[2] >= 32.0 && f[3] >= 32.0,
-        "the X target is {} x {} pt",
-        f[2],
-        f[3]
+        desk.screen.frame_of("offer-x").is_none(),
+        "the desktop's pill has no X"
+    );
+    let mut phone = Rig::on(Idiom::Phone, Size::new(844.0, 390.0));
+    phone.run(1500.0);
+    for (r, key) in [(&desk, "offer"), (&phone, "offer-x")] {
+        let f = r
+            .screen
+            .frame_of(key)
+            .unwrap_or_else(|| panic!("{key} shows on the auto-skip button"));
+        assert!(
+            f[2] >= 32.0 && f[3] >= 32.0,
+            "the target of {key} is {} x {} pt",
+            f[2],
+            f[3]
+        );
+    }
+}
+
+/// At a full countdown the fill must cover the pill to its right edge, on a phone the X column included: the fill's width
+/// over its share is the width the pill is laid out with (a 2 pt strip stayed uncovered when the fill counted the X column
+/// too short).
+#[test]
+fn the_fill_of_a_full_countdown_reaches_the_pills_right_edge() {
+    for (idiom, size) in [
+        (Idiom::Desktop, Size::new(1280.0, 720.0)),
+        (Idiom::Phone, Size::new(844.0, 390.0)),
+    ] {
+        let mut r = Rig::on(idiom, size);
+        r.run(1500.0);
+        let share = r.fill().expect("a countdown shows") as f32;
+        assert!(share > 0.05, "{idiom:?}: the fill has started: {share}");
+        let pill = r.screen.frame_of("offer").expect("the pill");
+        let fill = r.screen.frame_of("offer-fill").expect("the fill");
+        let pill_w = match r.screen.frame_of("offer-x") {
+            Some(x) => x[0] + x[2] + SKIP_X_PAD - pill[0],
+            None => pill[2],
+        };
+        let full_fill = fill[2] / share;
+        assert!(
+            (full_fill - pill_w).abs() < 0.5,
+            "{idiom:?}: a full fill is {full_fill} pt wide, the pill {pill_w} pt"
+        );
+    }
+}
+
+/// An episode of 45 minutes with a next one whose outro starts `card` seconds before the end, played up to its end by an
+/// engine that wakes the host: from the end on nothing arrives any more, and only wanted frames are drawn.
+struct AtEnd {
+    screen: PlayerScreen,
+    now: f64,
+}
+
+impl AtEnd {
+    const LENGTH: f64 = 2700.0;
+
+    fn new(card: f64) -> AtEnd {
+        AtEnd::stepped(card, STEP)
+    }
+
+    /// The same, with a frame only every `step` ms.
+    fn stepped(card: f64, step: f64) -> AtEnd {
+        let mut s = spec();
+        s.next = Some(swiftly_vm::NextEpisode {
+            id: "ep2".into(),
+            title: "Folge 2".into(),
+        });
+        let mut screen = PlayerScreen::live(
+            Env::new(Size::new(1280.0, 720.0), 1.0, Idiom::Desktop),
+            Cx::deterministic(),
+            0.0,
+            s,
+            ("Serie".into(), "S1 · F1".into()),
+            Arc::new(Still::default()) as Arc<dyn PlaybackEngine>,
+            Arc::new(Feed),
+            Arc::new(Quiet),
+            move |vm| {
+                vm.set_sections(vec![Segment::new(
+                    Art::Credits,
+                    AtEnd::LENGTH - card,
+                    AtEnd::LENGTH,
+                )])
+            },
+        );
+        for e in [
+            EngineEvent::LoadFinished { attempt: 1 },
+            EngineEvent::Duration(AtEnd::LENGTH),
+            EngineEvent::State(EngineState::Playing),
+            EngineEvent::FirstFrame,
+        ] {
+            screen.engine_event(e, 0.0);
+        }
+        let mut now = 0.0;
+        // Twenty seconds before the end, so that the start's own frames and the bar are long gone.
+        let mut position = AtEnd::LENGTH - 20.0;
+        while position < AtEnd::LENGTH {
+            now += step;
+            position = (position + step / 1000.0).min(AtEnd::LENGTH);
+            screen.engine_event(
+                EngineEvent::Clock {
+                    position,
+                    source_time: position,
+                },
+                now,
+            );
+            let _ = screen.frame(now);
+        }
+        AtEnd { screen, now }
+    }
+
+    /// The engine reports the end: one frame for its wake.
+    fn end(&mut self) {
+        self.now += STEP;
+        self.screen
+            .engine_event(EngineEvent::State(EngineState::Ended), self.now);
+        let _ = self.screen.frame(self.now);
+    }
+
+    /// Up to `ms` of wanted frames without any event; how long frames were asked for.
+    fn rest(&mut self, ms: f64) -> f64 {
+        let from = self.now;
+        while self.now - from < ms && self.screen.wants_frame() && !self.asked() {
+            self.now += STEP;
+            let _ = self.screen.frame(self.now);
+        }
+        self.now - from
+    }
+
+    /// The next episode was asked for.
+    fn asked(&self) -> bool {
+        self.screen
+            .log()
+            .iter()
+            .any(|l| l.starts_with("effect switch ep2"))
+    }
+}
+
+/// F-416: the card opened in the last seconds counts on after the end, and the next episode starts, although the engine
+/// delivers no picture any more and nobody touches anything.
+#[test]
+fn a_card_opened_at_the_very_end_counts_down_without_new_pictures() {
+    for card in [1.5, 4.0, 6.5] {
+        let mut r = AtEnd::new(card);
+        assert!(
+            matches!(r.screen.vm().offer().view, OfferView::Card { .. }),
+            "{card} s: the card shows: {:?}",
+            r.screen.vm().offer()
+        );
+        r.end();
+        let took = r.rest(12_000.0);
+        assert!(
+            r.asked(),
+            "{card} s: after {took} ms the card stands at {:?} and no frame is wanted",
+            r.screen.vm().offer()
+        );
+    }
+}
+
+/// F-423: a minimised window steps its player only now and then, and every step counts the card half a second on. Stepped
+/// more rarely than that the countdown ran slow, and the next episode came many seconds after the end.
+#[test]
+fn a_minimised_player_counts_the_card_down_at_full_speed() {
+    let step = swiftly_desktop::window_rules::UNSEEN_STEP_MS;
+    let mut r = AtEnd::stepped(7.0, step);
+    r.end();
+    let from = r.now;
+    while r.now - from < 12_000.0 && !r.asked() {
+        r.now += step;
+        let _ = r.screen.frame(r.now);
+    }
+    assert!(r.asked(), "the next episode starts");
+    let took = r.now - from;
+    assert!(took <= 2_500.0, "{took} ms after the end");
+}
+
+/// A card the user sent away asks for no frames after the end: nothing will happen by itself.
+#[test]
+fn a_dismissed_card_lets_the_screen_rest_after_the_end() {
+    let mut r = AtEnd::new(4.0);
+    r.screen.send_intent(PlayerIntent::Back2, r.now);
+    assert!(!matches!(
+        r.screen.vm().offer().view,
+        OfferView::Card { .. }
+    ));
+    r.end();
+    let took = r.rest(12_000.0);
+    assert!(!r.asked(), "a dismissed card does not hand over");
+    assert!(
+        took < 6_000.0,
+        "frames were asked for {took} ms, for {:?}",
+        r.screen.frame_reason()
     );
 }
 
-/// At a full countdown the fill must cover the pill to its right edge, X column included: the fill's width over its share
-/// is the width the pill is laid out with (a 2 pt strip stayed uncovered when the fill counted the X column too short).
+/// "Sleep at the end of this episode": the card runs out without a switch, then the screen rests.
 #[test]
-fn the_fill_of_a_full_countdown_reaches_the_pills_right_edge() {
-    let mut r = Rig::new();
-    r.run(1500.0);
-    let share = r.fill().expect("a countdown shows") as f32;
-    assert!(share > 0.05, "the fill has started: {share}");
-    let label_side = r.screen.frame_of("offer").expect("the pill's label side");
-    let x = r.screen.frame_of("offer-x").expect("the X target");
-    let fill = r.screen.frame_of("offer-fill").expect("the fill");
-    let pill_w = x[0] + x[2] + SKIP_X_PAD - label_side[0];
-    let full_fill = fill[2] / share;
+fn the_end_the_user_wants_to_sleep_on_lets_the_screen_rest() {
+    let mut r = AtEnd::new(4.0);
+    r.screen.send_intent(PlayerIntent::SleepEndOfEpisode, r.now);
+    r.end();
+    let took = r.rest(20_000.0);
+    assert!(!r.asked(), "the timer keeps the next episode away");
     assert!(
-        (full_fill - pill_w).abs() < 0.5,
-        "a full fill is {full_fill} pt wide, the pill {pill_w} pt"
+        took < 15_000.0,
+        "frames were asked for {took} ms, for {:?}",
+        r.screen.frame_reason()
     );
 }

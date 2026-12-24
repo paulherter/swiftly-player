@@ -4,7 +4,7 @@
 
 use swiftly_motion::ScrollMetrics;
 use swiftly_motion::catalogue::{self, ALL, Id, Repeat, Spec};
-use swiftly_motion::curve::{Ease, Kind};
+use swiftly_motion::curve::{Curve, Ease};
 use swiftly_ui::nav::{Nav, NavStyle};
 use swiftly_ui::{Animated, Motion};
 
@@ -82,6 +82,7 @@ fn reference_progress(e: &catalogue::Entry, t: f64) -> f64 {
         Spec::EaseIn(s) => table_ease(Ease::In, (t / s).min(1.0)),
         Spec::EaseOut(s) => table_ease(Ease::Out, (t / s).min(1.0)),
         Spec::EaseInOut(s) => table_ease(Ease::InOut, (t / s).min(1.0)),
+        Spec::DesignOut(s) => table_ease(Ease::DesignOut, (t / s).min(1.0)),
         spec => {
             let Some((k, c)) = kc(spec) else {
                 return f64::NAN;
@@ -187,13 +188,14 @@ fn an_interrupted_spring_keeps_position_and_velocity_like_swiftui() {
 /// independent curves, summed.
 #[test]
 fn an_interrupted_tween_runs_on_and_the_new_step_is_added() {
+    // Hover and content are springs of the design tokens now (`SwiftlyMotion.quick`, `standard`); the tweens left are these.
     for (id, cut_ms) in [
-        (Id::Reveal, 100.0),
-        (Id::Float, 40.0),
         (Id::Arrow, 70.0),
         (Id::PagesPush, 200.0),
+        (Id::Picture, 60.0),
     ] {
         let (secs, ease) = match id.entry().spec {
+            Spec::DesignOut(s) => (s, Ease::DesignOut),
             Spec::EaseInOut(s) => (s, Ease::InOut),
             Spec::EaseOut(s) => (s, Ease::Out),
             _ => panic!("a tween"),
@@ -271,7 +273,8 @@ fn the_page_push_follows_easeinout_0_45_and_the_pop_mirrors_it() {
 
 #[test]
 fn rail_paging_scrolls_with_reveal_and_the_alphabet_jump_with_select() {
-    for (id, tween) in [(Id::Reveal, true), (Id::Select, false)] {
+    // Both are springs that settle without overshoot (`Theme.reveal`, `Motion.select` in `Sources/Shared`).
+    for id in [Id::Reveal, Id::Select] {
         let e = id.entry();
         let mut body = swiftly_motion::ScrollBody::new(ScrollMetrics::new(5_000.0, 800.0), 0.0);
         body.animate_curve(498.0, id.curve(), 0.0);
@@ -285,7 +288,11 @@ fn rail_paging_scrolls_with_reveal_and_the_alphabet_jump_with_select() {
         }
         assert!(worst < 0.005 * 498.0, "{id:?}: scroll off by {worst}");
         assert_eq!(body.position(), 498.0);
-        assert_eq!(matches!(id.curve().kind, Kind::Tween { .. }), tween);
+        let spring = id.curve().as_spring().expect("a spring");
+        assert!(
+            (spring.damping - 2.0 * spring.stiffness.sqrt()).abs() < 1e-9,
+            "{id:?} settles without overshoot"
+        );
     }
 }
 
@@ -306,7 +313,9 @@ fn the_pulse_runs_easeinout_0_9_back_and_forth() {
 }
 
 #[test]
-fn reduce_motion_is_linear_0_14_for_every_curve() {
+fn reduce_motion_is_the_design_ease_out_of_0_14_for_every_curve() {
+    // `SwiftlyMotion.reducedFade`: never a spring, no travel (`SwiftlyDesign/SwiftlyMotion.swift`).
+    assert_eq!(Id::Reduced.curve(), Curve::tween(Ease::DesignOut, 0.14));
     for e in ALL {
         let m = Motion::of(e.id).resolved(true);
         if e.repeat == Repeat::Pulse {

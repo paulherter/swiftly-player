@@ -23,19 +23,25 @@ public final class URLSessionHttpClient: HttpClient {
     private let session: URLSession
     private let prepare: (@Sendable (inout URLRequest) -> Void)?
     private let observe: (@Sendable (URL, Data) -> Void)?
+    private let returned: (@Sendable () -> Void)?
+    private let silent = SilentServers()
 
     /// - Parameter observe: sees every answer (address, body) before the core does; diagnostics only (the
     ///   shadow comparison of the home page), `nil` in a normal build.
     /// - Parameter prepare: runs on every request before it goes out; the app adds the user's own
     ///   gateway headers for the own server here (`OwnHeaders`, Cloudflare Access and the like).
+    /// - Parameter returned: a server that was silent has answered again (``SilentServers``), whatever was asked. Nothing is
+    ///   asked for this: it is noticed with the requests the core makes anyway.
     public init(
         configuration: URLSessionConfiguration = URLSessionHttpClient.defaultConfiguration(),
         prepare: (@Sendable (inout URLRequest) -> Void)? = nil,
-        observe: (@Sendable (URL, Data) -> Void)? = nil
+        observe: (@Sendable (URL, Data) -> Void)? = nil,
+        returned: (@Sendable () -> Void)? = nil
     ) {
         session = URLSession(configuration: configuration)
         self.prepare = prepare
         self.observe = observe
+        self.returned = returned
     }
 
     /// How long a task may stay in the system's waiting state ("no connection yet") before it fails.
@@ -53,6 +59,17 @@ public final class URLSessionHttpClient: HttpClient {
     }
 
     public func send(request: NetRequest) async throws -> NetResponse {
+        do {
+            let answer = try await exchange(request)
+            if silent.heard(SilentServers.name(request.url), failure: nil) { returned?() }
+            return answer
+        } catch let failure as HttpFailure {
+            _ = silent.heard(SilentServers.name(request.url), failure: failure)
+            throw failure
+        }
+    }
+
+    private func exchange(_ request: NetRequest) async throws -> NetResponse {
         guard let url = URL(string: request.url) else { throw HttpFailure.Other(message: "bad address") }
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod =
@@ -70,7 +87,7 @@ public final class URLSessionHttpClient: HttpClient {
             // The per-request timeout also ends the wait for connectivity.
             urlRequest.timeoutInterval = Double(ms) / 1000
         }
-        let guardian = RedirectGuard(keepMethod: request.keepMethod)
+        let guardian = RedirectGuard(keepMethod: request.keepMethod, noRedirects: request.noRedirects)
         do {
             let (data, response) = try await session.data(for: urlRequest, delegate: guardian)
             guard let http = response as? HTTPURLResponse else {
@@ -132,6 +149,29 @@ public final class URLSessionHttpClient: HttpClient {
     }
 }
 
+/// The servers whose last request did not get through (F-355). Pages with nothing left to load learn from the first answer
+/// after it that the server is back: only their pictures failed meanwhile. The same rule as on the desktop (`note_silence`).
+final class SilentServers: @unchecked Sendable {
+    private let lock = NSLock()
+    private var names: Set<String> = []
+
+    /// Host and port of an address.
+    static func name(_ address: String) -> String {
+        guard let url = URL(string: address) else { return address }
+        return "\(url.host ?? ""):\(url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80))".lowercased()
+    }
+
+    /// Notes what a request to `name` brought; `true` when it ends a silence. Any answer does; a request the app itself gave
+    /// up says nothing.
+    func heard(_ name: String, failure: HttpFailure?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let failure else { return names.remove(name) != nil }
+        if case .Network = failure { names.insert(name) }
+        return false
+    }
+}
+
 /// The system's own sentence of the last network failure. The core knows only the code, but on
 /// Apple the app shows `localizedDescription` for a code it has no sentence for; a host that
 /// shows a failed call asks ``take()`` and hands both to `AccountsModel.failureTextSystem`.
@@ -184,13 +224,22 @@ public final class NetworkMemory: @unchecked Sendable {
 /// With `keepMethod` (the Seerr sign-in, `KeepPostRedirects` in the old code) a redirect that would turn the
 /// POST into a GET is refused: the 3xx answer comes back as the result instead of a misleading 405.
 ///
+/// With `noRedirects` (a proof of purchase, meant for one service) every redirect is refused in the same way.
+///
+/// A request that was sent with content never moves from https to http, whatever the status: the 3xx answer is the
+/// result there, too (the same rule as in the core's own transport and on Android).
+///
 /// It also ends the system's wait for a connection after ``URLSessionHttpClient/waitGrace`` (see there).
 final class RedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let keepMethod: Bool
+    private let noRedirects: Bool
     private let lock = NSLock()
     private var gaveUp = false
 
-    init(keepMethod: Bool = false) { self.keepMethod = keepMethod }
+    init(keepMethod: Bool = false, noRedirects: Bool = false) {
+        self.keepMethod = keepMethod
+        self.noRedirects = noRedirects
+    }
 
     /// The call was cancelled because the connection could not be made within the grace time.
     var gaveUpWaiting: Bool {
@@ -222,12 +271,25 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable
         (original ?? "GET").uppercased() == (redirected ?? "GET").uppercased()
     }
 
+    /// Content sent over https stays there. `from` is the address that answered with the redirect.
+    static func contentLeavesHttps(hasContent: Bool, from: URL?, to: URL?) -> Bool {
+        hasContent && from?.scheme?.lowercased() == "https" && to?.scheme?.lowercased() == "http"
+    }
+
     func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest
     ) async -> URLRequest? {
+        if noRedirects { return nil }
         if keepMethod,
             !Self.keepsMethod(original: task.originalRequest?.httpMethod, redirected: request.httpMethod)
+        {
+            return nil
+        }
+        let sent = task.originalRequest
+        if Self.contentLeavesHttps(
+            hasContent: sent?.httpBody != nil || sent?.httpBodyStream != nil,
+            from: response.url ?? sent?.url, to: request.url)
         {
             return nil
         }

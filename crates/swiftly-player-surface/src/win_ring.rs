@@ -162,10 +162,10 @@ mod tests {
 
     #[test]
     fn a_partial_ring_closes_every_handle_it_took() {
-        // The host made two images, the third failed: the early return drops the vector.
+        // The host made two images, the third failed: the early return drops them.
         let before = CLOSED.lock().unwrap().len();
         {
-            let images = vec![
+            let images = [
                 WinImage::with_closer(101, 1, true, record),
                 WinImage::with_closer(102, 1, true, record),
             ];

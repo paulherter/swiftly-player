@@ -35,6 +35,9 @@ winit = { version = "=0.30.13", features = ["android-native-activity"] }
 android-activity = { version = "0.6", features = ["native-activity"] }
 log = "0.4"
 
+[dev-dependencies]
+swiftly-test-support = { path = "../swiftly-test-support" }
+
 # Unsafe is allowed only in `jni_bridge.rs` (the Android JNI file of the architecture's unsafe list).
 [lints.rust]
 unsafe_code = "deny"

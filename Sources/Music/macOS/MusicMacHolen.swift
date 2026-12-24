@@ -119,7 +119,7 @@ struct MusicMacChartsRail: View {
             LazyHStack(alignment: .top, spacing: MusicMacMetric.tileGap) {
                 ForEach(Array(columns.enumerated()), id: \.offset) { column, rows in
                     VStack(spacing: 0) {
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, tile in
+                        ForEach(Array(rows.enumerated()), id: \.element.rowKey) { index, tile in
                             MusicMacChartRow(rank: column * Self.perColumn + index + 1, tile: tile)
                         }
                     }

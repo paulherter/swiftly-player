@@ -14,6 +14,10 @@ pub(crate) fn manifest_dir() -> std::path::PathBuf {
     )
 }
 
+// Every unit test gets a folder of its own before the first one runs.
+#[cfg(test)]
+swiftly_test_support::own_test_profile!(crate::store::set_config_dir_override);
+
 pub mod a11y_bridge;
 #[cfg(feature = "window")]
 pub mod app;
@@ -23,6 +27,7 @@ pub mod autoplay;
 pub mod browse;
 pub mod browser_open;
 pub mod build_info;
+pub mod caption_box;
 pub mod cli;
 pub mod crash;
 pub mod deep_link;
@@ -38,6 +43,7 @@ pub mod dmabuf_import;
 pub mod downloads_screen;
 pub mod dump;
 pub mod effects;
+pub mod elsewhere;
 pub mod field_book;
 pub mod focus_scene;
 pub mod forms;
@@ -60,7 +66,9 @@ mod keep_awake;
 #[path = "keep_awake_linux.rs"]
 mod keep_awake;
 pub mod latency;
+mod later_plate;
 pub mod legacy_import;
+pub(crate) mod letter_strip;
 pub mod library_screen;
 pub mod link_route;
 pub mod live;
@@ -70,7 +78,9 @@ pub mod live_offline;
 pub mod live_page;
 pub mod live_person;
 pub mod live_play;
+mod live_search;
 pub mod live_server;
+mod live_shuffle;
 pub mod live_tv;
 pub mod load_panel;
 pub mod load_sheets;
@@ -82,17 +92,26 @@ pub mod look_glow;
 pub mod looks_panel;
 pub mod management_hub;
 pub mod media_keys;
+pub mod mini_player;
 pub mod nav_machine;
 pub mod net;
 pub mod net_watch;
+pub mod old_app_settings;
 pub mod os_media;
+pub mod own_dir;
+mod page_recede;
 pub mod pages_screen;
+pub(crate) mod player_backdrop;
 pub mod player_card;
+mod player_change;
 pub mod player_glyphs;
 pub mod player_host;
 pub(crate) mod player_menu_box;
+mod player_recede;
 pub mod player_screen;
+mod player_scrub;
 pub mod quit_guard;
+pub mod remote_player;
 pub mod report_sheet;
 #[cfg(feature = "window")]
 pub mod resize_latency;
@@ -101,6 +120,7 @@ pub mod search_screen;
 pub mod seerr_desk;
 pub mod seerr_flow;
 pub mod seerr_link;
+pub mod seerr_start;
 pub mod series_screen;
 pub mod server_admin_link;
 pub mod server_admin_pages;
@@ -108,10 +128,17 @@ pub mod server_check;
 pub mod settings_pages;
 pub mod settings_run;
 pub mod settings_screen;
+#[cfg(feature = "share")]
+pub mod share_give;
+#[cfg(feature = "share")]
+pub mod share_link;
 pub mod shell;
+pub mod sidebar_width;
 pub mod signin_flows;
+pub mod signin_run;
 pub mod single_instance;
 pub mod skip_fill;
+mod snow;
 pub mod stats;
 pub mod store;
 pub mod subtitle_style;
@@ -119,10 +146,13 @@ pub mod suite;
 pub mod support_card;
 pub mod support_key;
 pub mod switch_stage;
+#[cfg(feature = "window")]
+pub mod system_motion;
 #[doc(hidden)]
 pub mod testdir;
 pub mod tile_menu;
 pub mod title_data;
+mod title_fade;
 pub mod title_target;
 pub mod together;
 pub mod together_socket;
@@ -136,10 +166,12 @@ pub mod toplevel_icon;
 pub mod trick_preview;
 pub mod ui_thread;
 pub mod update_check;
+mod vault_secrets;
 #[cfg(feature = "mpv")]
 pub mod video_demo;
 pub mod whats_new_sheet;
 pub mod wheel;
+pub mod who_cover;
 #[cfg(all(feature = "window", target_os = "windows"))]
 pub mod win_backdrop;
 #[cfg(feature = "window")]
@@ -150,3 +182,4 @@ pub mod win_shell;
 pub mod window_extras;
 #[cfg(feature = "window")]
 pub mod window_rules;
+pub mod window_strip;

@@ -122,3 +122,64 @@ fn a_wait_on_another_thread_wakes_when_the_event_lands() {
     cache.lists_changed(&a);
     assert!(handle.join().unwrap() > seen);
 }
+
+/// F-426: a host that reads finished answers hears of a switch that changes them. "Sammlungen im Querformat": the landscape
+/// picture of a collection is in the answer only while the switch is on.
+#[test]
+fn a_switch_for_lists_tells_the_host_to_read_its_cards_again() {
+    if swiftly_test_support::alone(
+        module_path!(),
+        "a_switch_for_lists_tells_the_host_to_read_its_cards_again",
+    ) {
+        return;
+    }
+    use common::script::{Script, host, list};
+    use swiftly_model::switches;
+    let net = Script::new(|r| {
+        let q = r.url.query().unwrap_or_default();
+        if r.url.path().ends_with("/UserViews") {
+            let films =
+                serde_json::json!({"Id": "v1", "Name": "Filme", "CollectionType": "movies"});
+            return Some(list(&[films], 1));
+        }
+        if q.contains("BoxSet") {
+            let set = serde_json::json!({"Id": "c1", "Name": "Reihe", "Type": "BoxSet",
+                "ImageTags": {"Primary": "p"}, "BackdropImageTags": ["b"]});
+            return Some(list(&[set], 1));
+        }
+        if q.contains("ParentId=c1") {
+            let m = |id: &str| serde_json::json!({"Id": id, "Name": id, "Type": "Movie"});
+            return Some(list(&[m("f1"), m("f2")], 2));
+        }
+        Some(list(&[], 0))
+    });
+    let a = account("A");
+    let page = swiftly_vm::LegacySection::new(&net, &host(), &a).unwrap();
+    let cards = || futures_executor::block_on(page.collections("movies")).unwrap();
+    assert!(
+        cards().contains("c1") && !cards().contains("breit"),
+        "{}",
+        cards()
+    );
+
+    let (_cache, stale) = rig();
+    let seen = stale.version(&a);
+    let mut wait = Box::pin(stale.after(&a, seen));
+    assert!(waits(&mut wait));
+    switches::set_landscape_collections(true);
+    assert!(!waits(&mut wait), "the host is told");
+    assert!(cards().contains("breit"), "{}", cards());
+    let seen = stale.version(&a);
+    switches::set_landscape_collections(true);
+    assert_eq!(stale.version(&a), seen, "the same value again tells nobody");
+    for set in [
+        switches::set_hide_empty_series,
+        switches::set_episode_images_in_lists,
+        switches::set_show_missing_episodes,
+    ] {
+        let seen = stale.version(&a);
+        set(true);
+        set(false);
+        assert!(stale.version(&a) > seen);
+    }
+}

@@ -52,6 +52,21 @@ struct DownloadRulesTests {
         #expect(DownloadRules.nextOne(from: list, wLAN: false, onlyOverWLAN: false)?.id == "a")
     }
 
+    @Test("Ohne Server zeigt die Serie genau ihre fertigen Folgen")
+    func episodesHere() {
+        let list = [
+            entries("e1", state: .done, art: .episode, seriesIdentifier: "s1", season: 1, episode: 1),
+            entries("e2", state: .loads, art: .episode, seriesIdentifier: "s1", season: 1, episode: 2),
+            entries("e3", state: .done, art: .episode, seriesIdentifier: "s1", season: 2, episode: 1),
+            entries("e4", state: .done, art: .episode, seriesIdentifier: "s1", episode: 9),
+            entries("x1", state: .done, art: .episode, seriesIdentifier: "s2", season: 1, episode: 1),
+            entries("f1", state: .done),
+        ]
+        #expect(DownloadRules.episodesHere(from: list, series: "s1", season: nil).map(\.id) == ["e1", "e3", "e4"])
+        #expect(DownloadRules.episodesHere(from: list, series: "s1", season: 1).map(\.id) == ["e1", "e4"])
+        #expect(DownloadRules.episodesHere(from: list, series: "s9", season: nil).isEmpty)
+    }
+
     @Test("Gleiche Zeit: die Kennung entscheidet, nicht die Reihenfolge der Liste")
     func stableSameState() {
         let forward = [entries("a"), entries("b")]
@@ -185,6 +200,21 @@ struct DownloadRulesTests {
         // Never above the total.
         s.report(g - 1, total: g, um: t0.addingTimeInterval(21))
         #expect(s.value(um: t0.addingTimeInterval(23)) <= g)
+    }
+
+    /// F-403: 139 kB at 20 kB/s. The page opened a tenth of a second before a report: the bytes of a whole second counted as
+    /// those of that tenth, and "139 von 139 kB" stood there from then on.
+    @Test("Eine Seite, die zwischen zwei Meldungen aufgeht, zaehlt nicht voraus")
+    func estimatorOpenedBetweenReports() {
+        var s = ProgressEstimator()
+        let t0 = Date(timeIntervalSince1970: 0)
+        let g: Int64 = 139_068
+        s.begin(80_000, total: g, um: t0.addingTimeInterval(4.9))
+        s.report(100_000, total: g, um: t0.addingTimeInterval(5))
+        #expect((100_000...120_000).contains(s.value(um: t0.addingTimeInterval(5.8))))
+        // From the second report on the pace is known.
+        s.report(120_000, total: g, um: t0.addingTimeInterval(6))
+        #expect((125_000...135_000).contains(s.value(um: t0.addingTimeInterval(6.5))))
     }
 
     @Test("Angehalten steht die Zahl, und beim Fortsetzen springt sie nicht")

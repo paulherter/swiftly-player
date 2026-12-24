@@ -9,6 +9,32 @@
 
 use crate::curve::{Curve, Ease};
 use crate::spring::Spring;
+use swiftly_design::look_generated::motion as role;
+use swiftly_design::look_generated::{MotionOverride, MotionRole};
+
+/// The spring of a design role (`design/tokens/tokens-final.json`, the table the Apple and Android apps read as well).
+const fn token(r: MotionRole) -> Spec {
+    Spec::Response(r.response, r.damping)
+}
+
+/// A role as the Mac window runs it: its desktop response where the token names one.
+const fn desktop(r: MotionRole) -> Spec {
+    match r.desktop {
+        Some(MotionOverride {
+            response: Some(seconds),
+            ..
+        }) => Spec::Response(seconds, r.damping),
+        _ => token(r),
+    }
+}
+
+/// A role on its way out: its leaving response where the token names one.
+const fn leaving(r: MotionRole) -> Spec {
+    match r.exit {
+        Some(seconds) => Spec::Response(seconds, r.damping),
+        None => token(r),
+    }
+}
 
 /// How a curve is built; the parameters are the ones written in the Swift source.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,6 +47,8 @@ pub enum Spec {
     EaseOut(f64),
     /// `.easeInOut(duration:)`, bezier (0.42, 0, 0.58, 1).
     EaseInOut(f64),
+    /// `SwiftlyMotion.easeOut(_:)`, the design's `curve.ease-out`, bezier (0.23, 1, 0.32, 1).
+    DesignOut(f64),
     /// `.smooth(duration:)`: spring of that duration, bounce 0.
     Smooth(f64),
     /// `.snappy(duration:)`: spring of that duration, bounce 0.15.
@@ -43,6 +71,7 @@ impl Spec {
             Spec::EaseIn(s) => Curve::tween(Ease::In, s),
             Spec::EaseOut(s) => Curve::tween(Ease::Out, s),
             Spec::EaseInOut(s) => Curve::tween(Ease::InOut, s),
+            Spec::DesignOut(s) => Curve::tween(Ease::DesignOut, s),
             Spec::Smooth(d) => Curve::spring(Spring::smooth_d(d)),
             Spec::Snappy(d) => Curve::spring(Spring::snappy_d(d)),
             Spec::Bouncy(d) => Curve::spring(Spring::bouncy_d(d)),
@@ -107,27 +136,27 @@ macro_rules! table {
 }
 
 table! {
-    // ---- The Mac's curve vocabulary (`Sources/macOS/Style.swift`, `Sources/Shared/Motion.swift`) ----
-    Float, "Theme.timeFloat", Spec::EaseOut(0.12), 0.0, Repeat::Once,
-        ".easeOut(duration: 0.12)", "macOS/Style.swift:336",
-        "hover and keyboard-focus surface, tile image scale 1.04, label colour, primary button fill (46 sites)";
-    PressRelease, "Theme.pressCurve (release)", Spec::EaseOut(0.12), 0.0, Repeat::Once,
-        ".easeOut(duration: 0.12)", "macOS/Style.swift:103-105,51,82",
-        "press release: scale 0.97 and opacity 0.85 back to 1, row surface out; press-in is instant";
-    Toggle, "Theme.toggle", Spec::EaseOut(0.10), 0.0, Repeat::Once,
-        ".easeOut(duration: 0.10)", "macOS/Style.swift:108-110",
-        "switch, check and active states (9 sites)";
-    Leap, "Theme.leap", Spec::Snappy(0.22), 0.0, Repeat::Once,
-        ".snappy(duration: 0.22)", "macOS/Style.swift:113-115",
-        "every panel, dropdown, expanding section, edit bar (42 sites): scale 0.94 about the button corner + opacity";
-    Reveal, "Theme.reveal", Spec::EaseInOut(0.28), 0.0, Repeat::Once,
-        ".easeInOut(duration: 0.28)", "macOS/Style.swift:362-364",
-        "content and image arrival, rail paging scroll, player episode strip scroll (49 sites)";
+    // ---- The app's curve vocabulary (`SwiftlyDesign/SwiftlyMotion.swift`, `Sources/Shared/Motion.swift`) ----
+    Float, "SwiftlyMotion.quick", token(role::QUICK), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.quick)", "SwiftlyDesign/SwiftlyMotion.swift",
+        "hover and keyboard-focus surface, label colour, primary button fill";
+    PressRelease, "SwiftlyMotion.press", token(role::PRESS), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.press)", "SwiftlyDesign/SwiftlyMotion.swift",
+        "press release: scale 0.97 back to 1, row surface out; press-in is instant";
+    Toggle, "SwiftlyMotion.toggle", token(role::TOGGLE), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.toggle)", "SwiftlyDesign/SwiftlyMotion.swift",
+        "check and active states, chips, field focus line";
+    Leap, "SwiftlyMotion.leap", token(role::LEAP), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.leap)", "SwiftlyDesign/SwiftlyMotion.swift",
+        "expanding sections, inner pages of a menu, jumps in the guide";
+    Reveal, "Theme.reveal", token(role::STANDARD), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.standard)", "Shared/Style.swift, SwiftlyDesign/SwiftlyMotion.swift",
+        "content arrival, rail paging scroll, player episode strip scroll";
     Arrow, "Theme.timeArrow", Spec::EaseInOut(0.18), 0.0, Repeat::Once,
         ".easeInOut(duration: FadeTimes.arrows)", "macOS/Style.swift:340, JellyfinKit/FadeTimes.swift:41",
         "paging arrows of a rail and the player episode strip fade in and out";
-    Page, "Theme.timePage", Spec::EaseOut(0.18), 0.0, Repeat::Once,
-        ".easeOut(duration: 0.18)", "macOS/Style.swift:388, RootView.swift:53",
+    Page, "SwiftlyLook.Motion.page", token(role::PAGE), 0.0, Repeat::Once,
+        ".spring(response: 0.18, dampingFraction: 1.0)", "SwiftlyDesign/TokensLook.generated.swift",
         "model.phase change (sign-in to library)";
     PagesPush, "Theme.timePagesPush", Spec::EaseInOut(0.45), 0.0, Repeat::Once,
         ".easeInOut(duration: durationPagesPush)", "macOS/Style.swift:403,412, Navigator.swift:87,128,150,164,178,188, MainView.swift:458,606",
@@ -138,23 +167,23 @@ table! {
     SectionIn, "Theme.timeSectionFromIn", Spec::EaseOut(0.22), 0.12, Repeat::Once,
         ".easeOut(duration: FadeTimes.pageFromIn).delay(FadeTimes.pageToOut)", "macOS/Style.swift:378, JellyfinKit/FadeTimes.swift:22",
         "sidebar section switch: the new section fades in after the old one left";
-    AccountPicker, "Theme.spring", Spec::Response(0.38, 1.0), 0.0, Repeat::Once,
+    AccountPicker, "Theme.spring", token(role::SHEET), 0.0, Repeat::Once,
         "SwiftlyMotion.spring(SwiftlyTokens.Motion.sheet)", "Shared/Transitions.swift:15, macOS/MainView.swift:251, macOS/MacShared.swift:217",
         "the account picker grows out of the badge: scale 0.12 to 1, opacity";
-    Sheet, "Motion.sheet", Spec::Response(0.35, 0.86), 0.0, Repeat::Once,
-        ".spring(response: 0.35, dampingFraction: 0.86)", "Shared/Motion.swift:22, Shared/LookGiftSheet.swift:401",
-        "supporter, gift and look sheets";
-    Change, "Motion.change", Spec::Smooth(0.28), 0.0, Repeat::Once,
-        ".smooth(duration: 0.28)", "Shared/Motion.swift:28, macOS/MacSubtitleLook.swift:66,173,181,188",
+    Sheet, "SwiftlyMotion.sheet", token(role::SHEET), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.sheet)", "SwiftlyDesign/SwiftlyMotion.swift",
+        "sheets, the player menu glass, the page behind the player";
+    Change, "Motion.change", token(role::STANDARD), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.standard)", "Shared/Motion.swift",
         "look colours, subtitle look, the undo toast";
-    Select, "Motion.select", Spec::Smooth(0.25), 0.0, Repeat::Once,
-        ".smooth(duration: 0.25)", "Shared/Motion.swift:33, macOS/LibraryView.swift:301, macOS/MacSubtitleLook.swift:271, Shared/AlphabetRail.swift:58",
-        "segment selection, alphabet jump scroll";
-    Land, "Motion.land", Spec::Response(0.45, 0.86), 0.0, Repeat::Once,
-        ".spring(response: 0.45, dampingFraction: 0.86)", "Shared/Motion.swift:39, Shared/LookGiftSheet.swift:184,575",
-        "gift icon landing";
-    ArrivalStack, "ArrivalMotion.spring", Spec::Response(0.42, 0.84), 0.0, Repeat::Once,
-        ".spring(response: 0.42, dampingFraction: 0.84)", "Shared/ArrivalMotion.swift:13",
+    Select, "SwiftlyMotion.select", token(role::SELECT), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.select)", "SwiftlyDesign/SwiftlyMotion.swift, Shared/Motion.swift",
+        "switch knob, segment selection, alphabet jump scroll";
+    Land, "Motion.land", token(role::EMPHASIZED_LAND), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.emphasizedLand)", "Shared/Motion.swift",
+        "gift icon landing, the first picture of the player";
+    ArrivalStack, "ArrivalMotion.spring", token(role::EMPHASIZED), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.emphasized)", "Shared/ArrivalMotion.swift",
         "the arrival stack: opening, closing and the cards that close a gap, one spring for the whole change";
     Recolor, "Motion.recolor (CATransition)", Spec::EaseInOut(0.28), 0.0, Repeat::Once,
         "CATransition fade 0.28, .easeInEaseOut", "Shared/Motion.swift:57-60",
@@ -168,25 +197,31 @@ table! {
     Default, "SwiftUI .default", Spec::Response(0.55, 1.0), 0.0, Repeat::Once,
         ".default", "macOS/MainView.swift:449, macOS/DetailView.swift:818, macOS/PlayerScreen.swift:1606",
         "bare withAnimation {} (hint dismissal) and the root id change";
-    Reduced, "Theme.fadeReduced", Spec::Linear(0.14), 0.0, Repeat::Once,
-        ".linear(duration: 0.14)", "macOS/Style.swift:26,99-100",
+    Reduced, "SwiftlyMotion.reducedFade", Spec::DesignOut(role::REDUCED.response), 0.0, Repeat::Once,
+        "SwiftlyMotion.easeOut(0.14)", "SwiftlyDesign/SwiftlyMotion.swift",
         "every curve under Reduce Motion";
     Pulse, "placeholder pulse", Spec::EaseInOut(0.9), 0.0, Repeat::Pulse,
         ".easeInOut(duration: 0.9).repeatForever(autoreverses: true)", "macOS/MacComponents.swift:519,674-676, Shared/SignInParts.swift:15",
         "placeholder opacity 0.5 to 1";
-    Spinner, "spinner", Spec::Linear(0.7), 0.0, Repeat::Loop,
-        ".linear(duration: 0.7).repeatForever(autoreverses: false)", "Shared/Components.swift:124-125",
+    TileHover, "SwiftlyMotion.standard", token(role::STANDARD), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.standard)", "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/Tile.swift:536,648",
+        "tile hover scale 1.025, picture and caption together (token motion.standard: spring response 0.24, damping 1.0)";
+    Skeleton, "SwiftlyMotion.breath (skeleton)", Spec::EaseInOut(role::SKELETON.duration / 2.0), 0.0, Repeat::Pulse,
+        ".easeInOut(duration: 0.7).repeatForever(autoreverses: true)", "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/Skeleton.swift:121-126",
+        "skeleton opacity 0.5 to 1: SwiftlyLoop.wave over SwiftlyTokens.Motion.skeleton 1.4 s per full period, so 0.7 s each way";
+    Spinner, "SwiftlySpinner", Spec::Linear(role::SPIN.duration), 0.0, Repeat::Loop,
+        ".linear(duration: 0.9).repeatForever(autoreverses: false)", "SwiftlyDesign/Parts/Skeleton.swift (SwiftlyTokens.Motion.spin)",
         "spinner rotation";
 
     // ---- Player ----
-    ControlsIn, "player controls in", Spec::EaseOut(0.18), 0.0, Repeat::Once,
-        ".easeOut(duration: 0.18)", "macOS/PlayerScreen.swift:341,361-362,382,410,412,776,1331",
+    ControlsIn, "player controls in", token(role::SELECT), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.select)", "iOS/PlayerScreen.swift:1451",
         "scrim, controls, button and skip chrome fade in";
-    ControlsOut, "player controls out", Spec::EaseInOut(0.34), 0.0, Repeat::Once,
-        ".easeInOut(duration: 0.34)", "macOS/PlayerScreen.swift:341,362,382,410,413,776,1322,1348",
+    ControlsOut, "player controls out", token(role::EMPHASIZED), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.emphasized)", "iOS/PlayerScreen.swift:1454, Shared/Motion.swift",
         "scrim, controls, button fade out";
-    PlayerLayer, "player layer change", Spec::EaseInOut(0.2), 0.0, Repeat::Once,
-        ".easeInOut(duration: 0.2)", "macOS/PlayerScreen.swift:427",
+    PlayerLayer, "player layer change", Spec::EaseOut(0.2), 0.0, Repeat::Once,
+        ".easeOut(duration: 0.2)", "macOS/PlayerScreen.swift:318 (Theme.tokenSelect)",
         "a layer (tracks, speed, episodes) opens or closes";
     SkipDisplay, "skip display", Spec::EaseInOut(0.15), 0.0, Repeat::Once,
         ".easeInOut(duration: 0.15)", "macOS/PlayerScreen.swift:1018,1024",
@@ -248,11 +283,11 @@ table! {
     PressFast, "play button press", Spec::EaseOut(0.15), 0.0, Repeat::Once,
         ".easeOut(duration: 0.15)", "Shared/PlayButton.swift:40, Shared/LookGiftSheet.swift:999",
         "play and gift button press";
-    AccountRows, "account switch rows", Spec::Response(0.55, 0.82), 0.0, Repeat::Once,
-        ".spring(response: 0.55, dampingFraction: 0.82).delay(lag)", "Shared/AccountTransition.swift:311,341",
+    AccountRows, "account switch rows", token(role::SHEET), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.sheet).delay(lag)", "Shared/AccountTransition.swift:324",
         "rows of the account switch, staggered by lag (0.08 s per row)";
-    AccountRowsOut, "account switch rows out", Spec::EaseOut(0.12), 0.0, Repeat::Once,
-        ".easeOut(duration: 0.12)", "Shared/AccountTransition.swift:312,315",
+    AccountRowsOut, "account switch rows out", token(role::QUICK), 0.0, Repeat::Once,
+        "SwiftlyMotion.quick", "Shared/AccountTransition.swift:323,326",
         "rows leave";
     AccountRailsFade, "account switch rails fade", Spec::Linear(0.22), 0.0, Repeat::Once,
         ".linear(duration: AccountSwitchCurve.railsFade).delay(lag)", "Shared/AccountTransition.swift:315, JellyfinKit/AccountSwitchCurve.swift:117",
@@ -291,6 +326,65 @@ table! {
     RowReorder, "row reorder", Spec::Response(0.32, 0.86), 0.0, Repeat::Once,
         "(none: iPhone List move feel; the rows that make room and the released row)", "n/a",
         "a dragged list row settles into its slot, the others make room";
+    // Catalyst 1.2.0 (61). Keep the existing IDs stable, including the native Mac's PagesPush.
+    TitleGround, "SwiftlyMacZoom.out", Spec::EaseOut(role::PAGE.response), 0.0, Repeat::Once,
+        ".easeOut(duration: 0.18)", "SwiftlyDesign/Parts/ZoomTransition.swift:961,1094",
+        "the old page fades to the window ground";
+    TitleContent, "SwiftlyMacZoom.fadeIn", Spec::DesignOut(role::PUSH.response), role::PAGE.response, Repeat::Once,
+        "SwiftlyMotion.easeOut(0.3).delay(0.18)", "SwiftlyDesign/Parts/ZoomTransition.swift:962,1174",
+        "the title content appears after the ground, with back and share already in place";
+    TitleClose, "SwiftlyMacZoom.fade", Spec::EaseInOut(role::PUSH.response), 0.0, Repeat::Once,
+        ".easeInOut(duration: 0.3)", "SwiftlyDesign/Parts/ZoomTransition.swift:957,1139",
+        "the title page fades back onto the previous page";
+    // ---- Roles of the design package the old Mac app did not have (`SwiftlyDesign/SwiftlyMotion.swift`) ----
+    Menu, "SwiftlyMotion.menu (Mac)", desktop(role::MENU), 0.0, Repeat::Once,
+        ".spring(response: 0.16, dampingFraction: 1.0)", "SwiftlyDesign/TokensLook.generated.swift (motion.menu, desktop)",
+        "a box at the click and a drop-down of a button open: scale and opacity";
+    SheetExit, "SwiftlyMotion.sheetExit", leaving(role::SHEET), 0.0, Repeat::Once,
+        ".spring(response: 0.21, dampingFraction: 1.0)", "SwiftlyDesign/SwiftlyMotion.swift (motion.sheet, exit)",
+        "a sheet and the player menu leave";
+    Section, "SwiftlyMotion.section", token(role::SECTION), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.section)", "Shared/Style.swift:1764-1800",
+        "sidebar section switch: the new content grows from 0.996 about its top edge";
+    Veil, "SwiftlyMotion.blurIn", token(role::BLUR_IN), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.blurIn)", "Shared/Style.swift:1150-1183",
+        "the veil above a scrolled page fades in and out";
+    Picture, "Picture.fade", Spec::DesignOut(role::SELECT.response), 0.0, Repeat::Once,
+        "SwiftlyMotion.easeOut(0.2)", "Shared/Picture.swift:293-301",
+        "a picture that arrives over its placeholder";
+    SlotIn, "player slot in", Spec::DesignOut(0.25), 0.0, Repeat::Once,
+        "SwiftlyMotion.easeOut(0.25)", "iOS/PlayerScreen.swift:852-861",
+        "the skip button rises 8 pt and fades in, the header of a new episode";
+    SlotOut, "player slot out", Spec::DesignOut(0.18), 0.0, Repeat::Once,
+        "SwiftlyMotion.easeOut(0.18)", "iOS/PlayerScreen.swift:852-861",
+        "the skip button and the header of a new episode leave";
+    Follow, "SwiftlyMotion.glide", Spec::Linear(role::STANDARD.response), 0.0, Repeat::Once,
+        ".linear(duration: 0.24)", "SwiftlyDesign/SwiftlyMotion.swift:166",
+        "the arc of a download ring follows its share";
+    Glow, "SwiftlyMotion.crossfade", Spec::Smooth(role::GLOW_FADE.duration), 0.0, Repeat::Once,
+        ".smooth(duration: 1.6)", "SwiftlyDesign/SwiftlyMotion.swift:176",
+        "the glow of a page takes the colour of its first picture";
+    TitleChange, "player title change", Spec::DesignOut(0.45), 0.0, Repeat::Once,
+        "SwiftlyMotion.easeOut(0.45)", "iOS/PlayerScreen.swift:2673-2697",
+        "the old episode's picture shrinks and dims, the new one grows back";
+    LaunchFlight, "SwiftlyPending.launchFlight", Spec::Response(0.5, 0.825), 0.02, Repeat::Once,
+        ".spring(response: 0.5, dampingFraction: 0.825).delay(0.02)", "SwiftlyDesign/TokensPending.swift:320, Shared/LaunchEntrance.swift:24",
+        "the picked person of the launch picker flies to the profile picture of the header";
+    LaunchSettle, "launch picker settle", token(role::SHEET), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.sheet).delay(lag)", "Shared/WhoWatchesCover.swift:381, Shared/LaunchEntrance.swift:238",
+        "the people of the launch picker grow to their size, its ground comes and dissolves";
+    LaunchFade, "launch picker fade", token(role::STANDARD), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.standard).delay(lag)", "Shared/WhoWatchesCover.swift:383, Shared/LaunchEntrance.swift:45",
+        "the parts of the launch picker and the rows of Start fade in, each after its lag";
+    LaunchRow, "launch rows", token(role::EMPHASIZED_LAND), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.emphasizedLand).delay(lag)", "Shared/LaunchEntrance.swift:44",
+        "the rows of Start rise 12 pt after the launch picker, staggered by lag";
+    AccountStill, "account still slides", Spec::Response(0.42, 1.0), 0.08, Repeat::Once,
+        ".spring(response: 0.42, dampingFraction: 1.0).delay(0.08)", "Shared/AccountSwitchStageUIKit.swift:104",
+        "the picture of the page that is left slides out to the right when the account changes";
+    AccountStillFade, "account still fades", Spec::EaseOut(0.2), 0.0, Repeat::Once,
+        ".easeOut(duration: 0.2)", "Shared/AccountSwitchStageUIKit.swift:99",
+        "the same picture under Reduce Motion";
 }
 
 /// How well a catalogued curve is known.
@@ -335,9 +429,12 @@ pub fn find(curve: &Curve) -> Option<Id> {
 }
 
 /// Curves whose Swift text ends in `.delay(lag)` with a lag chosen at the call site (the staggered rows of the account
-/// switch): any non-negative delay is the same catalogue curve.
+/// switch, the parts of the launch picker): any non-negative delay is the same catalogue curve.
 fn lagged(id: Id) -> bool {
-    matches!(id, Id::AccountRows | Id::AccountRailsFade)
+    matches!(
+        id,
+        Id::AccountRows | Id::AccountRailsFade | Id::LaunchSettle | Id::LaunchFade | Id::LaunchRow
+    )
 }
 
 fn same_entry(e: &Entry, curve: &Curve) -> bool {
@@ -468,6 +565,34 @@ mod tests {
         Spring { k: f64, c: f64 },
     }
 
+    /// A file of the workspace the table quotes, by the short path it uses (`Shared/Style.swift`).
+    fn quoted(short: &str) -> String {
+        let folder = [
+            ("SwiftlyDesign/", "Packages/SwiftlyDesign/Sources/"),
+            ("JellyfinKit/", "Packages/JellyfinKit/Sources/"),
+            ("Packages/", ""),
+        ]
+        .iter()
+        .find(|(start, _)| short.starts_with(start))
+        .map_or("Sources/", |x| x.1);
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(folder)
+            .join(short);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    /// The control points of `SwiftlyMotion.easeOut(_:)`, read from the package (`SwiftlyPending.curveEaseOut`).
+    fn design_ease_out() -> (f64, f64, f64, f64) {
+        let source = quoted("SwiftlyDesign/TokensPending.swift");
+        let line = source
+            .lines()
+            .find(|l| l.contains("static let curveEaseOut = "))
+            .expect("curveEaseOut in the package");
+        let at = |key: &str| num(key, line).expect("a control point");
+        (at("x1: "), at("y1: "), at("x2: "), at("y2: "))
+    }
+
     fn meaning(text: &str) -> Option<Meaning> {
         let pi2 = std::f64::consts::TAU;
         let tween = |name: &str, pts| {
@@ -488,6 +613,12 @@ mod tests {
             .map(|t| {
                 let (k, c) = t.spring();
                 Meaning::Spring { k, c }
+            })
+            // `SwiftlyMotion.easeOut(_:)` holds `.easeOut(` too, so it is read before SwiftUI's own curve of that name.
+            .or_else(|| {
+                text.contains("SwiftlyMotion.easeOut(").then(|| {
+                    Meaning::Bezier(design_ease_out(), num("SwiftlyMotion.easeOut(", text))
+                })
             })
             .or_else(|| tween(".easeInOut(", (0.42, 0.0, 0.58, 1.0)))
             .or_else(|| tween(".easeIn(", (0.42, 0.0, 1.0, 1.0)))
@@ -544,9 +675,28 @@ mod tests {
                 e.name
             );
             assert!(names.insert(e.name), "duplicate {}", e.name);
-            if e.mac != "n/a" {
-                assert!(e.mac.contains(".swift:"), "{}: {}", e.name, e.mac);
+            if e.mac == "n/a" || e.mac.contains(".swift:") {
+                continue;
             }
+            // A role is quoted by its name instead of a line: the name must stand in a file the row quotes.
+            let role = e
+                .name
+                .split(' ')
+                .next()
+                .and_then(|n| n.rsplit('.').next())
+                .unwrap_or_default();
+            let declared = e
+                .mac
+                .split(", ")
+                .filter_map(|m| m.split(' ').next())
+                .filter(|m| m.ends_with(".swift"))
+                .any(|m| {
+                    let source = quoted(m);
+                    ["let", "var", "struct"]
+                        .iter()
+                        .any(|kind| source.contains(&format!(" {kind} {role}")))
+                });
+            assert!(declared, "{}: `{role}` is not in {}", e.name, e.mac);
         }
     }
 
@@ -615,16 +765,16 @@ mod tests {
 
     #[test]
     fn named_spring_parameters_are_the_documented_ones() {
-        // .snappy(duration: 0.22): response 0.22, zeta 0.85 -> k 815.7, c 48.55 (D section 2.2)
+        // motion.leap: response 0.22, damping 1 -> k (2 pi / 0.22)^2 = 815.7, c 4 pi / 0.22 = 57.12
         let Some(s) = Id::Leap.curve().as_spring() else {
             panic!("spring")
         };
-        assert!((s.stiffness - 815.7).abs() < 0.1 && (s.damping - 48.55).abs() < 0.05);
-        // .spring(response 0.35, damping 0.86): k 322.3, c 30.88
+        assert!((s.stiffness - 815.7).abs() < 0.1 && (s.damping - 57.12).abs() < 0.05);
+        // motion.sheet: response 0.38, damping 1 -> k 273.4, c 33.07
         let Some(s) = Id::Sheet.curve().as_spring() else {
             panic!("spring")
         };
-        assert!((s.stiffness - 322.3).abs() < 0.1 && (s.damping - 30.88).abs() < 0.05);
+        assert!((s.stiffness - 273.4).abs() < 0.1 && (s.damping - 33.07).abs() < 0.05);
         // .default: response 0.55 damping 1: k 130.5 c 22.85
         let Some(s) = Id::Default.curve().as_spring() else {
             panic!("spring")
@@ -643,12 +793,136 @@ mod tests {
         }
     }
 
+    /// A role as `SwiftlyDesign/TokensLook.generated.swift` declares it.
+    struct SwiftRole {
+        response: f64,
+        damping: f64,
+        exit: Option<f64>,
+        duration: f64,
+        desktop: Option<f64>,
+    }
+
+    fn swift_role(source: &str, name: &str) -> SwiftRole {
+        let line = source
+            .lines()
+            .find(|l| l.contains(&format!("static let {name} = MotionRole(")))
+            .unwrap_or_else(|| panic!("no role {name}"));
+        let number = |key: &str| num(key, line).unwrap_or_else(|| panic!("{name}: {key}"));
+        let desktop = line
+            .find("desktop: MotionOverride(")
+            .and_then(|at| num("response: ", line[at..].split(')').next()?));
+        SwiftRole {
+            response: number("response: "),
+            damping: number("damping: "),
+            exit: num("exit: ", line),
+            duration: number("duration: "),
+            desktop,
+        }
+    }
+
+    /// Every role the table takes from the tokens has the numbers of the Swift package, its length in a desktop window and
+    /// its length on the way out included. A row that only borrows a role's length as a tween is in the second list.
+    #[test]
+    fn every_role_of_the_table_has_the_numbers_of_the_swift_tokens() {
+        let source = quoted("SwiftlyDesign/TokensLook.generated.swift");
+        for (id, name, leaves) in [
+            (Id::Float, "quick", false),
+            (Id::PressRelease, "press", false),
+            (Id::Toggle, "toggle", false),
+            (Id::Leap, "leap", false),
+            (Id::Reveal, "standard", false),
+            (Id::Page, "page", false),
+            (Id::AccountPicker, "sheet", false),
+            (Id::Sheet, "sheet", false),
+            (Id::SheetExit, "sheet", true),
+            (Id::Change, "standard", false),
+            (Id::Select, "select", false),
+            (Id::Land, "emphasizedLand", false),
+            (Id::ArrivalStack, "emphasized", false),
+            (Id::TileHover, "standard", false),
+            (Id::ControlsIn, "select", false),
+            (Id::ControlsOut, "emphasized", false),
+            (Id::AccountRows, "sheet", false),
+            (Id::Menu, "menu", false),
+            (Id::Section, "section", false),
+            (Id::Veil, "blurIn", false),
+            (Id::LaunchSettle, "sheet", false),
+            (Id::LaunchFade, "standard", false),
+            (Id::LaunchRow, "emphasizedLand", false),
+        ] {
+            let role = swift_role(&source, name);
+            let seconds = if leaves {
+                role.exit.unwrap_or_else(|| panic!("{name} has no exit"))
+            } else {
+                role.desktop.unwrap_or(role.response)
+            };
+            assert_eq!(
+                id.entry().spec,
+                Spec::Response(seconds, role.damping),
+                "{id:?} is not motion.{name}"
+            );
+        }
+        let length = |name: &str| swift_role(&source, name).response;
+        let duration = |name: &str| swift_role(&source, name).duration;
+        for (id, spec) in [
+            (Id::Reduced, Spec::DesignOut(length("reduced"))),
+            (Id::Picture, Spec::DesignOut(length("select"))),
+            (Id::TitleGround, Spec::EaseOut(length("page"))),
+            (Id::TitleContent, Spec::DesignOut(length("push"))),
+            (Id::TitleClose, Spec::EaseInOut(length("push"))),
+            (Id::Skeleton, Spec::EaseInOut(duration("skeleton") / 2.0)),
+            (Id::Spinner, Spec::Linear(duration("spin"))),
+        ] {
+            assert_eq!(id.entry().spec, spec, "{id:?}");
+        }
+        assert_eq!(Id::TitleContent.entry().delay, length("page"));
+        assert_eq!(swift_role(&source, "menu").desktop, Some(0.16));
+        assert_eq!(swift_role(&source, "sheet").exit, Some(0.21));
+    }
+
+    /// A number the tokens hold is never typed into the table again: a row that quotes a token, and a spring that has the
+    /// numbers of one, takes them from `look_generated::motion` (`role::..`).
+    #[test]
+    fn a_number_with_a_token_comes_from_the_token() {
+        let table = include_str!("catalogue.rs");
+        for e in ALL {
+            let start = format!("    {:?}, \"", e.id);
+            let row = table
+                .lines()
+                .find(|l| l.starts_with(&start))
+                .unwrap_or_else(|| panic!("no row {:?}", e.id));
+            if row.contains("(role::") || row.contains(" role::") {
+                continue;
+            }
+            let quotes = [e.name, e.swift].iter().any(|text| {
+                [
+                    "SwiftlyMotion.spring(",
+                    "SwiftlyTokens.Motion.",
+                    "SwiftlyLook.",
+                ]
+                .iter()
+                .any(|token| text.contains(token))
+            }) || e.name.starts_with("SwiftlyMotion.");
+            assert!(!quotes, "{:?} quotes a token and types its numbers", e.id);
+            if let Spec::Response(seconds, damping) = e.spec {
+                for r in role::ALL {
+                    let same = r.kind == swiftly_design::look_generated::MotionKind::Spring
+                        && near(r.response, seconds)
+                        && near(r.damping, damping);
+                    assert!(!same, "{:?} types the numbers of {}", e.id, r.name);
+                }
+            }
+        }
+    }
+
     #[test]
     fn find_and_record_know_the_table() {
         assert_eq!(find(&Id::Leap.curve()), Some(Id::Leap));
         assert!(contains(&Curve::tween(Ease::InOut, 0.45)));
         assert!(!contains(&Curve::tween(Ease::InOut, 0.451)));
-        assert!(!contains(&Curve::tween(Ease::Linear, 0.9)));
+        // Linear 0.9 is the ring of `SwiftlySpinner` (`motion.spin`); the 0.7 of the ring before it is gone.
+        assert_eq!(find(&Curve::tween(Ease::Linear, 0.9)), Some(Id::Spinner));
+        assert!(!contains(&Curve::tween(Ease::Linear, 0.7)));
         record(&Curve::tween(Ease::Out, 0.12));
         assert!(!off_catalogue().iter().any(|t| t.contains("0.12")));
         record(&Curve::tween(Ease::Linear, 0.777));

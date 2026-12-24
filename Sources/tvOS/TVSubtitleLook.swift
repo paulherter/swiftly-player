@@ -3,8 +3,7 @@ import SwiftUI
 import SwiftlyDesign
 
 /// **Settings > Languages > "Subtitle look" (Apple TV).** An own full page: the picture on
-/// the left and standing, the rows on the right and scrolling. Layout and numbers:
-/// `Notizen/Mehrserver/UNTERTITEL-ENTWURF.md`.
+/// the left and standing, the rows on the right and scrolling.
 ///
 /// There is no pointer and four targets in a row are too small at three meters, so Size,
 /// Colour, Outline and Position are rows that unfold their steps below them. **Focus on a
@@ -32,6 +31,8 @@ struct TVSubtitleLookView: View {
     @State private var opened: Part?
     /// The look under the focused step; the picture shows it instead of the saved one.
     @State private var trial: SubtitleLook?
+    /// "Reset" was pressed and asks first, as on every platform.
+    @State private var resetAsk = false
     @State private var undo: SubtitleLook?
     @State private var undoTimer: Task<Void, Never>?
     @FocusState private var focus: Place?
@@ -66,9 +67,16 @@ struct TVSubtitleLookView: View {
         .onExitCommand {
             if let group = opened {
                 focus = .row(group)
-                withAnimation(Theme.motion(.easeInOut(duration: TVSpec.valueExpandDuration))) { opened = nil }
+                withAnimation(Theme.motion(SwiftlyMotion.standard)) { opened = nil }
             } else {
                 close()
+            }
+        }
+        // The same question in the same form as in the settings (`TVSettingsTree`).
+        .swiftlyDialogHost {
+            $0.alert(String(localized: "Untertitel-Aussehen zurücksetzen?"), isPresented: $resetAsk) {
+                Button(String(localized: "Abbrechen"), role: .cancel) {}
+                Button(String(localized: "Zurücksetzen"), role: .destructive) { reset() }
             }
         }
         .onDisappear { undoTimer?.cancel() }
@@ -118,7 +126,7 @@ struct TVSubtitleLookView: View {
                 fileSwitch
 
                 SeparatorLine().padding(.top, SwiftlyTokens.TV.Spacing.sm)
-                SwiftlyRow(.action, title: "Zurücksetzen", action: reset)
+                SwiftlyRow(.action, title: "Zurücksetzen") { resetAsk = true }
                     .disabled(look.isStandard)
                     .focused($focus, equals: .reset)
                 if undo != nil {
@@ -151,8 +159,7 @@ struct TVSubtitleLookView: View {
             .disabled(!adjustable)
             .focused($focus, equals: .file)
             Group {
-                if adjustable { Text(look.fileStyleLine) }
-                else { Text("Bei Plex-Servern kommt die Gestaltung immer aus der Datei.") }
+                if !adjustable { Text("Bei Plex-Servern kommt die Gestaltung immer aus der Datei.") }
             }
             .font(.app(size: 24))  // lint-components: allow tv type role pending (Design)
             .foregroundStyle(Theme.fontQuiet)
@@ -166,7 +173,7 @@ struct TVSubtitleLookView: View {
     private func valueRow(_ title: LocalizedStringKey, _ group: Part, value: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             SwiftlyRow(.choice, title: title, value: value, expanded: opened == group) {
-                withAnimation(Theme.motion(.easeInOut(duration: TVSpec.valueExpandDuration))) {
+                withAnimation(Theme.motion(SwiftlyMotion.standard)) {
                     opened = opened == group ? nil : group
                 }
             }
@@ -180,13 +187,13 @@ struct TVSubtitleLookView: View {
                             set { step.apply(&$0) }
                             trial = nil
                             focus = .row(group)
-                            withAnimation(Theme.motion(.easeInOut(duration: TVSpec.valueExpandDuration))) { opened = nil }
+                            withAnimation(Theme.motion(SwiftlyMotion.standard)) { opened = nil }
                         } label: {
                             HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                                 // The checkmark is in the type colour, not the accent (spec).
                                 Image(icon: current ? "checkmark" : "")
                                     .font(.app(size: TVSpec.valueIcon, weight: .semibold))
-                                    .foregroundStyle(Theme.font)
+                                    .tvRowInk(Theme.font)
                                     .frame(width: TVSpec.choiceCheckWidth)
                                 if let swatch = step.swatch {
                                     Circle().fill(swatch).frame(width: 26, height: 26)

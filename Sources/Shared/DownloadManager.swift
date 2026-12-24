@@ -28,6 +28,10 @@ final class DownloadManager {
     private(set) var entries: [DownloadItem] = []
     /// Last measured free space. Refreshed when the page opens and after each finished download.
     private(set) var free: Int64 = 0
+    /// Titles whose subtitle fetch met a silent server.
+    private var subtitleDebts = SubtitleDebts()
+    /// A downloaded title still owes its subtitles because the server was silent: the root view asks again (F-432).
+    var subtitlesWait: Bool { subtitleDebts.wait(among: entries.map(\.id)) }
     /// The latest message a view should show.
     var message: String?
 
@@ -188,6 +192,8 @@ final class DownloadManager {
         }
     }
 
+    private func subtitlesEnded(_ id: String, silent: Bool) { subtitleDebts.ended(id, silent: silent) }
+
     /// For everything downloaded before 1.0.5 or that got no answer at download time. Needs a server.
     func sectionsCatchUp() { command(.sectionsCatchUp) }
 
@@ -294,6 +300,12 @@ final class DownloadManager {
         return FileManager.default.fileExists(atPath: distance.path) ? distance : nil
     }
 
+    /// The portrait picture of a downloaded title: a film's own, for an episode its series' poster, else the episode's image.
+    func savedCover(for id: String) -> URL? {
+        guard let entry = entries.first(where: { $0.id == id }) else { return nil }
+        return image(for: entry, asGroup: true) ?? image(for: entry)
+    }
+
     /// Under this key the series page hands the large header image to `trigger(_:images:)`.
     static func headerKey(_ seriesIdentifier: String) -> String { "kopf:" + seriesIdentifier }
 
@@ -309,7 +321,7 @@ final class DownloadManager {
     func imageCatchUp(account: String, identifier: String, from address: URL) async {
         let target = Self.imageDistance(account, identifier)
         guard !FileManager.default.fileExists(atPath: target.path) else { return }
-        guard let (data, response) = try? await URLSession.shared.data(for: .withOwnHeaders(address)),
+        guard let (data, response) = try? await URLSession.shared.data(for: .settled(address)),
               (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
               data.count > 0 else { return }
         try? data.write(to: target, options: .atomic)
@@ -319,7 +331,7 @@ final class DownloadManager {
     func headerImageCatchUp(series seriesIdentifier: String, account: String, from address: URL) async -> URL? {
         let target = Self.imageDistance(account, seriesIdentifier + "-kopf")
         guard !FileManager.default.fileExists(atPath: target.path) else { return target }
-        guard let (data, _) = try? await URLSession.shared.data(for: .withOwnHeaders(address)),
+        guard let (data, _) = try? await URLSession.shared.data(for: .settled(address)),
               data.count > 0, (try? data.write(to: target, options: .atomic)) != nil
         else { return nil }
         return target
@@ -475,25 +487,37 @@ final class DownloadManager {
             subtitles: { [weak self] id, source in
                 // **Take external subtitles along** once the movie itself is there; for a built file also
                 // the embedded text subtitles (the file only holds picture and sound).
-                guard let client = holder.client, let p = await self?.entry(id),
-                      let plan = try? await client.playbackPlan(for: id),
-                      let session = await client.currentSession() else { return false }
+                guard let client = holder.client, let p = await self?.entry(id) else { return false }
+                let answer: PlaybackPlan?
+                do { answer = try await client.playbackPlan(for: id) } catch {
+                    if case .network? = error as? JellyfinError { await self?.subtitlesEnded(id, silent: true) }
+                    return false
+                }
+                guard let plan = answer, let session = await client.currentSession() else { return false }
                 let file = DownloadFiles.folder().appendingPathComponent(p.fileName)
                 let streams = plan.source?.mediaStreams ?? []
+                let way = await AppModel.address(of: session)
                 let files = SubtitleFile.withLoad(
                     streams: streams, itemID: id, source: p.source ?? source ?? plan.source?.id,
-                    server: session.serverURL, key: session.accessToken,
+                    server: way.server, key: way.token,
                     keyName: EmbyPaths.tokenName(for: session.kind), converted: p.streamed)
                 // What an original file keeps inside (its subtitle tracks) is part of the stored list too.
                 let embedded = DownloadedSubtitles.facts(streams: streams, fetched: [], embeddedStay: !p.streamed)
-                guard !files.isEmpty || !embedded.isEmpty else { return true }
+                guard !files.isEmpty || !embedded.isEmpty else {
+                    await self?.subtitlesEnded(id, silent: false)
+                    return true
+                }
                 let target = DownloadFiles.subtitleFolder(to: file)
                 try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
                 var loaded = 0
+                var silent = false
                 var fetched = Set<Int>()
                 for d in files {
-                    guard let (data, answer) = try? await URLSession.shared.data(for: .withOwnHeaders(d.address)),
-                          (answer as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty else { continue }
+                    guard let (data, answer) = try? await URLSession.shared.data(for: .settled(d.address)) else {
+                        silent = true
+                        continue
+                    }
+                    guard (answer as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty else { continue }
                     let suffix = d.address.pathExtension.isEmpty ? "srt" : d.address.pathExtension
                     if (try? data.write(to: target.appendingPathComponent("\(d.index).\(suffix)"))) != nil {
                         loaded += 1
@@ -505,6 +529,7 @@ final class DownloadManager {
                 DownloadedSubtitles.write(
                     DownloadedSubtitles.facts(streams: streams, fetched: fetched, embeddedStay: !p.streamed), to: target)
                 AppLog.writeOut("[Download] Untertitel für \(id): \(loaded) von \(files.count)")
+                await self?.subtitlesEnded(id, silent: silent)
                 return loaded == files.count
             },
             sections: { id in
@@ -532,6 +557,12 @@ final class DownloadManager {
                 if let next = CoreDownloadOrder.following(after: current, in: all),
                    let landscape = await client.imageURL(for: next, maxHeight: 220) {
                     image = landscape.absoluteString
+                    // The picture waits in the download queue: a Plex address goes there without the token.
+                    if let session = await client.currentSession(), session.kind == .plex, let mark = next.imageTags?["Primary"] {
+                        let (server, key) = await AppModel.address(of: session, pictures: true)
+                        image = ImageAddress(base: server, token: key, kind: .plex)
+                            .construct(itemID: next.id, mark: mark, mass: .atMostHigh(220))?.absoluteString
+                    }
                 }
                 return (raw, image)
             },

@@ -2,6 +2,7 @@ import AVFoundation
 import CoreMedia
 import CoreText
 import JellyfinKit
+import MediaAccessibility
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -60,16 +61,21 @@ final class SubtitleOverlay {
     /// (thinner) outline, and ``fill`` draws the letters on top of it.
     private let text = CATextLayer()
     private let fill = CATextLayer()
+    /// **The caption box: one shape for all lines**, black at full strength with the box's opacity on the layer, so
+    /// two lines that meet are not darker where they overlap, and every corner is rounded.
+    private let boxLayer = CAShapeLayer()
+    /// "Wie im System": the caption window, one rounded rectangle behind all lines (the system's window colour and corner radius).
+    private let windowLayer = CAShapeLayer()
     private var shown: String?
     private var shownRuns: [ASSRun] = []
     private var shownIn: (CGRect, CGRect)?
     /// The saved look. Taken from the store when the overlay is made and **again whenever the store changes**: the
     /// settings of the other devices arrive from the server a moment after launch, and the look can be changed
     /// while a title plays. An overlay made with an explicit look (tests) keeps it.
-    private(set) var look: SubtitleLook {
+    private(set) var saved: SubtitleLook {
         didSet {
             #if DEBUG
-            Self.probe?("changed", look)
+            Self.probe?("changed", saved)
             #endif
         }
     }
@@ -77,13 +83,16 @@ final class SubtitleOverlay {
     /// The live run's window into the overlay: called with "made" and "changed" and the look drawn from then on.
     nonisolated(unsafe) static var probe: ((String, SubtitleLook) -> Void)?
     #endif
+    /// What is drawn: the saved look, or with "Wie im System" the one the system's caption settings give.
+    private var look: SubtitleLook { saved.style == .system ? Self.systemLook(from: saved) : saved }
+    nonisolated(unsafe) private var systemObserver: NSObjectProtocol?
     nonisolated(unsafe) private var observer: NSObjectProtocol?
     private var lastLine: (line: String?, styled: [ASSRun], bounds: CGRect, picture: CGRect)?
 
     /// "Use the file's subtitle style" is on: ASS / SSA cues (and SRT with colour or italic tags) are
     /// drawn in what the file says, the saved look only fills what the file leaves open. Off: the saved
     /// look for everything.
-    var keepsFileStyle: Bool { look.keepFileStyle }
+    var keepsFileStyle: Bool { saved.keepFileStyle }
 
     private var pictures: [CALayer] = []
     private var picturesShown: [Int] = []
@@ -212,7 +221,7 @@ final class SubtitleOverlay {
     }
 
     init(look: SubtitleLook? = nil) {
-        self.look = look ?? SubtitleStyle.look
+        self.saved = look ?? SubtitleStyle.look
         if look == nil {
             var seen = UserDefaults.standard.data(forKey: "utAussehen")
             observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification,
@@ -225,6 +234,19 @@ final class SubtitleOverlay {
                 }
             }
         }
+        boxLayer.fillColor = CGColor(gray: 0, alpha: 1)
+        boxLayer.isHidden = true
+        windowLayer.isHidden = true
+        layer.addSublayer(windowLayer)
+        layer.addSublayer(boxLayer)
+        systemObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name(kMACaptionAppearanceSettingsChangedNotification as String), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.saved.style == .system else { return }
+                self.shown = nil
+                if let last = self.lastLine { self.show(last.line, styled: last.styled, in: last.bounds, picture: last.picture) }
+            }
+        }
         for part in [text, fill] {
             part.alignmentMode = .center
             part.isWrapped = true
@@ -234,14 +256,14 @@ final class SubtitleOverlay {
         }
         layer.isHidden = false
         #if DEBUG
-        Self.probe?("made", self.look)
+        Self.probe?("made", self.saved)
         #endif
     }
 
     /// A new saved look: drawn at once, the line on screen too.
     func apply(look new: SubtitleLook) {
-        guard new != look else { return }
-        look = new
+        guard new != saved else { return }
+        saved = new
         shown = nil
         shownRuns = []
         shownIn = nil
@@ -252,6 +274,7 @@ final class SubtitleOverlay {
 
     deinit {
         if let observer { NotificationCenter.default.removeObserver(observer) }
+        if let systemObserver { NotificationCenter.default.removeObserver(systemObserver) }
     }
 
     /// `picture` is where the video really is inside the layer (`AVPlayerLayer.videoRect`).
@@ -265,17 +288,23 @@ final class SubtitleOverlay {
         guard let line, !line.isEmpty else {
             text.isHidden = true
             fill.isHidden = true
+            boxLayer.isHidden = true
+            windowLayer.isHidden = true
             shown = nil
             shownRuns = []
             shownIn = nil
             return
         }
+        let look = self.look
         let visible = (picture.isEmpty ? bounds : picture.intersection(bounds))
         guard visible.width > 1, visible.height > 1 else { return }
-        let size = visible.height * 0.0625 * CGFloat(SubtitleStyle.size(for: look))
+        let system: SystemCaption? = saved.style == .system ? SystemCaption.current() : nil
+        var normal = look
+        normal.size = .normal
+        let size = visible.height * 0.0625 * CGFloat(SubtitleStyle.size(for: system == nil ? look : normal)) * (system?.relativeSize ?? 1)
         let runs = SubtitleScript.runs(in: line)
         let strongest = SubtitleScript.strongest(in: runs)
-        let (string, fillString) = Self.strings(line, runs: runs, look: look, size: size, styled: styled)
+        let (string, fillString) = Self.strings(line, runs: runs, look: look, size: size, styled: styled, system: system)
         let room = CGSize(width: visible.width * 0.9, height: visible.height * 0.6)
         let box = string.boundingRect(with: room, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).integral
         let margin = Self.margin(raised: look.position == .raised, pictureHeight: visible.height)
@@ -323,16 +352,113 @@ final class SubtitleOverlay {
         }
         if let first = styled.first, first.borderStyle == 3 {
             // ASS "opaque box": the box is the outline colour.
-            let box = first.outline ?? SubtitleColour(rgb: 0, opacity: 0.63)
-            text.backgroundColor = Self.cgColor(box, opacity: 1)
+            let fileBox = first.outline ?? SubtitleColour(rgb: 0, opacity: 0.63)
+            text.backgroundColor = Self.cgColor(fileBox, opacity: 1)
+            boxLayer.isHidden = true
         } else {
-            text.backgroundColor = look.background ? CGColor(gray: 0, alpha: CGFloat(look.boxOpacity.alpha) / 255) : nil
+            text.backgroundColor = nil
+            if let system {
+                // **What the system draws** with the caption settings: the window behind all lines (its colour, opacity and
+                // corner radius) and, on top of it, the colour behind the letters (one outline, no seam).
+                windowLayer.frame = frame
+                if let window = system.window {
+                    let pad = size * 0.4
+                    windowLayer.path = CGPath(roundedRect: CGRect(x: -pad, y: -pad / 2, width: frame.width + 2 * pad, height: frame.height + pad),
+                                              cornerWidth: system.cornerRadius, cornerHeight: system.cornerRadius, transform: nil)
+                    windowLayer.fillColor = window
+                    windowLayer.isHidden = false
+                } else {
+                    windowLayer.isHidden = true
+                }
+                if let behind = system.background {
+                    boxLayer.frame = frame
+                    boxLayer.path = Self.boxPath(string, size: size, width: frame.width, height: frame.height)
+                    boxLayer.fillColor = behind
+                    boxLayer.opacity = 1
+                    boxLayer.isHidden = false
+                } else {
+                    boxLayer.isHidden = true
+                }
+            } else if look.background {
+                windowLayer.isHidden = true
+                boxLayer.frame = frame
+                boxLayer.path = Self.boxPath(string, size: size, width: frame.width, height: frame.height)
+                boxLayer.fillColor = CGColor(gray: 0, alpha: 1)
+                boxLayer.opacity = Float(look.boxOpacity.alpha) / 255
+                boxLayer.isHidden = false
+            } else {
+                windowLayer.isHidden = true
+                boxLayer.isHidden = true
+            }
         }
         text.isHidden = false
         CATransaction.commit()
         shown = line
         shownRuns = styled
         shownIn = (bounds, picture)
+    }
+
+    /// **The box behind the text as one path** in the layer's own coordinates: the lines' rectangles joined into ONE outline
+    /// (no gap, no seam), every corner round, the outer ones and the inner step where two lines differ in width.
+    private static func boxPath(_ string: NSAttributedString, size: CGFloat, width: CGFloat, height: CGFloat) -> CGPath {
+        // **The lines as CoreText sets them**, the same engine `CATextLayer` draws with: per line the real baseline, ascent and
+        // descent and where its text starts, so the box sits on the text and not on a guess of the line height.
+        let framesetter = CTFramesetterCreateWithAttributedString(string)
+        // The frame is taller than the text on purpose: a CTFrame keeps only the lines that fit, and `height` comes from another
+        // measure (`boundingRect`, with the font's leading), so a frame cut to it could drop the last line, and the box with it.
+        let room = height + size * 20
+        let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: 0),
+                                             CGPath(rect: CGRect(x: 0, y: 0, width: width, height: room), transform: nil), nil)
+        let lines = CTFrameGetLines(frame) as! [CTLine]
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
+        var rects: [CGRect] = []
+        for (line, origin) in zip(lines, origins) {
+            var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
+            let text = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+            let left = CGFloat(CTLineGetPenOffsetForFlush(line, 0.5, Double(width)))
+            let baseline = room - origin.y
+            rects.append(CGRect(x: left, y: baseline - ascent, width: text, height: ascent + descent))
+        }
+        let path = SubtitleBox.path(lines: rects, size: size)
+        #if canImport(UIKit)
+        return path
+        #else
+        // AppKit layers have their origin at the bottom.
+        var flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: height)
+        return path.copy(using: &flip) ?? path
+        #endif
+    }
+
+    /// **"Wie im System":** the look the system's caption settings give, as the nearest of our steps (size, colour, edge,
+    /// box); the position stays the saved one.
+    static func systemLook(from saved: SubtitleLook) -> SubtitleLook {
+        var look = saved
+        let relative = MACaptionAppearanceGetRelativeCharacterSize(.user, nil)
+        look.size = relative < 0.9 ? .small : relative < 1.15 ? .normal : relative < 1.4 ? .large : .huge
+        let colour = MACaptionAppearanceCopyForegroundColor(.user, nil).takeRetainedValue()
+        if let space = CGColorSpace(name: CGColorSpace.sRGB),
+           let converted = colour.converted(to: space, intent: .defaultIntent, options: nil),
+           let rgb = converted.components, rgb.count >= 3 {
+            let red = rgb[0], green = rgb[1], blue = rgb[2]
+            let mean = (red + green + blue) / 3
+            if red > 0.8 && green > 0.8 && blue < 0.6 {
+                look.colour = .yellow
+            } else if mean < 0.85 {
+                look.colour = .grey
+            } else {
+                look.colour = .white
+            }
+        }
+        switch MACaptionAppearanceGetTextEdgeStyle(.user, nil) {
+        case .none: look.outline = .off; look.shadow = false
+        case .dropShadow: look.outline = .off; look.shadow = true
+        default: look.outline = .normal; look.shadow = false
+        }
+        let opacity = MACaptionAppearanceGetBackgroundOpacity(.user, nil)
+        look.background = opacity > 0.05
+        look.boxOpacity = opacity < 0.45 ? .light : opacity < 0.8 ? .medium : .strong
+        return look
     }
 
     private static func cgColor(_ colour: SubtitleColour, opacity: CGFloat) -> CGColor {
@@ -356,15 +482,15 @@ final class SubtitleOverlay {
     /// `styled` are the pieces the file gave their own look (its text is `line`); without them the line
     /// is one piece in the saved look.
     static func strings(_ line: String, runs: [SubtitleScript.Run], look: SubtitleLook, size: CGFloat,
-                        styled: [ASSRun] = [])
+                        styled: [ASSRun] = [], system: SystemCaption? = nil)
         -> (outline: NSAttributedString, fill: NSAttributedString?) {
         let outline: NSMutableAttributedString
         if styled.isEmpty {
-            outline = NSMutableAttributedString(string: line, attributes: attributes(look: look, size: size))
+            outline = NSMutableAttributedString(string: line, attributes: attributes(look: look, size: size, system: system))
         } else {
             outline = NSMutableAttributedString()
             for run in styled {
-                outline.append(NSAttributedString(string: run.text, attributes: attributes(look: look, size: size, run: run)))
+                outline.append(NSAttributedString(string: run.text, attributes: attributes(look: look, size: size, run: run, system: system)))
             }
         }
         // Without an outline there is nothing to keep out of the letters: one layer, as always.
@@ -416,7 +542,7 @@ final class SubtitleOverlay {
         return unsafeBitCast(ct, to: PlatformFont.self)
     }
 
-    private static func attributes(look: SubtitleLook, size: CGFloat, run: ASSRun? = nil)
+    private static func attributes(look: SubtitleLook, size: CGFloat, run: ASSRun? = nil, system: SystemCaption? = nil)
         -> [NSAttributedString.Key: Any] {
         let rgb = look.colour.rgb
         // The file's fill colour (with its opacity) wins when it gave one.
@@ -446,6 +572,15 @@ final class SubtitleOverlay {
         var attributes: [NSAttributedString.Key: Any] = [
             .font: font, .foregroundColor: fill, .paragraphStyle: style,
         ]
+        // "Wie im System": the system's own face and letter colour (a file's colour for a piece still wins).
+        if let system, run?.primary == nil {
+            if let face = system.font(size: size) { attributes[.font] = face }
+            #if canImport(UIKit)
+            attributes[.foregroundColor] = UIColor(cgColor: system.foreground)
+            #else
+            attributes[.foregroundColor] = NSColor(cgColor: system.foreground) ?? .white
+            #endif
+        }
         // Thickness in percent of the font height: the file's (outline pixels / its font size) or the saved one.
         var thickness = Double(look.outline.thickness)
         if let file = run, let em = file.outlineEm {
@@ -467,4 +602,119 @@ final class SubtitleOverlay {
         }
         return attributes
     }
+}
+
+
+// MARK: - The caption box
+
+/// **One surface behind all lines of a caption** (variant B of the subtitle design): the lines' rectangles, each a little wider
+/// than its text, stacked without a gap and joined into one outline whose corners are all round, the outer ones and the inner
+/// step where a line is shorter than its neighbour. Filled once, so the colour is even everywhere.
+enum SubtitleBox {
+    /// `lines`: per line the used rectangle (x and width of the text, y and height of the line), top to bottom, touching.
+    static func path(lines: [CGRect], size: CGFloat) -> CGPath {
+        guard !lines.isEmpty else { return CGMutablePath() }
+        let sideways = size * 0.3, vertical = size * 0.1, radius = size * 0.3
+        // Each line's span, wider by the padding. Two nearly equal spans become one, so no sliver of a step is left.
+        var spans = lines.map { (min: $0.minX - sideways, max: $0.maxX + sideways) }
+        for i in 1..<max(spans.count, 1) where i < spans.count {
+            if abs(spans[i].min - spans[i - 1].min) < size * 0.15 { let v = min(spans[i].min, spans[i - 1].min); spans[i].min = v; spans[i - 1].min = v }
+            if abs(spans[i].max - spans[i - 1].max) < size * 0.15 { let v = max(spans[i].max, spans[i - 1].max); spans[i].max = v; spans[i - 1].max = v }
+        }
+        var top = lines.map(\.minY), bottom = lines.map(\.maxY)
+        // A gap between two lines (the font's line spacing) is shared: each box grows half of it, so they touch exactly.
+        for i in 1..<max(lines.count, 1) where i < lines.count {
+            let gap = top[i] - bottom[i - 1]
+            if gap > 0 { bottom[i - 1] += gap / 2; top[i] -= gap / 2 }
+            else if gap < 0 { let middle = (top[i] + bottom[i - 1]) / 2; bottom[i - 1] = middle; top[i] = middle }
+        }
+        top[0] -= vertical
+        bottom[bottom.count - 1] += vertical
+        // Outline clockwise: down the right side, up the left side.
+        var points: [CGPoint] = []
+        for i in lines.indices {
+            if i == 0 { points.append(CGPoint(x: spans[0].max, y: top[0])) }
+            points.append(CGPoint(x: spans[i].max, y: bottom[i]))
+            if i + 1 < lines.count { points.append(CGPoint(x: spans[i + 1].max, y: bottom[i])) }
+        }
+        for i in lines.indices.reversed() {
+            points.append(CGPoint(x: spans[i].min, y: bottom[i]))
+            points.append(CGPoint(x: spans[i].min, y: top[i]))
+            if i > 0 { points.append(CGPoint(x: spans[i - 1].min, y: top[i])) }
+        }
+        // Drop repeated points and points in the middle of a straight run.
+        var clean: [CGPoint] = []
+        for point in points where clean.last.map({ abs($0.x - point.x) > 0.01 || abs($0.y - point.y) > 0.01 }) ?? true { clean.append(point) }
+        if let first = clean.first, let last = clean.last, abs(first.x - last.x) < 0.01, abs(first.y - last.y) < 0.01 { clean.removeLast() }
+        var corners: [CGPoint] = []
+        for (i, point) in clean.enumerated() {
+            let before = clean[(i + clean.count - 1) % clean.count], after = clean[(i + 1) % clean.count]
+            let straight = (abs(before.x - point.x) < 0.01 && abs(after.x - point.x) < 0.01)
+                || (abs(before.y - point.y) < 0.01 && abs(after.y - point.y) < 0.01)
+            if !straight { corners.append(point) }
+        }
+        let path = CGMutablePath()
+        guard corners.count >= 3 else { return path }
+        func length(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }
+        func toward(_ a: CGPoint, _ b: CGPoint, _ d: CGFloat) -> CGPoint {
+            let l = length(a, b)
+            return l == 0 ? a : CGPoint(x: a.x + (b.x - a.x) * d / l, y: a.y + (b.y - a.y) * d / l)
+        }
+        // Start in the middle of the edge from the last corner to the first, then round each corner in turn.
+        let last = corners[corners.count - 1]
+        path.move(to: toward(last, corners[0], length(last, corners[0]) / 2))
+        for (i, corner) in corners.enumerated() {
+            let next = corners[(i + 1) % corners.count], before = corners[(i + corners.count - 1) % corners.count]
+            let r = min(radius, length(before, corner) / 2, length(corner, next) / 2)
+            path.addArc(tangent1End: corner, tangent2End: next, radius: r)
+        }
+        path.closeSubpath()
+        return path
+    }
+}
+
+
+// MARK: - The system's caption settings
+
+/// **Everything the user set under Accessibility → Subtitles & Captioning**, read as it is (not as the nearest of our steps):
+/// letter colour and opacity, the colour behind the letters, the window behind the whole caption with its corner radius,
+/// the face and the relative size.
+struct SystemCaption {
+    var foreground: CGColor
+    var background: CGColor?
+    var window: CGColor?
+    var cornerRadius: CGFloat
+    var relativeSize: CGFloat
+    var descriptor: CTFontDescriptor?
+
+    static func current() -> SystemCaption {
+        func colour(_ copy: Unmanaged<CGColor>, opacity: CGFloat) -> CGColor {
+            let raw = copy.takeRetainedValue()
+            let space = CGColorSpace(name: CGColorSpace.sRGB)!
+            let converted = raw.converted(to: space, intent: .defaultIntent, options: nil) ?? raw
+            return converted.copy(alpha: opacity) ?? converted
+        }
+        let foregroundOpacity = MACaptionAppearanceGetForegroundOpacity(.user, nil)
+        let backgroundOpacity = MACaptionAppearanceGetBackgroundOpacity(.user, nil)
+        let windowOpacity = MACaptionAppearanceGetWindowOpacity(.user, nil)
+        var descriptor: CTFontDescriptor?
+        descriptor = MACaptionAppearanceCopyFontDescriptorForStyle(.user, nil, .default).takeRetainedValue()
+        return SystemCaption(
+            foreground: colour(MACaptionAppearanceCopyForegroundColor(.user, nil), opacity: foregroundOpacity),
+            background: backgroundOpacity > 0.02 ? colour(MACaptionAppearanceCopyBackgroundColor(.user, nil), opacity: backgroundOpacity) : nil,
+            window: windowOpacity > 0.02 ? colour(MACaptionAppearanceCopyWindowColor(.user, nil), opacity: windowOpacity) : nil,
+            cornerRadius: max(0, MACaptionAppearanceGetWindowRoundedCornerRadius(.user, nil)),
+            relativeSize: max(0.5, MACaptionAppearanceGetRelativeCharacterSize(.user, nil)),
+            descriptor: descriptor)
+    }
+
+    #if canImport(UIKit)
+    func font(size: CGFloat) -> UIFont? {
+        descriptor.map { unsafeBitCast(CTFontCreateWithFontDescriptor($0, size, nil), to: UIFont.self) }
+    }
+    #else
+    func font(size: CGFloat) -> NSFont? {
+        descriptor.map { unsafeBitCast(CTFontCreateWithFontDescriptor($0, size, nil), to: NSFont.self) }
+    }
+    #endif
 }

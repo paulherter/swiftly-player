@@ -5,7 +5,7 @@ import UIKit
 @testable import SwiftlyDesign
 
 /// 2000 rows with the press modifier: what a long list costs before any press. The numbers go to the test log
-/// (`PRESSPERF ...`) and are copied into `Notizen/proof/druck-ebene/`.
+/// (`PRESSPERF ...`).
 @MainActor
 final class PressMenuListTests: XCTestCase {
     final class Counter { var rows = 0; var entries = 0; var bodies = 0 }

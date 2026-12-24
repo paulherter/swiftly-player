@@ -105,6 +105,20 @@ pub fn offline_player_spec(
     })
 }
 
+/// What the player shows over a downloaded title no server answers for: its header ([`crate::player_head`]: for an episode
+/// the series, not the episode's own name) and the episode's code ("S1 · F3").
+#[must_use]
+pub fn offline_head(
+    locale: swiftly_l10n::Locale,
+    item: &DownloadItem,
+) -> ((String, String), Option<String>) {
+    let stored = item.as_item();
+    (
+        crate::player_head(locale.clone(), &stored),
+        crate::episode_code(locale, &stored),
+    )
+}
+
 /// The spec as JSON for the shells that build their own engine request (Apple): the file address, what the plan
 /// needs (`container`, `source`, `videoCodec`) and the id of the next finished episode (`""` when none). `entry` is the
 /// download's list entry, `list` the downloads list (`liste.json`), `path` the file. Empty text when `entry` is unreadable.
@@ -122,4 +136,30 @@ pub fn offline_spec_json(entry: &str, list: &str, path: &str) -> String {
         "next": offline_next(&item.id, &all).map(|n| n.id.clone()).unwrap_or_default(),
     })
     .to_string()
+}
+
+#[cfg(test)]
+mod head_tests {
+    use super::*;
+    use swiftly_downloads::Art;
+    use swiftly_l10n::Locale;
+
+    /// F-342: without a server the player named the episode twice and its series nowhere.
+    #[test]
+    fn a_downloaded_episode_is_headed_by_its_series_without_a_server() {
+        let mut item = DownloadItem::new("re2", "acc", Art::Episode, "Folge 2", 10, 1.0);
+        item.series = Some("Küstenwache".into());
+        item.season = Some(2);
+        item.episode = Some(2);
+        let (head, code) = offline_head(Locale::parse("de"), &item);
+        assert_eq!(head, ("Küstenwache".into(), "Staffel 2 · Folge 2".into()));
+        assert_eq!(code.as_deref(), Some("S2 · F2"));
+    }
+
+    #[test]
+    fn a_downloaded_film_keeps_its_name() {
+        let item = DownloadItem::new("m1", "acc", Art::Film, "Nordlicht", 10, 1.0);
+        let (head, code) = offline_head(Locale::parse("de"), &item);
+        assert_eq!((head.0.as_str(), code), ("Nordlicht", None));
+    }
 }

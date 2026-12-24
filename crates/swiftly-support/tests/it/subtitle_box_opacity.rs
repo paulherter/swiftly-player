@@ -19,7 +19,11 @@ const OLD: &[u8] = br#"{"background":true,"colour":"yellow","keepFileStyle":fals
 fn an_old_look_without_box_opacity_reads_with_the_default_step() {
     let look = SubtitleLook::read(Some(OLD));
     assert_eq!(look.box_opacity, BoxOpacity::Medium);
-    assert_eq!(BoxOpacity::Medium.alpha(), 160, "the box it always had");
+    assert_eq!(
+        BoxOpacity::Medium.alpha(),
+        128,
+        "black at 50 %, Apple's caption box"
+    );
     // The rest of the old look is kept.
     assert!(look.background && look.shadow && !look.keep_file_style);
     assert_eq!(look.colour, Colour::Yellow);

@@ -35,9 +35,9 @@ use crate::detail_more::{
 use crate::engine_source::EngineSource;
 use crate::home::{Client, build_client};
 use crate::host::Host;
-use crate::load_state::LoadFailure;
+use crate::load_state::{LoadFailure, server_silent};
 use crate::parts::{ImageRef, Tile};
-use crate::plex::{Plex, build_plex_client, is_plex};
+use crate::plex::{ImageAddresses, Plex, build_plex_client, is_plex};
 use crate::tile::{Words, grid_tile, keyed_tiles, plex_grid_tile};
 use crate::title_text::{
     TitleText, addresses, header_blur_hash, header_image_waiting, logo_image, person_image,
@@ -307,6 +307,10 @@ pub struct BottomPart {
     pub similar: Vec<Tile>,
     /// The similar fetch failed and nothing is shown (retry offered).
     pub similar_failed: bool,
+    /// Something the page needs is missing because the server did not answer
+    /// ([`crate::load_state::server_silent`]): the host sends `Load` again by itself, at the pace of
+    /// `server_retry_after`, while this holds. Never set after a refusal: then only the retry button asks.
+    pub waits_for_server: bool,
     /// Who has seen it (plugin, switch on); first row, quiet.
     pub watchers: Vec<WatcherTile>,
     /// "Part of the collection": at most two rows, above the similar titles.
@@ -456,12 +460,16 @@ struct Live<T: HttpTransport + 'static> {
     queued: Option<QueuedPress>,
     /// What kind of failure `versions_failed` was (for the page's own error text).
     title_failure: Option<LoadFailure>,
+    /// `title_failure` was silence, not an answer.
+    title_silent: bool,
     watched: bool,
     watchlist: crate::series::WatchlistState,
     downloaded: bool,
     toggle_error: Option<String>,
     similar: Vec<Item>,
     similar_failed: bool,
+    /// `similar_failed` was silence, not an answer.
+    similar_silent: bool,
     extras: Vec<Item>,
     bottom_ready: bool,
     title_answered: bool,
@@ -506,7 +514,11 @@ impl<T: HttpTransport + 'static> Clone for DetailVm<T> {
 }
 
 /// One "Gesehen von" entry (page and series page).
-pub(crate) fn watcher_tile(w: &Watcher, addresses: Option<&ImageAddress>) -> WatcherTile {
+pub(crate) fn watcher_tile(
+    w: &Watcher,
+    words: &Words,
+    addresses: Option<&ImageAddress>,
+) -> WatcherTile {
     WatcherTile {
         user_id: w.user_id.clone(),
         name: w.name.clone(),
@@ -521,10 +533,11 @@ pub(crate) fn watcher_tile(w: &Watcher, addresses: Option<&ImageAddress>) -> Wat
         last_watched: w.last_watched.clone(),
         watched_count: w.watched_count,
         total_count: w.total_count,
+        progress_text: words.watcher_progress(w),
         image: w
             .image_tag
             .as_ref()
-            .and_then(|tag| addresses.and_then(|a| user_image(&w.user_id, tag, a))),
+            .and_then(|tag| addresses.and_then(|a| user_image(&w.user_id, tag, a, 160))),
     }
 }
 
@@ -605,6 +618,7 @@ impl<T: HttpTransport + 'static> DetailVm<T> {
             versions_failed: false,
             queued: None,
             title_failure: None,
+            title_silent: false,
             watched: item
                 .user_data
                 .as_ref()
@@ -615,6 +629,7 @@ impl<T: HttpTransport + 'static> DetailVm<T> {
             toggle_error: None,
             similar: Vec::new(),
             similar_failed: false,
+            similar_silent: false,
             extras: Vec::new(),
             bottom_ready: false,
             title_answered: false,
@@ -665,6 +680,7 @@ impl<T: HttpTransport + 'static> DetailVm<T> {
                 extras: Vec::new(),
                 similar: Vec::new(),
                 similar_failed: false,
+                waits_for_server: false,
                 watchers: Vec::new(),
                 collections: Vec::new(),
                 file: None,
@@ -985,7 +1001,8 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 .collect(),
             community_rating: current.community_rating,
             age_rating: current.official_rating.clone().filter(|r| !r.is_empty()),
-            failure: if live.fresh.is_none() {
+            // A copy on the device plays without the server: the page stays, with its Play button, instead of the error page.
+            failure: if live.fresh.is_none() && !live.downloaded {
                 live.title_failure
             } else {
                 None
@@ -1029,13 +1046,9 @@ impl<T: HttpTransport + 'static> Inner<T> {
             watched: live.watched,
             favorite: live.watchlist == crate::series::WatchlistState::On,
             watchlist: live.watchlist,
-            favorite_caption: self.text.key(
-                if live.watchlist == crate::series::WatchlistState::On {
-                    "Gemerkt"
-                } else {
-                    "Merken"
-                },
-            ),
+            favorite_caption: self
+                .text
+                .watchlist_caption(live.watchlist == crate::series::WatchlistState::On),
             toggle_error: live.toggle_error.clone(),
             proof: ProofPart {
                 // The chips depend on the title (stars, age rating) and on the plan (Direct Play or a hint). The answer
@@ -1086,6 +1099,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             && live.client.is_some()
             && !placeholder
             && current.type_.as_deref() != Some("Series");
+        let waits_for_server = live.title_silent || (live.similar_failed && live.similar_silent);
         let bottom = match (&server, ready) {
             (Some(client), true) => BottomPart {
                 version: live.bottom.version,
@@ -1106,10 +1120,11 @@ impl<T: HttpTransport + 'static> Inner<T> {
                         .collect(),
                 ),
                 similar_failed: live.similar_failed,
+                waits_for_server,
                 watchers: live
                     .watchers
                     .iter()
-                    .map(|w| watcher_tile(w, addresses.as_ref()))
+                    .map(|w| watcher_tile(w, &self.words, addresses.as_ref()))
                     .collect(),
                 collections: live
                     .collections
@@ -1140,6 +1155,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 extras: Vec::new(),
                 similar: Vec::new(),
                 similar_failed: false,
+                waits_for_server,
                 watchers: Vec::new(),
                 collections: Vec::new(),
                 file: None,
@@ -1246,6 +1262,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                         crate::prefetch::remember_item(who, &fresh, inner.host.clock.now());
                     }
                     live.fresh = Some(fresh);
+                    live.title_silent = false;
                     if all {
                         live.versions_failed = false;
                         live.title_failure = None;
@@ -1256,6 +1273,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 Err(e) if all => {
                     live.versions_failed = true;
                     live.title_failure = Some(LoadFailure::from_error(&e));
+                    live.title_silent = server_silent(&e);
                 }
                 Err(_) => {}
             }
@@ -1345,6 +1363,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     live.collections = collections;
                     live.watchers = watchers;
                     live.similar_failed = similar.is_err() && live.similar.is_empty();
+                    live.similar_silent = similar.as_ref().is_err_and(server_silent);
                     if let Ok(raw) = similar {
                         live.similar = without_double(&similar_cleaned(&raw, &own, SIMILAR_LIMIT));
                     }
@@ -1386,6 +1405,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 return;
             }
             live.similar_failed = answer.is_err();
+            live.similar_silent = answer.as_ref().is_err_and(server_silent);
             if let Ok(raw) = answer {
                 live.similar = without_double(&similar_cleaned(&raw, &own, SIMILAR_LIMIT));
             }
@@ -1410,6 +1430,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             live.watched = on;
         }
         let switch = live.switch;
+        let scope = live.scope.clone();
         let id = self.item.id.clone();
         self.publish(&mut live, false);
         drop(live);
@@ -1422,9 +1443,19 @@ impl<T: HttpTransport + 'static> Inner<T> {
         if let Some(who) = &who {
             crate::prefetch::forget(who, &id);
         }
+        // Taken before the write: an account that signs out meanwhile gets nothing stored any more.
+        let stored = self.host.cache.clone().zip(scope).filter(|_| watchlist);
+        let stored = stored.map(|(cache, scope)| (cache.ticket(&scope), cache));
         let inner = Arc::clone(self);
         self.host.spawner.spawn(Box::pin(async move {
             let done = client.set_flag(&id, on, watchlist).await;
+            // The stored title follows, else a page opened without the server says "Merken" again (F-443).
+            if let (true, Some((ticket, cache))) = (done.is_ok(), &stored)
+                && let Some(mut title) = cache.read_title(ticket.scope(), &id)
+            {
+                title.user_data.get_or_insert_default().is_favorite = Some(on);
+                cache.write_title(ticket, &title);
+            }
             if let Some(who) = &who {
                 // Again once the server has the new state: a start in between must not have put the old one back.
                 crate::prefetch::forget(who, &id);
@@ -1645,9 +1676,11 @@ impl<T: HttpTransport + 'static> Inner<T> {
             live.versions_failed = false;
             live.queued = None;
             live.title_failure = None;
+            live.title_silent = false;
             live.toggle_error = None;
             live.similar.clear();
             live.similar_failed = false;
+            live.similar_silent = false;
             live.extras.clear();
             live.bottom_ready = false;
             live.title_answered = false;
@@ -1945,11 +1978,7 @@ impl<T: HttpTransport + 'static> Server<T> {
     pub(crate) fn addresses(&self) -> Option<ImageAddress> {
         match self {
             Self::Jelly(c) | Self::Engine(c, _) => addresses(&**c),
-            Self::Plex(c) => Some(ImageAddress::new(
-                c.base_url(),
-                Some(c.access_token()),
-                swiftly_jellyfin::ServerKind::Plex,
-            )),
+            Self::Plex(c) => Some(ImageAddresses::of_plex(Arc::clone(c)).now()),
         }
     }
 

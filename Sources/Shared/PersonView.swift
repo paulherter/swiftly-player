@@ -108,6 +108,8 @@ struct PersonView: View {
         .background(SwipeBack())
         #endif
         .task(id: person.id) { await load() }
+        // After the player or a changed watched mark the tiles read their marks again, as on Apple TV.
+        .catchUp(at: model.pagesRefresh) { Task { await load() } }
         .task(id: "\(person.id)|\(model.seerr.connected)") { await loadSeerrCards() }
         // **The images no longer change on their own.**
         //

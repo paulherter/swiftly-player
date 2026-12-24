@@ -11,6 +11,7 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 source Werkzeuge/android-environment.sh >/dev/null 2>&1
 python3 Werkzeuge/jna-version-guard.py   # refuses JNA < 5.18.1 (launch crash u9-c1)
+python3 Werkzeuge/ffi-arity-check.py >&2 || { echo "refusing: an exported core function has too many arguments, nothing built" >&2; exit 1; }
 BASE=build/android-core
 mode="${1:-all}"
 # Host library for bindgen and JNA unit tests: .dylib on the Mac, .so on Linux.
@@ -21,7 +22,7 @@ ABI_ARGS=""; for a in ${ANDROID_ABIS:-arm64-v8a armeabi-v7a x86_64}; do ABI_ARGS
 FLAGS=(-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384)
 for flavor in $flavors; do
   OUT=$BASE/$flavor
-  KEYFEATURE=(); [[ $flavor == direct ]] && KEYFEATURE=(--features supporter-key)
+  KEYFEATURE=(--features profile-sync); [[ $flavor == direct ]] && KEYFEATURE+=(--features supporter-key)
   if [[ $mode == libs || $mode == all ]]; then
     mkdir -p "$OUT/jniLibs"
     cargo ndk $ABI_ARGS -P 28 -o "$OUT/jniLibs" \

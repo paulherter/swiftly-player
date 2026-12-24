@@ -159,8 +159,6 @@ final class SupportModel {
     var presented = false
     /// The card at the end of the home page.
     private(set) var cardVisible = false
-    /// The chosen supporter icon; `nil` is the regular one.
-    private(set) var appIcon: SupporterIcon?
     #if DEBUG
     /// **Debug builds only: simulated purchases.** Off unless switched on in Settings →
     /// Swiftly → Preview; with it on, no StoreKit call is made and a tap on "Support" waits
@@ -192,11 +190,16 @@ final class SupportModel {
     var launchCount: Int { core.launchCount }
     /// The profile's welcome sheet comes only once the app has been opened this often.
     static let introAfterLaunches = 10
+    /// The app has been in use here for a while (the notice's two weeks, `SupportPrompt.noticeDelay`), not only started
+    /// often: proof runs and a fresh simulator reach ten starts within minutes.
+    var usedForAWhile: Bool {
+        guard let first = plans.usage.firstLaunch else { return false }
+        return Date.now.timeIntervalSince(first) >= SupportPrompt.noticeDelay
+    }
 
     private init() {
         status = Self.status(core.status)
         usedBeforeThisLaunch = plans.usage.firstLaunch != nil
-        appIcon = SupporterIcon.current
         plan = plans.plan
         LookStore.shared.setSupporter(isSupporter)
     }
@@ -286,7 +289,13 @@ final class SupportModel {
                 await handle(entry)
             }
             await refreshStatus()
-            SupporterIcon.restoreOnLaunch(isSupporter: isSupporter)
+            #if SWIFTLY_SHARE
+            #if DEBUG
+            // A test proof stands for the purchase, so the device counts as a supporter's.
+            if ProcessInfo.processInfo.environment["SWIFTLY_TEST_PASS_PROOF"] != nil { debugMarkSupporter() }
+            #endif
+            if isSupporter { await ShareRun.shared.renew() }
+            #endif
         }
         observeLifecycle()
     }
@@ -318,7 +327,16 @@ final class SupportModel {
         case .unknown:
             break
         }
+        #if SWIFTLY_SHARE
+        // Bought here or through the family: only an own purchase connects devices.
+        await ShareRun.shared.purchases()
+        #endif
     }
+
+    #if SWIFTLY_SHARE
+    /// Whether the profile offers "Verbundene Geräte".
+    var connectsDevices: Bool { isSupporter && plan != .tip && ShareRun.shared.gives }
+    #endif
 
     private func setStatus(_ new: SupportStatus) {
         status = new
@@ -549,8 +567,6 @@ final class SupportModel {
         cardVisible = false
     }
 
-    // MARK: App icon
-
 }
 
 #if DEBUG
@@ -610,96 +626,7 @@ extension SupportModel {
         notice = nil
         showsThanks = false
         thanksPending = false
-        if appIcon != nil { Task { if await SupporterIcon.apply(nil) { appIcon = nil } } }
+        Task { await LookIcon.restore() }
     }
 }
 #endif
-
-// MARK: - Supporter icons
-
-/// **The six supporter icons.** Each is the regular play mark in other colors, so
-/// the app stays recognizable (guideline 2.3.8). Switched only by the person,
-/// always back to the original with "Standard".
-///
-/// The raw value is the name in the asset catalog (iPhone, iPad, Apple TV) and of
-/// the `.icns` in the Mac bundle. It is a string the build looks up; renaming a
-/// case breaks the icon.
-enum SupporterIcon: String, CaseIterable, Identifiable, Sendable {
-    case heart = "AppIcon-Heart"
-    case aurora = "AppIcon-Aurora"
-    case gold = "AppIcon-Gold"
-    case light = "AppIcon-Light"
-    case night = "AppIcon-Night"
-    case coffee = "AppIcon-Coffee"
-
-    var id: String { rawValue }
-
-    var name: String {
-        switch self {
-        case .heart: String(localized: "Herz")
-        case .aurora: String(localized: "Aurora")
-        case .gold: String(localized: "Gold")
-        case .light: String(localized: "Hell")
-        case .night: String(localized: "Nacht")
-        case .coffee: String(localized: "Kaffee")
-        }
-    }
-
-    /// Remembered on the Mac only: iOS and tvOS keep the choice themselves.
-    private static let macChoiceKey = "support.appIcon"
-
-    @MainActor static var current: SupporterIcon? {
-        #if os(macOS)
-        UserDefaults.standard.string(forKey: macChoiceKey).flatMap(SupporterIcon.init(rawValue:))
-        #else
-        UIApplication.shared.alternateIconName.flatMap(SupporterIcon.init(rawValue:))
-        #endif
-    }
-
-    /// `true` when the system took it.
-    @MainActor static func apply(_ icon: SupporterIcon?) async -> Bool {
-        #if os(macOS)
-        guard setDockIcon(icon) else { return false }
-        UserDefaults.standard.set(icon?.rawValue, forKey: macChoiceKey)
-        return true
-        #else
-        guard UIApplication.shared.supportsAlternateIcons else { return false }
-        do {
-            try await UIApplication.shared.setAlternateIconName(icon?.rawValue)
-            return true
-        } catch {
-            AppLog.writeOut("[Support] Icon nicht gewechselt: \(error)")
-            return false
-        }
-        #endif
-    }
-
-    /// The Mac has no alternate icons, only the Dock icon of the running app. It is
-    /// set again on every launch.
-    @MainActor static func restoreOnLaunch(isSupporter: Bool) {
-        #if os(macOS)
-        guard isSupporter, let icon = current else { return }
-        _ = setDockIcon(icon)
-        #endif
-    }
-
-    #if os(macOS)
-    /// The `.icns` lies in the bundle under the asset name.
-    @MainActor static func image(_ icon: SupporterIcon?) -> NSImage? {
-        guard let icon else { return NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath) }
-        guard let url = Bundle.main.url(forResource: icon.rawValue, withExtension: "icns") else { return nil }
-        return NSImage(contentsOf: url)
-    }
-
-    @MainActor private static func setDockIcon(_ icon: SupporterIcon?) -> Bool {
-        guard let icon else {
-            // `nil` puts the bundle's own icon back.
-            NSApp.applicationIconImage = nil
-            return true
-        }
-        guard let image = image(icon) else { return false }
-        NSApp.applicationIconImage = image
-        return true
-    }
-    #endif
-}

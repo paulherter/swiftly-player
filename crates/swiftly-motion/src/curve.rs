@@ -20,6 +20,8 @@ pub enum Ease {
     Out,
     /// Slow at both ends: (0.42, 0, 0.58, 1).
     InOut,
+    /// The design's own ease-out (`curve.ease-out`, `SwiftlyMotion.easeOut`): nearly there at once, long soft end.
+    DesignOut,
 }
 
 impl Ease {
@@ -30,6 +32,7 @@ impl Ease {
             Ease::In => (0.42, 0.0, 1.0, 1.0),
             Ease::Out => (0.0, 0.0, 0.58, 1.0),
             Ease::InOut => (0.42, 0.0, 0.58, 1.0),
+            Ease::DesignOut => (0.23, 1.0, 0.32, 1.0),
         }
     }
 
@@ -235,7 +238,15 @@ mod tests {
         assert_eq!(Ease::InOut.points(), (0.42, 0.0, 0.58, 1.0));
         assert_eq!(Ease::In.points(), (0.42, 0.0, 1.0, 1.0));
         assert_eq!(Ease::Out.points(), (0.0, 0.0, 0.58, 1.0));
-        for e in [Ease::In, Ease::Out, Ease::InOut, Ease::Linear] {
+        // Not SwiftUI's: `curve.ease-out` of the design (`SwiftlyPending.curveEaseOut`).
+        assert_eq!(Ease::DesignOut.points(), (0.23, 1.0, 0.32, 1.0));
+        for e in [
+            Ease::In,
+            Ease::Out,
+            Ease::InOut,
+            Ease::DesignOut,
+            Ease::Linear,
+        ] {
             assert!(e.at(0.0).abs() < 1e-12);
             assert!((e.at(1.0) - 1.0).abs() < 1e-12);
         }
@@ -273,7 +284,7 @@ mod tests {
 
     #[test]
     fn the_solver_matches_a_dense_table_of_the_same_bezier() {
-        for e in [Ease::In, Ease::Out, Ease::InOut] {
+        for e in [Ease::In, Ease::Out, Ease::InOut, Ease::DesignOut] {
             for i in 0..=200 {
                 let u = f64::from(i) / 200.0;
                 assert!((e.at(u) - table_ease(e, u)).abs() < 1e-6, "{e:?} {u}");
@@ -283,11 +294,15 @@ mod tests {
             Ease::Out.at(0.5) > 0.6 && Ease::In.at(0.5) < 0.4,
             "out is ahead of linear, in is behind"
         );
+        assert!(
+            Ease::DesignOut.at(0.25) > 0.7 && Ease::DesignOut.at(0.5) > 0.9,
+            "the design's curve is nearly there at once"
+        );
     }
 
     #[test]
     fn the_slope_is_the_derivative_of_the_value() {
-        for e in [Ease::In, Ease::Out, Ease::InOut] {
+        for e in [Ease::In, Ease::Out, Ease::InOut, Ease::DesignOut] {
             for i in 1..100 {
                 let u = f64::from(i) / 100.0;
                 let h = 1e-6;
@@ -314,6 +329,7 @@ mod tests {
     fn velocity_is_the_derivative_of_displacement() {
         let curves = [
             Curve::tween(Ease::InOut, 0.45),
+            Curve::tween(Ease::DesignOut, 0.2),
             Curve::spring(Spring::from_duration_bounce(0.22, 0.15)),
             Curve::spring(Spring::from_response_damping(0.35, 0.86)).delayed(0.05),
         ];

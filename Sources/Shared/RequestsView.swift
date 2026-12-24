@@ -25,8 +25,7 @@ struct RequestsView: View {
             // In a stack: `content` is empty until the first answer, and a modifier on an empty view never appears, so
             // its `.task` never ran and the page stayed blank (no rows, no empty state).
             VStack(alignment: .leading, spacing: 0) { content }
-                .opacity(flow.settled ? 1 : 0)
-                .animation(Theme.reveal, value: flow.settled)
+                .arrives(flow.settled)
                 .task { await flow.load(model) }
         } else {
             page
@@ -38,7 +37,7 @@ struct RequestsView: View {
             Theme.reason.ignoresSafeArea()
             ScrollView {
                 if flow.settled {
-                    content.transition(.opacity)
+                    content.transition(.swiftlyFadeAsOne)
                 } else {
                     SwiftlyStatusPage(.loading, title: Text("Wird geladen")).frame(minHeight: 420)
                 }
@@ -69,7 +68,7 @@ struct RequestsView: View {
                                detail: RequestDetailView(model: model, flow: detailFlow, id: row.id,
                                                          changed: { Task { await flow.load(model) } }),
                                withdraw: { Task { await withdraw(row.id) } })
-                        .transition(.opacity)
+                        .transition(.swiftlyFadeAsOne)
                 }
             }
             .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)

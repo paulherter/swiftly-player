@@ -46,6 +46,10 @@ impl Script {
             seen: Mutex::new(Vec::new()),
         })
     }
+    /// What the closure answers, without a request: for a script that stands behind another one.
+    pub fn answer(&self, request: &HttpRequest) -> Option<String> {
+        (self.handler)(request)
+    }
     /// The URLs requested so far.
     pub fn urls(&self) -> Vec<String> {
         self.seen

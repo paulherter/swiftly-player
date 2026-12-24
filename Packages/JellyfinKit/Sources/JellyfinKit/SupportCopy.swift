@@ -45,9 +45,6 @@ public struct SupportCopy: Sendable, Hashable {
         en: "We build Swiftly without ads or tracking. If it makes your evenings better, a coffee helps us keep going.")
     public static let freeForEveryone = SupportCopy(de: "Alles bleibt für alle kostenlos.",
                                                     en: "Everything stays free for everyone.")
-    public static let storeThankYouGifts = SupportCopy(
-        de: "Als Dankeschön bekommst du ein Herz in „Über“ und zusätzliche App-Icons.",
-        en: "As a thank-you, you get a heart in About and extra app icons.")
     /// `%@` is the store's localized price, for example "4,99 €".
     public static let supportWithPrice = SupportCopy(de: "Mit %@ unterstützen", en: "Support with %@")
     public static let oneTimePurchase = SupportCopy(
@@ -71,12 +68,9 @@ public struct SupportCopy: Sendable, Hashable {
     public static let thanksBody = SupportCopy(
         de: "Dein Kaffee hilft uns, Swiftly für alle kostenlos zu halten. Das ist neu für dich.",
         en: "Your coffee helps us keep Swiftly free for everyone. Here is what is new for you.")
-    public static let giftIconsTitle = SupportCopy(de: "Unterstützer-App-Icons", en: "Supporter app icons")
-    public static let giftIconsDetail = SupportCopy(de: "Neue Icons für die App", en: "New icons for the app")
     public static let giftHeartTitle = SupportCopy(de: "Ein Herz in „Über“", en: "A heart in About")
     public static let giftHeartDetail = SupportCopy(de: "Neben deiner Versionsnummer",
                                                     en: "Next to your version number")
-    public static let chooseAppIcon = SupportCopy(de: "App-Icon wählen", en: "Choose an app icon")
     /// Already in the app catalog.
     public static let done = SupportCopy(de: "Fertig", en: "Done")
 
@@ -94,18 +88,17 @@ public struct SupportCopy: Sendable, Hashable {
     public static let supporterBadge = SupportCopy(de: "Unterstützer", en: "Supporter")
     public static let thankYou = SupportCopy(de: "Danke", en: "Thank you")
     public static let appIcon = SupportCopy(de: "App-Icon", en: "App icon")
-    public static let supporterIcons = SupportCopy(de: "Unterstützer-Icons", en: "Supporter icons")
 
     /// Every text above, for catalog checks. Keys are unique (a test checks it).
     public static let all: [SupportCopy] = [
         supportSwiftly, sayThanks, sayThanksFreeForAll,
-        sheetIntro, freeForEveryone, storeThankYouGifts, supportWithPrice,
+        sheetIntro, freeForEveryone, supportWithPrice,
         oneTimePurchase, oneTimePurchaseAppStore, maybeLater, restorePurchases,
         tipCoffee, tipCake, tipMovie,
-        thanksTitle, thanksBody, giftIconsTitle, giftIconsDetail,
-        giftHeartTitle, giftHeartDetail, chooseAppIcon, done,
+        thanksTitle, thanksBody,
+        giftHeartTitle, giftHeartDetail, done,
         cardAsk, cardSupport, close,
-        supporterBadge, thankYou, appIcon, supporterIcons,
+        supporterBadge, thankYou, appIcon,
     ]
 }
 

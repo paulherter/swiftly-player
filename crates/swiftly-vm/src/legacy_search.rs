@@ -64,6 +64,7 @@ pub async fn legacy_search_json<T: HttpTransport + 'static>(
     libraries_off: &[String],
 ) -> Result<String, ErrorKind> {
     let source = build_source(transport, host, account)?;
+    source.settle().await?;
     let a = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;
     let clean = swiftly_rules::trim_whitespaces_and_newlines(term).to_owned();
     if !search_term_fits(&clean) {

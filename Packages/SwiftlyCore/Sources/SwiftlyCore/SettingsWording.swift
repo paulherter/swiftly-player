@@ -59,16 +59,16 @@ public enum SettingsWording {
 
     /// Mac.
     private static let desktop: [String: Entry] = [
-        "immerDirectPlay": Entry(under: .text("Der Server wandelt nie um, es läuft immer die Originaldatei")),
+        "immerDirectPlay": Entry(under: .none),
         "bitratenGrenze": Entry(under: .none),
-        "utAuto": Entry(under: .text("Nur wenn der Ton nicht in der gewählten Sprache läuft")),
+        "utAuto": Entry(under: .none),
         "utAussehen": Entry(title: "Aussehen der Untertitel"),
         "introAbspannAuto": Entry(title: "Intro und Abspann automatisch überspringen", under: .none),
         "technikschild": Entry(title: "Technische Daten im Player", under: .none),
         "naechsteKnopfAus": Entry(under: .none),
         "endzeitImPlayer": Entry(under: .none),
         "alphabetAn": Entry(title: "Alphabetische Suche in Listen"),
-        "nurUeberWLAN": Entry(under: .text("Downloads warten, bis du im WLAN bist")),
+        "nurUeberWLAN": Entry(under: .none),
         "naechsteFolgeLaden": Entry(title: "Nächste Folge laden"),
     ]
 }

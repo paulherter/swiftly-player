@@ -51,6 +51,9 @@ pub struct HttpRequest {
     /// the 3xx answer then comes back as the result instead of a misleading answer from the target
     /// (`KeepPostRedirects`, Seerr sign-in).
     pub keep_method: bool,
+    /// Follow no redirect at all: any 3xx is the result. For a request whose content is meant for one service only
+    /// (a proof of purchase).
+    pub no_redirects: bool,
 }
 
 /// `Debug` never shows the body, secret headers (`Authorization`, cookies, tokens) or secret query values.
@@ -81,6 +84,7 @@ impl HttpRequest {
             body: None,
             timeout: None,
             keep_method: false,
+            no_redirects: false,
         }
     }
 

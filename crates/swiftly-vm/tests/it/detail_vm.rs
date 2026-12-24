@@ -11,7 +11,10 @@ use std::sync::atomic::Ordering;
 use common::account;
 use common::script::{Script, host, list, wait_for};
 use swiftly_model::Item;
-use swiftly_vm::{DetailIntent, DetailVm, PlayAction, PlayReadiness, ProofPhase, part};
+use swiftly_vm::{
+    DetailIntent, DetailVm, PlayAction, PlayReadiness, ProofPhase, SeriesIntent, SeriesSpec,
+    SeriesVm, part,
+};
 
 fn entry() -> Item {
     serde_json::from_value(serde_json::json!({
@@ -437,6 +440,7 @@ fn plan_proof_row_file_excerpt_collections_and_watchers_arrive() {
     let w = vm.bottom().watchers.clone();
     assert_eq!(w.len(), 1);
     assert_eq!((w[0].initial.as_str(), w[0].ring), ("A", 0.5));
+    assert_eq!(w[0].progress_text.as_deref(), Some("50 %"));
 }
 
 #[test]
@@ -732,4 +736,43 @@ fn the_watchlist_is_unknown_until_the_fresh_title_answers() {
         vm.actions().watchlist != WatchlistState::Loading
     });
     assert_eq!(vm.actions().watchlist, WatchlistState::Off);
+}
+
+/// The word under the bookmark is the short one of the action row, as on the iPhone and the Mac: "Watchlist" in both states
+/// in English, not the menu's "Add to Watchlist" (the Linux package cut it to "Add to…").
+#[test]
+fn the_bookmark_says_the_short_word_of_the_action_row() {
+    for (lang, off, on) in [
+        ("de", "Merken", "Gemerkt"),
+        ("en", "Watchlist", "Watchlist"),
+        (
+            "ru",
+            "\u{412} \u{438}\u{437}\u{431}\u{440}\u{430}\u{43d}\u{43d}\u{43e}\u{435}",
+            "\u{412} \u{438}\u{437}\u{431}\u{440}\u{430}\u{43d}\u{43d}\u{43e}\u{43c}",
+        ),
+    ] {
+        let net = server(1, 0);
+        let mut host = host();
+        host.locale = swiftly_l10n::Locale::parse(lang);
+        let film = DetailVm::new(net.clone(), host.clone(), entry(), Some(account("TOKEN-A")));
+        let film = film.unwrap();
+        assert_eq!(film.actions().favorite_caption, off, "film, {lang}");
+        film.send(DetailIntent::SetWatchlist { on: true });
+        assert_eq!(film.actions().favorite_caption, on, "film, {lang}");
+        let series: Item = serde_json::from_value(
+            serde_json::json!({"Id": "s1", "Name": "Serie", "Type": "Series"}),
+        )
+        .unwrap();
+        let series = SeriesVm::new(
+            net.clone(),
+            host,
+            series,
+            SeriesSpec::default(),
+            Some(account("TOKEN-A")),
+        )
+        .unwrap();
+        assert_eq!(series.button().favorite_caption, off, "series, {lang}");
+        series.send(SeriesIntent::SetWatchlist { on: true });
+        assert_eq!(series.button().favorite_caption, on, "series, {lang}");
+    }
 }

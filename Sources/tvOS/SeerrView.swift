@@ -24,6 +24,11 @@ struct SeerrConnectView: View {
     @State private var method: SwiftlyCore.SignInMethod?
     /// The core's sign-in screen (not connected / signing in / failed with words / connected), one per page visit.
     @State private var flow: SeerrSetupFlow?
+    /// The profile's mode for this server, as the settings page of the other devices stores it (`seerrModus`, synced).
+    private var mode: SwiftlyCore.SeerrMode {
+        SwiftlyCore.seerrModeFromSetting(
+            value: UserDefaults.standard.string(forKey: "seerrModus" + (model.session?.serverSuffix ?? "")))
+    }
 
     var body: some View {
         ZStack {
@@ -34,7 +39,7 @@ struct SeerrConnectView: View {
                     .font(Theme.titleLarge)
                     .foregroundStyle(Theme.font)
 
-                Text("Jellyseerr oder Overseerr. Dann zeigt die Suche auch Titel, die noch nicht auf deinem Server sind, und du kannst sie anfragen.")
+                Text("Mit Seerr zeigt die Suche auch Titel, die noch nicht auf deinem Server sind, und du kannst sie anfragen.")
                     .font(Theme.body)
                     .foregroundStyle(Theme.fontQuiet)
                     .frame(width: 900, alignment: .leading)
@@ -52,16 +57,21 @@ struct SeerrConnectView: View {
         }
         .task {
             if user.isEmpty { user = model.session?.userName ?? "" }
-            await seerr.lookUp()
         }
-        // Not connected: the core's screen decides what shows. Connected (also by the server's synced session), or after a
-        // disconnect, a fresh one.
+        // The core's screen decides what shows. It opens with the page, also on a stored session: it knows the media server's
+        // address, so it drops one that is of no use any more. After a disconnect a fresh one opens.
         .task(id: seerr.connected) {
-            guard !seerr.connected else { flow = nil; return }
+            // Signed in from this page: nothing left to ask.
+            if seerr.connected, flow != nil { flow = nil; return }
+            // This page itself dropped a session of no use: its form stands, nothing to look up a second time.
+            if !seerr.connected, let flow, flow.takeDropped() { return }
             if method == nil, model.session?.kind == .plex { method = .plex }
             let fresh = SeerrSetupFlow(seerr: seerr)
             flow = fresh
-            await fresh.open()
+            await fresh.openLinked(mode: mode)
+            guard !Task.isCancelled, seerr.connected else { return }
+            flow = nil
+            await seerr.lookUp()
         }
     }
 
@@ -100,7 +110,7 @@ struct SeerrConnectView: View {
             }
         } else {
             // The core's own loading line; no spinner on the TV, the page keeps its shape.
-            Text(verbatim: flow?.info.busy ?? "")
+            Text(verbatim: flow?.info.busy ?? (mode == .auto ? String(localized: "Sucht Seerr…") : ""))
                 .font(Theme.body).foregroundStyle(Theme.fontQuiet)
                 .padding(.top, SwiftlyTokens.TV.Spacing.xl)
         }
@@ -260,7 +270,13 @@ struct SeerrDetailView: View {
                     // Seerr's address, not the user's own server's: that one runs, or we wouldn't be on this page.
                     DisturbState(model: model, address: model.seerr.address,
                                  retry: { Task { await load() } })
-                        .frame(height: Theme.posterHeight)
+                        // The person page's notice (F-449): never cut at a row's height, drawn a little higher so the button ends inside
+                        // the safe area. Once Seerr has been asked its button takes the focus, unless the page has something else for it.
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: Theme.posterHeight, alignment: .top)
+                        .environment(\.swiftlyStatusTakesFocus, noticeAlone)
+                        .padding(.top, noticeAlone ? -SwiftlyTokens.TV.Spacing.xl : 0)
+                        .focusSection()
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -287,8 +303,15 @@ struct SeerrDetailView: View {
             }
         }
         .animation(Theme.focusAnimation, value: seasonsOpen)
-        .animation(Theme.motion(.timingCurve(0.23, 1, 0.32, 1, duration: 0.22)), value: episodeSeasonsOpen)
+        .animation(Theme.motion(SwiftlyMotion.menu), value: episodeSeasonsOpen)
         .task { await load() }
+    }
+
+    /// Seerr was asked and the page has nothing but the notice: no request button and no rows.
+    private var noticeAlone: Bool {
+        guard let flow else { return false }
+        let asks = info?.primary.kind == .request || info?.primary.kind == .locked
+        return !asks && flow.similar.isEmpty && (info?.cast.isEmpty ?? true)
     }
 
     /// One row per season of the episode list, the current one ticked, as on the series page.
@@ -304,6 +327,7 @@ struct SeerrDetailView: View {
 
     private func load() async {
         guard model.seerr.connected else { return }
+        await model.seerr.start.wait()
         let made = flow ?? SeerrTitleFlow(hub: model.seerr.hub, art: hit.art, tmdb: Int64(hit.id))
         flow = made
         await made.start()
@@ -403,15 +427,13 @@ struct SeerrDetailView: View {
                     Text(verbatim: sheet?.primary.text ?? "").lineLimit(1)
                     Spacer(minLength: 0)
                 }
-                .foregroundStyle(enabled ? Theme.font : Theme.fontVeryQuiet)
+                .tvRowInk(enabled ? Theme.font : Theme.fontVeryQuiet)
             }
             .buttonStyle(.tvRow())
             .focused($atJob)
         }
-        .frame(width: 620)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
-        .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
-        .focusSection()
+        .frame(width: ActionPanel.width - 2 * ActionPanel.inset)
+        .modifier(PanelCard())
         .task {
             if let first = sheet?.rows.first(where: \.selectable) { firstRow = first.number } else { atJob = true }
         }
@@ -464,19 +486,19 @@ struct SeerrDetailView: View {
         HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
             Image(icon: row.selectable ? (row.selected ? "checkmark.square.fill" : "square") : "checkmark.circle")
                 .frame(width: 38)
-                .foregroundStyle(row.selected ? Theme.accent : Theme.fontQuiet)
+                .tvRowInk(row.selected ? Theme.accent : Theme.fontQuiet)
                 .accessibilityHidden(true)
             // The row has a fixed height: the title takes one line and yields, the count or state beside it never wraps.
             Text(verbatim: row.title).lineLimit(1)
             Spacer(minLength: 0)
             if let episodes = row.episodes {
-                Text(verbatim: episodes).foregroundStyle(Theme.fontQuiet).lineLimit(1).fixedSize()
+                Text(verbatim: episodes).tvRowInk(Theme.fontQuiet, quiet: true).lineLimit(1).fixedSize()
             } else if !row.selectable {
-                Text(verbatim: row.badge.word.isEmpty ? row.badge.line : row.badge.word).foregroundStyle(Theme.fontQuiet)
+                Text(verbatim: row.badge.word.isEmpty ? row.badge.line : row.badge.word).tvRowInk(Theme.fontQuiet, quiet: true)
                     .lineLimit(1).fixedSize()
             }
         }
-        .foregroundStyle(row.selected ? Theme.accent : (row.selectable ? Theme.font : Theme.fontQuiet))
+        .tvRowInk(row.selected ? Theme.accent : (row.selectable ? Theme.font : Theme.fontQuiet))
     }
 
     private func inquiry(_ text: String) -> some View {

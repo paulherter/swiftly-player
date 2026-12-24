@@ -1,7 +1,12 @@
 package de.paulherter.swiftly.tv
 
 import de.paulherter.swiftly.KernRules
+import de.paulherter.swiftly.ProfilePickerRule
 
+import de.paulherter.swiftly.design.SwiftlyFold
+import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.motion
 import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.support.SupporterAvatarHeart
 import de.paulherter.swiftly.shared.Glyph
@@ -10,10 +15,8 @@ import de.paulherter.swiftly.shared.Strength
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -33,9 +36,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.layout
@@ -48,16 +48,11 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.findRootCoordinates
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.SubcomposeAsyncImage
 import de.paulherter.swiftly.*
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
@@ -72,7 +67,7 @@ import org.json.JSONObject
 /** Mirrors `SectionSelection` (tvOS): the name only, no icon. The headings on the right
  *  ("PLAYBACK" etc.) are the same wording, not a second label. */
 private enum class Compartment(val title: String, val glyph: Glyph) {
-    Home("Startseite", Glyph.House), Playback("Wiedergabe", Glyph.Play), Tiles("Aussehen", Glyph.Grid),
+    Home("Startseite", Glyph.House), Playback("Wiedergabe", Glyph.PlayOutline), Tiles("Aussehen", Glyph.Grid),
     ServerSync("Server und Abgleich", Glyph.Server), Account("Konto", Glyph.Person), Swiftly("Hilfe", Glyph.LifeBuoy),
 }
 
@@ -87,37 +82,51 @@ internal object SettingsLook {
     /** Between a group title and its box (20 pt). */
     val groupTitleGap = 10.dp
     val hairlineMargin = 14.dp  // tv-spec: unrelated
-    val leftHeadingBottom = 8.dp
-    val sectionGap = 2.dp
-    val accountStripTop = 11.dp
-    val accountStripSpacing = 8.dp
     val toggleKnob = 21.dp
     val toggleInset = 2.dp
+    /** A row's symbol is as large as its title (30 pt), in the 52 pt column; the arrow at its end is 24 pt. */
+    val rowSymbol = 15.dp
+    val rowArrow = 12.dp
+    /** The check before the chosen entry of an open choice (`heading.category`, 17 pt). */
+    val choiceCheck = 8.5.dp
+    /** A picture before the title (`markSide`, 60 pt) and the account's own, which is larger and hangs over it (84 pt). */
+    val markSide = 30.dp
+    val accountAvatar = 42.dp
+    /** Between a title and the quiet line under it (8 pt). */
+    val underGap = 4.dp
+    /** Where the hairline starts when the row below it has a symbol: under its title. */
+    val hairlineStart = TvSpec.rowSymbolColumn + rowGap
     /** Row text: 30 pt / 500. */
-    val rowText = TvTheme.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    val rowText = TvTheme.body.copy(fontWeight = FontWeight.Medium)
+    /** A group's title: 44 pt / bold / -0.4. */
+    val groupTitle = TvTheme.subpageTitle.copy(fontSize = 22.sp, letterSpacing = (-0.2).sp)
 }
 
-/** The rows are drawn in the settings design (white focus surface over the group, hairline in the row). Only `TvProfile`
- *  switches it on; the same rows on other pages (subtitle look) keep the old look, as `settingsLook` on tvOS. */
+/** Every settings row has the one look now; the sharing pages still provide this, nothing reads it. It goes when they stop. */
 internal val LocalSettingsLook = compositionLocalOf { false }
 
-/** Set when the subtitle appearance page is opened from here: Back lands on that row again, not on the section list. */
-private var lookPageOpened = false
+/** The key of the row on the right that opened a page of its own: Back lands on that row again, not on the section list. */
+private var openedRow: String? = null
+/** The account switch count when a sign-in page was opened: after a finished sign-in the profile opens as usual, not on that row. */
+private var openedAt = -1
 
-/** A group title of the settings: 44 pt bold, no inset (`SettingsHeading`). */
+/** A group title of the settings: 44 pt bold, no inset (tvOS `rowGroupTitleTV`). */
 @Composable
 private fun SettingsHeading(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = TvTheme.rail, color = Theme.font, modifier = modifier)
+    Text(text, style = SettingsLook.groupTitle, color = Theme.fontText, modifier = modifier)
 }
 
-/** One box with its title above on the bare background (`TVGroup`): title on the background, group `groupsArea`, r24,
+/** One box with its title above on the bare background (`TVGroup`): title on the background, group `groupsArea`, r36 pt (`cornerGroup`),
  *  26 pt inside on both sides and none above or below (the rows are 84 pt high). */
 @Composable
-private fun TvGroup(title: String?, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+internal fun TvGroup(title: String?, footer: String? = null, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(SettingsLook.groupTitleGap)) {
         if (title != null) SettingsHeading(title)
-        Column(Modifier.clip(smoothRoundedShape(TvTheme.cornerArea)).background(TvTheme.groupsArea)
-                   .padding(horizontal = SettingsLook.groupInset), content = content)
+        Column(verticalArrangement = Arrangement.spacedBy(tvDp(8f))) {
+            Column(Modifier.clip(smoothRoundedShape(TvTheme.cornerGroup)).background(TvTheme.groupsArea)
+                       .padding(horizontal = SettingsLook.groupInset), content = content)
+            if (footer != null) Text(footer, style = TvTheme.small, color = Theme.fontQuiet, modifier = Modifier.padding(horizontal = SettingsLook.groupInset))
+        }
     }
 }
 
@@ -126,7 +135,7 @@ private fun TvGroup(title: String?, content: @Composable androidx.compose.founda
 private fun RowSymbol(glyph: Glyph?, focus: Boolean) {
     if (glyph == null) return
     Box(Modifier.width(TvSpec.rowSymbolColumn), contentAlignment = Alignment.Center) {
-        Symbol(glyph, TvSpec.rowSymbol, color = if (focus) Theme.reason else Theme.font, strength = Strength.Medium)
+        Symbol(glyph, SettingsLook.rowSymbol, color = if (focus) Theme.reason else Theme.fontText, strength = Strength.Medium)
     }
 }
 
@@ -160,13 +169,19 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                           tvTween(TvSpec.valueDimMs, TvSpec.easeInOutCurve), label = "rightAlpha")
     val left = firstFocus()
     val right = remember { FocusRequester() }
-    val lookRow = remember { FocusRequester() }
+    val returnRow = remember { openedRow.takeIf { openedAt < 0 || openedAt == app.accountSwitch.intValue }.also { if (it == null) openedRow = null; openedAt = -1 } }
+    val returnFocus = remember { FocusRequester() }
+    // Every way into the right column lands on its top row, a request for one of its rows too, unless it comes back to that row.
+    val comingBack = remember { booleanArrayOf(false) }
+    fun returning(key: String): Modifier = if (key == returnRow) Modifier.focusRequester(returnFocus) else Modifier
     LaunchedEffect(Unit) {
-        if (!lookPageOpened) return@LaunchedEffect
-        lookPageOpened = false
+        if (returnRow == null) return@LaunchedEffect
+        openedRow = null
         // After the page and the first focus have settled (`firstFocus` waits twice the deadline).
         kotlinx.coroutines.delay(3 * TvTheme.focusDeadline)
-        runCatching { lookRow.requestFocus() }
+        comingBack[0] = true
+        runCatching { returnFocus.requestFocus() }
+        comingBack[0] = false
     }
     // The value row that is open (its title is the key), at most one; closed when the section changes (tvOS: `opened`).
     var opened by remember { mutableStateOf<String?>(null) }
@@ -233,7 +248,6 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                      server?.second?.let { "${ServerKind.from(app.kind()).shownName} $it" }).joinToString(" · ")
 
     // The look's glow stands still here (`lookGlow(fixed:)` on tvOS): the two columns scroll on their own.
-    CompositionLocalProvider(LocalSettingsLook provides true) {
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
     TvGlow(app)
     Column(Modifier.fillMaxSize()
@@ -255,11 +269,11 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                 // **The iPad's profile list, in its order** (tvOS `ProfileView`): the title, the account card that opens
                 // "Konto", the support card, "Funktionen", "Einstellungen", "Hilfe". Which rows exist, their titles and values
                 // come from the core's profile page (`PageId.PROFILE`); the open area carries the selected surface.
-                Text(translated("Profil"), style = TvTheme.subpageTitle, color = Theme.font,
+                Text(translated("Profil"), style = TvTheme.subpageTitle, color = Theme.fontText,
                      modifier = Modifier.padding(bottom = SettingsLook.hairlineMargin))
                 val profileVm = rememberTvSettingsVm(app, server?.second)
                 val liveOffered = TvLiveHolder.model?.available == true
-                val profile = remember(profileVm, profileTick, liveOffered) { profileVm?.let { tvSettingsPage(app, it, de.paulherter.swiftly.rustcore.PageId.PROFILE) } }
+                val profile = remember(profileVm, profileTick, liveOffered) { profileVm?.let { it.setStartLibraries(tvStartLibraries(app)); tvSettingsPage(app, it, de.paulherter.swiftly.rustcore.PageId.PROFILE) } }
                 Column(verticalArrangement = Arrangement.spacedBy(TvSpec.groupGap)) {
                     TvGroup(null) {
                         TvAccountCard(app, serverRow, selected = compartment == Compartment.Account,
@@ -279,7 +293,7 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                     // The page is read again; the row keeps its identity, so focus stays on it.
                                     profileVm?.let { vm -> runCatching { vm.send(de.paulherter.swiftly.rustcore.SettingsIntent.SetSwitch(row.key, !on)) } }
                                     TvLiveHolder.model?.setEnabled(!on)
-                                    app.settings.reloadAll(); app.settings.coreSwitchesChanged?.invoke()
+                                    app.settings.reloadAll(); app.settings.coreSwitchesTell()
                                     profileTick++
                                 }
                             }
@@ -312,15 +326,6 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                       modifier = if (area == compartment) Modifier.focusRequester(left) else Modifier,
                                       focusChanged = { if (it) compartment = area }) { runCatching { right.requestFocus() } }
                         }
-                        // **One entry for requests, reports and the server** (core `profileEntry`): opens its page.
-                        val management by produceState(ManagementEntry.last(app), app.accountSwitch.intValue, app.seerrConnected.value) {
-                            value = ManagementEntry.load(app)
-                        }
-                        management?.let { entry ->
-                            SeparatorLine()
-                            TvAreaRow(entry.title, if (entry.kind == de.paulherter.swiftly.rustcore.ProfileEntryKind.ADMIN) Glyph.Gauge else Glyph.ArrowDown,
-                                      ManagementEntry.mark(entry).takeIf { it > 0 }?.toString(), selected = false) { open(ManagementEntry.destination) }
-                        }
                         SeparatorLine()
                         TvPicturesRow()
                     }
@@ -334,7 +339,7 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
             // **Right goes in, like OK** (tvOS: default focus on the top row): a step in lands on the top row, whichever row
             // stands level with the section you left.
             Column(Modifier.weight(1f).alpha(rightAlpha)
-                    .focusProperties { enter = { right } }
+                    .focusProperties { enter = { if (comingBack[0]) FocusRequester.Default else right } }
                     .onFocusChanged { inside = it.hasFocus }
                     .onGloballyPositioned { viewportTop = it.positionInRoot().y }
                     .verticalScroll(rightScroll).padding(vertical = TvTheme.edgeTop).focusGroup()) {
@@ -347,9 +352,21 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                     val reportRow: (String, Float) -> Unit = { k, y -> rowTops[k] = y }
                     val setOpened: (String?) -> Unit = { opened = it }
                     when (compartment) {
-                        Compartment.Home -> TvCorePage(app, de.paulherter.swiftly.rustcore.PageId.HOME, open, first, opened, setOpened, reportRow, enter = { runCatching { right.requestFocus() } })
+                        Compartment.Home -> {
+                            // tvOS: only while the Live TV tab is there; its switch stands under "Funktionen", the channels here.
+                            val liveOn = TvLiveHolder.tabOn
+                            if (liveOn) TvGroup(translated("Live TV")) {
+                                TvAction(translated("Sender bearbeiten"), Glyph.Tv, modifier = first.then(returning("sender"))) {
+                                    openedRow = "sender"
+                                    open(Destination("senderbearbeiten", translated("Sender bearbeiten"), "SenderBearbeiten"))
+                                }
+                            }
+                            // Without the Live TV group the first home row is where a step in lands.
+                            TvCorePage(app, de.paulherter.swiftly.rustcore.PageId.HOME, open, if (liveOn) Modifier else first, opened, setOpened, reportRow,
+                                add = TvHomeAdd(freeLibraries, allGenres, genresDisturbed), enter = { runCatching { right.requestFocus() } }, changed = { profileTick++ })
+                        }
                         Compartment.Playback -> {
-                            TvCorePage(app, de.paulherter.swiftly.rustcore.PageId.PLAYBACK, open, first, opened, setOpened, reportRow, enter = { runCatching { right.requestFocus() } })
+                            TvCorePage(app, de.paulherter.swiftly.rustcore.PageId.PLAYBACK, open, first, opened, setOpened, reportRow, returning = ::returning, enter = { runCatching { right.requestFocus() } }, changed = { profileTick++ })
                             // Android TV only: surround and Dolby Vision (the core page has no such rows).
                             TvGroup(translated("Erweitert")) {
                                 TvToggleRow(translated("Mehrkanal-Ton (5.1)"), e.multiChannelAudio, Glyph.Speaker) { e.multiChannelAudio = !e.multiChannelAudio }
@@ -363,8 +380,8 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                 TvToggleRow(translated("Dolby Vision mit HDR10+ als HDR10+ spielen"), e.dolbyAsHdr10Plus, Glyph.Film) { e.dolbyAsHdr10Plus = !e.dolbyAsHdr10Plus }
                             }
                         }
-                        Compartment.Tiles -> TvCorePage(app, de.paulherter.swiftly.rustcore.PageId.TILES, open, first, opened, setOpened, reportRow, enter = { runCatching { right.requestFocus() } })
-                        Compartment.ServerSync -> TvCorePage(app, de.paulherter.swiftly.rustcore.PageId.SERVER_SYNC, open, first, opened, setOpened, reportRow, server?.second, enter = { runCatching { right.requestFocus() } })
+                        Compartment.Tiles -> TvCorePage(app, de.paulherter.swiftly.rustcore.PageId.TILES, open, first, opened, setOpened, reportRow, enter = { runCatching { right.requestFocus() } }, changed = { profileTick++ })
+                        Compartment.ServerSync -> TvCorePage(app, de.paulherter.swiftly.rustcore.PageId.SERVER_SYNC, open, first, opened, setOpened, reportRow, server?.second, returning = ::returning, enter = { runCatching { right.requestFocus() } }, changed = { profileTick++ })
                         Compartment.Account -> {
                             // The iPad's and Mac's "Konto" page (tvOS `.account`): the accounts as rows (a press switches),
                             // then what can be added, the cold-start question and sign-out. The settings sync stands on
@@ -373,18 +390,20 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                             val anchor = accounts.firstOrNull { it.active } ?: accounts.firstOrNull()
                             TvGroup(translated("Konten")) {
                                 accounts.forEachIndexed { i, a ->
-                                    if (i > 0) SeparatorLine()
-                                    TvAccountRow(a, if (a === anchor) first else Modifier) { if (!a.active) app.switchAccount(a.id) }
+                                    if (i > 0) SeparatorLine(SettingsLook.markSide + SettingsLook.rowGap)
+                                    TvAccountRow(a, if (a.active) serverRow else a.server, if (a === anchor) first else Modifier) { if (!a.active) app.switchAccount(a.id) }
                                 }
                                 // u7-1b: accounts the core could not read: focusable rows, a press signs in again.
                                 TvUnreadableAccountRows(app, open)
                             }
                             TvGroup(translated("Hinzufügen")) {
-                                TvAction(translated("Konto hinzufügen"), Glyph.Plus, modifier = if (anchor == null) first else Modifier) {
+                                TvAction(translated("Konto hinzufügen"), Glyph.Plus, navigation = true, modifier = (if (anchor == null) first else Modifier).then(returning("weiteresKonto"))) {
+                                    openedRow = "weiteresKonto"; openedAt = app.accountSwitch.intValue
                                     open(Destination("weiteresKonto", translated("Konto hinzufügen"), "WeiteresKonto"))
                                 }
                                 SeparatorLine()
-                                TvAction(translated("Server hinzufügen"), Glyph.Server) {
+                                TvAction(translated("Server hinzufügen"), Glyph.Server, navigation = true, modifier = returning("serveraufnahme")) {
+                                    openedRow = "serveraufnahme"; openedAt = app.accountSwitch.intValue
                                     open(Destination("serveraufnahme", translated("Server hinzufügen"), "ServerAufnahme"))
                                 }
                             }
@@ -403,7 +422,8 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                 TvSupportEntryRow(app, first)
                                 SeparatorLine()
                             }
-                            TvAction(translated("Swiftly bewerten"), Glyph.Star, modifier = if (supportShown) Modifier else first) {
+                            de.paulherter.swiftly.share.Share.TvDevicesRow(app, returning("geraete")) { openedRow = "geraete"; open(it) }
+                            TvAction(translated("Swiftly bewerten"), Glyph.Star, navigation = true, modifier = if (supportShown) Modifier else first) {
                                 app.addressOpen(context, app.communityAddress("play"))
                             }
                             SeparatorLine()
@@ -412,11 +432,13 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                             TvDisplay(translated("Fehler melden"), app.communityAddress("fehlerKurz"), Glyph.Beetle)
                             SeparatorLine()
                             // The TV has no share sheet: the log goes out as a QR code (SP-044), like "Share log" on tvOS.
-                            TvAction(translated("Protokoll teilen"), Glyph.Document) {
+                            TvAction(translated("Protokoll teilen"), Glyph.Document, navigation = true, modifier = returning("protokoll")) {
+                                openedRow = "protokoll"
                                 open(Destination("protokolllink", translated("Protokoll teilen"), "ProtokollLink"))
                             }
                             SeparatorLine()
-                            TvAction(translated("Open-Source-Lizenzen"), Glyph.Book) {
+                            TvAction(translated("Open-Source-Lizenzen"), Glyph.Book, navigation = true, modifier = returning("lizenzen")) {
+                                openedRow = "lizenzen"
                                 open(Destination("lizenzen", translated("Open-Source-Lizenzen"), "Lizenzen"))
                             }
                             // Last, as tvOS `TVVersionEntry`: the version, with the heart for supporters.
@@ -430,86 +452,58 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
         }
     }
     }
-    }
 }
 
 // MARK: - Rows
 
-/** The version row; supporters see the heart and "Supporter" next to the number. */
+/** The version row (tvOS `TVVersionEntry`): a value row like its neighbours, with a heart after the number for supporters. */
 @Composable
-private fun TvVersionDisplay(app: SwiftlyApplication, version: String) {
-    Row(Modifier.fillMaxWidth().heightIn(min = TvTheme.rowsHeight),
-        verticalAlignment = Alignment.CenterVertically) {
-        Text("Swiftly", style = SettingsLook.rowText, color = Theme.font, maxLines = 1, modifier = Modifier.weight(1f))
-        if (app.support.isSupporter) {
-            Symbol(Glyph.HeartFilled, 11.dp, color = Theme.accent)
-            Text(translated("Unterstützer"), style = TvTheme.tile, color = Theme.accent, maxLines = 1,
-                 modifier = Modifier.padding(start = TvSpec.supporterGapStart, end = TvSpec.supporterGapEnd))
-        }
-        Text(version, style = SettingsLook.rowText, color = Theme.fontVeryQuiet, maxLines = 1)
-    }
-}
+private fun TvVersionDisplay(app: SwiftlyApplication, version: String) =
+    TvDisplay(translated("Version"), version, Glyph.Info, trailing = if (app.support.isSupporter) Glyph.HeartFilled else null)
 
 /** Row without action, a status only. Mirrors `DisplayRow`. Unlike every row beside it not a
  *  button: a status without effect that still accepts focus is a trap on a TV. */
 @Composable
-private fun TvDisplay(title: String, value: String, glyph: Glyph? = null, modifier: Modifier = Modifier) {
+private fun TvDisplay(title: String, value: String, glyph: Glyph? = null, modifier: Modifier = Modifier, trailing: Glyph? = null) {
     Row(modifier.fillMaxWidth().heightIn(min = TvTheme.rowsHeight),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SettingsLook.rowGap)) {
         RowSymbol(glyph, false)
-        Text(title, style = SettingsLook.rowText, color = Theme.font,
+        Text(title, style = SettingsLook.rowText, color = Theme.fontText,
              maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        Spacer(Modifier.width(TvSpec.rowSpacerMin))
-        Text(value, style = SettingsLook.rowText, color = Theme.fontVeryQuiet, maxLines = 1)
+        SettingsValue(value, trailing, enabled = true, focus = false)
     }
 }
 
-/** Value and arrow at the right end of a row (`SettingsValue`); on the white focus surface both turn dark. */
+/** Value and the symbol after it at the right end of a row; on the white focus surface both turn dark, in a locked row both are very quiet. */
 @Composable
-private fun SettingsValue(value: String, arrow: Boolean, expanded: Boolean, enabled: Boolean, focus: Boolean) {
-    val ink = if (focus) Theme.reason else Theme.fontVeryQuiet
+private fun SettingsValue(value: String, trailing: Glyph?, enabled: Boolean, focus: Boolean) {
+    val ink = if (focus) Theme.reason else if (enabled) Theme.fontQuiet else Theme.fontVeryQuiet
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SettingsLook.valueGap)) {
-        Text(value, style = SettingsLook.rowText, color = ink, maxLines = 1)
-        if (arrow) Symbol(if (expanded) Glyph.AngleUp else Glyph.AngleDown, TvSpec.valueIcon, color = ink, strength = Strength.Semibold)
+        if (value.isNotEmpty()) Text(value, style = SettingsLook.rowText, color = ink, maxLines = 1)
+        if (trailing != null) Symbol(trailing, SettingsLook.rowArrow, color = ink, strength = Strength.Semibold)
     }
 }
 
-/** Row that triggers something, with or without value and trailing arrow. Mirrors `ActionRow` with
- *  `SettingsRowsStyle` (the old `RowsStyle` anywhere the settings look is off). `name` is the server's wording (genre)
- *  and does not go through the catalog. `expanded` (a value row) turns the arrow up. `enabled = false` is dimmed
- *  and takes no focus. */
+/** Row that triggers something, with or without value and trailing arrow. Mirrors `SwiftlyRow` on tvOS. `name` is the server's
+ *  wording (genre) and does not go through the catalog. `expanded` (a value row) turns the arrow up. `enabled = false` is dimmed
+ *  and takes no focus. `navigation` adds the right arrow of a row that opens a page (tvOS `SwiftlyRow(.navigation)`). */
 @Composable
 internal fun TvAction(title: String = "", glyph: Glyph? = null, name: String? = null, value: String? = null,
                         arrow: Boolean = value != null, expanded: Boolean = false, enabled: Boolean = true,
-                        modifier: Modifier = Modifier, perform: () -> Unit) {
-    if (LocalSettingsLook.current) {
-        TvSettingsRow(modifier, enabled = enabled, spacing = SettingsLook.rowGap, perform = perform) { focus ->
-            RowSymbol(glyph, focus)
-            Text(name ?: title, style = SettingsLook.rowText, color = if (focus) Theme.reason else Theme.font,
-                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (value != null) SettingsValue(value, arrow, expanded, enabled, focus)
-        }
-        return
-    }
-    FocusArea(modifier.fillMaxWidth().focusProperties { canFocus = enabled }, magnifier = 1f, perform = { if (enabled) perform() }) { focus ->
-        Row(Modifier.fillMaxWidth().height(TvTheme.rowsHeight).clip(smoothRoundedShape(TvTheme.corner))
-                .background(tvFocusSurface(focus)).padding(horizontal = TvSpec.rowInset),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvSpec.rowSpacing)) {
-            Text(name ?: title, style = TvTheme.body.copy(fontWeight = if (focus) FontWeight.SemiBold else FontWeight.Medium),
-                 color = if (enabled) Theme.font else Theme.fontVeryQuiet,
-                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (value != null) {
-                Text(value, style = TvTheme.tile, color = if (enabled) Theme.fontQuiet else Theme.fontVeryQuiet, maxLines = 1)
-                if (arrow) Symbol(if (expanded) Glyph.AngleUp else Glyph.AngleDown, TvSpec.valueIcon,
-                                  color = Theme.fontVeryQuiet.copy(alpha = if (enabled) 1f else 0.5f), strength = Strength.Semibold)
-            }
-        }
+                        navigation: Boolean = false, modifier: Modifier = Modifier, perform: () -> Unit) {
+    TvSettingsRow(modifier, enabled = enabled, spacing = SettingsLook.rowGap, perform = perform) { focus ->
+        RowSymbol(glyph, focus)
+        Text(name ?: title, style = SettingsLook.rowText, color = if (focus) Theme.reason else if (enabled) Theme.fontText else Theme.fontVeryQuiet,
+             maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        val trailing = if (navigation) Glyph.AngleRight else if (!arrow) null else if (expanded) Glyph.AngleUp else Glyph.AngleDown
+        if (value != null || trailing != null) SettingsValue(value.orEmpty(), trailing, enabled, focus)
     }
 }
 
 /** A row with a value that opens its choice **below it** instead of a sheet (tvOS: `valueRow`). One open at a
  *  time; the choice is the same row shape, indented, with a check on the current one. A choice closes the row and
  *  hands focus back to it. */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun TvValueRow(title: String, glyph: Glyph?, value: String?, opened: String?, setOpened: (String?) -> Unit,
                           report: (String, Float) -> Unit, entries: List<Choice>, selected: String,
@@ -522,37 +516,22 @@ private fun TvValueRow(title: String, glyph: Glyph?, value: String?, opened: Str
     Column(Modifier.fillMaxWidth().onGloballyPositioned { report(title, it.positionInRoot().y) }) {
         TvAction(title, glyph, value = value ?: "", expanded = open, enabled = enabled,
                  modifier = modifier.focusRequester(header)) { setOpened(if (open) null else title) }
-        androidx.compose.animation.AnimatedVisibility(open,
-            enter = androidx.compose.animation.expandVertically(tvTween(TvSpec.valueExpandMs, TvSpec.easeInOutCurve)) +
-                    androidx.compose.animation.fadeIn(tvTween(TvSpec.valueExpandMs, TvSpec.easeInOutCurve)),
-            exit = androidx.compose.animation.shrinkVertically(tvTween(TvSpec.valueExpandMs, TvSpec.easeInOutCurve)) +
-                    androidx.compose.animation.fadeOut(tvTween(TvSpec.valueExpandMs, TvSpec.easeInOutCurve))) {
-            // Settings look: the choices start under the title (symbol column + gap), not under the symbol.
-            val look = LocalSettingsLook.current
-            Column(Modifier.fillMaxWidth()
-                       .padding(start = if (look) TvSpec.rowSymbolColumn + SettingsLook.rowGap else TvSpec.rowInset).focusGroup()) {
+        SwiftlyFold(open) {
+            // The choices start under the title (symbol column + gap), each with the hairline of a row; the check column is always
+            // reserved, so no label moves when the choice changes. Chosen is the title's ink, the others step back.
+            Column(Modifier.fillMaxWidth().padding(start = SettingsLook.hairlineStart)
+                       // While they fold away the choices take no focus: it would be lost with them.
+                       .focusProperties { enter = { if (open) FocusRequester.Default else FocusRequester.Cancel } }.focusGroup()) {
                 entries.forEach { c ->
                     val isSelected = c.value == selected
-                    val choiceMod = Modifier.semantics { this.selected = isSelected }
-                    val pick = { select(c.value); setOpened(null); runCatching { header.requestFocus() }; Unit }
-                    if (look) {
-                        TvSettingsRow(choiceMod, spacing = TvSpec.rowSpacing, perform = pick) { focus ->
-                            Box(Modifier.width(TvSpec.choiceCheckWidth), contentAlignment = Alignment.Center) {
-                                if (isSelected) Symbol(Glyph.Checkmark, TvSpec.valueIcon, color = if (focus) Theme.reason else Theme.accent, strength = Strength.Semibold)
-                            }
-                            Text(c.text, style = SettingsLook.rowText.copy(fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium),
-                                 color = if (focus) Theme.reason else Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    SeparatorLine()
+                    TvSettingsRow(Modifier.semantics { this.selected = isSelected }, spacing = SettingsLook.rowGap,
+                                  perform = { select(c.value); setOpened(null); runCatching { header.requestFocus() } }) { focus ->
+                        Box(Modifier.width(TvSpec.rowSymbolColumn), contentAlignment = Alignment.Center) {
+                            if (isSelected) Symbol(Glyph.Checkmark, SettingsLook.choiceCheck, color = if (focus) Theme.reason else Theme.fontText, strength = Strength.Semibold)
                         }
-                    } else FocusArea(choiceMod.fillMaxWidth(), magnifier = 1f, perform = pick) { focus ->
-                        Row(Modifier.fillMaxWidth().height(TvTheme.rowsHeight).clip(smoothRoundedShape(TvTheme.corner))
-                                .background(tvFocusSurface(focus)).padding(horizontal = TvSpec.rowInset),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvSpec.rowSpacing)) {
-                            Box(Modifier.width(TvSpec.choiceCheckWidth), contentAlignment = Alignment.Center) {
-                                if (isSelected) Symbol(Glyph.Checkmark, TvSpec.valueIcon, color = Theme.accent, strength = Strength.Semibold)
-                            }
-                            Text(c.text, style = TvTheme.body.copy(fontWeight = if (focus) FontWeight.SemiBold else FontWeight.Medium),
-                                 color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        }
+                        Text(c.text, style = SettingsLook.rowText, color = if (focus) Theme.reason else if (isSelected) Theme.fontText else Theme.fontQuiet,
+                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -560,59 +539,48 @@ private fun TvValueRow(title: String, glyph: Glyph?, value: String?, opened: Str
     }
 }
 
-/** The drawn switch. Mirrors `Schalter` (tvOS). Not a Material `Switch`: own size, own radius, own
- *  motion. Focus sits on the row, not on the switch. Disabled keeps its position, dimmed. In the settings look
- *  (design): the knob is white in both states, off is white 18 %, on a focused row dark 18 %, on is the accent. */
+/** The drawn switch. Mirrors `SwiftlySwitchGlyph` (tvOS). Not a Material `Switch`: own size, own radius, own motion. Focus sits on
+ *  the row, not on the switch. The knob is white in both states, the off track white 16 %, on a focused row dark 18 %, on is the
+ *  accent. Locked keeps its position, dimmed. */
 @Composable
 internal fun TvToggle(an: Boolean, enabled: Boolean = true, focus: Boolean = false) {
-    val look = LocalSettingsLook.current
-    val width = TvSpec.toggleWidth; val height = TvSpec.toggleHeight
-    val circle = if (look) SettingsLook.toggleKnob else TvSpec.toggleKnob
-    val inset = if (look) SettingsLook.toggleInset else TvSpec.toggleInset
-    val animation = if (enabled) tvTween<Dp>(TvSpec.toggleMs, TvSpec.easeInOutCurve) else snap<Dp>()
-    val offset by animateDpAsState(if (an) width - circle - inset else inset, animation, label = "schalterVersatz")
+    val width = TvSpec.toggleWidth
+    val circle = SettingsLook.toggleKnob
+    val inset = SettingsLook.toggleInset
+    val offset by animateDpAsState(if (an) width - circle - inset else inset, motion(SwiftlyMotion.Role.Select), label = "schalterVersatz")
     // Only switching on/off glides; the focus changes the off track at once (focus never cross-fades a fill).
     val onTrack = if (!enabled) Theme.accent.copy(alpha = TvSpec.toggleTrackOnDisabledOpacity) else Theme.accent
-    val offTrack = when {
-        !enabled -> Color.White.copy(alpha = TvSpec.toggleTrackOffDisabledOpacity)
-        look && focus -> Theme.reason.copy(alpha = 0.18f)
-        look -> Color.White.copy(alpha = 0.18f)
-        else -> Color.White.copy(alpha = TvSpec.toggleTrackOffOpacity)
-    }
-    val onKnob = when { !enabled -> Color.White.copy(alpha = TvSpec.toggleKnobDisabledOpacity); look -> Color.White; else -> Theme.reason }
-    val offKnob = if (!enabled) Color.White.copy(alpha = TvSpec.toggleKnobDisabledOpacity) else Color.White
-    val share by animateFloatAsState(if (an) 1f else 0f, if (enabled) tvTween(TvSpec.toggleMs, TvSpec.easeInOutCurve) else snap(), label = "schalterAn")
+    val offTrack = if (enabled && focus) Theme.reason.copy(alpha = 0.18f) else SwiftlyTokens.Colors.controlSwitchOff.color
+    val share by animateFloatAsState(if (an) 1f else 0f, motion(SwiftlyMotion.Role.Select), label = "schalterAn")
     val capsule = androidx.compose.ui.graphics.lerp(offTrack, onTrack, share)
-    val button = androidx.compose.ui.graphics.lerp(offKnob, onKnob, share)
-    Box(Modifier.width(width).height(height).clip(CircleShape).background(capsule)) {
-        Box(Modifier.offset(x = offset, y = inset).size(circle).clip(CircleShape).background(button))
+    Box(Modifier.width(width).height(TvSpec.toggleHeight).clip(CircleShape).background(capsule)) {
+        Box(Modifier.offset(x = offset, y = inset).size(circle).clip(CircleShape)
+                .background(if (enabled) Color.White else Color.White.copy(alpha = TvSpec.toggleKnobDisabledOpacity)))
     }
 }
 
-/** Row with a switch on the right. Mirrors `ToggleRow`. The whole row is pressed. */
+/** Row with a switch on the right. Mirrors `SwiftlyRow(.toggle)`. The whole row is pressed. */
 @Composable
-internal fun TvToggleRow(title: String, an: Boolean, glyph: Glyph? = null, enabled: Boolean = true, modifier: Modifier = Modifier, perform: () -> Unit) {
+internal fun TvToggleRow(title: String, an: Boolean, glyph: Glyph? = null, enabled: Boolean = true, modifier: Modifier = Modifier,
+                         /** What the switch does, or why it is dimmed. */
+                         under: String? = null, perform: () -> Unit) {
     // The switch is drawn, not a widget: without this the row tells neither a screen reader nor a test whether it is on.
     val state = modifier.semantics { toggleableState = ToggleableState(an); role = Role.Switch }
-    if (LocalSettingsLook.current) {
-        TvSettingsRow(state, enabled = enabled, spacing = SettingsLook.rowGap, perform = perform) { focus ->
-            RowSymbol(glyph, focus)
-            Text(title, style = SettingsLook.rowText, color = if (focus) Theme.reason else Theme.font, maxLines = 1,
-                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Spacer(Modifier.width(TvSpec.rowSpacerMin))
-            TvToggle(an, enabled, focus)
-        }
-        return
+    TvSettingsRow(state, enabled = enabled, spacing = SettingsLook.rowGap, perform = perform) { focus ->
+        RowSymbol(glyph, focus)
+        RowTitle(title, under, focus, Modifier.weight(1f), enabled = enabled, lines = 2)
+        TvToggle(an, enabled, focus)
     }
-    FocusArea(state.fillMaxWidth().focusProperties { canFocus = enabled }, magnifier = 1f, perform = { if (enabled) perform() }) { focus ->
-        Row(Modifier.fillMaxWidth().height(TvTheme.rowsHeight).clip(smoothRoundedShape(TvTheme.corner))
-                .background(tvFocusSurface(focus)).padding(horizontal = TvSpec.rowInset),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvSpec.rowSpacing)) {
-            Text(title, style = TvTheme.body.copy(fontWeight = if (focus) FontWeight.SemiBold else FontWeight.Medium),
-                 color = if (enabled) Theme.font else Theme.fontVeryQuiet, maxLines = 1,
-                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            TvToggle(an, enabled)
-        }
+}
+
+/** A row's title with the quiet line under it, if it has one. */
+@Composable
+internal fun RowTitle(title: String, under: String?, focus: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, lines: Int = 1) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(SettingsLook.underGap)) {
+        Text(title, style = SettingsLook.rowText, color = if (focus) Theme.reason else if (enabled) Theme.fontText else Theme.fontVeryQuiet,
+             maxLines = lines, overflow = TextOverflow.Ellipsis)
+        if (under != null) Text(under, style = TvTheme.small, color = if (focus) Theme.reason else Theme.fontVeryQuiet,
+                                maxLines = if (lines == 1) 1 else 8, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -658,44 +626,79 @@ private fun TvLibraryRow(name: String, mover: @Composable () -> Unit, resting: B
     }
 }
 
-/** Hairline between rows. Mirrors `SeparatorLine` in the settings look: the line is the last pixel inside the 84 pt
- *  high row, so it takes no height of its own. */
+/** Hairline between rows (tvOS `SwiftlyRow.hairline`): one point along the top edge inside the next row, so it takes no height of its
+ *  own and the next row's white focus surface covers it. [start]: under the next row's title; zero where that row has no symbol. */
 @Composable
-private fun SeparatorLine() {
-    Box(Modifier.fillMaxWidth().height(0.dp).drawBehind {
-        drawRect(Theme.line, topLeft = androidx.compose.ui.geometry.Offset(0f, -1.dp.toPx()),
-                 size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx()))
+internal fun SeparatorLine(start: Dp = SettingsLook.hairlineStart) {
+    Box(Modifier.fillMaxWidth().padding(start = start).height(0.dp).drawBehind {
+        drawRect(Theme.line, size = androidx.compose.ui.geometry.Size(size.width, tvDp(1f).toPx()))
     })
 }
 
 // MARK: - Account
 
-/** The image of another account, otherwise its initial: the same pattern as `ProfileImage`, only for
- *  an account that is not the current one (own address instead of `app.rk`). */
+/** The picture of another account (tvOS `ProfileCharacter`): own address instead of `app.rk`. */
 @Composable
-internal fun AccountCircle(name: String, image: String?, size: Dp) {
-    SubcomposeAsyncImage(model = image, contentDescription = name, contentScale = ContentScale.Crop,
-        modifier = Modifier.size(size).clip(CircleShape),
-        error = {
-            Box(Modifier.fillMaxSize().background(Theme.profileBrush(name)), contentAlignment = Alignment.Center) {
-                Text(name.take(1).uppercase(), color = Theme.font,
-                     style = TextStyle(fontSize = (size.value * 0.38f).sp, fontWeight = FontWeight.SemiBold))
-            }
-        })
-}
+internal fun AccountCircle(name: String, image: String?, size: Dp) = de.paulherter.swiftly.ProfileCharacter(name, image, size)
 
 /** u7-1b: the notice once, then one focusable row per server the core could not read ("Emby · Neu anmelden nötig"). */
 @androidx.compose.runtime.Composable
 internal fun TvUnreadableAccountRows(app: de.paulherter.swiftly.SwiftlyApplication, open: (de.paulherter.swiftly.Destination) -> Unit) {
     val found = de.paulherter.swiftly.rememberUnreadableAccounts(app) ?: return
-    found.kinds.forEach { raw ->
-        val kind = de.paulherter.swiftly.ServerKind.from(raw)
-        TvAction(name = kind.displayName, glyph = Glyph.Server, value = found.label) {
-            open(de.paulherter.swiftly.signInAgainDestination(kind, found.addressFor(raw), found.userNameFor(raw)))
+    found.rows.forEach { row ->
+        val kind = de.paulherter.swiftly.ServerKind.from(row.kind)
+        TvAction(name = kind.displayName, glyph = Glyph.Server, value = row.under) {
+            open(de.paulherter.swiftly.signInAgainDestination(kind, row.address, row.user))
         }
         SeparatorLine()
     }
 }
+
+/** The groups of a settings page on the TV: the core's rows in the order Apple TV places them. */
+internal class TvSettingsGroup(val title: String, val rows: List<de.paulherter.swiftly.rustcore.SettingsTreeRow>, val footer: String? = null)
+
+/**
+ * Where each row of the core's page stands (tvOS `ProfileView.rows`): on "Startseite" the switches under the rows, then "Nächste Folge", no reset
+ * (the genres follow as a group of their own); on "Server und Abgleich" the server with Seerr, the sync, and [advanced] right below. Every
+ * other page keeps the core's groups.
+ */
+internal fun tvSettingsGroups(page: de.paulherter.swiftly.rustcore.SettingsPage, advanced: de.paulherter.swiftly.rustcore.SettingsPage?): List<TvSettingsGroup> {
+    val all = page.sections.flatMap { it.rows }
+    fun pick(vararg keys: String) = keys.mapNotNull { k -> all.firstOrNull { it.key == k } }
+    fun around(key: String) = page.sections.firstOrNull { s -> s.rows.any { it.key == key } }
+    return when (page.id) {
+        de.paulherter.swiftly.rustcore.PageId.HOME -> listOf(
+            TvSettingsGroup(page.title, page.sections.firstOrNull()?.rows.orEmpty() + pick("neuGetrennt", "weiterschauenEineReihe")),
+            TvSettingsGroup(around("naechsteWiederschauen")?.title.orEmpty(), pick("naechsteWiederschauen", "naechsteMaxTage")))
+        de.paulherter.swiftly.rustcore.PageId.SERVER_SYNC -> listOf(
+            TvSettingsGroup(translated("Server"), pick("serverInfo", "seerr")),
+            TvSettingsGroup(around("einstellungenSync")?.title.orEmpty(), pick("einstellungenSync"), around("einstellungenSync")?.footer),
+            TvSettingsGroup(advanced?.title.orEmpty(), advanced?.sections.orEmpty().flatMap { it.rows }.filter { it.key == "eigeneHeader" || it.key == "pufferstufe" }))
+        else -> page.sections.map { TvSettingsGroup(it.title.ifEmpty { page.title }, it.rows, it.footer) }
+    }.filter { it.rows.isNotEmpty() }
+}
+
+/** The symbol before a settings row: Apple TV's own for four rows, else the one the core names. "Startseite" has none. */
+internal fun tvRowGlyph(page: de.paulherter.swiftly.rustcore.PageId, row: de.paulherter.swiftly.rustcore.SettingsTreeRow): Glyph? = when {
+    page == de.paulherter.swiftly.rustcore.PageId.HOME -> null
+    row.key == "quality" -> Glyph.Gauge
+    row.key == "bildrateAnpassen" -> Glyph.Film
+    row.key == "pufferstufe" -> Glyph.Wlan
+    row.key == "serverInfo" -> Glyph.Server
+    else -> row.icon?.let { settingsGlyphs[it] } ?: Glyph.Gear
+}
+
+/** The core's symbol names of the TV's settings rows. */
+private val settingsGlyphs = mapOf(
+    "speaker.wave.2" to Glyph.Speaker, "captions.bubble" to Glyph.Subtitle, "textformat.size" to Glyph.SizeText, "forward.end" to Glyph.SkipOutline,
+    "forward" to Glyph.Forward, "eye.slash" to Glyph.EyeSlash, "gobackward" to Glyph.Rewind, "waveform.badge.magnifyingglass" to Glyph.WaveSearch,
+    "clock" to Glyph.Clock, "chart.bar" to Glyph.Bar, "bookmark" to Glyph.Bookmark, "eye" to Glyph.EyeOpen, "textformat.abc" to Glyph.TextBlock,
+    "textformat" to Glyph.TextOutline, "rectangle.dashed" to Glyph.SquareDashed, "photo" to Glyph.PhotoSolid, "sparkle.magnifyingglass" to Glyph.SparkleSearch,
+    "arrow.triangle.2.circlepath" to Glyph.Reload, "key" to Glyph.Keys, "play" to Glyph.PlayOutline, "text.alignleft" to Glyph.TextLeft,
+    "calendar" to Glyph.Calendar, "rectangle.stack" to Glyph.Pile, "tv" to Glyph.Tv)
+
+/** What "Startseite" can still add as rows: the libraries and collections not chosen yet, and every genre of the server. */
+private class TvHomeAdd(val libraries: List<de.paulherter.swiftly.StartLibraryItem>, val genres: List<String>, val genresDisturbed: Boolean)
 
 /**
  * **One settings page, wording, rows, values and questions from the core's settings tree** (`SettingsVm.page`), laid out with
@@ -706,44 +709,50 @@ internal fun TvUnreadableAccountRows(app: de.paulherter.swiftly.SwiftlyApplicati
  */
 @Composable
 private fun TvCorePage(app: SwiftlyApplication, rootId: de.paulherter.swiftly.rustcore.PageId, open: (Destination) -> Unit, first: Modifier,
-                       opened: String?, setOpened: (String?) -> Unit, report: (String, Float) -> Unit, serverVersion: String? = null, enter: () -> Unit = {}) {
+                       opened: String?, setOpened: (String?) -> Unit, report: (String, Float) -> Unit, serverVersion: String? = null, add: TvHomeAdd? = null,
+                       /** Marks the row that opened a page of its own, for the way back. */
+                       returning: (String) -> Modifier = { Modifier }, enter: () -> Unit = {}, changed: () -> Unit = {}) {
     var tick by remember { mutableIntStateOf(0) }
     // The Home row being moved and how far it went (tvOS `HomeRowMoveMode`: idle / moving, Back restores).
     var movingRow by remember { mutableStateOf<String?>(null) }
     var movedBy by remember { mutableIntStateOf(0) }
-    // A link row (Seerr, Erweitert on Server und Abgleich) opens its page in place; Back returns to the area.
-    var sub by remember(rootId) { mutableStateOf<de.paulherter.swiftly.rustcore.PageId?>(null) }
-    val id = sub ?: rootId
-    // Back from a sub page returns to the link row that opened it, not to the area list.
-    var lastLink by remember(rootId) { mutableStateOf<String?>(null) }
-    val linkFocus = remember { FocusRequester() }
-    val backScope = rememberCoroutineScope()
-    androidx.activity.compose.BackHandler(enabled = sub != null) {
-        sub = null; setOpened(null)
-        backScope.launch {
-            // The row is attached again a few frames after the page closes; ask until it takes, then once more after the focus search settled.
-            // Losing the focused row of the closed page sends focus to the area list (`inside` = false), so `enter()` first puts it back
-            // into the right column.
-            withFrameNanos { }; enter()
-            var tries = 0
-            while (tries++ < 30 && runCatching { linkFocus.requestFocus() }.isFailure) withFrameNanos { }
-            kotlinx.coroutines.delay(120); enter(); runCatching { linkFocus.requestFocus() }
-        }
-    }
     val cancelFocus = remember { FocusRequester() }
     var ask by remember { mutableStateOf<Pair<String, de.paulherter.swiftly.rustcore.ConfirmKind>?>(null) }
-    var verification by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val vm = rememberTvSettingsVm(app, serverVersion) ?: return
     val live = TvLiveHolder.model?.available == true
-    val page = remember(tick, id, live) { tvSettingsPage(app, vm, id) } ?: return
+    val page = remember(vm, tick, rootId, live) { tvSettingsPage(app, vm, rootId) } ?: return
+    val serverPage = rootId == de.paulherter.swiftly.rustcore.PageId.SERVER_SYNC
+    val advanced = remember(tick, serverPage) { if (serverPage) tvSettingsPage(app, vm, de.paulherter.swiftly.rustcore.PageId.ADVANCED) else null }
+    // **One entry for requests, reports and the server** (core `profileEntry`): below Seerr, opens its page.
+    val management by produceState(if (serverPage) ManagementEntry.last(app) else null, app.accountSwitch.intValue, app.seerrConnected.value) {
+        if (serverPage) ManagementEntry.follow(app) { value = it }
+    }
+    // OK on the server's row asks it; the answer comes as the message on top, after twelve seconds at the latest (tvOS `connectionCheck(deadline:)`).
+    var checking by remember { mutableStateOf(false) }
+    fun check() {
+        if (checking) return
+        checking = true
+        scope.launch {
+            try {
+                app.message.value = try {
+                    kotlinx.coroutines.withTimeoutOrNull(12_000) {
+                        val o = JSONObject(withContext(Dispatchers.IO) { app.rk.serverInfo().await() })
+                        translated("Erreichbar — %@ %@", ServerKind.from(app.kind()).displayName, o.optString("version").ifEmpty { "?" })
+                    } ?: translated("Der Server hat nicht geantwortet.")
+                } catch (x: CancellationException) { throw x } catch (x: Exception) { errorString(app, x) }
+            } finally { checking = false }
+        }
+    }
     fun send(i: de.paulherter.swiftly.rustcore.SettingsIntent) {
         runCatching { vm.send(i) }
         // The core wrote the value into the preference file: the cached settings read it again and the rules in the core
         // (missing episodes, episode image, one Home row) get the stored values, as the phone does after every change.
-        app.settings.reloadAll(); app.settings.coreSwitchesChanged?.invoke()
+        app.settings.reloadAll(); app.settings.coreSwitchesTell()
         tick++
     }
+    // The areas on the left say what is set here ("6 Reihen"): they are read again after every change.
+    LaunchedEffect(tick) { if (tick > 0) changed() }
     // Back while a Home row moves puts it back where it was (the system's back reaches no key handler on newer Android TV).
     androidx.activity.compose.BackHandler(enabled = movingRow != null) {
         val row = movingRow
@@ -757,96 +766,146 @@ private fun TvCorePage(app: SwiftlyApplication, rootId: de.paulherter.swiftly.ru
     fun firstMod(): Modifier = if (firstUsed) Modifier else { firstUsed = true; first }
     // The question opens with focus on "Abbrechen" (the safe answer).
     LaunchedEffect(ask) { if (ask != null) { withFrameNanos { }; withFrameNanos { }; runCatching { cancelFocus.requestFocus() } } }
+    // The answered question takes its focused row away: the focus stays in this column instead of falling to the areas on the left.
+    fun answered() { ask = null; scope.launch { withFrameNanos { }; withFrameNanos { }; enter() } }
     ask?.let { (title, kind) ->
         TvGroup(title + "?") {
-            TvAction(translated("Abbrechen"), modifier = Modifier.focusRequester(cancelFocus)) { ask = null }
-            SeparatorLine()
-            TvAction(title) { send(de.paulherter.swiftly.rustcore.SettingsIntent.Confirm(kind, true)); ask = null }
+            TvAction(translated("Abbrechen"), modifier = Modifier.focusRequester(cancelFocus)) { answered() }
+            SeparatorLine(start = 0.dp)
+            TvAction(title) { send(de.paulherter.swiftly.rustcore.SettingsIntent.Confirm(kind, true)); answered() }
         }
     }
-    page.sections.forEach { section ->
+    tvSettingsGroups(page, advanced).forEach { group ->
         val requestsOff = app.store.rememberValue("anfragenAn") == "0"
-        val rows = section.rows.filter { it.showsOn.tv && !(requestsOff && it.key == "seerr") && (it.control !is de.paulherter.swiftly.rustcore.SettingsRowControl.Link || it.key in setOf("utAussehen", "eigeneHeader", "seerr", "erweitert")) }
+        val rows = group.rows.filter { it.showsOn.tv && !(requestsOff && it.key == "seerr") &&
+            (it.control !is de.paulherter.swiftly.rustcore.SettingsRowControl.Link || it.key in setOf("utAussehen", "eigeneHeader", "seerr") ||
+             add != null && (it.control as? de.paulherter.swiftly.rustcore.SettingsRowControl.Link)?.page == de.paulherter.swiftly.rustcore.PageId.HOME_ADD_ROW) }
         if (rows.isEmpty()) return@forEach
-        TvGroup(section.title.ifEmpty { page.title }) {
+        TvGroup(group.title, group.footer) {
             rows.forEachIndexed { i, row ->
-                if (i > 0) SeparatorLine()
                 val c = row.control
                 // The entry focus (`first`) goes to the first FOCUSABLE row: a display row (Info/Status/Meter) must not use it up,
                 // or OK on an area whose first row is a display (Server und Abgleich) found no row to enter.
                 val focusable = c !is de.paulherter.swiftly.rustcore.SettingsRowControl.Info && c !is de.paulherter.swiftly.rustcore.SettingsRowControl.Status &&
                     c !is de.paulherter.swiftly.rustcore.SettingsRowControl.Meter
-                val m = if (ask == null && focusable) firstMod() else Modifier
-                when (c) {
+                val m = if (ask == null && (focusable || row.key == "serverInfo")) firstMod() else Modifier
+                val glyph = tvRowGlyph(rootId, row)
+                // Display rows, the movable Home rows and "Reihe hinzufügen" stand without a symbol.
+                val bare = glyph == null || (!focusable && row.key != "serverInfo") || c is de.paulherter.swiftly.rustcore.SettingsRowControl.Reorder ||
+                    (add != null && (c as? de.paulherter.swiftly.rustcore.SettingsRowControl.Link)?.page == de.paulherter.swiftly.rustcore.PageId.HOME_ADD_ROW)
+                if (i > 0) SeparatorLine(if (bare) 0.dp else SettingsLook.hairlineStart)
+                if (row.key == "serverInfo") TvAction(name = row.title, glyph = glyph, value = serverVersion?.takeIf { it.isNotEmpty() }?.let { "${ServerKind.from(app.kind()).shownName} $it" } ?: "—",
+                                                      arrow = false, modifier = m) { check() }
+                else when (c) {
                     is de.paulherter.swiftly.rustcore.SettingsRowControl.Switch -> {
-                        TvToggleRow(row.title, c.on, null, enabled = row.enabled, modifier = m) {
+                        // The player's rows say their second line only where they are dimmed, as the reason.
+                        val under = row.under?.takeIf { rootId != de.paulherter.swiftly.rustcore.PageId.PLAYBACK || !row.enabled }
+                        TvToggleRow(row.title, c.on, glyph, enabled = row.enabled, modifier = m, under = under) {
                             send(de.paulherter.swiftly.rustcore.SettingsIntent.SetSwitch(row.key, !c.on))
                             if (row.key == "liveAktiv") TvLiveHolder.model?.setEnabled(!c.on)
                         }
-                        if (!row.enabled) row.under?.let { Text(it, style = TvTheme.small, color = Theme.fontVeryQuiet, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp)) }
                     }
-                    is de.paulherter.swiftly.rustcore.SettingsRowControl.Choice -> TvValueRow(row.title, null, c.shown, opened, setOpened, report,
+                    is de.paulherter.swiftly.rustcore.SettingsRowControl.Choice -> TvValueRow(row.title, glyph, c.shown, opened, setOpened, report,
                         c.options.map { Choice(it.value, it.label) }, c.selected, enabled = row.enabled, modifier = m) { send(de.paulherter.swiftly.rustcore.SettingsIntent.SetChoice(row.key, it)) }
                     is de.paulherter.swiftly.rustcore.SettingsRowControl.Info -> TvDisplay(row.title, c.value)
                     is de.paulherter.swiftly.rustcore.SettingsRowControl.Status -> TvDisplay(row.title, c.text)
                     is de.paulherter.swiftly.rustcore.SettingsRowControl.Meter -> TvDisplay(row.title, c.text)
-                    is de.paulherter.swiftly.rustcore.SettingsRowControl.Link -> TvAction(row.title, value = c.value, arrow = false,
-                        modifier = if (row.key == lastLink) m.focusRequester(linkFocus) else m) {
-                        if (row.key == "utAussehen") open(Destination("untertitelaussehen", row.title, "Untertitelaussehen"))
-                        else if (row.key == "seerr" || row.key == "erweitert") { setOpened(null); lastLink = row.key; sub = c.page; scope.launch { withFrameNanos { }; withFrameNanos { }; enter() } }
-                        else open(Destination("eigenkoepfe", row.title, "EigeneKoepfe"))
+                    is de.paulherter.swiftly.rustcore.SettingsRowControl.Link -> if (add != null && c.page == de.paulherter.swiftly.rustcore.PageId.HOME_ADD_ROW) {
+                        // Opens its choices in place, as on Apple TV (`ProfileView.rows`), instead of a page of its own.
+                        TvValueRow(translated("Reihe hinzufügen"), null, if (add.libraries.isEmpty()) translated("Keins offen") else "", opened, setOpened, report,
+                            add.libraries.map { Choice(it.id, it.name) }, "", modifier = m) { id ->
+                            add.libraries.firstOrNull { it.id == id }?.let { app.settings.libraryNamed(it.id, it.name); send(de.paulherter.swiftly.rustcore.SettingsIntent.Home(de.paulherter.swiftly.rustcore.SettingsHomeEdit.AddLibrary(it.id, it.name, it.collection))) }
+                        }
+                    } else TvAction(row.title, glyph, value = if (row.key == "seerr") translated(if (app.seerrConnected.value) "Verbunden" else "Nicht verbunden") else c.value,
+                        arrow = false, navigation = true, modifier = m.then(returning(row.key))) {
+                        openedRow = row.key
+                        when (row.key) {
+                            "utAussehen" -> open(Destination("untertitelaussehen", row.title, "Untertitelaussehen"))
+                            "seerr" -> open(Destination("seerr", "Seerr", "Seerr"))
+                            else -> open(Destination("eigenkoepfe", row.title, "EigeneKoepfe"))
+                        }
                     }
                     is de.paulherter.swiftly.rustcore.SettingsRowControl.Reorder -> Column {
                         // One ⇅ control per row, as tvOS: the order lives in the same store the phone reads. Each step is
                         // written at once (the core's `Shift`); Back undoes the steps of this move.
                         val e = app.settings
-                        c.items.forEachIndexed { j, item ->
+                        val rowFocus = remember { HashMap<String, FocusRequester>() }
+                        // A removed row takes the focus with it: it goes to the row that moves up (the last one: the row above),
+                        // never to the areas on the left. `enter()` first puts it back into the right column.
+                        // The genres stand in a group of their own below and do not move.
+                        val items = c.items.filterNot { it.id.startsWith("genre:") }
+                        val removed: (Int) -> Unit = { at ->
+                            val next = items.getOrNull(at + 1) ?: items.getOrNull(at - 1)
+                            tick++
+                            scope.launch { withFrameNanos { }; withFrameNanos { }; enter(); runCatching { rowFocus[next?.id]?.requestFocus() } }
+                        }
+                        items.forEachIndexed { j, item ->
+                            val own = rowFocus.getOrPut(item.id) { FocusRequester() }
                             androidx.compose.runtime.key(item.id) {
-                            if (j > 0) SeparatorLine()
+                            if (j > 0) SeparatorLine(start = 0.dp)
                             val shove: (Int) -> Unit = { step -> send(de.paulherter.swiftly.rustcore.SettingsIntent.Home(de.paulherter.swiftly.rustcore.SettingsHomeEdit.Shift(item.id, step))); de.paulherter.swiftly.StartOrderStore.version.intValue++ }
                             val isMoving = movingRow == item.id
                             val resting = movingRow != null && !isMoving
                             val mover: @Composable () -> Unit = {
                                 TvMoveButton(isMoving, released = !resting,
                                     press = { if (isMoving) { movingRow = null; movedBy = 0 } else { movingRow = item.id; movedBy = 0 } },
-                                    step = { d -> val at = c.items.indexOfFirst { it.id == item.id }
-                                             if (at + d in c.items.indices) { shove(d); movedBy += d } },
+                                    step = { d -> val at = items.indexOfFirst { it.id == item.id }
+                                             if (at + d in items.indices) { shove(d); movedBy += d } },
                                     cancel = { if (movedBy != 0) shove(-movedBy); movingRow = null; movedBy = 0 })
                             }
                             when {
                                 item.id.startsWith("library:") -> TvLibraryRow(item.title, mover, resting,
-                                    remove = { e.startLibraries = e.startLibraries.filter { "library:" + it.id != item.id }; tick++ }, first = if (j == 0) m else Modifier)
-                                item.id.startsWith("genre:") -> TvLibraryRow(item.title, mover, resting,
-                                    remove = { e.startGenres = e.startGenres - item.id.removePrefix("genre:"); tick++ }, first = if (j == 0) m else Modifier)
+                                    remove = { e.startLibraries = e.startLibraries.filter { "library:" + it.id != item.id }; removed(j) }, first = (if (j == 0) m else Modifier).focusRequester(own))
                                 else -> TvRailsRow(item.title, item.on, mover, resting,
-                                    toggle = { e.startOut = if (item.id in e.startOut) e.startOut - item.id else e.startOut + item.id; tick++ }, first = if (j == 0) m else Modifier)
+                                    toggle = { e.startOut = if (item.id in e.startOut) e.startOut - item.id else e.startOut + item.id; tick++ }, first = (if (j == 0) m else Modifier).focusRequester(own))
                             }
                             }
                         }
                     }
                     is de.paulherter.swiftly.rustcore.SettingsRowControl.Action -> {
                         val kindAsk = c.confirm
-                        val shown = if (row.key == "verbindungPruefen") verification else c.value
-                        TvAction(row.title, value = shown, arrow = false, enabled = row.enabled, modifier = m) {
-                            when {
-                                row.key == "verbindungPruefen" -> {
-                                    verification = translated("Moment…")
-                                    scope.launch {
-                                        verification = try {
-                                            val o = JSONObject(withContext(Dispatchers.IO) { app.rk.serverInfo().await() })
-                                            translated("Erreichbar — Jellyfin %@", o.optString("version"))
-                                        } catch (x: CancellationException) { throw x } catch (x: Exception) { errorString(app, x) }
-                                    }
-                                }
-                                kindAsk != null -> ask = row.title to kindAsk
-                                else -> send(de.paulherter.swiftly.rustcore.SettingsIntent.Action(row.key))
-                            }
+                        TvAction(row.title, glyph, value = c.value, arrow = false, enabled = row.enabled, modifier = m) {
+                            if (kindAsk != null) ask = row.title to kindAsk else send(de.paulherter.swiftly.rustcore.SettingsIntent.Action(row.key))
                         }
                     }
                     else -> Unit
                 }
             }
+            if (group.rows.any { it.key == "serverInfo" }) management?.let { entry ->
+                SeparatorLine()
+                val admin = entry.kind == de.paulherter.swiftly.rustcore.ProfileEntryKind.ADMIN
+                TvAction(name = entry.title, glyph = if (admin) Glyph.Gauge else Glyph.LoadCircle, value = if (admin) ManagementEntry.mark(entry).takeIf { it > 0 }?.toString() else null,
+                         arrow = false, navigation = true, modifier = returning("verwaltung")) { openedRow = "verwaltung"; open(ManagementEntry.destination) }
+            }
         }
+    }
+    if (add != null) TvGenreGroup(app, add, opened, setOpened, report, enter, removed = { tick++ },
+        append = { g -> send(de.paulherter.swiftly.rustcore.SettingsIntent.Home(de.paulherter.swiftly.rustcore.SettingsHomeEdit.AddGenre(g))) })
+}
+
+/** "Genres" on "Startseite" (tvOS): the chosen ones, a press removes one, then the row that adds one. */
+@Composable
+private fun TvGenreGroup(app: SwiftlyApplication, add: TvHomeAdd, opened: String?, setOpened: (String?) -> Unit, report: (String, Float) -> Unit,
+                         enter: () -> Unit, removed: () -> Unit, append: (String) -> Unit) {
+    val chosen = app.settings.startGenres.filter { it.isNotBlank() }
+    val free = add.genres.filter { it !in chosen }
+    val scope = rememberCoroutineScope()
+    val spots = remember { HashMap<String, FocusRequester>() }
+    val adds = remember { FocusRequester() }
+    TvGroup(translated("Genres")) {
+        chosen.forEachIndexed { i, name -> androidx.compose.runtime.key(name) {
+            TvAction(name = name, value = translated("Entfernen"), arrow = false, modifier = Modifier.focusRequester(spots.getOrPut(name) { FocusRequester() })) {
+                // The removed row takes the focus with it: it goes to the row that moves up, never to the areas on the left.
+                val next = chosen.getOrNull(i + 1)
+                app.settings.startGenres = app.settings.startGenres - name
+                removed()
+                scope.launch { withFrameNanos { }; withFrameNanos { }; enter(); runCatching { (next?.let { spots[it] } ?: adds).requestFocus() } }
+            }
+            SeparatorLine(start = 0.dp)
+        } }
+        TvValueRow(translated("Genre hinzufügen"), null,
+            if (add.genresDisturbed && add.genres.isEmpty()) translated("Server ist abgetaucht") else if (free.isEmpty()) translated("Keins offen") else "",
+            opened, setOpened, report, free.map { Choice(it, it) }, "", modifier = Modifier.focusRequester(adds), select = append)
     }
 }
 
@@ -856,18 +915,26 @@ private fun TvCorePage(app: SwiftlyApplication, rootId: de.paulherter.swiftly.ru
 @Composable
 private fun rememberTvSettingsVm(app: SwiftlyApplication, serverVersion: String?): de.paulherter.swiftly.rustcore.SettingsVm? {
     val seerrOn = app.seerrConnected.value
-    return remember(serverVersion, seerrOn) {
+    // Whether this account may have video converted: without it the quality choice has only "Original".
+    val converts = app.settings.convertAllowed
+    return remember(serverVersion, seerrOn, converts) {
         runCatching {
-            val prefs = de.paulherter.swiftly.rustcore.host.SharedStringPrefs(app.getSharedPreferences("swiftly", android.content.Context.MODE_PRIVATE))
             val facts = de.paulherter.swiftly.rustcore.SettingsFacts(
                 platform = de.paulherter.swiftly.rustcore.SettingsPlatform.TV, seerr = true, settingsSync = true, downloads = false, server = app.activeServer().orEmpty().lowercase().trimEnd('/'),
-                serverName = app.serverName.value, serverVersion = serverVersion, canConvert = false, watchersPlugin = false, landscapeLockPossible = false,
+                serverName = app.serverName.value, serverVersion = serverVersion, canConvert = converts, watchersPlugin = false, landscapeLockPossible = false,
                 seerrConnected = seerrOn, ownHeaders = 0u, subtitleLookSummary = "", storedDownloads = 0u, storedBytes = 0L,
                 accountNextAuto = null, libraries = emptyList())
-            app.rk.core().settingsVmNative(de.paulherter.swiftly.rustcore.host.AndroidSettingsStore(prefs), de.paulherter.swiftly.shared.Texts.language, facts)
+            app.rk.core().settingsVmNative(app.store.forCore(), de.paulherter.swiftly.shared.Texts.language, facts).also { vm ->
+                // The names the Home page resolved: the store keeps only ids, and a chosen library without a name is no row in the list.
+                vm.setStartLibraries(tvStartLibraries(app))
+            }
         }.getOrNull()
     }
 }
+
+/** The libraries and collections chosen as Home rows, as the core's settings model takes them. */
+private fun tvStartLibraries(app: SwiftlyApplication): List<de.paulherter.swiftly.rustcore.HomeLibraryChoice> =
+    app.settings.startLibraries.map { de.paulherter.swiftly.rustcore.HomeLibraryChoice(it.id, it.name, it.collection) }
 
 /** One page of the core's settings tree for the TV, with the profile in the iPad's grouping (`newLayout`). */
 private fun tvSettingsPage(app: SwiftlyApplication, vm: de.paulherter.swiftly.rustcore.SettingsVm,
@@ -876,7 +943,8 @@ private fun tvSettingsPage(app: SwiftlyApplication, vm: de.paulherter.swiftly.ru
     val input = app.rk.core().settingsTreeInputNow(de.paulherter.swiftly.rustcore.SettingsAppFactsNow(
         kind = kind, liveTv = TvLiveHolder.model?.available == true, look = de.paulherter.swiftly.rustcore.LookCardPart.NoLook, accountName = app.username(),
         isAdministrator = false, hub = null, downloadsRunning = 0u, version = de.paulherter.swiftly.BuildConfig.VERSION_NAME, supporter = false,
-        cloudAvailable = kind == de.paulherter.swiftly.rustcore.ServerKind.PLEX,
+        // Plex keeps settings only in Apple's cloud, which Android has not: the core then leaves the sync row out, as on the phone.
+        cloudAvailable = false,
         addable = de.paulherter.swiftly.rustcore.SettingsAddable(false, false, emptyList(), emptyList(), emptyList()), seerr = null, diskTotalBytes = 0L,
         newLayout = true, severalServers = false),
         de.paulherter.swiftly.shared.Texts.language)
@@ -885,24 +953,34 @@ private fun tvSettingsPage(app: SwiftlyApplication, vm: de.paulherter.swiftly.ru
 
 // MARK: - Left column rows
 
-/** An entry of the left column in the settings look (tvOS `areaRow`: `SwiftlyRow(.navigation)`): symbol, name, the value the
- *  core gives, a chevron. The open area carries the selected surface (`surfaceSelected`); focus is the white surface. */
+/** An entry of the left column (tvOS `areaRow`: `SwiftlyRow(.navigation)`): symbol, name, the value the core gives, a chevron.
+ *  The open area carries the selected surface (`surfaceSelected`); focus is the white surface. */
 @Composable
 private fun TvAreaRow(title: String, glyph: Glyph, value: String?, selected: Boolean, modifier: Modifier = Modifier,
                       focusChanged: (Boolean) -> Unit = {}, perform: () -> Unit) {
-    Box(modifier.semantics { this.selected = selected }) {
-        if (selected) Box(Modifier.matchParentSize()
-            .layout { m, c -> val p = m.measure(c.copy(minWidth = c.maxWidth + 26.dp.roundToPx(), maxWidth = c.maxWidth + 26.dp.roundToPx())); layout(c.maxWidth, p.height) { p.place(-13.dp.roundToPx(), 0) } }
-            .clip(smoothRoundedShape(TvTheme.corner)).background(de.paulherter.swiftly.design.SwiftlyTokens.Colors.surfaceSelected.color))
+    SelectedRow(selected, modifier) {
         TvSettingsRow(Modifier, focusChanged = focusChanged, spacing = SettingsLook.rowGap, perform = perform) { focus ->
             RowSymbol(glyph, focus)
             // The name is measured first; the value takes what is left and gives way.
-            Text(title, style = SettingsLook.rowText, color = if (focus) Theme.reason else Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val ink = if (focus) Theme.reason else Theme.fontVeryQuiet
-            Text(value.orEmpty(), style = SettingsLook.rowText, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                 textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f))
-            Symbol(Glyph.AngleRight, TvSpec.valueIcon, color = ink, strength = Strength.Semibold)
+            Text(title, style = SettingsLook.rowText, color = if (focus) Theme.reason else Theme.fontText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val ink = if (focus) Theme.reason else Theme.fontQuiet
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SettingsLook.valueGap)) {
+                Text(value.orEmpty(), style = SettingsLook.rowText, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                     textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f))
+                Symbol(Glyph.AngleRight, SettingsLook.rowArrow, color = ink, strength = Strength.Semibold)
+            }
         }
+    }
+}
+
+/** The surface of the open area (tvOS `.background(surfaceSelected)`): the whole row from edge to edge of the card, whose corners cut it. */
+@Composable
+private fun SelectedRow(selected: Boolean, modifier: Modifier, row: @Composable () -> Unit) {
+    Box(modifier.semantics { this.selected = selected }) {
+        if (selected) Box(Modifier.matchParentSize()
+            .layout { m, c -> val p = m.measure(c.copy(minWidth = c.maxWidth + (TvSpec.rowInset * 2).roundToPx(), maxWidth = c.maxWidth + (TvSpec.rowInset * 2).roundToPx())); layout(c.maxWidth, p.height) { p.place(-TvSpec.rowInset.roundToPx(), 0) } }
+            .background(SwiftlyTokens.Colors.surfaceSelected.color))
+        row()
     }
 }
 
@@ -910,41 +988,35 @@ private fun TvAreaRow(title: String, glyph: Glyph, value: String?, selected: Boo
 @Composable
 private fun TvAccountCard(app: SwiftlyApplication, serverRow: String, selected: Boolean, modifier: Modifier = Modifier,
                           focusChanged: (Boolean) -> Unit, perform: () -> Unit) {
-    Box(modifier.semantics { this.selected = selected }) {
-        if (selected) Box(Modifier.matchParentSize()
-            .layout { m, c -> val p = m.measure(c.copy(minWidth = c.maxWidth + 26.dp.roundToPx(), maxWidth = c.maxWidth + 26.dp.roundToPx())); layout(c.maxWidth, p.height) { p.place(-13.dp.roundToPx(), 0) } }
-            .clip(smoothRoundedShape(TvTheme.corner)).background(de.paulherter.swiftly.design.SwiftlyTokens.Colors.surfaceSelected.color))
+    SelectedRow(selected, modifier) {
         TvSettingsRow(Modifier, focusChanged = focusChanged, spacing = SettingsLook.rowGap, perform = perform) { focus ->
-            Box(Modifier.padding(vertical = 8.dp)) {
-                ProfileImage(app, TvSpec.accountStripCircle)
-                SupporterAvatarHeart(app, TvSpec.accountStripCircle)
+            // The picture is larger than its place and hangs over it on every side, as on tvOS.
+            Box(Modifier.size(SettingsLook.markSide).wrapContentSize(unbounded = true)) {
+                Box {
+                    ProfileImage(app, SettingsLook.accountAvatar)
+                    SupporterAvatarHeart(app, SettingsLook.accountAvatar)
+                }
             }
-            Column(Modifier.weight(1f)) {
-                Text(app.username(), style = SettingsLook.rowText.copy(fontWeight = FontWeight.SemiBold), color = if (focus) Theme.reason else Theme.font,
-                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                // Server data, not catalog text.
-                Text(serverRow, style = TvTheme.small, color = if (focus) Theme.reason else Theme.fontVeryQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Symbol(Glyph.AngleRight, TvSpec.valueIcon, color = if (focus) Theme.reason else Theme.fontVeryQuiet, strength = Strength.Semibold)
+            // Server data, not catalog text.
+            RowTitle(app.username(), serverRow, focus, Modifier.weight(1f))
+            Symbol(Glyph.AngleRight, SettingsLook.rowArrow, color = if (focus) Theme.reason else Theme.fontQuiet, strength = Strength.Semibold)
         }
     }
 }
 
 /** The iPad's card under the account (tvOS `supportCard`): "Swiftly unterstützen · Looks als Dankeschön", for a supporter
- *  "Dein Look" with the look's name. Opens the TV's support page. */
+ *  "Dein Look" with the look's name. Opens the TV's support page. A build that sells nothing leads to the looks instead. */
 @Composable
 private fun TvSupportCard(app: SwiftlyApplication) {
     val supporter = app.support.isSupporter
+    val asks = app.support.keyEntry == null
     TvSettingsRow(Modifier.semantics(mergeDescendants = true) { role = Role.Button }, spacing = SettingsLook.rowGap,
-                  perform = { tvSupportOpen(app) }) { focus ->
-        RowSymbol(Glyph.HeartFilled, focus)
-        Column(Modifier.weight(1f).padding(vertical = 5.dp)) {
-            Text(translated(if (supporter) "Dein Look" else "Swiftly unterstützen"), style = SettingsLook.rowText,
-                 color = if (focus) Theme.reason else Theme.font, maxLines = 1)
-            Text(if (supporter) app.looks.info(app.looks.palette.value.look).name else translated("Looks als Dankeschön"), style = TvTheme.small,
-                 color = if (focus) Theme.reason else Theme.fontVeryQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Symbol(Glyph.AngleRight, TvSpec.valueIcon, color = if (focus) Theme.reason else Theme.fontVeryQuiet, strength = Strength.Semibold)
+                  perform = { if (asks || supporter) tvSupportOpen(app) else tvLooksOpen(app) }) { focus ->
+        TvSupportMark(app)
+        RowTitle(translated(if (supporter) "Dein Look" else if (asks) "Swiftly unterstützen" else "Wähl deinen Look"),
+                 if (supporter) app.looks.info(app.looks.palette.value.look).name else if (asks) translated("Looks als Dankeschön") else null,
+                 focus, Modifier.weight(1f))
+        Symbol(Glyph.AngleRight, SettingsLook.rowArrow, color = if (focus) Theme.reason else Theme.fontQuiet, strength = Strength.Semibold)
     }
 }
 
@@ -963,16 +1035,18 @@ private fun TvPicturesRow() {
     }
 }
 
-/** One account of the "Konto" page (tvOS `accountRow`): picture, name, server; the active one carries the tick. */
+/** One account of the "Konto" page (tvOS `accountRow`): picture, name, server (the active one's with its kind and version); the active one
+ *  carries the tick before the chevron. */
 @Composable
-private fun TvAccountRow(a: ProfilePickerRule.Entry, modifier: Modifier, perform: () -> Unit) {
+private fun TvAccountRow(a: ProfilePickerRule.Entry, under: String, modifier: Modifier, perform: () -> Unit) {
     TvSettingsRow(modifier, spacing = SettingsLook.rowGap, perform = perform) { focus ->
-        Box(Modifier.padding(vertical = 6.dp)) { AccountCircle(a.name, a.image, TvSpec.accountStripCircle) }
-        Column(Modifier.weight(1f)) {
-            // Server data, not catalog text.
-            Text(a.name, style = SettingsLook.rowText, color = if (focus) Theme.reason else Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(a.server, style = TvTheme.small, color = if (focus) Theme.reason else Theme.fontVeryQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        AccountCircle(a.name, a.image, SettingsLook.markSide)
+        // Server data, not catalog text.
+        RowTitle(a.name, under, focus, Modifier.weight(1f))
+        val ink = if (focus) Theme.reason else Theme.fontQuiet
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SettingsLook.valueGap)) {
+            if (a.active) Symbol(Glyph.Checkmark, SettingsLook.rowArrow, color = ink, strength = Strength.Semibold)
+            Symbol(Glyph.AngleRight, SettingsLook.rowArrow, color = ink, strength = Strength.Semibold)
         }
-        if (a.active) Symbol(Glyph.Checkmark, TvSpec.valueIcon, color = if (focus) Theme.reason else Theme.accent, strength = Strength.Semibold)
     }
 }

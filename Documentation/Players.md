@@ -15,7 +15,7 @@ error and writes a log entry; it does not switch to another engine.
 AetherEngine is a Swift package. `Packages/SwiftlyAether` wraps it so the
 package traits `TrueHDObjectAudio` and `DTSXObjectAudio` are set in one place;
 both are on. The package pins are in `Packages/SwiftlyAether/Package.resolved`:
-AetherEngine 7.58.0, FFmpegBuild 3.13.0, LibDovi 2.1.0 and LibTrueHD 3.2.0.
+AetherEngine 7.58.0, FFmpegBuild 3.13.0, LibDovi 2.1.0 and LibTrueHD 3.2.1.
 
 - AetherEngine: LGPL-3.0 with the project's App Store exception, linked
   statically and unmodified.

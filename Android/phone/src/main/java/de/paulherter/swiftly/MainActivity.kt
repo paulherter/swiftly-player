@@ -4,11 +4,11 @@ import android.os.Bundle
 import com.google.android.play.core.ktx.launchReview
 import com.google.android.play.core.ktx.requestReview
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -17,19 +17,33 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import kotlinx.coroutines.launch
+import de.paulherter.swiftly.design.LocalReduceMotion
+import de.paulherter.swiftly.design.SwiftlyCrossfade
+import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.animateAlphaAsState
+import de.paulherter.swiftly.design.motion
 import de.paulherter.swiftly.shared.Theme
 import kotlinx.coroutines.future.await
 
 /** Mirrors `RootView` in Shared: server, sign-in, then the app. */
 sealed interface Phase {
     data object Server : Phase
-    data class Login(val serverName: String, val version: String) : Phase
     data object Start : Phase
     /** The core's start state "an account needs sign-in": the accounts page with the notice and the rows (u7-5). */
     data object SignInAgain : Phase
     /** The row of `kind` was tapped: that server's sign-in. */
     data class SignInKind(val kind: ServerKind, val address: String? = null, val user: String? = null) : Phase
+}
+
+/** Which of the three roots stands (iOS `phaseStage`): the key of the fade between them. */
+private enum class PhaseStage { First, SignIn, Ready }
+
+private val Phase.stage: PhaseStage get() = when (this) {
+    Phase.Server -> PhaseStage.First
+    Phase.SignInAgain, is Phase.SignInKind -> PhaseStage.SignIn
+    Phase.Start -> PhaseStage.Ready
 }
 
 /**
@@ -78,6 +92,7 @@ class MainActivity : ComponentActivity() {
         // Debug only (a live-profile core reads it; a release core ignores the variable): plex.tv's hosts answered by the fixture at this address.
         if (BuildConfig.DEBUG) intent?.getStringExtra("testPlexFixture")?.let { runCatching { android.system.Os.setenv("SWIFTLY_PLEX_FIXTURE", it, true) } }
         if (BuildConfig.DEBUG) intent?.getStringExtra("testPublicHosts")?.let { runCatching { android.system.Os.setenv("SWIFTLY_TEST_PUBLIC_HOSTS", it, true) } }
+        de.paulherter.swiftly.share.Share.launched(application as SwiftlyApplication, intent)
         // Beta redirect build: only the notice, before anything else (back closes the app).
         if (BuildConfig.BETA_REDIRECT) {
             enableEdgeToEdge(
@@ -125,12 +140,17 @@ class MainActivity : ComponentActivity() {
             // Proof hook (debug builds): `--ez liveLandscape true` turns the phone to landscape so the guide grid can be shown (iPhone: -SwiftlyLiveLandscape).
             if (BuildConfig.DEBUG && intent?.getBooleanExtra("liveLandscape", false) == true) requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
+        val startPhase = app.startPhase()
+        // "Wer schaut?": decided here, before any view exists, so the picker stands in the first frame. Debug builds: `--ez openWho true` opens it directly.
+        val asksWho = WhoWatches.opensAtLaunch(app, startPhase == StartPhase.Main, BuildConfig.DEBUG && intent?.getBooleanExtra("openWho", false) == true)
         setInterContent {
-            var phase by remember { mutableStateOf<Phase>(when (app.startPhase()) { StartPhase.Main -> Phase.Start; StartPhase.SignInAgain -> Phase.SignInAgain; StartPhase.FirstRun -> Phase.Server }) }
+            var whoOpen by remember { mutableStateOf(asksWho) }
+            var phase by remember { mutableStateOf<Phase>(when (startPhase) { StartPhase.Main -> Phase.Start; StartPhase.SignInAgain -> Phase.SignInAgain; StartPhase.FirstRun -> Phase.Server }) }
             // The first sign-in's hand-over: the flow stays drawn over Start while Start builds (see below).
             var handOverHold by remember { mutableStateOf(false) }
-            var firstStartAlive by remember { mutableStateOf(false) }
             val handOverScope = androidx.compose.runtime.rememberCoroutineScope()
+            // The blur veils stay out of the cold start's first frames; Start opens them itself, a launch into the sign-in needs them at once.
+            androidx.compose.runtime.LaunchedEffect(phase == Phase.Start) { if (phase != Phase.Start) de.paulherter.swiftly.design.parts.SwiftlyVeilGate.release() }
             // Only after the player, with a short delay, as in `RootView`: the prompt comes when someone
             // has just finished watching, not in the middle of playback.
             androidx.compose.runtime.LaunchedEffect(app.ratingDue.value, app.play.value == null) {
@@ -169,7 +189,7 @@ class MainActivity : ComponentActivity() {
                             app.rk.embySignIn(intent.getStringExtra("testUser").orEmpty(), intent.getStringExtra("testPassword").orEmpty()).await()
                         }
                         app.rk.onboardingCancel()
-                        app.sessionRecord(session)
+                        check(app.sessionRecord(session)) { "not saved" }
                     }
                     phase = Phase.Start
                 }.onFailure { android.util.Log.w("Swiftly", "testServer sign-in failed: $it") }
@@ -228,45 +248,59 @@ class MainActivity : ComponentActivity() {
                     phase = Phase.Start
                 }
             }
+            // Server names for the picker, kept per address (a session has none).
+            androidx.compose.runtime.LaunchedEffect(app.serverName.value) { ProfilePickerRule.remember(app, app.serverName.value) }
+            // The picker belongs to Start: when a refused sign-in takes Start away, it goes too.
+            val asking = whoOpen && phase == Phase.Start
+            androidx.compose.runtime.LaunchedEffect(asking) {
+                if (!asking) { whoOpen = false; de.paulherter.swiftly.design.parts.LaunchEntrance.ensureReleased() }
+            }
             // The screen as a recorded layer: the account switch takes its freeze frame from it
             // (`AccountSwitchTransition`) without a second draw pass.
             val screen = androidx.compose.ui.graphics.rememberGraphicsLayer()
             androidx.compose.runtime.SideEffect { AccountSwitchTransition.screen = screen }
             Box(Modifier.fillMaxSize().background(Theme.reason)) {
-                Box(Modifier.fillMaxSize().drawWithContent {
+                // Under the picker the page is not there for TalkBack either.
+                Box(Modifier.fillMaxSize().then(if (asking) Modifier.clearAndSetSemantics { } else Modifier).drawWithContent {
                     screen.record { this@drawWithContent.drawContent() }
                     drawLayer(screen)
                 }) {
                 // The sign-in pages know the window's width too (iOS sets `wide` at the root): on a tablet their buttons stand under the group.
                 val wide = rememberWide(app)
                 androidx.compose.runtime.CompositionLocalProvider(LocalWide provides wide) {
-                when (val p = phase) {
-                    Phase.Server -> Unit  // drawn below, so its hello page stays over Start during the hand-over
-                    is Phase.Login -> LoginPage(app, p.serverName, p.version,
-                        otherServer = { phase = Phase.Server }) { phase = Phase.Start }
-                    Phase.SignInAgain -> SignInAgainStart(app) { kind, address, user -> phase = Phase.SignInKind(kind, address, user) }
-                    is Phase.SignInKind -> AddServerFlow(app, p.kind, p.address, presetUser = p.user, back = { phase = Phase.SignInAgain })
-                    // Fresh after an account switch: stack, sections and pages belong to the previous account.
-                    Phase.Start -> androidx.compose.runtime.key(app.accountSwitch.intValue) { MainScreen(app) }
+                // Each phase fades over into the next (iOS `RootView`: every root is `.transition(.opacity)` on `standard`), signing out
+                // and signing in again too. What happens inside a phase (the row's sign-in page, an account switch) is not part of it.
+                var signInPage by remember { mutableStateOf(phase) }
+                if (phase.stage == PhaseStage.SignIn && signInPage != phase) signInPage = phase
+                SwiftlyCrossfade(phase.stage, Modifier.fillMaxSize(), label = "phase", role = SwiftlyMotion.Role.Standard) { stage ->
+                    when (stage) {
+                        PhaseStage.First -> Unit  // drawn below, so its hello page stays over Start during the hand-over
+                        // The page that fades out stays the one it was, and what it still answers changes nothing.
+                        PhaseStage.SignIn -> when (val p = signInPage) {
+                            is Phase.SignInKind -> AddServerFlow(app, p.kind, p.address, presetUser = p.user, back = { if (phase == p) phase = Phase.SignInAgain })
+                            else -> SignInAgainStart(app) { kind, address, user -> if (phase == Phase.SignInAgain) phase = Phase.SignInKind(kind, address, user) }
+                        }
+                        // Fresh after an account switch: stack, sections and pages belong to the previous account.
+                        PhaseStage.Ready -> androidx.compose.runtime.key(app.accountSwitch.intValue) { MainScreen(app) }
+                    }
                 }
                 // **Start is built under the hello page, which leaves only once Start stands** (iOS `RootView` + `AppModel.handOverHold`):
                 // the first sign-in's last page stays over Start for 900 ms, then fades with `standard`, so the first frame seen is a
-                // filled Start, never its skeleton.
-                if (phase == Phase.Server || firstStartAlive) {
-                    val shown by androidx.compose.animation.core.animateFloatAsState(
-                        if (phase == Phase.Server || handOverHold) 1f else 0f,
-                        de.paulherter.swiftly.design.motion(de.paulherter.swiftly.design.SwiftlyMotion.Role.Standard, exit = true), label = "handOver",
-                        finishedListener = { if (it == 0f) firstStartAlive = false })
-                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown }) {
-                        FirstStartFlow(app, connected = { name, version -> phase = Phase.Login(name, version) },
-                            finished = {
-                                handOverHold = true; firstStartAlive = true; phase = Phase.Start
-                                handOverScope.launch { kotlinx.coroutines.delay(900); handOverHold = false }
-                            })
+                // filled Start, never its skeleton. After signing out it fades in the same way.
+                val firstWanted = phase == Phase.Server || handOverHold
+                val firstShown = animateAlphaAsState(if (firstWanted) 1f else 0f, motion(SwiftlyMotion.Role.Standard), LocalReduceMotion.current, "handOver")
+                val firstVisible by remember(firstShown) { derivedStateOf { firstShown.value > 0f } }
+                if (firstWanted || firstVisible) {
+                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = firstShown.value.coerceIn(0f, 1f) }) {
+                        FirstStartFlow(app, finished = {
+                            handOverHold = true; phase = Phase.Start
+                            handOverScope.launch { kotlinx.coroutines.delay(900); handOverHold = false }
+                        })
                     }
                 }
                 }
                 }
+                if (asking) WhoWatchesAtLaunch(app) { whoOpen = false }
                 // The account switch: freeze frame, flying profile picture, ring, above everything.
                 AccountSwitchLayer()
                 CrashNotice()

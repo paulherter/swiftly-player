@@ -146,11 +146,11 @@ impl RebuildReason {
     /// The log wording of the desktop player (`[Strom] neu aufgebaut (...)`).
     pub fn log_text(&self) -> String {
         match self {
-            Self::PictureStands => "Bild steht".to_owned(),
-            Self::NoNewPicture(s) => format!("kein neues Bild seit {s} s, Uhr laeuft weiter"),
-            Self::AudioDiscards(n) => format!("Tonausgabe verwirft seit 3 s alles, {n} Bloecke"),
-            Self::TornDown(n) => format!("Strom abgerissen, Versuch {n}"),
-            Self::WokeUp => "aufgewacht".to_owned(),
+            Self::PictureStands => "picture stands still".to_owned(),
+            Self::NoNewPicture(s) => format!("no new picture for {s} s, the clock runs on"),
+            Self::AudioDiscards(n) => format!("sound output drops everything for 3 s, {n} blocks"),
+            Self::TornDown(n) => format!("stream torn down, attempt {n}"),
+            Self::WokeUp => "woke up".to_owned(),
         }
     }
 }

@@ -44,6 +44,10 @@ pub enum GuideEvent {
         rows: usize,
         at: UtcMs,
     },
+    /// A later try brought the programs a failed load left out.
+    CaughtUp {
+        at: UtcMs,
+    },
     /// A second empty answer in a row: the server really has nothing, the cache goes.
     Cleared,
     Failed(GuideFailure),
@@ -82,6 +86,7 @@ pub fn reduce(state: &GuideState, event: GuideEvent) -> (GuideState, Vec<GuideEf
             vec![Fetch],
         ),
         (S::Loading, E::Answered { rows: 0, .. }) => (S::Empty, vec![]),
+        (S::Stale { .. }, E::CaughtUp { at }) => (S::Live { fetched: at }, vec![]),
         // An empty answer while the cache holds rows is no update (the server may be refreshing
         // its own guide): the cache stays and the refresh is over.
         (

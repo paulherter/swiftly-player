@@ -3,8 +3,8 @@ import SwiftUI
 
 // **The subtitle look page: what all three Apple versions share.** The page itself (rows,
 // segments, focus) is per platform; the preview and the words are here, so the same look
-// reads the same everywhere. The numbers follow the spec (`Notizen/Mehrserver/
-// UNTERTITEL-ENTWURF.md`, section 5) and how VLC calculates them; they have **not** been
+// reads the same everywhere. The numbers follow the spec
+// of the subtitle look and how VLC calculates them; they have **not** been
 // compared with VLC's own drawing yet (spec section 11, point 1).
 
 // MARK: - Words
@@ -70,6 +70,15 @@ extension SubtitleLook.Position {
     }
 }
 
+extension SubtitleLook.Style {
+    var name: String {
+        switch self {
+        case .own: String(localized: "Eigener")
+        case .system: String(localized: "Wie im System")
+        }
+    }
+}
+
 extension SubtitleLook {
     /// The value of the entry row (Untertitel-Stil).
     var entryValue: String {
@@ -89,12 +98,6 @@ extension SubtitleLook {
         ].joined(separator: ", ")
     }
 
-    /// The line under the file switch: it says what applies **now** (spec section 3).
-    var fileStyleLine: String {
-        keepFileStyle
-            ? String(localized: "Bei ASS und SSA bestimmt die Datei Schrift, Farbe und Position. Schilder und Karaoke bleiben im Bild.")
-            : String(localized: "Auch ASS und SSA sehen dann aus wie oben. Schilder rutschen als Zeile nach unten.")
-    }
 }
 
 // MARK: - Size of the picture
@@ -133,7 +136,12 @@ extension SubtitleStyle {
 /// background = black 160/255 as a box per line with a quarter of the height around it, no
 /// rounded corners. "Higher" lifts the text by 7 percent of the picture height.
 struct SubtitlePreview: View {
-    let look: SubtitleLook
+    /// What the page chose; with "Wie im System" the drawn look is the one the system's caption settings give.
+    let chosen: SubtitleLook
+    private var look: SubtitleLook { chosen.style == .system ? SubtitleOverlay.systemLook(from: chosen) : chosen }
+    init(look: SubtitleLook, cornerRadius: CGFloat = 16, textScale: CGFloat = 1) {
+        chosen = look; self.cornerRadius = cornerRadius; self.textScale = textScale
+    }
     var cornerRadius: CGFloat = 16
     /// The picture's share of the real screen: a small example shrinks its text with it (Apple TV's player sheet), so the
     /// text stands to the picture as it will to the film. 1 = the settings page's full-size reading.
@@ -151,7 +159,7 @@ struct SubtitlePreview: View {
                 .offset(y: -lift)
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .animation(Motion.change, value: look)
+        .animation(Motion.change, value: chosen)
         // One element: the text itself is part of the picture and is not read.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Vorschau"))
@@ -179,9 +187,12 @@ struct SubtitlePreview: View {
     }
 
     private func text(points: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            line(String(localized: "Hörst du das auch?"), points: points)
-            line(String(localized: "Da hinten am See."), points: points)
+        let lines = [String(localized: "Hörst du das auch?"), String(localized: "Da hinten am See.")]
+        return VStack(spacing: 0) {
+            ForEach(lines, id: \.self) { line($0, points: points) }
+        }
+        .backgroundPreferenceValue(Text.LayoutKey.self) { drawn in
+            if look.background { box(drawn, points: points) }
         }
         .padding(.bottom, Self.bottomGap)
     }
@@ -200,18 +211,39 @@ struct SubtitlePreview: View {
                 .compositingGroup()
                 .opacity(160.0 / 255)
                 .offset(y: points * 0.04)
+                .transformPreference(Text.LayoutKey.self) { $0 = [] }
             }
             if look.outline != .off {
                 ring(ink, radius: radius)
                     .compositingGroup()
                     .opacity(230.0 / 255)
+                    .transformPreference(Text.LayoutKey.self) { $0 = [] }
             }
+            // Only the glyphs themselves say where the lines are; the copies above are their edge.
             glyphs
         }
         .multilineTextAlignment(.center)
-        .padding(.horizontal, look.background ? points / 4 : 0)
-        .padding(.vertical, look.background ? points / 8 : 0)
-        .background(look.background ? Color.black.opacity(Double(look.boxOpacity.alpha) / 255) : .clear)
+    }
+
+    /// **One box for all lines:** the same single outline as the player draws (`SubtitleBox`), filled once and made see-through,
+    /// so where two lines meet there is no seam and every corner is round.
+    ///
+    /// It goes around the lines **as they were drawn**. Counting two lines and measuring them on their own was wrong as soon as
+    /// a large step wrapped one of them: the box then had two lines' height behind three or four lines of text.
+    private func box(_ drawn: Text.LayoutKey.Value, points: CGFloat) -> some View {
+        GeometryReader { space in
+            let lines = drawn.flatMap { text in
+                Self.boxLines(text.layout.map(\.typographicBounds.rect), at: space[text.origin])
+            }
+            Path(SubtitleBox.path(lines: lines, size: points))
+                .fill(Color.black)
+                .opacity(Double(look.boxOpacity.alpha) / 255)
+        }
+    }
+
+    /// The drawn lines of one text in the block's coordinates; an empty line has no box.
+    static func boxLines(_ lines: [CGRect], at origin: CGPoint) -> [CGRect] {
+        lines.filter { $0.width > 0 }.map { $0.offsetBy(dx: origin.x, dy: origin.y) }
     }
 
     /// The outline: the text copied around a circle.

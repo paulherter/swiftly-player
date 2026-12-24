@@ -203,6 +203,7 @@ fn program_of(item: &Value, with_image: bool) -> Option<Program> {
     let rating_key = text(item, "ratingKey")?;
     let title = text(item, "title").unwrap_or_default();
     let show = text(item, "grandparentTitle");
+    // l10n:keep (Plex field name)
     let genres: Vec<String> = array(item, "Genre")
         .iter()
         .filter_map(|g| text(g, "tag"))
@@ -554,6 +555,7 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
             PlexPlayback::escape(dvr_key),
             PlexPlayback::escape(channel_key)
         );
+        self.settle_route().await.map_err(tune_failure)?;
         let mut request = self
             .request(Method::Post, &path, &[], None, None)
             .map_err(tune_failure)?;
@@ -663,6 +665,7 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
         &self,
         own_user_id: Option<&str>,
     ) -> Result<Vec<swiftly_livetv::HolderCandidate>, PlexError> {
+        self.settle_route().await?;
         let mut list = self.request(Method::Get, "/status/sessions", &[], None, None)?;
         list.timeout = Some(STOP_TIMEOUT);
         let body = self.fetch_once(list).await?;
@@ -707,6 +710,7 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
                 "The tuner is needed for another channel.".to_string(),
             ),
         ];
+        self.settle_route().await?;
         let mut stop = self.request(
             Method::Get,
             "/status/sessions/terminate",

@@ -27,21 +27,31 @@ fn creating_engines_in_parallel_processes_never_crashes() {
                     .args([
                         "--ignored",
                         "--exact",
-                        "child_creates_and_drops_one_engine",
+                        &swiftly_test_support::test_name(
+                            module_path!(),
+                            "child_creates_and_drops_one_engine",
+                        ),
                         "--test-threads",
                         "1",
                     ])
-                    .stdout(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::null())
                     .spawn()
                     .expect("spawn")
             })
             .collect();
-        for mut k in kids {
-            let st = k.wait().expect("wait");
+        for k in kids {
+            let out = k.wait_with_output().expect("wait");
+            swiftly_test_support::assert_one_test_ran(&out);
+            let st = out.status;
             assert!(
                 st.code().is_some(),
                 "round {round}: a child died by signal ({st})"
+            );
+            assert!(
+                st.success(),
+                "round {round}: a child failed:\n{}",
+                String::from_utf8_lossy(&out.stdout)
             );
         }
     }

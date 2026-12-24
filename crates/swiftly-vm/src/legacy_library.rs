@@ -113,29 +113,7 @@ pub fn grid_tile_sorted(
     }
 }
 
-/// Makes `keys` unique within one list: the first use of a key stays as it is, the n-th repeat becomes `key#n`.
-/// The order of a list is stable, so a row keeps its key from one answer to the next.
-#[must_use]
-pub fn unique_keys(keys: Vec<String>) -> Vec<String> {
-    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut out = Vec::with_capacity(keys.len());
-    for key in keys {
-        let n = seen.entry(key.clone()).or_insert(0);
-        *n += 1;
-        let mut candidate = if *n == 1 {
-            key.clone()
-        } else {
-            format!("{key}#{n}")
-        };
-        // A real id that already looks like `x#2` must not collide with a generated key.
-        while *n > 1 && out.contains(&candidate) {
-            *n += 1;
-            candidate = format!("{key}#{n}");
-        }
-        out.push(candidate);
-    }
-    out
-}
+pub use swiftly_rules::row_keys::unique_keys;
 
 /// Gives every tile of one list its own `row_key`. EVERY list of tiles handed to a shell passes through here.
 #[must_use]
@@ -216,6 +194,34 @@ impl<T: HttpTransport + 'static> Calls<'_, T> {
             Source::Plex(c) => HomePageSource::title(&**c, name, 200).await,
         }
     }
+    /// One page of a genre, most recently added first, with the server's total (Swift `titleWithNumberChecked(genre:)`): each work
+    /// once within the page, the total counts the server's entries.
+    async fn genre_page(
+        &self,
+        name: &str,
+        since: i64,
+        count: i64,
+    ) -> Result<(Vec<Item>, i64), ErrorKind> {
+        let q = ItemsQuery {
+            limit: count,
+            start_index: since,
+            sort_by: "DateCreated".into(),
+            sort_order: "Descending".into(),
+            recursive: true,
+            include_item_types: vec!["Movie".into(), "Series".into()],
+            genres: vec![name.into()],
+            ..ItemsQuery::default()
+        };
+        let answer = match self.0 {
+            Source::Jellyfin(c) | Source::Engine(c, _) => c.items(&q).await?,
+            Source::Plex(c) => c.items_page(&q).await.map_err(|e| e.into_kind())?,
+        };
+        let entries = i64::try_from(answer.items.len()).unwrap_or(0);
+        Ok((
+            ListRules::without_double_titles(&answer.items),
+            answer.total_record_count.max(entries),
+        ))
+    }
     async fn genres(&self) -> Result<Vec<String>, ErrorKind> {
         match self.0 {
             Source::Jellyfin(c) | Source::Engine(c, _) => c.genres().await,
@@ -278,6 +284,8 @@ pub enum LegacyLibraryCall {
     Page,
     Watchlist,
     Genre(String),
+    /// One page of a genre (`since`, `count`) with the total.
+    GenrePage(String),
     Genres,
 }
 
@@ -290,6 +298,7 @@ pub async fn legacy_library_json<T: HttpTransport + 'static>(
     args: &LegacyPageArgs,
 ) -> Result<String, ErrorKind> {
     let source = build_source(transport, host, account)?;
+    source.settle().await?;
     let a = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;
     let words = Words::new(host.locale.clone());
     let c = Calls(&source);
@@ -307,6 +316,10 @@ pub async fn legacy_library_json<T: HttpTransport + 'static>(
                     .map(|i| legacy_grid_tile(i, &a, &words))
                     .collect::<Vec<_>>(),
             ))
+        }
+        LegacyLibraryCall::GenrePage(name) => {
+            let (items, total) = c.genre_page(&name, args.since, args.count).await?;
+            to_json(&grid(&items, total, &a, &words))
         }
         LegacyLibraryCall::Genres => to_json(&c.genres().await?),
     }
@@ -383,8 +396,9 @@ pub fn legacy_saved_genres_json(locale: swiftly_l10n::Locale) -> String {
 }
 
 /// The cause of a failed Compose page call as one of the words of `LegacyHome::failure` (`offline`, `server`,
-/// `abgelehnt`, `unlesbar`), put in front of the error text so it survives the trip over the FFI as one string:
-/// `"abgelehnt: <ErrorKind>"`. A refused token (401/403, Plex `NotAuthenticated`) is not "the server went dark".
+/// `abgelehnt`, `verwehrt`, `unlesbar`), put in front of the error text so it survives the trip over the FFI as one string:
+/// `"abgelehnt: <ErrorKind>"`. A refused token (401, Plex `NotAuthenticated`) is not "the server went dark", and a
+/// 403 (`verwehrt`) is not a refused token.
 #[must_use]
 pub fn legacy_failure_message(error: &ErrorKind) -> String {
     use crate::load_state::{FailKind, LoadFailure};
@@ -392,6 +406,7 @@ pub fn legacy_failure_message(error: &ErrorKind) -> String {
         LoadFailure::Offline => "offline",
         LoadFailure::Failed(FailKind::Server) => "server",
         LoadFailure::Failed(FailKind::Denied) => "abgelehnt",
+        LoadFailure::Failed(FailKind::Forbidden) => "verwehrt",
         LoadFailure::Failed(FailKind::Unreadable) => "unlesbar",
     };
     format!("{word}: {error:?}")
@@ -400,7 +415,7 @@ pub fn legacy_failure_message(error: &ErrorKind) -> String {
 /// The word [`legacy_failure_message`] put in front of `message`; `None` for any other text.
 #[must_use]
 pub fn legacy_failure_word(message: &str) -> Option<&'static str> {
-    ["offline", "server", "abgelehnt", "unlesbar"]
+    ["offline", "server", "abgelehnt", "verwehrt", "unlesbar"]
         .into_iter()
         .find(|w| message.strip_prefix(w).is_some_and(|r| r.starts_with(": ")))
 }

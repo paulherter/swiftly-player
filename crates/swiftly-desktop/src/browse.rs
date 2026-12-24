@@ -21,7 +21,7 @@ use swiftly_net::{ErrorKind, MockTransport};
 use swiftly_render::Color;
 use swiftly_ui::components::{color, focus_id};
 use swiftly_ui::icons::Icons;
-use swiftly_ui::{Action, Cx, Env, FocusLook, Idiom, ImageId, Node, Paint};
+use swiftly_ui::{Action, Cx, Env, FocusLook, Idiom, ImageId, Node, Paint, Tones};
 use swiftly_vm::{AccountRef, Badge, Clock, Host, Sleeper, Spawner, Tile};
 
 /// The address the offline states name.
@@ -91,6 +91,7 @@ pub fn account() -> AccountRef {
         device_id: "demo-device".into(),
         plex_machine_id: None,
         plex_account_token: None,
+        plex_is_local: None,
     }
 }
 
@@ -255,6 +256,19 @@ pub struct Metrics {
     pub top: f32,
 }
 
+impl Metrics {
+    /// Where the first row of a root page starts: `Theme.rootContentTop`, the content top plus the iPad's air under the top
+    /// row (`Style.swift:198`; 56 + 24 on the Mac). Pages that are not roots keep `top`.
+    pub fn root_top(&self) -> f32 {
+        if self.form == Form::Desktop {
+            // The Catalyst page: the title line of a library page starts here (measured, 96 pt layout).
+            crate::desk::LIB_TOP
+        } else {
+            self.top
+        }
+    }
+}
+
 /// The metrics of `env`.
 pub fn metrics(env: &Env) -> Metrics {
     let form = Form::of(env.idiom);
@@ -279,15 +293,21 @@ pub fn metrics(env: &Env) -> Metrics {
         },
         Form::Desktop => Metrics {
             form,
-            edge: dsk::SPACE_PAGE,
-            gap: 16.0,
-            row_gap: 24.0,
-            tile_w: dsk::SIZE_POSTER_WIDTH,
-            tile_h: dsk::SIZE_POSTER_HEIGHT,
-            corner: dsk::RADIUS_TILE,
-            title: dsk::TEXT_LABEL_TILE,
-            small: dsk::TEXT_CAPTION_SMALL,
-            side: dsk::SIZE_SIDEBAR_WIDTH,
+            // The Catalyst Mac app lays the grid out the iPad's way: flexible tiles of at least `tileTarget(wide:)` = 160, 12 apart
+            // (`Theme.tileSpacing`), rows 32 apart (`Theme.gridRowGap`), the wide page margin 28.
+            edge: 28.0,
+            gap: touch::TILE_SPACING,
+            row_gap: 32.0,
+            tile_w: 160.0,
+            tile_h: 0.0,
+            // `Radius.tile` of the package (16), as the start rail has it; the desktop scale's 12 left the grid's posters 2.5 pt
+            // too square at 1 pt above the foot (reference is now Catalyst build 61: inset 10.0 there, 8.0 here).
+            corner: home::mac::RADIUS_POSTER,
+            // `SwiftlyTile` (`Tile.swift:846-847`): the title 13 regular, the line under it 13 (the package's `labelTile` and
+            // `captionSmall`, read on the phone scale).
+            title: crate::forms::mac::style(crate::forms::mac::GROUP_TITLE),
+            small: crate::forms::mac::style(crate::forms::mac::UNDER),
+            side: crate::sidebar_width::width(),
             top: dsk::SPACE_CONTENT_TOP,
         },
         Form::Tv => Metrics {
@@ -319,11 +339,21 @@ pub struct Grid {
     pub gap: f32,
 }
 
-/// `Theme.columns` (flexible tiles on touch) and the Mac/tv rule (fixed tiles spread to both edges).
+/// The least width of a tile when a wide window shows three instead of two (`Theme.columns`, `Style.swift:545-553`).
+const WIDE_TILE_MIN: f32 = 140.0;
+
+/// `Theme.columns` (flexible tiles on touch and desktop) and the Mac/tv rule (fixed tiles spread to both edges).
 pub fn grid(m: &Metrics, page_w: f32) -> Grid {
     let usable = (page_w - m.side - 2.0 * m.edge).max(m.tile_w);
-    if m.form == Form::Touch {
-        let n = (((usable + m.gap) / (m.tile_w + m.gap)).floor() as usize).max(2);
+    if m.form != Form::Tv {
+        let fit = (((usable + m.gap) / (m.tile_w + m.gap)).floor() as usize).max(2);
+        // Two posters in a narrow window come out huge: three, as long as each keeps 140 (`Theme.columns`, `wide`).
+        let three = (usable - 2.0 * m.gap) / 3.0 >= WIDE_TILE_MIN;
+        let n = if m.form == Form::Desktop && fit < 3 && three {
+            3
+        } else {
+            fit
+        };
         let w = (usable - (n - 1) as f32 * m.gap) / n as f32;
         Grid {
             columns: n,
@@ -439,6 +469,10 @@ impl Art {
             hub: std::rc::Rc::new(std::cell::RefCell::new(None)),
         }
     }
+    /// The pictures of a page that already has the poster set.
+    pub(crate) fn of(posters: Vec<ImageId>, hub: crate::hub::HubSlot) -> Art {
+        Art { posters, hub }
+    }
     fn pick(&self, id: &str) -> Option<ImageId> {
         let h = id.bytes().fold(7_usize, |a, b| {
             a.wrapping_mul(31).wrapping_add(usize::from(b))
@@ -450,12 +484,18 @@ impl Art {
 /// The Mac `TileBadge` in the top right corner of a poster: a checkmark (watched), "N offen" (a series that was started)
 /// or "N Staffeln" (a series nobody started); 10/600 white on `reason` 78 %, radius 8, 6 pt from the edges.
 pub(crate) fn tile_mark(cx: &Cx, icons: &Icons, tile: &Tile) -> Option<Node> {
+    tile_mark_of(cx, icons, &tile.badges)
+}
+
+/// [`tile_mark`] for the badges themselves (a Seerr rail's own title has no `Tile`, only its mark).
+pub(crate) fn tile_mark_of(cx: &Cx, icons: &Icons, badges: &[Badge]) -> Option<Node> {
     let mut parts = Vec::new();
-    let label = if tile.badges.contains(&Badge::Watched) {
-        parts.push(icons.node("check", 10.0, true, color(color::TEXT_PRIMARY)));
+    let label = if badges.contains(&Badge::Watched) {
+        // `SwiftlyTileBadgeView`: the check in the badge token (13) in bold.
+        parts.push(icons.node("check", 13.0, true, color(color::TEXT_PRIMARY)));
         None
     } else {
-        tile.badges.iter().find_map(|b| match b {
+        badges.iter().find_map(|b| match b {
             Badge::Unplayed { count } => Some(swiftly_l10n::t_args(
                 "%lld offen",
                 &[swiftly_l10n::Arg::Int(i64::from(*count))],
@@ -470,10 +510,11 @@ pub(crate) fn tile_mark(cx: &Cx, icons: &Icons, tile: &Tile) -> Option<Node> {
         })
     };
     if let Some(l) = &label {
+        // `captionStrong` (13 semibold; the Mac typeface sets no tracking).
         parts.push(text(
             cx,
             l,
-            style(10.0, 600),
+            style(13.0, 600),
             color::TEXT_PRIMARY,
             Some(1),
             swiftly_text::Align::Start,
@@ -482,16 +523,32 @@ pub(crate) fn tile_mark(cx: &Cx, icons: &Icons, tile: &Tile) -> Option<Node> {
     if parts.is_empty() {
         return None;
     }
-    let side = if label.is_none() { 5.0 } else { 6.0 };
+    // `SwiftlyTileBadgePlate`: 6 either side, 22 high and at least 22 wide, radius small (8), `badgeTileSurface` (10,10,11 at 78 %).
     Some(
-        Node::hstack(Align::Center, Some(3.0), parts)
-            .padding(EdgeInsets::symmetric(side, 3.0))
+        Node::hstack(Align::Center, Some(4.0), parts)
+            .padding(EdgeInsets::symmetric(6.0, 0.0))
+            .flex_frame(swiftly_layout::FlexFrame {
+                min_w: Some(22.0),
+                min_h: Some(22.0),
+                max_h: Some(22.0),
+                align: Some(Alignment::CENTER),
+                ..swiftly_layout::FlexFrame::default()
+            })
             .background(
                 Node::rect(rgba(color::SURFACE_BASE, 0.78), 8.0),
                 Alignment::CENTER,
             )
             .padding(EdgeInsets::all(6.0)),
     )
+}
+
+/// The colour of a tile's title: a watched title steps down (`SwiftlyTile.titleColor`: `isWatched ? titleQuiet : title`).
+pub(crate) fn title_ink(form: Form, badges: &[Badge]) -> swiftly_design::Colour {
+    if form == Form::Desktop && badges.contains(&Badge::Watched) {
+        color::TEXT_SECONDARY
+    } else {
+        color::TEXT_PRIMARY
+    }
 }
 
 /// One title of a grid: image with corner and edge, progress bar, watched mark, name and the quiet line. `key` is the
@@ -548,6 +605,27 @@ fn mosaic_node(
         .clipped_rounded(corner)
 }
 
+/// A tile of the desktop: `caption` under `picture`. Picture and caption grow together under the pointer and give way
+/// together to a click (`SwiftlyTileButtonStyle`). The focus ring sits on the picture alone; Enter on it does what the
+/// click does.
+pub fn tile_body(
+    picture: Node,
+    caption: Node,
+    gap: f32,
+    corner: f32,
+    key: &str,
+    tap: Action,
+) -> Node {
+    let picture = picture
+        .on_tap_silent(tap)
+        .focusable(focus_id(key), None)
+        .focus_ring(color(crate::look_glow::accent()), corner);
+    Node::vstack(Align::Start, Some(gap), vec![picture, caption])
+        .key(key)
+        .on_tap(tap)
+        .hover_grow()
+}
+
 /// [`grid_tile`] with the mosaic of a collection card without a picture (`Some`: the posters found so far).
 #[allow(clippy::too_many_arguments)]
 pub fn grid_tile_with(
@@ -566,7 +644,7 @@ pub fn grid_tile_with(
             mosaic_node(&hub, mosaic.unwrap_or_default(), g.w, g.h, m.corner)
         }
         // No picture: the ground and the symbol of the kind (`Theme.area`, `tileCharacter`), never demo art.
-        (Some(hub), _) => hub.node_with_symbol(
+        (Some(hub), _) => hub.node_with_symbol_sized(
             tile.image.as_ref(),
             g.w,
             g.h,
@@ -575,6 +653,8 @@ pub fn grid_tile_with(
                 tile.facts.kind.as_deref(),
                 tile.facts.series_id.as_deref(),
             ),
+            // `Picture(symbolText:)`: `characterSize` 44.
+            44.0,
         ),
         (None, _) => match art.pick(&tile.id) {
             Some(id) => Node::image(id, g.w, g.h, m.corner),
@@ -585,20 +665,22 @@ pub fn grid_tile_with(
             ),
         },
     };
-    let mut image = image.paint(Paint::Stroke {
-        color: color(color::BORDER_TILE),
-        width: 1.0,
-        radius: m.corner,
-    });
+    // The Mac tile has no edge stroke (`Tile.swift:490-530`), on Start as in a grid.
+    let mut image = if m.form == Form::Desktop {
+        image
+    } else {
+        image.paint(Paint::Stroke {
+            color: color(color::BORDER_TILE),
+            width: 1.0,
+            radius: m.corner,
+        })
+    };
     if let Some(mark) = tile_mark(cx, icons, tile) {
         image = image.overlay(mark, Alignment::TOP_TRAILING);
     }
     if let Some(share) = tile.progress.filter(|p| *p > 0.0) {
-        let bar = home::progress_bar(g.w, m.corner, share);
+        let bar = home::tile_progress(g.w, m.corner, share);
         image = image.overlay(bar, Alignment::BOTTOM_LEADING);
-    }
-    if m.form == Form::Desktop {
-        image = image.hover_scale(swiftly_ui::feel::HOVER_TILE_SCALE);
     }
     let tv = m.form == Form::Tv;
     let mut lines = vec![
@@ -606,7 +688,7 @@ pub fn grid_tile_with(
             cx,
             &tile.title,
             m.title,
-            color::TEXT_PRIMARY,
+            title_ink(m.form, &tile.badges),
             Some(1),
             swiftly_text::Align::Start,
         )
@@ -617,8 +699,14 @@ pub fn grid_tile_with(
         ),
     ];
     if let Some(sub) = tile.subtitle.as_ref().filter(|_| !tv) {
+        // The Mac's second line has monospaced digits (`monospacedSubtitle`, `Tile.swift:627`), as on Start.
+        let line_text = if m.form == Form::Desktop {
+            home::tabular_text
+        } else {
+            text
+        };
         lines.push(
-            text(
+            line_text(
                 cx,
                 sub,
                 m.small,
@@ -629,34 +717,64 @@ pub fn grid_tile_with(
             .frame(Some(g.w), None, swiftly_ui::components::natural_edge(sub)),
         );
     }
-    // The focus ring sits on the picture, not around title and year (the Mac's focus outline).
-    let image = if m.form == Form::Desktop {
-        image
-            .on_tap(Action::from(format!("tile:{}", tile.row_key).as_str()))
-            .focusable(focus_id(key), None)
-            .focus_ring(color(crate::look_glow::accent()), m.corner)
+    let tap = Action::from(format!("tile:{}", tile.row_key).as_str());
+    let caption = Node::vstack(Align::Start, Some(2.0), lines);
+    let mut n = if m.form == Form::Desktop {
+        tile_body(image, caption, 8.0, m.corner, key, tap)
     } else {
-        image
-    };
-    let mut n = Node::vstack(
-        Align::Start,
-        Some(if tv { 18.0 } else { 8.0 }),
-        vec![image, Node::vstack(Align::Start, Some(2.0), lines)],
-    )
-    .key(key)
-    .on_tap(Action::from(format!("tile:{}", tile.row_key).as_str()))
+        Node::vstack(
+            Align::Start,
+            Some(if tv { 18.0 } else { 8.0 }),
+            vec![image, caption],
+        )
+        .key(key)
+        .on_tap(tap)
+    }
     .on_long_press(Action::from(format!("menu:{}", tile.row_key).as_str()));
     if m.form == Form::Tv {
         n = n.focusable(focus_id(key), Some(FocusLook::tile(m.corner)));
     }
     if m.form == Form::Desktop {
-        n = n.on_secondary(Action::from(format!("menu:{}", tile.row_key).as_str()));
+        // After 150 ms of rest the title behind the tile is fetched ahead (as on Start, `rest:`).
+        n = n
+            .on_secondary(Action::from(format!("menu:{}", tile.row_key).as_str()))
+            .on_hover_rest(Action::from(format!("rest:{}", tile.row_key).as_str()));
     }
     n
 }
 
 /// `TilePlaceholder`s in their final shape: `rows` rows of the grid.
 pub fn grid_placeholder(m: &Metrics, g: &Grid, rows: usize) -> Node {
+    if m.form == Form::Desktop {
+        // `GridPlaceholder` (`Style.swift:2391-2423`): the poster 2:3, 8 under it the tile's two lines (as wide as the
+        // tile and 42, both 16 high, 2 apart), the tiles and rows as far apart as the real grid's.
+        let tile = || {
+            Node::vstack(
+                Align::Start,
+                Some(8.0),
+                vec![
+                    home::bone(g.w, g.h, m.corner),
+                    Node::vstack(
+                        Align::Start,
+                        Some(2.0),
+                        vec![home::bone(g.w, 16.0, 3.0), home::bone(42.0, 16.0, 3.0)],
+                    ),
+                ],
+            )
+        };
+        let row = || {
+            Node::hstack(
+                Align::Start,
+                Some(m.gap),
+                (0..g.columns).map(|_| tile()).collect(),
+            )
+        };
+        return Node::vstack(
+            Align::Start,
+            Some(m.row_gap),
+            (0..rows).map(|_| row()).collect(),
+        );
+    }
     let row = || {
         let tiles = (0..g.columns)
             .map(|_| home::load_field(g.w, g.h, m.corner))
@@ -743,48 +861,184 @@ pub fn value_pill(
     .on_tap(Action::from(action))
 }
 
-/// The Mac's popup pill (`Chip(caret: true)` under `SelectionButton`): an optional 14 pt symbol, the 13 pt semibold
-/// value and an 11 pt caret, 7 apart, 12 on the sides, 30 high, all in the quiet text colour on the area colour.
+/// The selection chip of the library and Merkliste pages (`AppParts.chip`, no caret), drawn as the Catalyst app draws it.
 pub fn popup_chip(cx: &Cx, icons: &Icons, asset: Option<&str>, label: &str, action: &str) -> Node {
+    pad_chip(cx, icons, asset, label, false, action)
+}
+
+/// `accent.selection-quiet-pressed` (`tokens-final.json`, `Tokens.generated.swift`); the generated Rust tokens lack it.
+const CHIP_CHOSEN_HELD: Color = Color::new(22.0 / 255.0, 66.0 / 255.0, 63.0 / 255.0, 1.0);
+
+/// The Catalyst app's chip (`SwiftlyChip` on the `pad` device, `Chip.swift`): the symbol and the label at 15 (regular, tracking
+/// 0.12), 6 apart, 12 on the sides, 32 high (`Size.chipHeight`), a capsule. Resting it is the chip glass (`swiftlyGlass(.chip)`)
+/// with its rim and the pure white of everything on glass (`text.on-glass`); chosen it is `accent.selection-quiet` with the
+/// `accent.selection` word and symbol. `key` is the tap key.
+pub fn pad_chip(
+    cx: &Cx,
+    icons: &Icons,
+    asset: Option<&str>,
+    label: &str,
+    selected: bool,
+    key: &str,
+) -> Node {
+    let white = swiftly_ui::components::ON_GLASS;
+    let ink = Tones::new(color(white), color(color::ACCENT_SELECTION));
+    // What lies on the glass: nothing at rest, white 12 % while held (`restingVeil`); the chosen fill covers the glass and is
+    // one step lighter while held (`selectedFill`).
+    let chosen = color(color::ACCENT_SELECTION_QUIET);
+    let fill = Tones::new(Color::new(chosen.r, chosen.g, chosen.b, 0.0), chosen).held(
+        Color::new(1.0, 1.0, 1.0, color::SURFACE_FOCUS.a),
+        CHIP_CHOSEN_HELD,
+    );
+    let toggle = swiftly_ui::feel::toggle();
     let mut kids = Vec::new();
     if let Some(asset) = asset {
-        kids.push(icons.node(asset, 14.0, true, color(color::TEXT_SECONDARY)));
+        // `icon.partFont(labelChip)`: the symbol is as big as the word (15), not the 11 of `Image(icon:size:)`.
+        // The custom symbol at a 15 pt font lays out 1.65 wider than its 15 box (reference is now Catalyst build 61: the
+        // "Alle" and "Zuletzt" chips measure 1.5 pt wider each, the word starts 1.5 pt later).
+        kids.push(
+            icons
+                .node(asset, 15.0, true, ink.rest)
+                .toned(ink)
+                .frame(Some(16.65), None, Alignment::CENTER)
+                .a11y_hidden(),
+        );
     }
-    kids.push(text(
-        cx,
-        label,
-        style(13.0, 600),
-        color::TEXT_SECONDARY,
-        Some(1),
-        swiftly_text::Align::Start,
-    ));
-    kids.push(icons.node("caret-down", 11.0, true, color(color::TEXT_SECONDARY)));
-    Node::hstack(Align::Center, Some(7.0), kids)
+    let st = crate::forms::mac::style(crate::forms::mac::CHIP);
+    // One line, always (`Chip.swift`): a long label makes the chip wider, never taller. The word keeps the width it measures
+    // at, so a chip in a row never squeezes it to an ellipsis (reference is now Catalyst build 61: "Fehlgeschlagen 1" whole).
+    let wide = cx
+        .measure_text(
+            label,
+            &swiftly_text::TextStyle::from(st),
+            Some(1),
+            swiftly_layout::Proposal::NIL,
+        )
+        .w
+        .ceil();
+    kids.push(
+        text(cx, label, st, white, Some(1), swiftly_text::Align::Start)
+            .toned(ink)
+            .frame(Some(wide), None, Alignment::LEADING),
+    );
+    Node::hstack(Align::Center, Some(6.0), kids)
         .padding(EdgeInsets::symmetric(12.0, 0.0))
-        .frame(None, Some(30.0), Alignment::CENTER)
+        .frame(None, Some(home::mac::CHIP_HEIGHT), Alignment::CENTER)
         .background(
-            Node::rect(color(color::SURFACE_CONTROL), 15.0),
+            crate::desk::glass_chip(home::mac::CHIP_HEIGHT / 2.0).overlay(
+                Node::rect(fill.rest, home::mac::CHIP_HEIGHT / 2.0).toned(fill),
+                Alignment::CENTER,
+            ),
             Alignment::CENTER,
         )
-        .key(action)
-        .on_tap(Action::from(action))
+        // The rim belongs to the glass; the chosen chip has none.
+        .overlay(
+            crate::desk::glass_rim(32.0).opacity(if selected { 0.0 } else { 1.0 }, toggle),
+            Alignment::CENTER,
+        )
+        .a11y(
+            swiftly_ui::a11y::A11yNode::new("", swiftly_ui::a11y::Role::Button, label)
+                .with_selected(selected),
+        )
+        .key(key)
+        .chosen(selected, toggle)
+        .on_tap(Action::from(key))
+}
+
+/// The word of a root page's title (Filme, Serien, Merkliste, Downloads), without the row around it.
+pub(crate) fn title_word(cx: &Cx, title: &str) -> Node {
+    // `SwiftlyHeaderTitle(.large)` is `TypeScale.titleTab` (33 bold, tracking -0.48 in `Tokens.generated.swift`); the 34 / -0.7 of
+    // the touch scale read 2 to 2.5 pt wide (reference is now Catalyst build 61: "Filme" 69.5, "Merkliste" 123.5).
+    text(
+        cx,
+        title,
+        crate::forms::mac::style(crate::forms::mac::TITLE_TAB),
+        color::TEXT_PRIMARY,
+        Some(1),
+        swiftly_text::Align::Start,
+    )
+    .fixed_size(true, false)
+    // Catalyst build 61: the 34 pt title's ink stands 2 pt lower in its line than the Inter-tall Onest box puts it.
+    .offset(0.0, 2.0, swiftly_ui::Motion::Instant)
+}
+
+/// The title row of a library page on the Mac (`LibraryView.swift:106-115`): the large title (26/700), as the menu "Filme
+/// ⌄" when `menu` says whether its list is open (15/600 chevron, 6 away, quiet, up while open), and the count of titles
+/// at the far edge (13/500 very quiet, 12 or more away, on the title's baseline).
+pub fn title_row(
+    cx: &Cx,
+    icons: &Icons,
+    m: &Metrics,
+    title: &str,
+    menu: Option<bool>,
+    count: Option<i64>,
+) -> Node {
+    let word = title_word(cx, title);
+    let title = match menu {
+        Some(open) => {
+            // `libraryTitle` (MainView.swift): the chevron is `Image(icon: "chevron.down", size: 15)` in `Theme.listTitle` (15
+            // semibold) and the primary text colour, 4 (`Spacing.xs`) from the word (reference is now Catalyst build 61: the
+            // chevron is white and bolder than the old quiet 13).
+            let c = color(color::TEXT_PRIMARY);
+            Node::hstack(
+                Align::Center,
+                Some(5.5),
+                vec![
+                    word,
+                    // `HStack(alignment: .firstTextBaseline)`: the chevron hangs 8 lower than a centred one (measured: 3.5 pt window).
+                    icons
+                        .node(if open { "caret-up" } else { "caret-down" }, 15.0, true, c)
+                        .padding(ins(16.6, 0.0, 0.0, 0.0)),
+                ],
+            )
+            .key("lib.title")
+            .on_tap(Action::from("lib.title"))
+            .hover_grow()
+        }
+        None => word,
+    };
+    // `SwiftlyPageHeader` (`.tab`): `HStack(alignment: .center)`, the count centred on the title's line (reference is
+    // now Catalyst build 61: the digit's ink 99.5 to 110, 7 pt above the title's baseline).
+    // (measured on the pictures: the digit's ink 99.5 to 110 against 97 to 107 with the plain centre, so 2.5 lower.)
+    let count = count.map(|n| count_text(cx, n, false));
+    let count = count_place(count).offset(0.0, 2.5, swiftly_ui::Motion::Instant);
+    let kids = vec![title, Node::spacer_min(dsk::SPACE_MD), count];
+    Node::hstack(Align::Center, Some(0.0), kids).padding(ins(0.0, m.edge, 0.0, m.edge))
 }
 
 /// `CountMark`: the total, 13 pt medium, very quiet (tv: `Theme.small`, 24).
 pub fn count_mark(cx: &Cx, count: i64, tv: bool) -> Node {
+    count_place(Some(count_text(cx, count, tv)))
+}
+
+/// The place of a page's count (`CountMark`), there without a number as well: a new number fades in over the old one, the
+/// first one fades in where it stands (`SwiftlyMotion.quick` on the count).
+pub(crate) fn count_place(number: Option<(String, Node)>) -> Node {
+    let number = number.map(|(word, node)| {
+        crate::series_screen::in_turn(node, &format!("count:{word}"), swiftly_ui::feel::hover())
+    });
+    Node::vstack(Align::End, Some(0.0), number.into_iter().collect())
+}
+
+/// The number of [`count_mark`] with its word.
+fn count_text(cx: &Cx, count: i64, tv: bool) -> (String, Node) {
+    // Catalyst `SwiftlyChipCount`: `labelChip` (15 regular, tracking 0.12), tertiary, monospaced digits; the digit is 10.5 pt tall.
     let st = if tv {
         style(24.0, 400)
     } else {
-        style(13.0, 500)
+        crate::forms::mac::style(crate::forms::mac::CHIP)
     };
-    text(
+    // `CountMark`: `.monospacedDigit()` (a "1" is as wide as the other digits).
+    let word = swiftly_vm::count_text(count, swiftly_l10n::current_locale().language());
+    let node = home::tabular_text(
         cx,
-        &count.to_string(),
+        &word,
         st,
         color::TEXT_TERTIARY,
         Some(1),
         swiftly_text::Align::End,
-    )
+    );
+    (word, node)
 }
 
 /// Fills the width only (`fill_frame` also takes all the height).
@@ -872,7 +1126,7 @@ pub fn sheet_with(
                         Some(1),
                         swiftly_text::Align::Start,
                     ),
-                    Node::spacer(),
+                    Node::rest(),
                 ],
             )
             .padding(EdgeInsets::symmetric(touch::EDGE_SPACING, 0.0))
@@ -951,7 +1205,7 @@ pub fn search_field(cx: &Cx, icons: &Icons, v: &swiftly_ui::field::FieldView, tv
     let filled = !v.display.text.is_empty();
     let mut row = vec![icons.node("magnifying-glass", icon, true, color(color::TEXT_PRIMARY))];
     row.push(swiftly_ui::field::field_content(cx, v, &look).key("field.text"));
-    row.push(Node::spacer());
+    row.push(Node::rest());
     if filled {
         row.push(
             icons
@@ -959,7 +1213,8 @@ pub fn search_field(cx: &Cx, icons: &Icons, v: &swiftly_ui::field::FieldView, tv
                 .frame(Some(44.0), Some(44.0), Alignment::CENTER)
                 .padding(ins(0.0, 0.0, 0.0, -13.0))
                 .key("field.clear")
-                .on_tap(Action::from("field.clear")),
+                .on_tap(Action::from("field.clear"))
+                .hover_grow(),
         );
     }
     Node::hstack(Align::Center, Some(10.0), row)
@@ -973,57 +1228,61 @@ pub fn search_field(cx: &Cx, icons: &Icons, v: &swiftly_ui::field::FieldView, tv
         .on_tap(Action::from("field.focus"))
 }
 
-/// The Mac `SearchView` field (`SearchView.swift:157`): max 520 wide, 40 high, corner 12 on `area`, glass 16 very quiet,
-/// text 15; focused: a 1 pt accent border and a 6 pt ring at 35 %, easeOut 0.12.
-pub fn search_field_desktop(cx: &Cx, icons: &Icons, v: &swiftly_ui::field::FieldView) -> Node {
-    let look = search_look(false);
+/// The Mac's live search field (`SwiftlySearchField(.floating)`, `Field.swift:236-273`): a glass capsule 48 high, 16 either
+/// side (4 at the end while there is text to clear), the 17 pt magnifier and the 17/400 text 8 apart, the clear glyph in a
+/// 44 x 44 field; no focus ring (`focusEffectDisabled`). The caller sets the width and the place.
+pub fn search_field_mac(cx: &Cx, icons: &Icons, v: &swiftly_ui::field::FieldView) -> Node {
+    let look = search_look_mac();
     let filled = !v.display.text.is_empty();
-    let mut row = vec![icons.node("magnifying-glass", 16.0, true, color(color::TEXT_TERTIARY))];
-    row.push(swiftly_ui::field::field_content(cx, v, &look));
-    row.push(Node::spacer());
+    let mut row = vec![
+        icons
+            .node(
+                "magnifying-glass",
+                17.0,
+                true,
+                color(swiftly_ui::components::ON_GLASS),
+            )
+            .frame(Some(20.0), None, Alignment::CENTER),
+        swiftly_ui::field::field_content(cx, v, &look).layout_priority(1.0),
+        Node::spacer(),
+    ];
     if filled {
         row.push(
             icons
-                .node("x-circle.fill", 16.0, false, color(color::TEXT_TERTIARY))
-                .frame(Some(28.0), Some(28.0), Alignment::CENTER)
+                .node(
+                    "x-circle.fill",
+                    17.0,
+                    false,
+                    color(swiftly_ui::components::ON_GLASS),
+                )
+                .frame(Some(44.0), Some(44.0), Alignment::CENTER)
                 .cursor(swiftly_ui::Cursor::Arrow)
                 .key("field.clear")
-                .on_tap(Action::from("field.clear")),
+                .on_tap(Action::from("field.clear"))
+                .hover_grow(),
         );
     }
-    let on = if v.focused { 1.0 } else { 0.0 };
-    let border = Node::rect(Color::new(0.0, 0.0, 0.0, 0.0), 12.0)
-        .paint(Paint::Stroke {
-            color: color(crate::look_glow::accent()),
-            width: 1.0,
-            radius: 12.0,
-        })
-        .opacity(on, swiftly_ui::feel::hover());
-    let ring = Node::rect(Color::new(0.0, 0.0, 0.0, 0.0), 15.0)
-        .paint(Paint::Stroke {
-            color: color(crate::look_glow::accent()).with_alpha(0.35),
-            width: 6.0,
-            radius: 15.0,
-        })
-        .padding(EdgeInsets {
-            top: -3.0,
-            leading: -3.0,
-            bottom: -3.0,
-            trailing: -3.0,
-        })
-        .opacity(on, swiftly_ui::feel::hover());
+    let high = crate::desk::TOP_FIELD_H;
     Node::hstack(Align::Center, Some(8.0), row)
-        .padding(EdgeInsets::symmetric(12.0, 0.0))
-        .frame(None, Some(40.0), Alignment::LEADING)
-        .background(
-            Node::rect(color(color::SURFACE_CONTROL), 12.0),
-            Alignment::CENTER,
-        )
-        .overlay(border, Alignment::CENTER)
-        .overlay(ring, Alignment::CENTER)
+        .padding(ins(0.0, 16.0, 0.0, if filled { 4.0 } else { 16.0 }))
+        .frame(None, Some(high), Alignment::LEADING)
+        .background(crate::desk::glass_chip(high / 2.0), Alignment::CENTER)
+        .overlay(crate::desk::glass_rim(high), Alignment::CENTER)
         .cursor(swiftly_ui::Cursor::Text)
         .key("field")
         .on_tap(Action::from("field.focus"))
+}
+
+/// Type and colours of the Mac search field (`labelField`: 17 regular, +0.02): on its glass the typed word is pure white, the
+/// prompt one step down (`Field.swift:236-246`).
+pub fn search_look_mac() -> swiftly_ui::field::FieldLook {
+    swiftly_ui::field::FieldLook {
+        style: swiftly_text::TextStyle::from(crate::forms::mac::style(crate::forms::mac::FIELD)),
+        text: color(swiftly_ui::components::ON_GLASS),
+        placeholder: color(color::TEXT_SECONDARY),
+        caret_height: Some(21.0),
+        ..search_look(false)
+    }
 }
 
 /// Type and colours of the search field's text (also what the candidate window's anchor is measured with).
@@ -1056,16 +1315,22 @@ pub fn page(
             .overlay(home::header(cx, env, &bar, title), Alignment::TOP)
             .overlay(home::tab_bar(cx, env, &bar, icons), Alignment::BOTTOM),
         Form::Desktop => {
-            let strip = home::state_bar(cx, title, bar.header);
+            // The library owns its measured pinned rows and veil; Search has just the field.
+            let body = fill_frame(body, Alignment::TOP_LEADING);
+            let body = if bar.tab == 3 {
+                body.overlay(home::root_veil(bar.header > 0, 0.0), Alignment::TOP)
+            } else {
+                body
+            };
             let side = crate::look_glow::behind(
-                fill_frame(body, Alignment::TOP_LEADING).overlay(strip, Alignment::TOP),
+                body,
                 bar.glow,
-                env.size.w - dsk::SIZE_SIDEBAR_WIDTH,
+                env.size.w - (dsk::SIZE_SIDEBAR_WIDTH - bar.side.fold),
             );
             Node::hstack(
                 Align::Start,
                 Some(0.0),
-                vec![home::sidebar(cx, &bar, icons, hub), side],
+                vec![home::sidebar(cx, &bar, icons, hub, env.size.h), side],
             )
         }
         Form::Tv => fill_frame(body, Alignment::TOP_LEADING)
@@ -1075,10 +1340,7 @@ pub fn page(
         Node::rect(color(color::SURFACE_BASE), 0.0),
         Alignment::CENTER,
     );
-    match overlay {
-        Some(o) => page.overlay(o, Alignment::BOTTOM),
-        None => page,
-    }
+    crate::desk::over(page, overlay, Alignment::BOTTOM)
 }
 
 /// The page title on desktop and tv (the touch header carries its own): `Theme.titleLarge`.
@@ -1087,7 +1349,7 @@ pub fn heading(cx: &Cx, m: &Metrics, title: &str) -> Node {
     text(
         cx,
         title,
-        dsk::TEXT_TITLE_LARGE,
+        touch::text::TITLE_LARGE,
         color::TEXT_PRIMARY,
         Some(1),
         swiftly_text::Align::Start,
@@ -1158,6 +1420,22 @@ mod no_demo_art_tests {
                 ..Default::default()
             },
         }
+    }
+
+    /// `Theme.columns(usableNow:wide:)` (`Style.swift:545-553`): where only two tiles of 160 fit, three of at least 140 stand.
+    #[test]
+    fn a_narrow_window_shows_three_posters_before_two_huge_ones() {
+        let env = Env::new(
+            swiftly_layout::Size::new(1280.0, 800.0),
+            2.0,
+            Idiom::Desktop,
+        );
+        let m = metrics(&env);
+        let columns = |usable: f32| grid(&m, usable + m.side + 2.0 * m.edge).columns;
+        assert_eq!(columns(3.0 * 160.0 + 2.0 * m.gap), 3);
+        assert_eq!(columns(3.0 * 140.0 + 2.0 * m.gap), 3);
+        assert_eq!(columns(3.0 * 140.0 + 2.0 * m.gap - 3.0), 2);
+        assert_eq!(columns(4.0 * 160.0 + 3.0 * m.gap), 4);
     }
 
     /// A title without a picture is the tile ground and its kind's symbol over the real hub: never one of the generated

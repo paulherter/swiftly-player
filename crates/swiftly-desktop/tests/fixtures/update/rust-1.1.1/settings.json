@@ -1,0 +1,27 @@
+{
+ "device.id": "00000000-0000-4000-8000-000000000111",
+ "support.key": "SS2-AIAACASRBAAAB77O3XGLXKUZRB3WMVKEGMRBCAAHDD6WZNFCPGHPSRYLTY46EOCMCQPD7HWRLPQ2ALYGOGHETIIDG2WKJXHZOG6ZXT6CNFHISLXS5C7QNROB6W3CRGYQYTKLEVSSJ4UAS",
+ "support.keyChecked": "1792281600",
+ "support.plan": {
+  "$data": "bGlmZXRpbWU="
+ },
+ "support.status": {
+  "$data": "eyJraW5kIjoic3VwcG9ydGVyIiwic2luY2UiOjE3OTIyODE2MDAsInNvdXJjZSI6ImtleSJ9"
+ },
+ "look.selection": {
+  "$data": "eyJsb29rIjoic3Vuc2V0In0="
+ },
+ "look.owned": [
+  "sunset"
+ ],
+ "vorSek": 15,
+ "titelAlsLogo": true,
+ "utSprache": "ger",
+ "playerLautstaerke": 0.7,
+ "startGenres": [
+  "Drama"
+ ],
+ "oberflaecheGroesse": 115,
+ "immerDirectPlay|https://jellyfin.example": false,
+ "bitratenGrenze|https://jellyfin.example": 8
+}

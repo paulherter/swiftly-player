@@ -100,6 +100,11 @@ pub fn legacy_subtitle_look_change(json: String, field: String, value: String) -
                 look.box_opacity = v
             }
         }
+        "style" => {
+            if let Ok(v) = from_value(word()) {
+                look.style = v
+            }
+        }
         "shadow" => look.shadow = on,
         "background" => look.background = on,
         "keepFileStyle" => look.keep_file_style = on,
@@ -116,7 +121,7 @@ pub fn legacy_subtitle_look_facts(json: String, base_scale: f64) -> String {
     let percent = look.text_scale_percent(base_scale);
     let word = |v: Value| v.as_str().unwrap_or_default().to_owned();
     json!({
-        "size": word(json!(look.size)), "colour": word(json!(look.colour)),
+        "style": word(json!(look.style)), "size": word(json!(look.size)), "colour": word(json!(look.colour)),
         "outline": word(json!(look.outline)), "position": word(json!(look.position)),
         "shadow": look.shadow, "background": look.background,
         "boxOpacity": word(json!(look.box_opacity)), "boxAlpha": look.box_opacity.alpha(), "keepFileStyle": look.keep_file_style,
@@ -127,6 +132,22 @@ pub fn legacy_subtitle_look_facts(json: String, base_scale: f64) -> String {
         "bottomPadding": if look.position == Position::Raised { 0.15 } else { 0.08 },
     })
     .to_string()
+}
+
+/// The one box behind all lines of a caption (`subtitle_box::outline`), for the player and the preview: `lines` are x, y, width and
+/// height of each line, top to bottom, the answer is the outline's points as x, y, x, y ...
+#[uniffi::export]
+pub fn legacy_subtitle_box_outline(lines: Vec<f32>, size: f32) -> Vec<f32> {
+    let lines: Vec<swiftly_support::subtitle_box::LineRect> = lines
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[x, y, w, h]| swiftly_support::subtitle_box::LineRect { x, y, w, h })
+        .collect();
+    swiftly_support::subtitle_box::outline(&lines, size, 6)
+        .into_iter()
+        .flat_map(|(x, y)| [x, y])
+        .collect()
 }
 
 // ---- own request headers ------------------------------------------------------------------------
@@ -225,6 +246,23 @@ mod tests {
             .unwrap()
             .as_millis() as i64;
         assert!(!legacy_refresh_due(now));
+    }
+
+    #[test]
+    fn the_subtitle_style_is_changed_and_handed_out() {
+        let standard = legacy_subtitle_look_standard();
+        let facts = |look: &str| -> Value {
+            serde_json::from_str(&legacy_subtitle_look_facts(look.into(), 0.82)).unwrap()
+        };
+        assert_eq!(facts(&standard)["style"], "own");
+        assert_eq!(facts(&standard)["boxAlpha"], 128);
+        let system = legacy_subtitle_look_change(standard.clone(), "style".into(), "system".into());
+        assert_eq!(facts(&system)["style"], "system");
+        // An unknown word leaves the look as it was.
+        assert_eq!(
+            legacy_subtitle_look_change(system.clone(), "style".into(), "x".into()),
+            system
+        );
     }
 }
 

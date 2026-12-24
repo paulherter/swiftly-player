@@ -191,13 +191,16 @@ impl DownloadQuality {
     /// separator as given. `None` for the original ("Direct Play" is catalog text).
     /// (`DownloadQuality.swift:176-181`)
     pub fn addition(self, decimal_separator: &str) -> Option<String> {
+        // l10n:keep (unit of the Swift original's wording; the app shows `swiftly_vm::download_rate_text`)
+        Some(format!("{} Mbit/s", self.rate_number(decimal_separator)?))
+    }
+
+    /// The number of [`Self::addition`] alone ("1,5"): the unit is catalogue text (`swiftly_vm::download_rate_text`).
+    pub fn rate_number(self, decimal_separator: &str) -> Option<String> {
         let b = self.image_bitrate()?;
         let fixed = format!("{:.1}", b as f64 / 1_000_000.0);
         let trimmed = fixed.trim_end_matches('0').trim_end_matches('.');
-        Some(format!(
-            "{} Mbit/s",
-            trimmed.replace('.', decimal_separator)
-        ))
+        Some(trimmed.replace('.', decimal_separator))
     }
 
     /// "720p · 4 Mbit/s"; `None` for the original (its badge is catalog text).

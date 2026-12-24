@@ -1,6 +1,6 @@
-//! The film's detail page starts a download in the live desktop app (Linux + Windows): the More list's "Laden" opens the
+//! The film's detail page starts a download in the live desktop app (Linux + Windows): the row's "Laden" opens the
 //! add sheet on the Downloads page from the live title, "Laden" in the sheet downloads the file and its subtitles, the
-//! finished row opens the player offline (the fixture server is killed first), the subtitle rows are labelled
+//! finished row opens the title page and Play there the player, offline (the fixture server is killed first), the subtitle rows are labelled
 //! "Englisch · SRT · Datei" and the cue is measured on the frames. Needs `target/debug/xtask` (`cargo build -p xtask`);
 //! without it the test says so and passes. Runs in a child process with a temporary `SWIFTLY_CONFIG_DIR`.
 
@@ -81,11 +81,17 @@ fn the_film_page_downloads_the_title_and_it_plays_offline_with_its_subtitle() {
             std::env::temp_dir().join(format!("swiftly-film-download-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let out = Command::new(std::env::current_exe().expect("exe"))
-            .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+            .args([
+                "--exact",
+                &swiftly_test_support::test_name(module_path!(), TEST),
+                "--nocapture",
+                "--test-threads=1",
+            ])
             .env("SWIFTLY_CONFIG_DIR", &dir)
             .output()
             .expect("child");
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -96,14 +102,7 @@ fn the_film_page_downloads_the_title_and_it_plays_offline_with_its_subtitle() {
         return;
     }
     // `SWIFTLY_XTASK` points at the fixture server's binary when the test exe runs on another machine (the Windows VM).
-    let xtask = std::env::var_os("SWIFTLY_XTASK").map_or_else(
-        || {
-            common::manifest_dir()
-                .join("../../target/debug")
-                .join(format!("xtask{}", std::env::consts::EXE_SUFFIX))
-        },
-        PathBuf::from,
-    );
+    let xtask = std::env::var_os("SWIFTLY_XTASK").map_or_else(common::xtask_binary, PathBuf::from);
     if !xtask.exists() {
         swiftly_test_support::skip!("build xtask first (cargo build -p xtask)");
     }
@@ -136,24 +135,16 @@ fn the_film_page_downloads_the_title_and_it_plays_offline_with_its_subtitle() {
     let now = |c: &Instant| c.elapsed().as_secs_f64() * 1000.0;
     run_until(&mut suite, &clock, 3.0, |_| false);
 
-    // Detail page of the film "g1" (two audio tracks, an external SRT and VTT); More -> "Laden".
+    // Detail page of the film "g1" (two audio tracks, an external SRT and VTT); the "Laden" field of the row.
     suite.open_link(DeepLink::Title("g1".into()), now(&clock));
     assert!(
         run_until(&mut suite, &clock, 15.0, |s| s.title_open()
-            && s.detail_frame_of("more").is_some()),
+            && s.detail_frame_of("download").is_some()),
         "the film page did not open"
     );
     run_until(&mut suite, &clock, 1.0, |_| false);
-    let more = suite.detail_frame_of("more").expect("More button");
-    tap(&mut suite, &clock, more);
-    run_until(&mut suite, &clock, 1.0, |_| false);
-    // "Laden" is the last row of the list: Up from nothing wraps to it.
-    suite.nav_key(
-        swiftly_ui::NavKey::Arrow(swiftly_ui::Dir::Up),
-        true,
-        now(&clock),
-    );
-    suite.nav_key(swiftly_ui::NavKey::Enter, true, now(&clock) + 40.0);
+    let load = suite.detail_frame_of("download").expect("Laden field");
+    tap(&mut suite, &clock, load);
 
     // The add sheet opens on the Downloads page from the live title.
     assert!(
@@ -165,7 +156,7 @@ fn the_film_page_downloads_the_title_and_it_plays_offline_with_its_subtitle() {
         .expect("the sheet's screen")
         .press("load.go");
     // The sheet floated over the film page: it is still the page in front, and Downloads was never shown. Open the
-    // Downloads page by the sidebar row to read the finished row.
+    // Downloads page with its shortcut to read the finished row (the sidebar has no row for it, `Sidebar.padBar`).
     run_until(&mut suite, &clock, 1.0, |_| false);
     assert!(
         suite.title_open(),
@@ -173,7 +164,7 @@ fn the_film_page_downloads_the_title_and_it_plays_offline_with_its_subtitle() {
     );
     suite.back(now(&clock));
     run_until(&mut suite, &clock, 1.0, |_| false);
-    swiftly_desktop::desk::note_tap(&swiftly_ui::Action::from("go:downloads"));
+    assert!(suite.run_command("cmd.downloads", now(&clock)));
     assert!(
         run_until(&mut suite, &clock, 5.0, |s| s.downloads().is_some()),
         "the Downloads page did not open"
@@ -238,8 +229,16 @@ fn the_film_page_downloads_the_title_and_it_plays_offline_with_its_subtitle() {
     }
     suite.downloads().expect("Downloads page").press("row:g1");
     assert!(
+        run_until(&mut suite, &clock, 15.0, |s| s.downloads().is_none()
+            && s.detail_frame_of("play").is_some()),
+        "the Downloads row did not open the title page"
+    );
+    run_until(&mut suite, &clock, 1.0, |_| false);
+    let play = suite.detail_frame_of("play").expect("Play button");
+    tap(&mut suite, &clock, play);
+    assert!(
         run_until(&mut suite, &clock, 30.0, |s| s.player_open()),
-        "the player did not open from the Downloads row"
+        "the player did not open from the title page"
     );
     swiftly_desktop::live_play::probe_arm(true);
     let mut labels = Vec::new();

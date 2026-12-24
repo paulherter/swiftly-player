@@ -149,6 +149,16 @@ struct PlayOnTests {
         #expect(targets([session(program: "Swiftly Music")]).isEmpty)
     }
 
+    @Test("Nach einer Neuinstallation ist die alte eigene Sitzung kein Ziel")
+    func ownOldSessionIsNoTarget() {
+        let list = targets([
+            session(id: "neu", device: "iphone", name: "live iPhone"),
+            session(id: "alt", device: "iphone-alt", name: "live iPhone"),
+            session(id: "tv", device: "appletv", name: "Wohnzimmer"),
+        ])
+        #expect(list.map(\.id) == ["tv"])
+    }
+
     @Test("Liest PlayableMediaTypes aus /Sessions")
     func decodesMediaTypes() throws {
         let raw = #"{"Id":"s1","DeviceId":"tv","SupportsRemoteControl":true,"PlayableMediaTypes":["Video"]}"#

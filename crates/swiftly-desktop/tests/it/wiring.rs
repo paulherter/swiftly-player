@@ -1,5 +1,5 @@
 //! The loose ends of the round-2 pages in the suite: the Delete key reaches the Downloads page, a load request opens
-//! the add popover (and the Downloads page first), and the account switch stage runs and ends, with Reduce Motion fading.
+//! the add popover over the page in front, and the account switch stage runs and ends, with Reduce Motion fading.
 
 use std::collections::HashMap;
 use swiftly_desktop::downloads_screen::LoadRequest;
@@ -63,11 +63,14 @@ fn the_delete_key_reaches_the_downloads_page() {
 }
 
 #[test]
-fn a_load_request_opens_the_downloads_page_with_the_add_popover() {
+fn a_load_request_on_start_floats_over_start_and_leaves_it_in_front() {
     let mut s = Suite::new(env(false), Cx::deterministic());
     let mut now = 0.0;
-    run_for(&mut s, &mut now, 300.0);
+    run_for(&mut s, &mut now, 2000.0); // the rows of Start stand still by then
     assert!(s.downloads().is_none());
+    let start = s.a11y_nodes().0;
+    let (bare, _) = s.frame(now);
+    let bare = s.render_software(&bare);
     s.request_load(
         LoadRequest::Add {
             title: "Der Zug laden".into(),
@@ -80,13 +83,77 @@ fn a_load_request_opens_the_downloads_page_with_the_add_popover() {
         now,
     );
     run_for(&mut s, &mut now, 600.0);
-    assert_eq!(s.form_open(), Some("downloads"));
     assert!(s.load_open(), "the add popover is open");
+    // The Mac hangs a tile menu's sheet over the page it was opened on (`MainView.swift`, `tileRequest.load`).
+    assert_eq!(s.a11y_nodes().0, start, "the window is still Start");
+    assert_ne!(
+        s.selected(),
+        swiftly_desktop::nav_machine::Selected::Downloads,
+        "the sidebar stays on Start"
+    );
+    let (list, _) = s.frame(now);
+    let with = s.render_software(&list);
+    // The strip under the top edge (sidebar, search field, profile picture) and Start's left column are as before.
+    for (x, y) in (0..1280)
+        .step_by(7)
+        .flat_map(|x| (0..110).step_by(5).map(move |y| (x, y)))
+        .chain(
+            (0..420)
+                .step_by(7)
+                .flat_map(|x| (110..790).step_by(9).map(move |y| (x, y))),
+        )
+    {
+        assert_eq!(
+            bare.pixel(x, y),
+            with.pixel(x, y),
+            "Start changed at {x},{y}"
+        );
+    }
+    assert!(
+        !s.run_command("cmd.downloads", now),
+        "the sheet is modal: no page opens under it"
+    );
     assert!(
         s.season_pending().is_empty(),
         "an add popover reads no seasons"
     );
     s.season_finished();
+    assert!(s.back(now));
+    run_for(&mut s, &mut now, 400.0);
+    assert!(!s.load_open(), "Esc closes the sheet");
+    assert_eq!(s.form_open(), None, "no Downloads page is left behind");
+    assert!(s.run_command("cmd.downloads", now));
+    run_for(&mut s, &mut now, 600.0);
+    assert!(!s.load_open(), "Downloads opens without the sheet");
+}
+
+/// The top row stays on screen under the sheet; a click on the profile picture closes the sheet and opens nothing.
+#[test]
+fn a_click_on_the_top_row_only_closes_the_sheet_over_start() {
+    let mut s = Suite::new(env(false), Cx::deterministic());
+    let mut now = 0.0;
+    run_for(&mut s, &mut now, 300.0);
+    s.request_load(
+        LoadRequest::Add {
+            title: "Der Zug".into(),
+            items: Vec::new(),
+            images: HashMap::new(),
+            quality_select: false,
+            streams: Vec::new(),
+            anchor: None,
+        },
+        now,
+    );
+    run_for(&mut s, &mut now, 600.0);
+    let [x, y, w, h] = s.top_row_rects().1;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    assert!(s.top_row_hit(x, y).is_some(), "the picture is still there");
+    s.touch_down(x, y, now);
+    s.touch_up(x, y, now + 40.0);
+    now += 80.0;
+    run_for(&mut s, &mut now, 600.0);
+    assert!(!s.load_open(), "the click closed the sheet");
+    assert_eq!(s.form_open(), None, "and opened nothing");
 }
 
 /// A sheet is modal, as on the Mac: the sidebar (clicks and the tab shortcuts) does nothing under the open add popover.
@@ -145,6 +212,8 @@ fn play(s: &mut Suite, now: &mut f64) -> (f64, f64) {
     (*now - start, moved_after)
 }
 
+/// The page that is left slides out as a still picture: from 80 ms on a spring of 0.42 s (`AccountSwitchStageUIKit.swift:100`); the
+/// account changes at 0.45 s (`AccountTransition.swift` `start` without a curve). No picture flies in the wide window.
 #[test]
 fn the_switch_stage_runs_and_ends() {
     let mut s = Suite::new(env(false), Cx::deterministic());
@@ -152,8 +221,8 @@ fn the_switch_stage_runs_and_ends() {
     run_for(&mut s, &mut now, 300.0);
     let (took, _) = play(&mut s, &mut now);
     assert!(
-        (700.0..3000.0).contains(&took),
-        "the flight takes about a second, took {took} ms"
+        (450.0..950.0).contains(&took),
+        "it lasts past the change at 450 ms and ends with the spring, took {took} ms"
     );
     assert!(!s.switch_stage_running());
     let after = s.frame(now + STEP).0.quads().len();
@@ -161,10 +230,11 @@ fn the_switch_stage_runs_and_ends() {
     let during = s.frame(now + 2.0 * STEP).0.quads().len();
     assert!(
         during > after,
-        "the stage draws the picture over the page ({during} vs {after} quads)"
+        "the page that is left lies over the new one ({during} vs {after} quads)"
     );
 }
 
+/// With less motion the still picture fades in 0.2 s (`AccountSwitchStageUIKit.swift:95`), the account changes at 0.15 s.
 #[test]
 fn reduce_motion_only_fades_the_switch_stage() {
     let mut s = Suite::new(env(true), Cx::deterministic());
@@ -172,8 +242,8 @@ fn reduce_motion_only_fades_the_switch_stage() {
     run_for(&mut s, &mut now, 300.0);
     let (took, _) = play(&mut s, &mut now);
     assert!(
-        (450.0..700.0).contains(&took),
-        "the fade lasts half a second, took {took} ms"
+        (200.0..300.0).contains(&took),
+        "the fade lasts 0.2 s, took {took} ms"
     );
     assert!(!s.switch_stage_running());
 }

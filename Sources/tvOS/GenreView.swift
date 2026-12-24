@@ -9,10 +9,8 @@ struct GenreView: View {
     let model: AppModel
     let name: String
 
-    @State private var items: [Item] = []
-    @State private var loads = true
-    /// The server did not answer, as opposed to "nothing in this genre".
-    @State private var disrupted = false
+    /// The same paged list as on the iPhone (`GenreModel`).
+    @State private var state = GenreModel()
     @State private var trouble = Trouble.unreachable
 
     private var columns: [GridItem] {
@@ -30,7 +28,7 @@ struct GenreView: View {
                     .padding(.bottom, Theme.titleSpacing)
 
                 LazyVGrid(columns: columns, alignment: .leading, spacing: Theme.latticeRow) {
-                    ForEach(items) { item in
+                    ForEach(state.items) { item in
                         NavigationLink(value: item) {
                             SwiftlyTile(image: model.imageURL(for: item, maxHeight: 600,
                                                               portrait: true),
@@ -47,9 +45,21 @@ struct GenreView: View {
                         }
                         .buttonStyle(TileStyle())
                         .tileMenu(item, model: model)
+                        // As in the library: the next page is there before focus reaches the bottom.
+                        .onAppear {
+                            guard state.solvesLoadMoreOut(item.id, columns: Theme.gridColumns) else { return }
+                            Task { await loadMore() }
+                        }
                     }
                 }
                 .padding(.horizontal, Theme.edgePage)
+
+                // A failed "load more" is not an end, as in the library.
+                if state.stillMorePresent, state.moreFailed {
+                    Button("Erneut versuchen") { Task { await loadMore() } }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, SwiftlyTokens.TV.Spacing.xs)
+                }
             }
             .padding(.bottom, Theme.completionPadding)
         }
@@ -57,7 +67,7 @@ struct GenreView: View {
         .lookGlow()
         .ignoresSafeArea()
         .overlay {
-            if loads {
+            if state.loads {
                 // No loading ring; the grid stands in its final shape, as in library, saved list and search. This page was the only genre version that showed a black screen while loading.
                 // No grey grid while loading: the titles fade in when they are there.
                 Color.clear
@@ -65,30 +75,30 @@ struct GenreView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .padding(.top, Theme.barBottom + 90)
                     .transition(.opacity)
-            } else if disrupted {
-                // Disturbed is not empty: `title(genre:)` returns `nil` when the server does not answer; `?? []` turned that into an empty list and the page claimed the genre was empty. Same text as the library.
+            } else if state.disrupted {
+                // Disturbed is not empty: a server that does not answer must not read as "nothing in this genre". Same text as the library.
                 SwiftlyStatusPage.serverDived(model, trouble: trouble, retry: { Task { await load() } })
-            } else if items.isEmpty {
+            } else if state.items.isEmpty {
                 // A way out, not a dead-end sign.
                 SwiftlyStatusPage(symbol: "tag", title: "Nichts in diesem Genre",
                             text: "In diesem Genre gibt es auf deinem Server gerade keine Filme und Serien.",
                             primary: ("Aktualisieren", { Task { await load() } }))
             }
         }
-        .animation(Theme.reveal, value: loads)
+        .animation(Theme.reveal, value: state.loads)
         .task(id: name) { await load() }
+        .asksWhenServerSilent(model, silent: state.waitsForServer && !(state.disrupted && !trouble.mayPass)) { await state.askAgain(page) }
         // Seen/saved elsewhere: reload quietly, the list stays.
-        .onChange(of: model.pagesRefresh) { _, _ in Task { await load(still: true) } }
+        .onChange(of: model.pagesRefresh) { _, _ in Task { await load() } }
     }
 
-    private func load(still: Bool = false) async {
-        if !still { loads = true }
-        let answer = await model.title(genre: name, limit: 200)
-        // Reloaded quietly and failed: the old state stays.
-        if still, answer == nil { return }
-        disrupted = answer == nil
-        trouble = disrupted ? model.lastTrouble : .unreachable
-        items = ListRules.withoutDouble(answer ?? [])
-        loads = false
+    private func load() async { await state.load(page) }
+
+    private func loadMore() async { await state.loadMore(page) }
+
+    private func page(_ count: Int, _ since: Int) async -> (items: [Item], total: Int)? {
+        let answer = await model.titleWithNumber(genre: name, limit: count, startIndex: since)
+        if answer == nil { trouble = model.lastTrouble }
+        return answer
     }
 }

@@ -2,22 +2,15 @@
 //! template space of `swiftly_ui::icons::rasterize` so they have the same shape on every OS. The shared icon set
 //! (`check`, `x`) is reused through `Icons`; the spinner uses its spokes.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::rc::Rc;
 use swiftly_render::Color;
 use swiftly_ui::icons::{Icons, rasterize};
-use swiftly_ui::{Cx, ImageId, Node, Paint};
+use swiftly_ui::{Cx, Node, Paint};
 
-type Cache = Rc<RefCell<HashMap<(&'static str, u32), Option<ImageId>>>>;
-
-/// A cache of rasterised player glyphs.
+/// The player's glyphs over the shared cache of rasterised icons.
 #[derive(Clone)]
 pub struct Glyphs {
-    cx: Cx,
     scale: f32,
     icons: Icons,
-    cache: Cache,
 }
 
 fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> String {
@@ -177,6 +170,11 @@ fn path(name: &str) -> String {
 fn asset_of(name: &str) -> Option<(&'static str, bool)> {
     match name {
         "check" => Some(("check", true)),
+        "minus" => Some(("minus", true)),
+        "plus" => Some(("plus", true)),
+        "clock" => Some(("clock", true)),
+        "text-aa" => Some(("text-aa", true)),
+        "magnifying-glass" => Some(("magnifying-glass", true)),
         "x" => Some(("x", true)),
         "caret-down" => Some(("caret-down", true)),
         "caret-left" => Some(("caret-left", true)),
@@ -185,6 +183,13 @@ fn asset_of(name: &str) -> Option<(&'static str, bool)> {
         "pause" => Some(("pause.fill", false)),
         "skip-end" => Some(("skip-forward.fill", false)),
         "captions" => Some(("subtitles", true)),
+        // Catalyst's pills and circles: `captions.bubble.fill`, `rectangle.stack.fill`, `display`,
+        // `arrow.up.left.and.arrow.down.right` and its twin (`IconMap.swift`).
+        "captions-fill" => Some(("subtitles.fill", false)),
+        "stack-fill" => Some(("stack.fill", false)),
+        "display" => Some(("monitor", true)),
+        "expand" => Some(("arrows-out-simple", true)),
+        "collapse" => Some(("arrows-in-simple", true)),
         "speaker" => Some(("speaker-high", false)),
         "sliders" => Some(("sliders-horizontal", true)),
         "stack" => Some(("stack", true)),
@@ -193,6 +198,10 @@ fn asset_of(name: &str) -> Option<(&'static str, bool)> {
         "television" => Some(("television", true)),
         "users" => Some(("users", true)),
         "warning" => Some(("warning.fill", false)),
+        "warning-outline" => Some(("warning", true)),
+        "gauge" => Some(("gauge", true)),
+        "moon" => Some(("moon", true)),
+        "chart-bar" => Some(("chart-bar", true)),
         "goforward" => Some(("arrow-clockwise", true)),
         "gobackward" => Some(("arrow-counter-clockwise", true)),
         // The window button's arrows (up-left / down-right, `IconMap`: arrow.up.left.and.arrow.down.right) are drawn
@@ -210,10 +219,8 @@ impl Glyphs {
     /// Glyphs for `cx` drawn at `scale` pixels per point.
     pub fn new(cx: &Cx, scale: f32) -> Glyphs {
         Glyphs {
-            cx: cx.clone(),
             scale,
             icons: Icons::new(cx, scale),
-            cache: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 
@@ -224,17 +231,17 @@ impl Glyphs {
         let asset = asset_of(name);
         if let Some((asset, outlined)) = asset {
             // The skip rings keep their ring on the box centre (the seconds are centred in the same box).
-            if matches!(name, "goforward" | "gobackward") {
+            // Play and pause too: the symbol sits on its template's centre (the triangle is 2 pt right of the box middle at 48 pt,
+            // `catalyst-player.png`).
+            if matches!(name, "goforward" | "gobackward" | "play" | "pause") {
                 return self.icons.node_template(asset, pt, outlined, tint);
             }
             return self.icons.node(asset, pt, outlined, tint);
         }
         let px = ((pt * self.scale).ceil() as u32).max(8);
-        let cached = self.cache.borrow().get(&(name, px)).copied();
-        let id = cached.unwrap_or_else(|| {
-            let id = self.cx.add_image(px, px, &rasterize(&path(name), px, true));
-            self.cache.borrow_mut().insert((name, px), id);
-            id
+        // In the cache every player shares: with one of its own, each film added the loader's arcs to the page again.
+        let id = self.icons.kept((format!("glyph:{name}"), px), px, px, || {
+            rasterize(&path(name), px, true)
         });
         match id {
             Some(id) => {
@@ -276,6 +283,32 @@ mod tests {
                 img[(y * px as usize + x) * 4 + 3] > 128
             })
         })
+    }
+
+    /// F-394: every film started a new set of glyphs and added the loader's arcs to the image page again.
+    #[test]
+    fn the_next_player_takes_no_new_room_for_its_glyphs() {
+        use super::Glyphs;
+        use swiftly_render::Color;
+        use swiftly_ui::Cx;
+        let cx = Cx::deterministic();
+        let player = || {
+            let g = Glyphs::new(&cx, 2.0);
+            for i in 0..12 {
+                let _ = g.arc(i, 34.0, Color::new(1.0, 1.0, 1.0, 1.0));
+            }
+            cx.images.borrow().cursor()
+        };
+        let first = player();
+        assert_ne!(first, (0, 0, 0), "the arcs are on the page");
+        assert_eq!(player(), first, "the second film");
+    }
+
+    /// "Früher" and "Später" kept the room of their symbols but showed none.
+    #[test]
+    fn the_time_buttons_have_their_symbols() {
+        assert_eq!(asset_of("minus"), Some(("minus", true)));
+        assert_eq!(asset_of("plus"), Some(("plus", true)));
     }
 
     #[test]

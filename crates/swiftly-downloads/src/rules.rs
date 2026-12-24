@@ -252,7 +252,7 @@ impl DownloadRules {
     }
 
     /// "0,84 von 2,31 GB": both numbers in the same unit, with fixed decimals. The total sets
-    /// the unit: GB with two decimals, MB with none, KB with none. Returns `(loaded, total)`;
+    /// the unit: GB with two decimals, MB with none, kB with none. Returns `(loaded, total)`;
     /// the total carries the unit.
     pub fn progress(loaded: i64, total: i64, decimal_separator: &str) -> (String, String) {
         let (divider, unit, set): (f64, &str, usize) = if total >= 1_000_000_000 {
@@ -260,7 +260,7 @@ impl DownloadRules {
         } else if total >= 1_000_000 {
             (1e6, "MB", 0)
         } else {
-            (1e3, "KB", 0)
+            (1e3, "kB", 0)
         };
         let figure = |b: i64| size_text::fixed(b.max(0) as f64 / divider, set, decimal_separator);
         // Swift: `min(loaded, max(total, loaded))`, which is `loaded`.
@@ -307,6 +307,21 @@ impl DownloadRules {
     /// The finished and unfinished downloads of a list in play order (core rule), for every offline episode list.
     pub fn episode_order(entries: &[DownloadItem]) -> Vec<&DownloadItem> {
         in_play_order(entries)
+    }
+
+    /// The finished episodes of a series on this device, in play order: what a series page lists while the server does not
+    /// answer. With `season` only that season, plus the episodes whose season is not known.
+    pub fn episodes_here<'a>(
+        entries: &'a [DownloadItem],
+        series: &str,
+        season: Option<i64>,
+    ) -> Vec<&'a DownloadItem> {
+        in_play_order(entries.iter().filter(|e| {
+            e.state == DownloadState::Done
+                && e.art == Art::Episode
+                && e.series_identifier.as_deref() == Some(series)
+                && (season.is_none() || e.season.is_none() || e.season == season)
+        }))
     }
 
     /// Has this playback reached the end? From 90 % a title counts as watched.
@@ -469,6 +484,13 @@ impl ProgressEstimator {
     /// A fresh estimator.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// What a page finds when it opens beside a running transfer. When these bytes came is not known, so no pace is computed
+    /// from here to the next report.
+    pub fn begin(&mut self, loaded: i64, total: i64, time: f64) {
+        self.report(loaded, total, time);
+        self.halt();
     }
 
     /// A report from the transfer, `time` in seconds on any consistent clock.

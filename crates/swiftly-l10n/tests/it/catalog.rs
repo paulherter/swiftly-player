@@ -5,6 +5,11 @@ use swiftly_l10n::{Arg, Locale, PluralCategory, Translator, codegen, plural, sou
 
 /// The number of keys in `direct-only.txt`.
 const DIRECT_ONLY_KEYS: usize = 27;
+/// The number of keys in `share.json` and in `share-receive.json`.
+const SHARE_KEYS: usize = 32;
+const SHARE_RECEIVE_KEYS: usize = 6;
+/// All of them, in every build that has every feature.
+const ALL_KEYS: usize = 2139;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -29,15 +34,15 @@ fn tr(tag: &str) -> Translator {
 fn key_counts_match_the_sources() {
     let cat = Catalog::builtin();
     // Hard numbers, so a silently shrinking catalogue is caught even without the sources. A build without the
-    // `supporter-key` feature (the Play core) lacks the texts of `direct-only.txt`.
-    let hidden = if cfg!(feature = "supporter-key") {
-        0
-    } else {
-        DIRECT_ONLY_KEYS
-    };
-    assert_eq!(cat.entries().len(), 2076 - hidden);
+    // `supporter-key` feature (the Play core) lacks the texts of `direct-only.txt`, one without `share` or `share-receive`
+    // those of connecting devices.
+    let without = |has: bool, keys: usize| if has { 0 } else { keys };
+    let hidden = without(cfg!(feature = "supporter-key"), DIRECT_ONLY_KEYS)
+        + without(cfg!(feature = "share"), SHARE_KEYS)
+        + without(cfg!(feature = "share-receive"), SHARE_RECEIVE_KEYS);
+    assert_eq!(cat.entries().len(), ALL_KEYS - hidden);
     for lang in ["de", "en", "ru"] {
-        assert_eq!(cat.key_count(lang), 2076 - hidden, "{lang}");
+        assert_eq!(cat.key_count(lang), ALL_KEYS - hidden, "{lang}");
     }
     assert_eq!(cat.languages(), vec!["de", "en", "ru"]);
     assert_eq!(cat.info_plist().len(), 3);
@@ -56,9 +61,8 @@ fn key_counts_match_the_sources() {
         .iter()
         .filter(|e| e.origin == Origin::Package)
         .count();
-    if cfg!(feature = "supporter-key") {
-        assert_eq!((app_only, both, package_only), (1937, 74, 65));
-    }
+    // None of the hidden texts is one the package ships.
+    assert_eq!((app_only + hidden, both, package_only), (1992, 82, 65));
 
     // The counts come from the translation files (the source of the catalogue), not from the Apple files.
     let t = swiftly_l10n::files::load(&root()).unwrap();
@@ -66,11 +70,13 @@ fn key_counts_match_the_sources() {
         let in_files: usize = [
             swiftly_l10n::files::Group::App,
             swiftly_l10n::files::Group::Direct,
+            swiftly_l10n::files::Group::Share,
+            swiftly_l10n::files::Group::ShareReceive,
         ]
         .iter()
         .map(|g| t.table(lang, *g).map_or(0, |table| table.len()))
         .sum();
-        assert_eq!(in_files, 2076, "translations/{lang}");
+        assert_eq!(in_files, ALL_KEYS, "translations/{lang}");
         let info = t
             .table(lang, swiftly_l10n::files::Group::System)
             .map_or(0, |table| table.len());
@@ -81,7 +87,7 @@ fn key_counts_match_the_sources() {
     assert!(stats.contains(&SourceStat {
         source: "Localizable.xcstrings",
         lang: "ru",
-        keys: 2076 - 65
+        keys: ALL_KEYS - 65
     }));
 }
 
@@ -218,7 +224,8 @@ fn every_plural_form_round_trips() {
                 let Some(n) = (0..5000i64).find(|n| plural::category(lang, *n) == *c) else {
                     continue;
                 };
-                let want = form.replace("%lld", &n.to_string());
+                // `%%` is a literal percent sign in the source, so the rendered text has one `%`.
+                let want = form.replace("%lld", &n.to_string()).replace("%%", "%");
                 let got = Translator::new(Locale::parse(lang)).plural(e.key, n, &[]);
                 assert_eq!(got, want, "{:?} [{lang}] {}", e.key, c.as_str());
                 checked += 1;
@@ -275,8 +282,8 @@ fn fallback_chain_language_english_german() {
     // Locale tags with region and encoding suffixes resolve to the language.
     assert_eq!(tr("ru_RU.UTF-8").t(key), tr("ru").t(key));
     assert_eq!(Locale::parse("pt-br").tag(), "pt-BR");
-    assert_eq!(Locale::parse("").tag(), "de");
-    assert_eq!(Locale::parse("???").tag(), "de");
+    assert_eq!(Locale::parse("").tag(), "en");
+    assert_eq!(Locale::parse("???").tag(), "en");
     // The plural rule follows the language of the text, not the requested one:
     // Portuguese asks, English text answers, so 0 is plural ("0 episodes").
     assert_eq!(tr("pt").plural("%lld Folgen", 0, &[]), "0 episodes");
@@ -558,6 +565,50 @@ fn a_build_with_the_feature_has_every_direct_only_text() {
     }
 }
 
+/// Connecting devices is a switch: a build without it has none of its texts, one that only gives has none of the other side.
+#[test]
+fn texts_of_connecting_devices_are_only_in_builds_with_the_switch() {
+    use swiftly_l10n::files::Group;
+    let t = swiftly_l10n::files::load(&root()).unwrap();
+    let cat = Catalog::builtin();
+    for (group, has, keys) in [
+        (Group::Share, cfg!(feature = "share"), SHARE_KEYS),
+        (
+            Group::ShareReceive,
+            cfg!(feature = "share-receive"),
+            SHARE_RECEIVE_KEYS,
+        ),
+    ] {
+        let table = t.table("de", group).unwrap();
+        assert_eq!(table.len(), keys, "{group:?}");
+        for key in table.keys() {
+            assert_eq!(cat.get(key).is_some(), has, "{group:?} {key:?}");
+        }
+    }
+}
+
+/// The app's own table and that of the switch, on Apple. The other side of connecting is in neither: Apple devices only give.
+#[test]
+fn no_apple_file_has_a_text_of_a_device_that_is_connected() {
+    use swiftly_l10n::files::Group;
+    let t = swiftly_l10n::files::load(&root()).unwrap();
+    let read = |path: &str| {
+        let text = std::fs::read_to_string(root().join(path)).unwrap();
+        source::parse_xcstrings(&text).unwrap()
+    };
+    let (app, share) = (read(source::APP_XCSTRINGS), read(source::SHARE_XCSTRINGS));
+    for key in t.table("de", Group::Share).unwrap().keys() {
+        assert!(!app.contains_key(key), "{key:?} is in every Apple build");
+        assert!(share.contains_key(key), "{key:?} is missing");
+    }
+    for key in t.table("de", Group::ShareReceive).unwrap().keys() {
+        assert!(
+            !app.contains_key(key) && !share.contains_key(key),
+            "{key:?}"
+        );
+    }
+}
+
 #[test]
 fn a_missing_language_falls_back_to_english_never_german() {
     use swiftly_l10n::catalog::Entry;
@@ -599,4 +650,27 @@ fn a_missing_language_falls_back_to_english_never_german() {
     assert_eq!(cat.t(&fr, "Gibt es nicht"), "Gibt es nicht");
     assert_eq!(Locale::parse("fr").fallback_chain(), vec!["fr", "en"]);
     assert_eq!(Locale::parse("de").fallback_chain(), vec!["de", "en"]);
+}
+
+/// One way to write a length in English: "1 h 48 min", never "1 hr 48 min".
+#[test]
+fn english_writes_hours_one_way() {
+    for e in Catalog::builtin()
+        .entries()
+        .iter()
+        .filter(|e| e.key.contains("Std."))
+    {
+        let english = tr("en").t(e.key);
+        assert!(
+            !english.split_whitespace().any(|w| w == "hr" || w == "hrs"),
+            "{}: {english}",
+            e.key
+        );
+    }
+}
+
+/// The word stands in a narrow column of the player's quality menu: the long adjective broke in the middle.
+#[test]
+fn russian_original_is_the_short_noun() {
+    assert_eq!(tr("ru").t("Original"), "Оригинал");
 }

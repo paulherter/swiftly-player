@@ -664,6 +664,7 @@ mod tests {
             device_id: "dev".into(),
             plex_machine_id: None,
             plex_account_token: None,
+            plex_is_local: None,
         };
         let transport = CoreTransport::new(server as Arc<dyn crate::transport::HttpClient>);
         SyncPlayModel::build(transport, host, &account, Some("Paul".into()), player).unwrap()

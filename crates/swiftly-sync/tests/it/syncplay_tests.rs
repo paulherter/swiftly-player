@@ -471,3 +471,31 @@ fn seerr_connection_travels() {
     broken.insert("swiftly.seerr".into(), "{".into());
     assert_eq!(step(&broken, None, true), SeerrStep::Push);
 }
+
+/// A negative time: the device gave its connection up by itself, or moved it to https. It never tells the others, whatever
+/// they hold; what they change later still arrives.
+/// Green: `cargo test -p swiftly-sync own_doing`. Red: the same after
+/// `perl -pi -e 's/Less if own_doing => SeerrStep::Nothing/Less if own_doing => SeerrStep::Push/' crates/swiftly-sync/src/settings.rs`.
+#[test]
+fn the_devices_own_doing_is_never_pushed() {
+    use swiftly_seerr::SeerrAccess;
+    use swiftly_sync::settings::SeerrStep;
+    let access = SeerrAccess::new("https://seerr.example", "", &[]);
+    let (t1, t2, t3) = (1000.0, 2000.0, 3000.0);
+    for has in [false, true] {
+        let step = |p: &BTreeMap<String, String>, l| SettingsSync::seerr_step(p, Some(l), has);
+        assert_eq!(step(&BTreeMap::new(), -t2), SeerrStep::Nothing);
+        for theirs in [Some(&access), None] {
+            let at = |t| SettingsSync::seerr_fields(theirs, t);
+            assert_eq!(step(&at(t1), -t2), SeerrStep::Nothing, "older there");
+            assert_eq!(step(&at(t2), -t2), SeerrStep::Nothing, "synced before");
+            assert_eq!(
+                step(&at(t3), -t2),
+                SeerrStep::Adopt(theirs.cloned(), t3),
+                "newer there"
+            );
+            // By hand it is a sign-in or a disconnect, and that travels.
+            assert_eq!(step(&at(t1), t2), SeerrStep::Push);
+        }
+    }
+}

@@ -324,6 +324,14 @@ impl Item {
         )
     }
 
+    /// A library of books or photos: the player shows neither, on no server. Only these named kinds: a mixed library
+    /// comes without a kind and home videos have their own, both stay.
+    pub fn is_books_or_photos(&self) -> bool {
+        self.collection_type
+            .as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case("books") || c.eq_ignore_ascii_case("photos"))
+    }
+
     /// "S1 · F3" (Models.swift:251), German source text. See [`Item::episode_code_with`].
     pub fn episode_code(&self) -> Option<String> {
         self.episode_code_with(&Source)

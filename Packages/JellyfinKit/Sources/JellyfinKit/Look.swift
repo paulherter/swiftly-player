@@ -119,7 +119,7 @@ public enum LookGlow: String, Sendable, Codable, CaseIterable {
     /// The three choices of the home glow setting, in order.
     public static let choices: [LookGlow] = [.none, .off, .soft]
 
-    /// The look's own colour: only supporters wear it (the core's `may_wear`).
+    /// Whether the glow uses the look's own colour (availability is decided by the core).
     public var isColour: Bool { self == .soft || self == .bright }
 
     /// Opacity of the one tone at its center. Soft is the 20 percent of the design;

@@ -46,6 +46,8 @@ struct TabPage<Title: View, Trailing: View, Below: View, Content: View>: View {
     var bottom: CGFloat? = nil
     /// A change scrolls the content to the top (sort, filter, library).
     var order: String = ""
+    /// The list can get much shorter in place: it then never stands past its end (``ScrollInside``).
+    var staysInside = false
     /// The header controls do not react (the looks preview of Start).
     var inactive = false
     /// **The page is a path, not a place** (Profile, Watchlist on the phone): it slides in from the right, so the title row
@@ -74,6 +76,12 @@ struct TabPage<Title: View, Trailing: View, Below: View, Content: View>: View {
     @Environment(\.wide) private var wide
     /// Room the mini player for another device takes above the bar (`ElsewhereMini`).
     @Environment(\.elsewhereMiniRoom) private var elsewhereMiniRoom
+    @Environment(\.statusColumn) private var statusColumn
+    /// Room under the last line over the bar at the bottom: past the bar's veil. Beside the Duo's status column no bar and no veil
+    /// stand there (`SectionBar`), only the old margin.
+    private var barRoom: CGFloat {
+        statusColumn > 0 ? Theme.stripHeight + 12 + elsewhereMiniRoom : Theme.scrollRoom(above: elsewhereMiniRoom)
+    }
     /// The root of a column of the iPad's profile page: it stands as a page of its own (title, no way back, no top row).
     @Environment(\.screenTopGap) private var screenTopGap
     @Environment(\.padColumnRoot) private var padColumnRoot
@@ -136,9 +144,9 @@ struct TabPage<Title: View, Trailing: View, Below: View, Content: View>: View {
             .modifier(RunsToTrailingEdge())
             // Only the content steps back under the opening player; header, glow and bar stay still.
             .swiftlyRecedesForPlayer()
-            // Winter's snow on every tab.
+            // Winter's snow on the root page of a snowing section (``Region/snows``, set by `MainView`).
             .snowFall(active: sectionActive)
-            .toTop(order: order, anotherTime: anotherTime, active: sectionActive)
+            .toTop(order: order, anotherTime: anotherTime, active: sectionActive, staysInside: staysInside)
             // The finger's path, zero at rest; past 44 pt (value rail, header fade) nothing changes any more.
             .onScrollGeometryChange(for: CGFloat.self) {
                 $0.contentOffset.y + $0.contentInsets.top
@@ -148,7 +156,7 @@ struct TabPage<Title: View, Trailing: View, Below: View, Content: View>: View {
                 if scrollsAway { travelled.setDown(new, until: .greatestFiniteMagnitude) }
                 else if pushedNow?.stacked == true { travelled.setDown(new, until: SwiftlyHeaderTheme.stackedTravel) }
             }
-            .contentMargins(.bottom, bottom ?? (wide ? 24 : Theme.stripHeight + 12 + elsewhereMiniRoom), for: .scrollContent)
+            .contentMargins(.bottom, bottom ?? (wide ? 24 : barRoom), for: .scrollContent)
             // The look's glow, the same on every root page; it goes up with the content (A3).
             // Not in an iPad two-column page (profile): each column glowed on its own, two glows side by side; element-18 shows the profile
             // without one, like every settings subpage.
@@ -306,12 +314,12 @@ struct PlaceLink<Label: View>: View {
 
 extension TabPage where Title == TabPageTitle {
     /// The plain page title (`Theme.titleLarge`).
-    init(_ title: Text, model: AppModel, search: TabSearch? = nil, bottom: CGFloat? = nil, order: String = "",
+    init(_ title: Text, model: AppModel, search: TabSearch? = nil, bottom: CGFloat? = nil, order: String = "", staysInside: Bool = false,
          inactive: Bool = false, pushed: PushedTitle? = nil, opaqueHeader: Bool = false, titleless: Bool = false,
          onSwitch: (() -> Void)? = nil, glowImage: URL? = nil, glowError: Bool = false,
          @ViewBuilder trailing: @escaping () -> Trailing,
          @ViewBuilder below: @escaping (CGFloat) -> Below, @ViewBuilder content: @escaping () -> Content) {
-        self.init(model: model, search: search, bottom: bottom, order: order, inactive: inactive, pushed: pushed,
+        self.init(model: model, search: search, bottom: bottom, order: order, staysInside: staysInside, inactive: inactive, pushed: pushed,
                   opaqueHeader: opaqueHeader, titleless: titleless, compact: CompactTitle(text: title, onSwitch: onSwitch), glowImage: glowImage, glowError: glowError,
                   title: { TabPageTitle(title) }, trailing: trailing, below: below, content: content)
     }
@@ -352,6 +360,7 @@ private struct TabPageHeader<Title: View, Trailing: View, Below: View>: View {
     @Environment(\.screenTopGap) private var screenTopGap
     @Environment(\.placeClose) private var placeClose
     @Environment(\.padColumnRoot) private var padColumnRoot
+    @Environment(\.closeOverColumn) private var closeOverColumn
     /// Height of the header content at rest, measured outside the search state (A5).
     @State private var restHeight: CGFloat = 0
 
@@ -376,7 +385,7 @@ private struct TabPageHeader<Title: View, Trailing: View, Below: View>: View {
                           leadingInset: pushed == nil || placeRoot ? margin : Theme.backInset,
                           trailingInset: pushed == nil ? margin : Theme.backInset,
                           top: padTop ? Theme.padTitleTop
-                              : (wide ? Theme.placeHeaderTop(columns: padColumnRoot) : 0) + screenTopGap
+                              : (wide ? Theme.placeHeaderTop(columns: padColumnRoot || closeOverColumn) : 0) + screenTopGap
                                 + (windowButtons ? WindowButtons.height : 0)
                                 + (placeClose != nil && pushed != nil ? Theme.placeSheetTop : 0),
                           rowBottom: pushed == nil && (search?.shownAtRest ?? false) ? 12 : 0,
@@ -509,6 +518,107 @@ private extension View {
 }
 #endif
 
+/// How a block stands in the middle of the window and not in the middle of what is left under the header. The iPhone's greeting
+/// had no such correction and stood about 26 pt too low (F-32).
+enum SubpageMiddle {
+    /// The room to add under the block, so both sides of it lose the same.
+    static func givenBack(top: CGFloat, bottom: CGFloat) -> CGFloat { max(0, top - bottom) }
+}
+
+/// How a form page (`Subpage(form:)`) keeps its end in sight when the room shrinks.
+enum FormEnd {
+    static let space = "subpage-form", end = "subpage-form-end", firstField = "subpage-form-first-field"
+    static let fieldsTop = "subpage-form-fields-top", fieldsEnd = "subpage-form-fields-end"
+    /// The air under the fields when the keyboard is right below them.
+    static let fieldsAir: CGFloat = SwiftlyTokens.Spacing.md
+
+    enum Travel: Equatable {
+        /// Everything fits, or the page has no field of its own.
+        case rest
+        /// The end is this far out of sight and may come up.
+        case end(CGFloat)
+        /// More is missing than stands above the first field: the field stays in sight, no further.
+        case firstField
+    }
+
+    /// - firstField: where the first field starts in the block; `nil` on a page that marks none, which stays where it is.
+    static func travel(block: CGFloat, room: CGFloat, firstField: CGFloat?) -> Travel {
+        guard let firstField, room > 0 else { return .rest }
+        let missing = (block - room).rounded(.up)
+        return missing <= 0 ? .rest : missing <= firstField ? .end(missing) : .firstField
+    }
+
+    /// Wide: only the fields with their error line have to stay in sight, the buttons under them may go behind the keyboard.
+    static func travel(fields: ClosedRange<CGFloat>?, room: CGFloat) -> Travel {
+        guard let fields else { return .rest }
+        return travel(block: fields.upperBound + fieldsAir, room: room, firstField: fields.lowerBound)
+    }
+
+    /// A line under the fields that goes away again (a wrong PIN, until the next digit) does not pull the page back down.
+    static func moves(from old: Travel, to new: Travel) -> Bool {
+        if case .end(let before) = old, case .end(let now) = new { return now > before }
+        return new != .rest
+    }
+}
+
+private struct FormFirstFieldKey: EnvironmentKey { static let defaultValue: Binding<CGFloat?>? = nil }
+extension EnvironmentValues {
+    fileprivate var formFirstField: Binding<CGFloat?>? {
+        get { self[FormFirstFieldKey.self] }
+        set { self[FormFirstFieldKey.self] = newValue }
+    }
+}
+private struct FormFirstField: ViewModifier {
+    @Environment(\.formFirstField) private var place
+    func body(content: Content) -> some View {
+        content
+            .id(FormEnd.firstField)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(FormEnd.space)).minY } action: { place?.wrappedValue = $0 }
+    }
+}
+private struct FormFieldsKey: EnvironmentKey { static let defaultValue: Binding<ClosedRange<CGFloat>?>? = nil }
+extension EnvironmentValues {
+    fileprivate var formFields: Binding<ClosedRange<CGFloat>?>? {
+        get { self[FormFieldsKey.self] }
+        set { self[FormFieldsKey.self] = newValue }
+    }
+}
+
+/// **The fields of a form page and the error line under them.** On wide layouts (iPad) the page keeps this group above the keyboard;
+/// the system alone only shows the line of text, so half a PIN cell and the error stayed hidden. Draws nothing of its own.
+struct FormFields<Content: View>: View {
+    /// `false` while the page has more fields below the group: whoever types there is not pulled back up to it.
+    var active = true
+    @ViewBuilder var content: () -> Content
+    @Environment(\.formFields) private var place
+    @State private var stands: ClosedRange<CGFloat>?
+
+    var body: some View {
+        VStack(spacing: 0) { content() }
+            .id(FormEnd.fieldsTop)
+            .overlay(alignment: .bottom) {
+                // Hangs under the group without taking room: what is scrolled to, so the air comes along.
+                Color.clear.frame(height: FormEnd.fieldsAir)
+                    .id(FormEnd.fieldsEnd)
+                    .alignmentGuide(.bottom) { $0[.top] }
+                    .allowsHitTesting(false)
+            }
+            .onGeometryChange(for: ClosedRange<CGFloat>.self) {
+                let f = $0.frame(in: .named(FormEnd.space))
+                return f.minY...max(f.minY, f.maxY)
+            } action: { stands = $0; place?.wrappedValue = active ? $0 : nil }
+            .onChange(of: active) { _, on in place?.wrappedValue = on ? stands : nil }
+            .onDisappear { place?.wrappedValue = nil }
+    }
+}
+
+extension View {
+    /// Marks the first field of a form page: the page then keeps its last line above the buttons while the keyboard is up.
+    @ViewBuilder func formFirstField(_ first: Bool = true) -> some View {
+        if first { modifier(FormFirstField()) } else { self }
+    }
+}
+
 /// **A page one level deeper.** The app's back button and the title in `SubpageHeader`, no glow, no system bar (its glass
 /// back button would stand above ours), the swipe from the edge goes back.
 ///
@@ -539,16 +649,22 @@ struct Subpage<Content: View, Right: View, Dock: View>: View {
     @ViewBuilder var content: () -> Content
     @ViewBuilder var dock: () -> Dock
     @Environment(\.wide) private var wide
+    /// Form: the height of the block on its own, where its first field stands in it, and how far the end is out of sight.
+    @State private var formHeight: CGFloat = 0
+    @State private var formFirstField: CGFloat?
+    /// Form, wide: where the fields with their error line stand in the block (``FormFields``).
+    @State private var formFields: ClosedRange<CGFloat>?
     /// Where a sign-in flow sits (its settings title, or none on the first start); a form without its own title uses it.
     @Environment(\.loginChrome) private var chrome
+    @Environment(\.closeOverColumn) private var closeOverColumn
+    @Environment(\.windowButtons) private var windowButtons
 
     @ViewBuilder var body: some View {
         if case .place = layout {
             framed
         } else {
+            // No snow on subpages: Winter snows only on the root pages of its sections (``Region/snows``).
             framed
-                // Winter's snow on every subpage, like the tabs (``snowFall(active:)``).
-                .snowFall()
             #if os(iOS)
                 .overApp(overApp)
             #endif
@@ -578,9 +694,12 @@ struct Subpage<Content: View, Right: View, Dock: View>: View {
                 Theme.reason.ignoresSafeArea()
                 LookGlowLayer(glow: glow).ignoresSafeArea().allowsHitTesting(false)
                 GeometryReader { geo in
+                    ScrollViewReader { reader in
                     ScrollView {
                         VStack(spacing: 0) {
                             content()
+                                .environment(\.formFirstField, $formFirstField)
+                                .environment(\.formFields, $formFields)
                             // Wide (iPad, Mac window): the buttons belong to the group, right under it, and the group stands in
                             // the middle. Narrow (iPhone) keeps them at the bottom edge, above the keyboard.
                             if wide {
@@ -590,20 +709,37 @@ struct Subpage<Content: View, Right: View, Dock: View>: View {
                             .environment(\.loginFormCentred, centered)
                             .frame(maxWidth: Theme.formWidth)
                             .padding(.horizontal, Theme.margin(wide: wide))
-                            // A block that stands in the middle on a wide screen keeps the same air above and below, and the room
+                            // A block that stands in the middle keeps the same air above and below, and the room
                             // the header takes at the top is given back at the bottom: the block's middle is the window's middle,
                             // not the middle of what is left under the header.
-                            .padding(.top, wide ? (centredBlock ? SwiftlyTokens.Spacing.xl : 96) : SwiftlyTokens.Spacing.sm)
+                            .padding(.top, centredBlock ? SwiftlyTokens.Spacing.xl : wide ? 96 : SwiftlyTokens.Spacing.sm)
                             .padding(.bottom, SwiftlyTokens.Spacing.xl)
-                            .padding(.bottom, wide && centredBlock ? max(0, geo.safeAreaInsets.top - geo.safeAreaInsets.bottom) : 0)
+                            .padding(.bottom, centredBlock ? SubpageMiddle.givenBack(top: geo.safeAreaInsets.top, bottom: geo.safeAreaInsets.bottom) : 0)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { formHeight = $0 }
+                            .coordinateSpace(.named(FormEnd.space))
                             // One fixed slot from the top on every sign-in page and both device sizes: never centred, so the
                             // title keeps its height from page to page and the keyboard does not move it.
                             .frame(maxWidth: .infinity, minHeight: geo.size.height,
                                    alignment: centredBlock ? .center
                                               : middleRow ? Alignment(horizontal: .center, vertical: .loginMiddle) : .top)
+                            .id(FormEnd.end)
                     }
                     .scrollBounceBehavior(.basedOnSize)
                     .scrollDismissesKeyboard(.interactively)
+                    // **A form with fields keeps its last line above the buttons** when the keyboard or an error line takes the room:
+                    // the page moves up by what is missing. One turn later, once the scroll view has its new insets.
+                    // Wide: the fields and their error line, above the keyboard.
+                    .onChange(of: wide ? FormEnd.travel(fields: formFields, room: geo.size.height)
+                                       : FormEnd.travel(block: formHeight, room: geo.size.height, firstField: formFirstField)) { old, travel in
+                        guard wide ? FormEnd.moves(from: old, to: travel) : travel != .rest else { return }
+                        Task { @MainActor in
+                            withAnimation(Theme.motionReduced ? nil : SwiftlyMotion.standard) {
+                                if case .firstField = travel { reader.scrollTo(wide ? FormEnd.fieldsTop : FormEnd.firstField, anchor: .top) }
+                                else { reader.scrollTo(wide ? FormEnd.fieldsEnd : FormEnd.end, anchor: .bottom) }
+                            }
+                        }
+                    }
+                    }
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -612,6 +748,7 @@ struct Subpage<Content: View, Right: View, Dock: View>: View {
                 } else {
                     HStack { if let back { SwiftlyBackButton(perform: back) } else { Color.clear.frame(width: 44, height: 44) }; Spacer() }
                         .padding(.horizontal, Theme.backInset == 2 ? Theme.margin(wide: wide) - 12 : Theme.backInset)  // iOS: the detail pages' place
+                        .padding(.top, closeOverColumn ? Theme.placeHeaderTop(columns: true) : windowButtons ? WindowButtons.height : 0)  // on the X's line, as `SubpageHeader`
                 }
             }
             #if os(iOS)
@@ -626,6 +763,19 @@ struct Subpage<Content: View, Right: View, Dock: View>: View {
                     .frame(maxWidth: Theme.formWidth)
                     .padding(.horizontal, Theme.margin(wide: wide)).padding(.bottom, SwiftlyTokens.Spacing.md)
                     .frame(maxWidth: .infinity)
+                    // The buttons stand on the page's own ground: a line scrolled this far fades out above them and never shows
+                    // around or behind them.
+                    .background {
+                        if Dock.self != EmptyView.self {
+                            Theme.reason.ignoresSafeArea(edges: .bottom)
+                                .overlay(alignment: .top) {
+                                    LinearGradient(colors: [Theme.reason.opacity(0), Theme.reason], startPoint: .top, endPoint: .bottom)
+                                        .frame(height: SwiftlyTokens.Spacing.md)
+                                        .offset(y: -SwiftlyTokens.Spacing.md)
+                                        .allowsHitTesting(false)
+                                }
+                        }
+                    }
                 }
             }
         }

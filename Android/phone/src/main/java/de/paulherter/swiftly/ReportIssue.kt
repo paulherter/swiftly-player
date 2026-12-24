@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
@@ -34,7 +33,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.rustcore.ReportIssueFlow
-import de.paulherter.swiftly.rustcore.ReportIssueInfo
 import de.paulherter.swiftly.rustcore.ReportIssuePhase
 import de.paulherter.swiftly.rustcore.SeerrAdminScreen
 import de.paulherter.swiftly.rustcore.SeerrMenuKind
@@ -42,6 +40,8 @@ import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Texts
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.SwiftlySheetTitle
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.design.smoothRoundedShape
 import kotlinx.coroutines.CancellationException
@@ -63,7 +63,7 @@ private const val REPORT_ENTRY = "problem-melden"
 internal suspend fun seerrReportEntry(app: SwiftlyApplication): String? = withContext(Dispatchers.IO) {
     try {
         // The menu rule needs the account's rights: read them first (single-flight in the core), else the list is empty on a first run.
-        val hub = app.seerr.hub()
+        val hub = app.seerr.ready().hub()
         if (hub.ensureAvailable()) hub.titleMenu().firstOrNull { it.kind == SeerrMenuKind.REPORT_PROBLEM }?.text else null
     } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 }
@@ -75,7 +75,7 @@ internal suspend fun reportIssueOpen(app: SwiftlyApplication, itemId: String, se
     val account = app.rk.account() ?: return false
     val flow = withContext(Dispatchers.IO) {
         try {
-            val flow = SeerrAdminScreen(app.seerr.hub()).reportFlow()
+            val flow = SeerrAdminScreen(app.seerr.ready().hub()).reportFlow()
             if (app.rk.core().reportStartItem(flow, account, Texts.language, itemId, seconds)) flow else null
         } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
     } ?: return false
@@ -94,17 +94,16 @@ private fun ColumnScope.ReportIssueContent(flow: ReportIssueFlow, close: () -> U
     val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
     // Everything that can scroll away: heading, title, the four kinds, the field, an error line.
-    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-        androidx.compose.material3.Text(info.heading, style = Theme.categoryLarge, color = Theme.font, maxLines = 1,
-            modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 5.dp, bottom = 14.dp))
-        Column(Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(bottom = 10.dp)) {
+    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling())) {
+        SwiftlySheetTitle(info.heading)
+        if (info.title.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(bottom = SwiftlyTokens.Spacing.sm.dp)) {
             Text1(info.title, semibold = true)
             info.line?.let { Text1(it, quiet = true) }
         }
         if (info.phase is ReportIssuePhase.Sent) {
             Row(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight).padding(horizontal = Theme.edgeSpacing)
                     .semantics { contentDescription = "report-sent" },
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
                 Symbol(Glyph.CheckmarkCircle, 18.dp, color = Theme.accent)
                 androidx.compose.material3.Text(info.sentText, style = Theme.body, color = Theme.font)
             }
@@ -117,8 +116,8 @@ private fun ColumnScope.ReportIssueContent(flow: ReportIssueFlow, close: () -> U
                     if (k.selected) Symbol(Glyph.Checkmark, 14.dp, color = Theme.accent, strength = Strength.Semibold)
                 }
             }
-            Box(Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing, vertical = 10.dp).clip(smoothRoundedShape(Theme.cornerField))
-                    .background(Theme.area).padding(horizontal = 14.dp, vertical = 11.dp)) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing, vertical = SwiftlyTokens.Spacing.sm.dp).clip(smoothRoundedShape(Theme.cornerField))
+                    .background(Theme.area).padding(SwiftlyTokens.Spacing.md.dp)) {
                 if (info.message.isEmpty()) androidx.compose.material3.Text(info.placeholder, style = Theme.body, color = Theme.fontVeryQuiet)
                 BasicTextField(info.message, { flow.setMessage(it); refresh() }, textStyle = Theme.body.copy(color = Theme.font),
                     cursorBrush = SolidColor(Theme.font), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -126,7 +125,7 @@ private fun ColumnScope.ReportIssueContent(flow: ReportIssueFlow, close: () -> U
             }
             (info.phase as? ReportIssuePhase.Failed)?.let {
                 androidx.compose.material3.Text(it.text, style = Theme.small, color = Theme.warning,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(bottom = 10.dp).semantics { contentDescription = "report-error" })
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(bottom = SwiftlyTokens.Spacing.sm.dp).semantics { contentDescription = "report-error" })
             }
         }
     }

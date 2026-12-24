@@ -137,11 +137,11 @@ struct AlbumGrid: View {
 
     var body: some View {
         LazyVGrid(columns: StartMetric.allItems(width: gridWidth, wide: wide), alignment: .leading, spacing: 20) {   // token-lint: allow draft 8 grid row gap
-            ForEach(cards, id: \.id) { card in
+            ForEach(cards, id: \.rowKey) { card in
                 AlbumCardTile(card: card, side: side)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .onAppear {
-                        guard end.wantsMore, let at = cards.firstIndex(where: { $0.id == card.id }), at >= cards.count - 6 else { return }   // token-lint: allow paging window
+                        guard end.wantsMore, let at = cards.firstIndex(where: { $0.rowKey == card.rowKey }), at >= cards.count - 6 else { return }   // token-lint: allow paging window
                         loadMore()
                     }
             }

@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.StatFs
 import android.os.SystemClock
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import de.paulherter.swiftly.shared.translated
 import de.paulherter.swiftly.rustcore.DownloadFollow
@@ -150,18 +151,21 @@ class DownloadManager(private val app: SwiftlyApplication) {
     val entries = mutableStateOf<List<DownloadItem>>(emptyList())
     /** Finished files no entry claims (u2-1b): offered again, or listed for "Unbekannte Dateien entfernen". */
     val orphans = mutableStateOf(DownloadOrphans(0uL, emptyList(), emptyList()))
+    /** Counts the images that came in: a row whose file was not there yet looks again (`rememberRowImage`). */
+    val imagesArrived = mutableIntStateOf(0)
     /** Any network at all, for "Waiting for network" and "No network". */
     val network = mutableStateOf(true)
     /**
      * Taken immediately from the current network, not `true` until the first callback. With `true`, a waiting download
      * started on mobile data at launch and the callback stopped it again right away.
      */
-    private var wLAN = runCatching {
-        val v = app.getSystemService(ConnectivityManager::class.java)
-        v.getNetworkCapabilities(v.activeNetwork)?.let { isWLAN(it) } ?: false
-    }.getOrDefault(false)
+    private var wLAN = false
     private var account = ""
     private var accountClient = false
+
+    /** Titles whose subtitle fetch met a silent server. */
+    internal val subtitleDebts = SubtitleDebts()
+    val subtitlesWait: Boolean get() = subtitleDebts.wait(entries.value.map { it.id })
 
     private val run = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     /** One thread keeps the commands to the core in order. */
@@ -179,6 +183,12 @@ class DownloadManager(private val app: SwiftlyApplication) {
     init {
         val connection = app.getSystemService(ConnectivityManager::class.java)
         runCatching {
+            // Without any network at launch the callback below never comes: "no network" is read here, or it stayed unknown until one appeared.
+            val now = connection.getNetworkCapabilities(connection.activeNetwork)
+            wLAN = now != null && isWLAN(now)
+            if (now == null) { network.value = false; send(DownloadsIntent.NetworkChanged(false, true)) }
+        }
+        runCatching {
             connection.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onCapabilitiesChanged(n: Network, c: NetworkCapabilities) {
                     val wlan = isWLAN(c)
@@ -188,10 +198,14 @@ class DownloadManager(private val app: SwiftlyApplication) {
             })
         }
         run.launch(io) {
+            val marks = app.getSharedPreferences("swiftly-downloads", android.content.Context.MODE_PRIVATE)
+            if (!marks.getBoolean(ReopenedSubtitles.DONE, false) && ReopenedSubtitles.run(folder))
+                marks.edit().putBoolean(ReopenedSubtitles.DONE, true).apply()
             val vm = runCatching {
                 app.rk.core().downloadsVm(host, Texts.language, app.settings.onlyOverWLAN, app.settings.loadNextEpisode)
             }.onFailure { AppLog.writeOut("[Download] Kern startet nicht: ${it.message}"); ready.completeExceptionally(it) }.getOrNull() ?: return@launch
             sentWlanRule = app.settings.onlyOverWLAN; sentNextAuto = app.settings.loadNextEpisode
+            host.onImage = { run.launch { imagesArrived.intValue++ } }
             host.sink = { runCatching { vm.send(it) }.onFailure { e -> AppLog.writeOut("[Download] ${e.message}") } }
             ready.complete(vm)
             var seen = vm.version()
@@ -306,9 +320,10 @@ class DownloadManager(private val app: SwiftlyApplication) {
     private fun imageSafe(target: File, address: String): Boolean {
         if (target.exists()) return true
         return runCatching {
-            val v = URL(address).openConnection() as HttpURLConnection
+            val real = HeldPicture.real(address)
+            val v = URL(real).openConnection() as HttpURLConnection
             v.connectTimeout = 15000; v.readTimeout = 30000
-            ownHeadersFields(address).forEach { (name, value) -> v.setRequestProperty(name, value) }
+            ownHeadersFields(real).forEach { (name, value) -> v.setRequestProperty(name, value) }
             val new = File(target.path + ".neu")
             val went = v.responseCode in 200..299 && v.inputStream.use { on -> new.outputStream().use { on.copyTo(it) } } > 0
             v.disconnect()
@@ -402,18 +417,24 @@ class DownloadManager(private val app: SwiftlyApplication) {
     /** The current account's items as JSON, for the core. */
     fun listJson(): String = DownloadItem.list(entries.value)
 
+    private suspend fun followFetch(ids: List<String>): DownloadFollow? =
+        runCatching { app.rk.plexDetail()?.downloadFollowFetch(ids) ?: app.rk.detail()?.downloadFollowFetch(ids) }.getOrNull()
+
+    /** The server says nothing at all, not even whether it has [id]. */
+    internal suspend fun serverSilent(id: String): Boolean = followFetch(listOf(id)) == null
+
     /** Watch state and "still on the server": after every connect, only with a response. */
     suspend fun follow() {
         val own = entries.value
         if (own.isEmpty()) return
-        val ids = own.map { it.id }
-        val d = app.rk.detail()
-        val px = app.rk.plexDetail()
-        val answer: DownloadFollow? = runCatching { px?.downloadFollowFetch(ids) ?: d?.downloadFollowFetch(ids) }.getOrNull()
+        val answer = followFetch(own.map { it.id })
         // No answer: everything stays as it was (on the road no server answers, and every title would read "gone").
         if (answer == null) return
         sendSynced(DownloadsIntent.ServerFollow(answer.available, answer.states), DownloadsIntent.SectionsCatchUp, DownloadsIntent.SmartCatchUp)
     }
+
+    /** Missing subtitles and intro sections of finished downloads. A fetch under way stays the only one. */
+    fun sectionsCatchUp() { if (!subtitleDebts.busy) sendSynced(DownloadsIntent.SectionsCatchUp) }
 
     /** Pick up what could not be looked up yet. Called on contact with the server. */
     fun smartCatchUp() = sendSynced(DownloadsIntent.SmartCatchUp)
@@ -477,9 +498,8 @@ class DownloadService : Service() {
 
         private fun postDirection(k: Context, title: String, share: Double): Notification {
             val handler = k.getSystemService(NotificationManager::class.java)
-            if (handler.getNotificationChannel(Channel) == null) {
-                handler.createNotificationChannel(NotificationChannel(Channel, "Downloads", NotificationManager.IMPORTANCE_LOW))
-            }
+            // Every time, not only once: creating an existing channel again just renames it to the current language.
+            handler.createNotificationChannel(NotificationChannel(Channel, translated("Downloads"), NotificationManager.IMPORTANCE_LOW))
             val open = PendingIntent.getActivity(k, 1, Intent(k, MainActivity::class.java),
                                                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             return Notification.Builder(k, Channel)

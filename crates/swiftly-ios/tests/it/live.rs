@@ -17,6 +17,13 @@ const TEST: &str = "login_and_home_of_the_real_app";
 fn fixture_binary() -> Option<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let xtask = root.join("target/debug/xtask");
+    // A build with its own target folder has it beside the test binary (`<target>/<profile>/deps/<exe>`).
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("xtask")));
+    if let Some(beside) = beside.filter(|b| !xtask.exists() && b.exists()) {
+        return Some(beside);
+    }
     if !xtask.exists() {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let built = Command::new(cargo)
@@ -103,11 +110,17 @@ fn login_and_home_of_the_real_app() {
         let dir = std::env::temp_dir().join(format!("swiftly-ios-live-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let out = Command::new(std::env::current_exe().expect("exe"))
-            .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+            .args([
+                "--exact",
+                &swiftly_test_support::test_name(module_path!(), TEST),
+                "--nocapture",
+                "--test-threads=1",
+            ])
             .env("SWIFTLY_CONFIG_DIR", &dir)
             .output()
             .expect("child");
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),

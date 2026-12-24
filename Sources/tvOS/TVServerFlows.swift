@@ -13,7 +13,7 @@ struct TVFirstStartView: View {
     var body: some View {
         if let again, let kind = again.kind {
             TVLoginFlowView(model: model,
-                            entry: .signInAgain(user: "", address: again.preset?.absoluteString ?? "", kind: Self.coreKind(kind)),
+                            entry: .signInAgain(user: again.user ?? "", address: again.preset?.absoluteString ?? "", kind: Self.coreKind(kind)),
                             close: { self.again = nil })
         } else {
             // The core keeps the mark across launches; the shell lists it under the picker (same section as iPhone and Mac).
@@ -40,9 +40,19 @@ struct TVAddServerFlow: View {
     let close: () -> Void
 
     var body: some View {
-        TVLoginFlowView(model: model,
-                        entry: route.kind == nil ? .addServer : .addAccount(server: route.preset?.absoluteString ?? ""),
-                        close: close)
+        TVLoginFlowView(model: model, entry: entry, close: close)
+    }
+
+    /// As on the iPhone (`AddServerFlow`): the core's add-account entry knows where each kind starts.
+    private var entry: SwiftlyCore.LoginFlowEntry {
+        let address = route.preset?.absoluteString ?? ""
+        switch route.kind {
+        case nil: return .addServer
+        // Someone who was signed in there signs in again under that name; without one it is a new account.
+        case .some(let kind):
+            return route.user.map { .signInAgain(user: $0, address: address, kind: UnreadableAccounts.core(kind)) }
+                ?? .addAccount(server: address, kind: UnreadableAccounts.core(kind))
+        }
     }
 }
 

@@ -632,7 +632,6 @@ fn requests_plex() {
                         mock.as_ref(),
                         &base,
                         &identity,
-                        &token,
                         &s(c, "machine"),
                         Duration::from_secs(c["timeout"].as_u64().unwrap_or(3)),
                     )

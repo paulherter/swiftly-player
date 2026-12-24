@@ -26,7 +26,7 @@ use swiftly_vm::live_session_vm::{
 };
 use swiftly_vm::livetv_source::{LiveCommon, LiveSource};
 use swiftly_vm::livetv_vm::LiveTvVm;
-use swiftly_vm::{AccountRef, PlayerPrefs, PlayerVm, Reporter, Shared};
+use swiftly_vm::{AccountRef, PlayerVm, Reporter, Shared};
 
 /// The device's local offset from UTC at an instant (DST included), asked at every use.
 pub struct DeviceZone;
@@ -125,17 +125,25 @@ pub struct LiveTv {
     /// The channel to tune as soon as the list is loaded (`Some(None)`: the first one).
     start: std::sync::Mutex<Option<Option<String>>>,
     /// Where the server's pictures live (base address and token), for channel logos.
-    addresses: Option<swiftly_images::ImageAddress>,
+    addresses: Option<swiftly_vm::ImageAddresses>,
     /// When the channel list wants its clock next (a typed number times out).
     wake: std::sync::Mutex<Option<UtcMs>>,
     /// The last session phase written to the trace.
     last_phase: std::sync::Mutex<String>,
+    /// The channel list as the player shows it, kept until the list changes: the player asks on every frame.
+    listed: std::sync::Mutex<Option<Listed>>,
     /// The frame count of the last tick.
     last_frames: std::sync::atomic::AtomicU64,
     /// Writes the chosen group to the per-server setting `liveGruppe|<server>`.
     remember_group: Arc<dyn Fn(&str) + Send + Sync>,
-    /// Writes the hidden channels (`liveVersteckt|<server>`) and the local favourites (`liveFavoritenLokal|<server>`).
-    persist: Arc<dyn Fn(&swiftly_vm::channels_vm::Effect) + Send + Sync>,
+}
+
+/// The channel list at one version of the core's list.
+#[derive(Clone)]
+struct Listed {
+    version: u64,
+    state: Arc<swiftly_vm::channels_vm::ChannelsState>,
+    rows: Arc<Vec<LiveListRow>>,
 }
 
 /// What the live player shows (see [`LiveTv::shell`]).
@@ -147,16 +155,43 @@ pub struct LiveShell {
     pub meta: String,
     /// The time left of the programme, worded by the core.
     pub remaining: Option<String>,
+    /// The programme on air: its start and end as clock times, and how far it is (0 to 1).
+    pub span: Option<(String, String, f32)>,
     /// The digits being typed and the channel they would tune.
     pub typing: Option<String>,
     /// The channel that plays (list marker).
     pub current: Option<String>,
-    /// The channels of the in-player list.
-    pub channels: Vec<LiveListRow>,
+    /// The channels of the in-player list: every one of the open group.
+    pub channels: Arc<Vec<LiveListRow>>,
+    /// Why the channel does not start, once its tune has failed.
+    pub failure: Option<LiveFailure>,
+    /// The channel on air as another device can take it over; `None` while nothing is tuned and for a server that cannot
+    /// tell a device to play (the core's rule).
+    pub handover: Option<String>,
+}
+
+/// What the player shows for a channel that does not start (`liveFailure` in `PlayerScreen.swift`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveFailure {
+    /// The line, worded by the core.
+    pub text: String,
+    /// A second line (who holds the tuner).
+    pub detail: Option<String>,
+    /// The session "Anderen Stream beenden" ends; only where the core says the user may.
+    pub end_other: Option<String>,
+}
+
+/// What the user asked for on that page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveAsk {
+    /// "Erneut versuchen".
+    Retry,
+    /// "Anderen Stream beenden": this session.
+    EndOther(String),
 }
 
 /// One line of the in-player channel list.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveListRow {
     /// The channel id.
     pub id: String,
@@ -168,19 +203,130 @@ pub struct LiveListRow {
     pub now: Option<String>,
 }
 
+/// One card of Start's "Läuft gerade" shelf (`MacLiveNowShelf`, `MacLivePlayer.swift:184-213`): the channel's tile, the
+/// line under it (what airs, or "Weiter auf <Sender>") and the second line (time left, or the number).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShelfCard {
+    /// The channel id (a click tunes it).
+    pub id: String,
+    /// First line.
+    pub title: String,
+    /// Second line.
+    pub sub: String,
+    /// The channel's initials (the tile's fallback).
+    pub initials: String,
+    /// Hue 0 to 359 of the fallback tile.
+    pub hue: u16,
+    /// The channel's logo with the server address resolved.
+    pub logo: Option<swiftly_vm::ImageRef>,
+    /// How far the running programme is, 0 to 1.
+    pub progress: Option<f32>,
+}
+
+/// Whether the core offers a hand-over for a channel of `source`.
+fn can_hand_over(source: swiftly_vm::LiveHandoffSource) -> bool {
+    use swiftly_vm::{LiveHandoffEvent, LiveHandoffState, live_handoff_next};
+    let tuned = LiveHandoffEvent::Tuned(Some(source));
+    live_handoff_next(&LiveHandoffState::Unavailable, tuned).0 == LiveHandoffState::Idle
+}
+
+/// The page of a failed tune: the core's words, and the other session where the user may end it.
+fn live_failure(
+    words: swiftly_vm::live_failure_text::TuneFailureText,
+    cause: &lt::TuneFailure,
+    other: Option<&lt::HolderCandidate>,
+) -> LiveFailure {
+    let may_end = matches!(cause, lt::TuneFailure::TunerBusy { can_end: true, .. });
+    LiveFailure {
+        text: words.text,
+        detail: words.detail,
+        end_other: other.filter(|_| may_end).map(|c| c.session_id.clone()),
+    }
+}
+
+/// Words the core has for an effect go to the strip every refused action uses.
+fn tell(effect: &swiftly_vm::channels_vm::Effect) {
+    if let Some(key) = effect.hint() {
+        crate::desk::post_hint(swiftly_l10n::t(key));
+    }
+}
+
 impl LiveTv {
+    /// Start asks for the channels (the Mac's `LiveTvModel.startObserving`: "The shelf on Home reads what airs now: load
+    /// the list and the first rows even before the page is opened"). Once per `LiveTv` is enough; asking again is cheap.
+    pub fn open_shelf(&self) {
+        self.vm.send_channels(ChannelsIntent::Open);
+        self.vm.send_guide(swiftly_vm::guide_vm::GuideIntent::Open);
+        self.vm.send_channels(ChannelsIntent::Window {
+            first: 0,
+            count: 40,
+        });
+    }
+
+    /// The shelf's cards as the apps' `LiveHomeRail` has them: "Weiter auf <last channel>" first with what runs there, then
+    /// what airs now on the core's `on_now` (favourites first, by number, at most the core's limit) without that channel,
+    /// each with the channel's name, the time left worded by the core and how far it is. Empty while nothing is known.
+    #[must_use]
+    pub fn shelf(&self) -> Vec<ShelfCard> {
+        let state = self.vm.channels().state();
+        let tr = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
+        let now = self.now_ms();
+        let card = |c: &swiftly_vm::channels_vm::ChannelCard,
+                    title: String,
+                    sub: [Option<String>; 2],
+                    progress: Option<f32>| ShelfCard {
+            id: c.id.0.clone(),
+            title,
+            sub: sub
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" \u{b7} "),
+            initials: c.initials.clone(),
+            hue: c.hue,
+            logo: c.logo.as_ref().and_then(|l| self.logo_ref(l)),
+            progress,
+        };
+        let left = |p: &swiftly_vm::channels_vm::ProgramCard| {
+            swiftly_vm::live_texts::remaining_text(&tr, now, p.end)
+        };
+        let mut out = Vec::new();
+        let last = state.last_channel();
+        if let Some(last) = &last {
+            let row = state
+                .rows(0, u32::MAX)
+                .into_iter()
+                .find(|r| r.channel.id == last.id);
+            let running = row.as_ref().and_then(|r| r.now.as_ref());
+            out.push(card(
+                last,
+                swiftly_l10n::t_args("Weiter auf %@", &[last.name.clone().into()]),
+                [running.map(|p| p.title.clone()), running.and_then(left)],
+                row.as_ref().and_then(|r| r.progress),
+            ));
+        }
+        for item in state.on_now() {
+            if last.as_ref().is_some_and(|l| l.id == item.channel.id) {
+                continue;
+            }
+            out.push(card(
+                &item.channel,
+                item.program.title.clone(),
+                [Some(item.channel.name.clone()), left(&item.program)],
+                Some(item.progress),
+            ));
+        }
+        out
+    }
+
     /// Stores the group the user picked, so it survives a restart.
     pub fn remember_group(&self, id: &str) {
         (self.remember_group)(id);
     }
 
-    /// Sends a channel-list intent and stores what the core asks to keep (hidden channels, local favourites).
+    /// Sends a channel-list intent (what has to be stored goes to the keeper by itself, see [`Core::live_tv`]).
     pub fn send_channels(&self, intent: ChannelsIntent) {
-        let effects = self.vm.send_channels(intent);
-        for e in &effects {
-            (self.persist)(e);
-        }
-        self.note_effects(effects);
+        self.note_effects(self.vm.send_channels(intent));
     }
 
     /// The facade: channels, guide, session and player.
@@ -192,21 +338,59 @@ impl LiveTv {
     /// The device clock in UTC milliseconds.
     #[must_use]
     pub fn now_ms(&self) -> UtcMs {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as UtcMs)
+        (swiftly_vm::wall_secs() * 1000.0) as UtcMs
+    }
+
+    /// The core's channel list, read again only when it changed (`LiveStore.refreshRows`).
+    fn listed(&self) -> Listed {
+        let version = self.vm.channels().version();
+        let mut kept = self
+            .listed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(l) = kept.as_ref().filter(|l| l.version == version) {
+            return l.clone();
+        }
+        let state = self.vm.channels().state();
+        let rows = state
+            .rows(0, u32::MAX)
+            .into_iter()
+            .map(|r| LiveListRow {
+                id: r.channel.id.0,
+                number: r.channel.number,
+                name: r.channel.name,
+                now: r.now.map(|n| n.title),
+            })
+            .collect();
+        let read = Listed {
+            version,
+            state: Arc::new(state),
+            rows: Arc::new(rows),
+        };
+        *kept = Some(read.clone());
+        read
+    }
+
+    /// The channel the session is on or opening, if any (`LiveStore.tunedId`).
+    fn on_channel(&self) -> Option<lt::ChannelId> {
+        use swiftly_livetv::live_session::Phase;
+        match &self.vm.session().state().phase {
+            Phase::Selecting { channel, .. } | Phase::Failed { channel, .. } => {
+                Some(channel.clone())
+            }
+            Phase::Opening { attempt, .. } | Phase::Retuning { attempt, .. } => {
+                Some(attempt.channel.clone())
+            }
+            Phase::Playing(p) => Some(p.handle.channel.clone()),
+            Phase::Idle | Phase::Closing { .. } => None,
+        }
     }
 
     /// "Noch 12 Min." for the channel that plays, worded by the core (`swiftly_vm::live_texts`); `None` without a
     /// programme on air.
     #[must_use]
     pub fn remaining_text(&self) -> Option<String> {
-        let id = self.vm.session().state().tuned.clone()?;
-        let state = self.vm.channels().state();
-        let row = state
-            .rows(0, 400)
-            .into_iter()
-            .find(|r| r.channel.id == id)?;
+        let row = self.listed().state.row_of(&self.on_channel()?)?;
         let tr = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
         swiftly_vm::live_texts::remaining_text(&tr, self.now_ms(), row.now?.end)
     }
@@ -215,12 +399,7 @@ impl LiveTv {
     /// programme on air.
     #[must_use]
     pub fn after_text(&self) -> Option<String> {
-        let id = self.vm.session().state().tuned.clone()?;
-        let state = self.vm.channels().state();
-        let row = state
-            .rows(0, 400)
-            .into_iter()
-            .find(|r| r.channel.id == id)?;
+        let row = self.listed().state.row_of(&self.on_channel()?)?;
         row.now?;
         let tr = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
         Some(swiftly_vm::live_texts::after_text(
@@ -234,14 +413,11 @@ impl LiveTv {
     /// line under it (number, name, time left), the digits being typed, and the channel list of the in-player box.
     #[must_use]
     pub fn shell(&self) -> LiveShell {
-        let channels = self.vm.channels().state();
-        let rows = channels.rows(0, 400);
-        let tuned = self.vm.session().state().tuned.clone();
-        let current = tuned
-            .as_ref()
-            .and_then(|id| rows.iter().find(|r| r.channel.id == *id));
+        let listed = self.listed();
+        let tuned = self.on_channel();
+        let current = tuned.as_ref().and_then(|id| listed.state.row_of(id));
         let remaining = self.remaining_text();
-        let (title, meta) = match current {
+        let (title, meta) = match &current {
             Some(r) => {
                 let title = r
                     .now
@@ -257,7 +433,15 @@ impl LiveTv {
             }
             None => (String::new(), String::new()),
         };
-        let entry = channels.entry();
+        let span = current.and_then(|r| {
+            let clock = crate::live_page::clock;
+            // In thousandths: a share that moved with every read would redraw the resting player.
+            let share = (r.progress.unwrap_or(0.0) * 1000.0).round() / 1000.0;
+            r.now
+                .as_ref()
+                .map(|n| (clock(n.start), clock(n.end), share))
+        });
+        let entry = listed.state.entry();
         let typing = (!entry.digits.is_empty()).then(|| match &entry.candidate {
             Some(c) => format!("{}  {}", entry.digits, c.name),
             None => entry.digits.clone(),
@@ -266,17 +450,44 @@ impl LiveTv {
             title,
             meta,
             remaining,
+            span,
             typing,
             current: tuned.map(|c| c.0),
-            channels: rows
-                .into_iter()
-                .map(|r| LiveListRow {
-                    id: r.channel.id.0,
-                    number: r.channel.number,
-                    name: r.channel.name,
-                    now: r.now.map(|n| n.title),
-                })
-                .collect(),
+            channels: listed.rows,
+            failure: self.failure(),
+            handover: self.handover(),
+        }
+    }
+
+    /// The channel on air, where the core lets another device take it over (`LiveTvVm::handoff_state`).
+    fn handover(&self) -> Option<String> {
+        let id = self.vm.session().state().tuned.clone()?;
+        let source = {
+            let listed = self.listed();
+            swiftly_vm::LiveHandoffSource::of(&listed.state.channel(&id)?.tune)
+        };
+        can_hand_over(source).then_some(id.0)
+    }
+
+    /// The failed tune of the session with the core's words, and whose stream the user may end instead (`endOther`).
+    fn failure(&self) -> Option<LiveFailure> {
+        let state = self.vm.session().state();
+        let swiftly_livetv::live_session::Phase::Failed { cause, .. } = &state.phase else {
+            return None;
+        };
+        let tr = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
+        let busy = self.vm.state().busy;
+        let first = busy.as_ref().and_then(|b| b.candidates.first());
+        let words = self.vm.tune_failure_text(&tr, cause);
+        Some(live_failure(words, cause, first))
+    }
+
+    /// Does what the user asked for on the failure page.
+    pub fn answer(&self, ask: LiveAsk) {
+        self.tuned();
+        match ask {
+            LiveAsk::Retry => self.vm.send_session(LiveIntent::Retry),
+            LiveAsk::EndOther(session) => self.vm.end_session(&session),
         }
     }
 
@@ -295,12 +506,20 @@ impl LiveTv {
     fn note_effects(&self, effects: Vec<swiftly_vm::channels_vm::Effect>) {
         use swiftly_vm::channels_vm::Effect;
         for e in effects {
+            tell(&e);
             if let Effect::WakeAt(at) = e {
                 *self
                     .wake
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(at);
             }
+        }
+    }
+
+    /// What the server answered in the background and the user has to be told (a refused favourite); call once a frame.
+    pub fn tell_answers(&self) {
+        for e in self.vm.channels().take_events() {
+            tell(&e);
         }
     }
 
@@ -330,7 +549,7 @@ impl LiveTv {
     /// or a session.
     #[must_use]
     pub fn logo_ref(&self, logo: &lt::ImageRef) -> Option<swiftly_vm::ImageRef> {
-        let url = self.addresses.as_ref()?.server_image(
+        let url = self.addresses.as_ref()?.now().server_image(
             &logo.path,
             logo.tag.as_deref(),
             swiftly_images::ImageMetric::AtMostHigh(LOGO_HEIGHT),
@@ -384,7 +603,8 @@ impl LiveTv {
         }
     }
 
-    /// Tunes `channel` (else the first one) once the channel list has loaded.
+    /// Tunes `channel` (else the first one of the open group) once the channel list has loaded. A channel is tuned whatever
+    /// group is open: the search and Start's shelf name channels of the whole list.
     pub fn start_on(&self, channel: Option<String>) {
         *self
             .start
@@ -398,10 +618,12 @@ impl LiveTv {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(want) = slot.as_ref() else { return };
-        let order = self.vm.channels().state().zap_order();
+        let state = self.vm.channels().state();
         let pick = match want {
-            Some(id) => order.iter().find(|c| c.0 == *id).cloned(),
-            None => order.first().cloned(),
+            Some(id) => state
+                .channel(&lt::ChannelId(id.clone()))
+                .map(|c| c.id.clone()),
+            None => state.zap_order().first().cloned(),
         };
         if let Some(c) = pick {
             *slot = None;
@@ -506,21 +728,38 @@ impl Core {
     ) -> Result<LiveTv, String> {
         let host = self.host();
         let (source, epg, scope) = self.live_source(account)?;
-        let addresses = self.server_for(account).ok().and_then(|server| {
-            let token = server.current_session()?.access_token;
-            let base = swiftly_images::Url::parse(&server.base_url()).ok()?;
-            Some(swiftly_images::ImageAddress::new(
-                base,
-                Some(token),
-                server.kind(),
-            ))
-        });
+        let addresses = swiftly_vm::image_addresses_for(&self.net, &host, account);
         let mode = FavouriteMode::for_family(source.family());
         let now = (host.clock.now() * 1000.0) as UtcMs;
         let store = LocalFavourites::from_ids(local_favourites.into_iter().map(lt::ChannelId), now);
+        // Writes the hidden channels (`liveVersteckt|<server>`) and the local favourites (`liveFavoritenLokal|<server>`).
+        let keeper: swiftly_vm::channels_vm::Keeper = {
+            let settings = swiftly_settings::Settings::new(crate::settings_screen::Mem::shared(
+                Arc::clone(&self.settings) as Arc<dyn swiftly_settings::KeyValueStore>,
+            ));
+            let server = account.base_url.clone();
+            Arc::new(move |e: &swiftly_vm::channels_vm::Effect| {
+                use swiftly_vm::channels_vm::Effect;
+                let ids = |v: &[lt::ChannelId]| v.iter().map(|c| c.0.clone()).collect::<Vec<_>>();
+                match e {
+                    Effect::SaveHidden(v) => {
+                        let key = &swiftly_settings::keys::LIVE_VERSTECKT;
+                        let kept = settings.set_for_server(key, &server, ids(v));
+                        crate::store::logged(key.name, kept);
+                    }
+                    Effect::SaveLocalFavourites(v) => {
+                        let key = &swiftly_settings::keys::LIVE_FAVORITEN_LOKAL;
+                        let kept = settings.set_for_server(key, &server, ids(v));
+                        crate::store::logged(key.name, kept);
+                    }
+                    _ => {}
+                }
+            })
+        };
         let channels = Arc::new(
             ChannelsVm::with_hidden(store, mode, hidden.into_iter().map(lt::ChannelId).collect())
                 .with_locale(swiftly_l10n::current_locale())
+                .with_keeper(keeper)
                 .with_provider(
                     Arc::clone(&source),
                     Arc::clone(&host.spawner),
@@ -534,7 +773,7 @@ impl Core {
             Arc::clone(&dyn_engine),
             Arc::new(DynReporter(reporter)),
             Arc::new(swiftly_vm::LabelWords::new(swiftly_l10n::current_locale())),
-            PlayerPrefs::default(),
+            crate::live_play::live_prefs(&self.settings, account, None),
             live_spec(
                 String::new(),
                 String::new(),
@@ -577,33 +816,6 @@ impl Core {
                 };
                 let _ =
                     settings.set_for_server(&swiftly_settings::keys::LIVE_GRUPPE, &server, value);
-            })
-        };
-        let persist: Arc<dyn Fn(&swiftly_vm::channels_vm::Effect) + Send + Sync> = {
-            let settings = swiftly_settings::Settings::new(crate::settings_screen::Mem::shared(
-                Arc::clone(&self.settings) as Arc<dyn swiftly_settings::KeyValueStore>,
-            ));
-            let server = account.base_url.clone();
-            Arc::new(move |e: &swiftly_vm::channels_vm::Effect| {
-                use swiftly_vm::channels_vm::Effect;
-                let ids = |v: &[lt::ChannelId]| v.iter().map(|c| c.0.clone()).collect::<Vec<_>>();
-                match e {
-                    Effect::SaveHidden(v) => {
-                        let _ = settings.set_for_server(
-                            &swiftly_settings::keys::LIVE_VERSTECKT,
-                            &server,
-                            ids(v),
-                        );
-                    }
-                    Effect::SaveLocalFavourites(v) => {
-                        let _ = settings.set_for_server(
-                            &swiftly_settings::keys::LIVE_FAVORITEN_LOKAL,
-                            &server,
-                            ids(v),
-                        );
-                    }
-                    _ => {}
-                }
             })
         };
         let session_store: Arc<dyn SessionStore> = Arc::new(SettingsSessionStore::new(
@@ -658,9 +870,9 @@ impl Core {
             addresses,
             wake: std::sync::Mutex::new(None),
             last_phase: std::sync::Mutex::new(String::new()),
+            listed: std::sync::Mutex::new(None),
             last_frames: std::sync::atomic::AtomicU64::new(0),
             remember_group,
-            persist,
         })
     }
 
@@ -669,10 +881,9 @@ impl Core {
     /// # Errors
     /// Text when the account's client cannot be built.
     pub fn live_reporter(&self, account: &AccountRef) -> Result<Arc<dyn Reporter>, String> {
-        let pending = Arc::new(crate::live_play::SettingsPending(
-            Arc::clone(&self.settings),
-            std::sync::Mutex::new(()),
-        ));
+        let pending = Arc::new(crate::live_play::SettingsPending(Arc::clone(
+            &self.settings,
+        )));
         let host = self.host();
         let key = account.key();
         match self.server_for(account) {
@@ -777,5 +988,54 @@ impl swiftly_vm::app_tabs::OfferStore for SettingsOffer {
     }
     fn set(&self, key: &str, value: Vec<u8>) {
         let _ = self.0.set(key, swiftly_settings::Value::Data(value));
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_jellyfin_channel_goes_to_another_device() {
+        use swiftly_vm::LiveHandoffSource as S;
+        assert!(can_hand_over(S::Jellyfin));
+        assert!(!can_hand_over(S::Plex) && !can_hand_over(S::Engine));
+    }
+
+    #[test]
+    fn the_other_stream_can_be_ended_only_where_the_core_says_so() {
+        let tr = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
+        let anna = lt::HolderCandidate {
+            session_id: "s-anna".into(),
+            user: Some("Anna".into()),
+            device: None,
+            channel: None,
+        };
+        let busy = |can_end| lt::TuneFailure::TunerBusy {
+            holder: Some("Anna".into()),
+            can_end,
+        };
+        let page = |cause: &lt::TuneFailure, other: Option<&lt::HolderCandidate>| {
+            let words = swiftly_vm::live_failure_text::tune_failure_text(&tr, cause);
+            live_failure(words, cause, other)
+        };
+        let f = page(&busy(true), Some(&anna));
+        assert_eq!(f.end_other.as_deref(), Some("s-anna"));
+        assert!(f.detail.is_some_and(|d| d.contains("Anna")));
+        assert_eq!(page(&busy(false), Some(&anna)).end_other, None);
+        assert_eq!(page(&busy(true), None).end_other, None);
+        let down = page(&lt::TuneFailure::SourceDown, Some(&anna));
+        assert_eq!(down.end_other, None);
+        // The server refused to end it: the page says so and still offers the button.
+        for refused in [lt::EndFailure::Failed, lt::EndFailure::NotOnThisServer] {
+            let words = swiftly_vm::live_failure_text::tune_failure_text_after_end(
+                &tr,
+                &busy(true),
+                Some(refused),
+            );
+            let f = live_failure(words, &busy(true), Some(&anna));
+            assert_eq!(f.detail, Some(tr.t(refused.text_key())));
+            assert_eq!(f.end_other.as_deref(), Some("s-anna"));
+        }
     }
 }

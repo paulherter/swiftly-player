@@ -74,10 +74,13 @@ impl Clock for Clk {
     }
 }
 
-/// A sleeper that returns once per `release`.
+/// A sleeper that returns once per `release` and notes how long it was asked to sleep.
 #[derive(Default)]
-struct Ticker(Arc<Mutex<(u64, u64, Vec<Waker>)>>);
+struct Ticker(Arc<Mutex<(u64, u64, Vec<Waker>)>>, Mutex<Vec<f64>>);
 impl Ticker {
+    fn asked(&self) -> Vec<f64> {
+        self.1.lock().unwrap().clone()
+    }
     /// How many sleeps have returned so far.
     fn consumed(&self) -> u64 {
         self.0.lock().unwrap().1
@@ -94,8 +97,9 @@ impl Ticker {
 impl Sleeper for Ticker {
     fn sleep(
         &self,
-        _seconds: f64,
+        seconds: f64,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        self.1.lock().unwrap().push(seconds);
         let state = Arc::clone(&self.0);
         Box::pin(std::future::poll_fn(move |cx| {
             let mut s = state.lock().unwrap();
@@ -138,6 +142,9 @@ struct Fake {
     calls: Mutex<Vec<Call>>,
     finished: AtomicUsize,
     availability_calls: AtomicUsize,
+    /// The availability waits for `availability_gate` (closed until the test opens it).
+    hold_availability: AtomicBool,
+    availability_gate: Arc<Gate>,
     /// Channels whose programs run two hours instead of one.
     two_hour: Mutex<Vec<String>>,
     /// Channels whose programs carry an episode title and a genre.
@@ -202,6 +209,8 @@ impl Fake {
             calls: Mutex::new(Vec::new()),
             finished: AtomicUsize::new(0),
             availability_calls: AtomicUsize::new(0),
+            hold_availability: AtomicBool::new(false),
+            availability_gate: Arc::new(Gate::default()),
             two_hour: Mutex::new(Vec::new()),
             rich: Mutex::new(Vec::new()),
             delay_ms: AtomicU64::new(0),
@@ -231,6 +240,9 @@ impl LiveTvProvider for Fake {
     }
     async fn availability(&self) -> Result<Availability, GuideFailure> {
         self.availability_calls.fetch_add(1, Ordering::SeqCst);
+        if self.hold_availability.load(Ordering::SeqCst) {
+            self.availability_gate.wait().await;
+        }
         delay(self.delay_ms.load(Ordering::SeqCst)).await;
         if self.offline.load(Ordering::SeqCst) {
             return Err(GuideFailure::Offline);
@@ -827,6 +839,35 @@ fn the_now_tag_is_the_local_clock_and_follows_the_tick() {
     }
 }
 
+/// The live clock wakes with the wall clock's minute, not a minute after the guide was opened: opened at
+/// 12:05:42 it stood at 14:05 until 14:06:42.
+#[test]
+fn the_tick_comes_with_the_full_minute() {
+    let clock = Clk::at(utc(2026, 6, 10, 12, 5) + 42_000);
+    let r = rig_on(
+        &clock,
+        new_cache(&clock),
+        GuideScope::PerChannel,
+        3,
+        Arc::new(Berlin),
+    );
+    r.vm.send(GuideIntent::Open);
+    wait_for("live", || live(&r));
+    r.vm.send(GuideIntent::Visible(true));
+    wait_for("first sleep", || r.ticker.asked().len() == 1);
+    let first = r.ticker.asked()[0];
+    assert!((18.0..18.1).contains(&first), "to 12:06:00, not {first} s");
+    r.clock.set(utc(2026, 6, 10, 12, 6) + 20);
+    r.ticker.release(1);
+    wait_for("second sleep", || r.ticker.asked().len() == 2);
+    assert_eq!(r.vm.now_label(), "14:06");
+    let second = r.ticker.asked()[1];
+    assert!(
+        (59.9..60.1).contains(&second),
+        "a whole minute, not {second} s"
+    );
+}
+
 // ---- days and DST ----------------------------------------------------------------------------------
 
 /// `(local midnight to open, expected minutes of that day)` around the two DST steps.
@@ -1392,6 +1433,71 @@ fn a_playing_channel_that_is_not_in_the_list_falls_back_to_the_last_row() {
     assert_eq!(r.vm.initial_focus_row(), 39);
 }
 
+// ---- rows past the first pages (SP-176) ------------------------------------------------------
+
+/// Whether the row shows real programs: loaded, with at least one cell that is no gap.
+fn shows_programs(r: &Rig, row: u32) -> bool {
+    r.vm.rows(row, 1).first().is_some_and(|x| {
+        x.loaded
+            && x.cells
+                .iter()
+                .any(|c| !matches!(c.kind, swiftly_livetv::CellKind::Gap))
+    })
+}
+
+#[test]
+fn the_focus_on_row_160_of_200_channels_loads_its_programs() {
+    let r = opened(200);
+    assert!(shows_programs(&r, 0));
+    assert!(!shows_programs(&r, 160), "not asked for yet");
+    // The Apple TV's and the Android TV's grid only say where the focus rests.
+    r.vm.send(GuideIntent::Focused(160));
+    wait_for("programs of row 160", || shows_programs(&r, 160));
+    wait_for("programs of the last row", || shows_programs(&r, 199));
+}
+
+#[test]
+fn walking_the_focus_down_200_channels_asks_each_page_once() {
+    let r = opened(200);
+    for row in 0..=160 {
+        r.vm.send(GuideIntent::Focused(row));
+    }
+    for row in (0..=160).rev() {
+        r.vm.send(GuideIntent::Focused(row));
+    }
+    wait_for("programs of row 160", || shows_programs(&r, 160));
+    wait_for("programs of row 100", || shows_programs(&r, 100));
+    assert_eq!(r.fake.calls().len(), 3, "three pages, one request each");
+}
+
+#[test]
+fn a_failed_page_is_not_asked_again_at_every_step_of_the_focus() {
+    let r = opened(200);
+    r.fake.fail_programs.store(true, Ordering::SeqCst);
+    r.vm.send(GuideIntent::Focused(160));
+    wait_for("failed call", || {
+        r.fake.finished.load(Ordering::SeqCst) == 2
+    });
+    // Each step waits for what it may have asked, so a repeated request would be counted.
+    for row in 150..=170 {
+        r.vm.send(GuideIntent::Focused(row));
+        r.vm.send(GuideIntent::ScrollTo {
+            first_row: row - 4,
+            count: 12,
+        });
+        let asked = r.fake.calls().len();
+        wait_for("answers", || {
+            r.fake.finished.load(Ordering::SeqCst) >= asked
+        });
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(
+        r.fake.calls().len() <= 4,
+        "{} requests for 21 steps",
+        r.fake.calls().len()
+    );
+}
+
 // ---- 5 000 channels -------------------------------------------------------------------------
 
 #[test]
@@ -1568,6 +1674,88 @@ fn rows_follow_the_channel_list_order_without_hidden_channels() {
     assert_eq!(indexes, (0..7).collect::<Vec<u32>>());
 }
 
+/// The last start knew six channels and its cache is still fresh, so the guide asks for none. The list gets 300 from the
+/// server: the grid shows them all, also after "Favoriten" and back, and loads programs far down (F-279).
+#[test]
+fn a_guide_opened_from_a_fresh_cache_takes_the_channels_the_list_loaded() {
+    let clock = Clk::at(utc(2026, 6, 10, 12, 5));
+    let cache = new_cache(&clock);
+    let last_start = rig_on(
+        &clock,
+        cache.clone(),
+        GuideScope::PerChannel,
+        6,
+        Arc::new(Berlin),
+    );
+    last_start.vm.send(GuideIntent::Open);
+    wait_for("live", || live(&last_start));
+
+    let r = rig_on(&clock, cache, GuideScope::PerChannel, 300, Arc::new(Berlin));
+    let list = list_of(6, r.clock.ms());
+    r.vm.attach_channel_list(Arc::clone(&list) as _);
+    r.vm.send(GuideIntent::Open);
+    assert_eq!(row_ids(&r).len(), 6);
+    list.apply(ChannelsInput::Loaded(r.fake.channels.clone()));
+    // What the list's own load does before it answers.
+    let ticket = r.cache.begin_refresh(&scope());
+    r.cache.put_channels(&ticket, &r.fake.channels).unwrap();
+    r.vm.send(GuideIntent::ListChanged);
+    assert_eq!(row_ids(&r).len(), 300);
+
+    list.send(ChannelsIntent::ToggleFavourite(cid("c001")));
+    r.vm.send(GuideIntent::Group("favourites".into()));
+    assert_eq!(row_ids(&r), ["c001"]);
+    r.vm.send(GuideIntent::Group("all".into()));
+    assert_eq!(row_ids(&r).len(), 300);
+    assert_eq!(r.vm.window().channels, 300);
+    r.vm.send(GuideIntent::ScrollTo {
+        first_row: 200,
+        count: 10,
+    });
+    wait_for("programs far down", || {
+        r.vm.rows(200, 10).iter().all(|x| x.loaded)
+    });
+}
+
+/// The group changes while the channels are still on their way, with six of the last start on screen (F-279).
+#[test]
+fn a_group_change_while_the_channels_load_keeps_none_of_them_out() {
+    let clock = Clk::at(utc(2026, 6, 10, 12, 5));
+    let cache = new_cache(&clock);
+    let last_start = rig_on(
+        &clock,
+        cache.clone(),
+        GuideScope::PerChannel,
+        6,
+        Arc::new(Berlin),
+    );
+    last_start.vm.send(GuideIntent::Open);
+    wait_for("live", || live(&last_start));
+    // Old enough that the guide asks for itself as well.
+    clock.set(clock.ms() + H);
+
+    let r = rig_on(&clock, cache, GuideScope::PerChannel, 300, Arc::new(Berlin));
+    r.fake.hold_channels.store(true, Ordering::SeqCst);
+    let list = list_of(6, r.clock.ms());
+    list.send(ChannelsIntent::ToggleFavourite(cid("c001")));
+    r.vm.attach_channel_list(Arc::clone(&list) as _);
+    r.vm.send(GuideIntent::Open);
+    r.vm.send(GuideIntent::Group("favourites".into()));
+    list.apply(ChannelsInput::Loaded(r.fake.channels.clone()));
+    r.vm.send(GuideIntent::ListChanged);
+    r.vm.send(GuideIntent::Group("all".into()));
+    r.fake.channel_gate.open();
+    wait_for("live", || live(&r));
+    assert_eq!(row_ids(&r).len(), 300);
+    r.vm.send(GuideIntent::ScrollTo {
+        first_row: 200,
+        count: 10,
+    });
+    wait_for("programs far down", || {
+        r.vm.rows(200, 10).iter().all(|x| x.loaded)
+    });
+}
+
 #[test]
 fn a_group_chip_filters_the_grid_and_the_list_alike() {
     let (r, list) = opened_with_list(8);
@@ -1733,6 +1921,87 @@ fn the_guide_opens_on_the_last_channels_airing_cell() {
     let f = r.vm.initial_focus();
     let (s, e) = cell_of(&r, f.row, f.cell);
     assert!(s <= r.clock.ms() && r.clock.ms() < e);
+}
+
+/// A guide whose rows are there and whose programs (five minutes each, so the airing one is not the first) are still on
+/// their way.
+fn opened_before_the_programs() -> Rig {
+    let r = rig(GuideScope::PerChannel, 6);
+    r.fake.dense.store(true, Ordering::SeqCst);
+    r.fake.hold.store(true, Ordering::SeqCst);
+    r.vm.attach_channel_list(Arc::clone(&list_of(6, r.clock.ms())) as _);
+    r.vm.send(GuideIntent::ScrollTo {
+        first_row: 0,
+        count: 10,
+    });
+    r.vm.send(GuideIntent::Open);
+    wait_for("asked", || r.fake.calls().len() == 1);
+    r
+}
+
+fn programs_arrive(r: &Rig) {
+    r.fake.hold.store(false, Ordering::SeqCst);
+    r.fake.gate(0).open();
+    wait_for("programs", || r.vm.rows(0, 1)[0].cells.len() > 1);
+}
+
+fn holds(r: &Rig, f: Focus, t: UtcMs) -> bool {
+    let (s, e) = cell_of(r, f.row, f.cell);
+    s <= t && t < e
+}
+
+#[test]
+fn a_focus_set_before_the_programs_arrive_moves_to_what_airs_now() {
+    let r = opened_before_the_programs();
+    let early = r.vm.initial_focus();
+    assert_eq!(early, Focus { row: 0, cell: 0 }, "only a placeholder yet");
+    programs_arrive(&r);
+    // The cause: the same index is now a program that has ended.
+    assert!(cell_of(&r, 0, early.cell).1 <= r.clock.ms());
+    let f = r.vm.refocus(early);
+    assert_eq!(f.row, 0);
+    assert!(holds(&r, f, r.clock.ms()), "the cell that airs now");
+    // Still untouched: it goes along with the clock.
+    r.clock.set(r.clock.ms() + 5 * MIN);
+    assert!(holds(&r, r.vm.refocus(f), r.clock.ms()));
+}
+
+#[test]
+fn a_moved_focus_keeps_its_time_when_the_rows_change() {
+    let r = opened_before_the_programs();
+    let early = r.vm.initial_focus();
+    programs_arrive(&r);
+    let mut f = r.vm.refocus(early);
+    for _ in 0..3 {
+        f = match r.vm.neighbour(f.row, f.cell, Dir::Right) {
+            Neighbour::Cell(next) => next,
+            other => panic!("{other:?}"),
+        };
+    }
+    let (at, _) = cell_of(&r, f.row, f.cell);
+    assert!(at > r.clock.ms());
+    r.clock.set(r.clock.ms() + 5 * MIN);
+    assert_eq!(r.vm.refocus(f), f, "the clock does not pull it back");
+    // Another index for the same time (cells before it came or went): the time wins.
+    let shifted = Focus { row: 0, cell: 0 };
+    assert_eq!(r.vm.refocus(shifted), f);
+    // The first press before the programs arrived counts as well.
+    let r = opened_before_the_programs();
+    let _ = r.vm.initial_focus();
+    let later = r.clock.ms() + H;
+    let early = r.vm.focus_at(0, later).expect("placeholder");
+    programs_arrive(&r);
+    assert!(holds(&r, r.vm.refocus(early), later));
+}
+
+#[test]
+fn a_focus_whose_time_is_not_in_the_chosen_day_stays() {
+    let (r, _list) = opened_with_list(3);
+    let _ = r.vm.initial_focus();
+    let tomorrow = r.vm.days()[1].day_start_utc_ms;
+    r.vm.send(GuideIntent::Day(tomorrow));
+    let shown = Focus { row: 1, cell: 2 };
+    assert_eq!(r.vm.refocus(shown), shown);
 }
 
 #[test]
@@ -2014,4 +2283,124 @@ fn the_day_menu_names_today_tomorrow_and_then_the_weekday_with_the_date() {
     assert_eq!(r.vm.day_title(&days[1]), "Morgen");
     // 2026-03-30 is a Monday.
     assert_eq!(r.vm.day_title(&days[2]), "Mo 30.3.");
+}
+
+// ---- a failed first load --------------------------------------------------------------------
+
+/// Opens a guide whose server does not answer yet; the first load fails with nothing cached.
+fn opened_while_down() -> Rig {
+    let r = rig(GuideScope::PerChannel, 5);
+    r.fake.set_server_down(true);
+    r.vm.send(GuideIntent::ScrollTo {
+        first_row: 0,
+        count: 5,
+    });
+    r.vm.send(GuideIntent::Open);
+    r.vm.send(GuideIntent::Visible(true));
+    wait_for("failed", || {
+        matches!(r.vm.state().state, GuideState::Stale { fetched: 0, .. })
+    });
+    r.fake.set_server_down(false);
+    r
+}
+
+#[test]
+fn a_guide_whose_first_load_failed_loads_when_the_page_opens_again() {
+    let r = opened_while_down();
+    r.vm.send(GuideIntent::Visible(false));
+    r.vm.send(GuideIntent::Open);
+    wait_for("live", || live(&r));
+    assert!(r.vm.rows(0, 5).iter().all(|row| row.loaded));
+}
+
+#[test]
+fn an_offline_guide_loads_when_the_page_opens_again() {
+    let r = rig(GuideScope::PerChannel, 5);
+    r.fake.set_offline(true);
+    r.vm.send(GuideIntent::Open);
+    wait_for("offline", || {
+        matches!(r.vm.state().state, GuideState::Offline { .. })
+    });
+    r.fake.set_offline(false);
+    r.vm.send(GuideIntent::Open);
+    wait_for("live", || live(&r));
+    assert_eq!(r.vm.rows(0, 5).len(), 5);
+}
+
+#[test]
+fn a_guide_whose_first_load_failed_tries_again_while_it_is_on_screen() {
+    let r = opened_while_down();
+    r.clock.set(r.clock.ms() + MIN);
+    r.ticker.release(1);
+    wait_for("live", || live(&r));
+    assert_eq!(r.vm.rows(0, 5).len(), 5);
+}
+
+/// F-42: the guide asked for the channels only after two slow answers, when the list of the channel rows was half way.
+#[test]
+fn the_guide_asks_for_the_channels_without_waiting_for_the_availability() {
+    let r = rig(GuideScope::PerChannel, 5);
+    r.fake.hold_availability.store(true, Ordering::SeqCst);
+    r.vm.send(GuideIntent::Open);
+    wait_for("the channel call", || {
+        r.fake.channel_calls.load(Ordering::SeqCst) == 1
+    });
+    assert_eq!(r.vm.state().state, GuideState::Loading);
+    r.fake.availability_gate.open();
+    wait_for("live", || live(&r));
+    assert_eq!(r.fake.channel_calls.load(Ordering::SeqCst), 1);
+}
+
+/// F-249: "Aktualisieren" stayed over a guide whose programs had long come with a later try.
+#[test]
+fn a_guide_whose_programs_came_with_a_later_try_is_no_longer_stale() {
+    let r = rig(GuideScope::PerChannel, 160);
+    r.fake.fail_programs.store(true, Ordering::SeqCst);
+    r.vm.send(GuideIntent::ScrollTo {
+        first_row: 0,
+        count: 10,
+    });
+    r.vm.send(GuideIntent::Open);
+    r.vm.send(GuideIntent::Visible(true));
+    wait_for("failed", || {
+        matches!(r.vm.state().state, GuideState::Stale { .. })
+    });
+    // Still failing: the button stays.
+    r.clock.set(r.clock.ms() + MIN);
+    r.ticker.release(1);
+    wait_for("second failure", || {
+        r.fake.finished.load(Ordering::SeqCst) == 2
+    });
+    assert!(matches!(r.vm.state().state, GuideState::Stale { .. }));
+    r.fake.fail_programs.store(false, Ordering::SeqCst);
+    r.clock.set(r.clock.ms() + MIN);
+    r.ticker.release(1);
+    wait_for("rows", || r.vm.rows(0, 1)[0].loaded);
+    wait_for("live", || live(&r));
+}
+
+/// F-250: a program that runs past the window has its real end, not the edge of the grid.
+#[test]
+fn a_cell_cut_by_the_window_knows_when_its_program_ends() {
+    let r = rig(GuideScope::PerChannel, 1);
+    r.vm.send(GuideIntent::Open);
+    wait_for("live", || live(&r));
+    let window = r.vm.window().window;
+    let ends = window.end + 10 * H;
+    let long = Program::new("day", "c000", window.origin, ends, "Day Feature");
+    let ticket = r.cache.begin_refresh(&scope());
+    r.cache
+        .put_programs(
+            &ticket,
+            &[ChannelId("c000".into())],
+            window.origin,
+            window.end,
+            &[long],
+        )
+        .unwrap();
+    let row = r.vm.rows(0, 1).remove(0);
+    let cell = &row.cells[0];
+    assert!(cell.clipped_end && cell.airing);
+    assert_eq!(cell.end, window.end);
+    assert_eq!(r.vm.program_end(&row.channel, cell), ends);
 }

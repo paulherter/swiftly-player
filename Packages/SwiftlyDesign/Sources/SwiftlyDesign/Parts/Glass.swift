@@ -1,8 +1,12 @@
 import SwiftUI
 
-// One glass for the whole app (recipe: Gestaltung/Redesign-2026-12/SWIFTLY-GLAS.md). It is not Liquid Glass and needs
-// none: a dark tint over a blur and a hairline rim, flat inside. Every button disc, chip, segment, menu and
-// sheet from below takes it through `swiftlyGlass`; no other part builds its own material or button surface.
+// One glass for the whole app and every device (Studio round 6, `design/tokens/tokens-final.json` glassLevels). It is not
+// Liquid Glass and needs none, but reads like it: flat, no shadow, no light edge, no bulge. The glassy look comes only from
+// the backdrop: blur, a tint that carries most of the glass (`glass.button`), a multiply that keeps the backdrop's colour (`glass.multiply`), a
+// bright knee that lets a bright backdrop show through more (`glass.bright-scale` + `glass.bright-knee`), a darken cap that
+// keeps white text readable on it (`glass.darken-cap`), an even light breath (`glass.lift`) and the hairline rim.
+// Text and symbols on it are pure white (`text.on-glass`). Every button disc, chip, segment, menu and sheet from below takes
+// it through `swiftlyGlass`; no other part builds its own material or button surface, and no place has its own variant.
 // Not glass (own looks): the tab bar, the mini player, the veil behind the hold menu.
 
 /// The three levels of the glass (plus the sheet from below, which only differs by its shadow).
@@ -19,16 +23,18 @@ public enum SwiftlyGlass {
         /// The player's full-screen menu: the sheet's tint and blur, no shadow, always on a shape without corners.
         case vollbild
 
+        /// The tint of the level's recipe (`SwiftlyLook.GlassLevels`): one tint for buttons, chips, menus and sheets; only the
+        /// player's full-screen menu keeps the sheet tint (it ends at the screen's edge over moving video).
         var tint: ColorToken {
             switch self {
-            case .knopf: SwiftlyTokens.Colors.glassButton
-            case .chip: SwiftlyTokens.Colors.glassChip
-            case .menue: SwiftlyTokens.Colors.glassMenu
-            case .blatt, .vollbild: SwiftlyTokens.Colors.glassSheet
+            case .knopf, .chip, .menue, .blatt: SwiftlyTokens.Colors.glassButton
+            case .vollbild: SwiftlyTokens.Colors.glassSheet
             }
         }
-        /// The blur radius behind the glass: small glass (buttons, chips, pills) takes `blur.glass-small` (8), so the picture
-        /// shows through; menus and sheets take `blur.glass` (20).
+        /// The shared recipe's backdrop layers (multiply, darken cap, light breath): every level but the full-screen menu.
+        var shared: Bool { self != .vollbild }
+        /// The blur radius behind the glass: small glass (buttons, chips, pills) takes `blur.glass-small` (14), menus and
+        /// sheets take `blur.glass` (20); Studio's 28 and 40 (Studio counts twice the sigma).
         var blurRadius: CGFloat {
             switch self {
             case .knopf, .chip: SwiftlyTokens.Blur.glassSmall.radius
@@ -38,10 +44,10 @@ public enum SwiftlyGlass {
             case .vollbild: SwiftlyTokens.Blur.glass.radius * SwiftlyPending.sheetTV
             }
         }
-        /// Large glass (menus, sheets) takes an even hairline („lieber flacher … grade auf ganz großen Elementen“).
+        /// Large glass (menus, sheets) takes an even, flat hairline (a rim with a bright end looks heavy on very large surfaces).
         var large: Bool { self == .menue || self == .blatt || self == .vollbild }
         /// Glass that ends at the screen's edge (the full-screen menu): no rim (a hairline along the screen edge reads as a
-        /// frame, „ganz rechts und ganz unten … so eine kleine Kante“), no shape mask, and the blur pass reaches
+        /// frame), no shape mask, and the blur pass reaches
         /// past its bounds so no edge of the blur is ever on screen.
         var edgeToEdge: Bool { self == .vollbild }
         var shadow: ShadowToken {
@@ -70,66 +76,105 @@ public enum SwiftlyGlass {
     }
 }
 
+/// The glass's hairline width: 0.5 pt on touch and Mac; the TV, seen from 3 m, takes its own width (`backdrop.glass.rim-width-tv`).
+enum SwiftlyGlassRim {
+    static var width: CGFloat {
+        #if os(tvOS)
+        SwiftlyTokens.Backdrop.glassRimWidthTv
+        #else
+        SwiftlyTokens.Backdrop.glassRimWidth
+        #endif
+    }
+}
+
 private struct SwiftlyGlassModifier<S: InsettableShape>: ViewModifier {
     let level: SwiftlyGlass.Level
     let shape: S
     let pressed: Bool
     /// How far the backdrop blur has grown, 0 to 1 (the sheet from below opens from no blur to the full one).
     let blur: CGFloat
+    /// The rim line at the glass's edge.
+    let rim: Bool
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// How present the glass is in a fading group; it takes its own layers back, see `GlassFade.swift`.
+    @Environment(\.swiftlyPresence) private var groupPresence
+    @Environment(\.swiftlyGlassGrouped) private var grouped
+    @Environment(\.swiftlyGlassLead) private var lead
+    /// Over a film the small and medium glass is built without blend layers, see `SwiftlyVideoGlass`.
+    @Environment(\.swiftlyGlassOverVideo) private var overVideo
+    private var plain: Bool { overVideo && level.shared }
+    /// Plain glass has one curve for everything on it; only the blended one runs ahead of its veil.
+    private var presence: Double { plain ? groupPresence : groupPresence * lead }
 
-    /// The hairline in device pixels: 0.5 pt is 1.5 px on a 3× phone; the TV draws at 1× and is seen from 3 m, so 2 pt.
-    private static var rimWidth: CGFloat {
-        #if os(tvOS)
-        SwiftlyTokens.Backdrop.glassRimWidth * 4
-        #else
-        SwiftlyTokens.Backdrop.glassRimWidth
-        #endif
+    private static var rimWidth: CGFloat { SwiftlyGlassRim.width }
+
+    private var tint: ColorToken { level.tint }
+
+    private var blurred: Bool {
+        !(reduceTransparency || ProcessInfo.processInfo.isLowPowerModeEnabled) && (!plain || SwiftlyVideoGlass.blurs)
     }
 
-    private var blurred: Bool { !(reduceTransparency || ProcessInfo.processInfo.isLowPowerModeEnabled) }
+    /// Drawn or not, never between: the blur and the blend layers work only on what is behind them.
+    private var blends: Double { grouped ? 0 : 1 }
 
     @ViewBuilder private var backdropBlur: some View {
         #if os(iOS) || os(tvOS)
-        SwiftlyGlassBlur(shape: shape, radius: level.blurRadius, progress: blur, edgeToEdge: level.edgeToEdge)
+        SwiftlyGlassBlur(shape: shape, radius: level.blurRadius, progress: blur, presence: CGFloat(presence * blends), edgeToEdge: level.edgeToEdge)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         #else
-        shape.fill(.ultraThinMaterial).environment(\.colorScheme, .dark).opacity(Double(blur))
+        shape.fill(.ultraThinMaterial).environment(\.colorScheme, .dark).opacity(Double(blur) * presence * blends)
         #endif
     }
 
     func body(content: Content) -> some View {
+        let tone = SwiftlyGlassTone(presence: presence)
         content
+            // What lies on the glass goes with it.
+            .swiftlyFollowsFade()
             .background {
                 ZStack {
                     // Layer 1: shadow (under everything).
                     let shadow = level.shadow
                     if shadow.color.alpha > 0 {
-                        shape.fill(Color.black.opacity(0.001))
-                            .shadow(color: shadow.color.color, radius: shadow.blur / 2, x: 0, y: shadow.y)
+                        shape.fill(SwiftlyTokens.Colors.baseHit.color)
+                            .shadow(color: shadow.color.color.opacity(presence), radius: shadow.blur / 2, x: 0, y: shadow.y)
                     }
                     // Layer 2: the backdrop blur at the token's radius (no fixed system material, which brings its own grey veil and a
                     // radius far above 8). Without it (reduce transparency, low power) the tint turns nearly opaque.
                     if blurred { backdropBlur }
-                    // Layer 3: the dark tint.
-                    shape.fill(level.tint.color.opacity(blurred ? 1 : SwiftlyTokens.Backdrop.glassFallback))
-                    // No sheen and no gradient inside the glass („kein Verlauf … da drin“); depth only from the rim.
-                    // Pressed: the pressed overlay on top of the tint.
-                    if pressed { shape.fill(SwiftlyTokens.Colors.glassPlayerPressed.color) }
-                    #if os(tvOS)
-                    // On the TV a disc sits on a dark page, not on video: the dark tint alone vanished from 3 m (contrast 1.1:1).
-                    // contrast 1.1:1). It takes the glass's own lit layer (the pressed tone) at rest instead.
-                    if !pressed, level == .knopf { shape.fill(SwiftlyTokens.Colors.glassPlayerPressed.color) }
-                    #endif
+                    // Layer 3: the tint (nearly opaque without a blur: reduce transparency, low power).
+                    if plain {
+                        shape.fill(SwiftlyVideoGlass.tint(blurred: blurred).opacity(presence))
+                    } else {
+                        shape.fill(tint.color.opacity((blurred ? 1 : SwiftlyTokens.Backdrop.glassFallback) * presence))
+                    }
+                    if level.shared, !plain {
+                        // Layer 4: the backdrop keeps its colour, 12 % of its light goes (multiply).
+                        shape.fill(SwiftlyGlassTone.color(tone.multiply)).opacity(blends).blendMode(.multiply)
+                        // Layers 4b and 4c: the bright knee. The dodge stretches the glass value, the overlay bends at its
+                        // own grey and gives the stretch back below it, so dark and medium backdrops stay as they were and
+                        // only a bright one shows through more: a button over a bright header is no dark hole.
+                        // Both opaque (a half-transparent burn was drawn as if opaque).
+                        shape.fill(SwiftlyGlassTone.color(tone.brightScale)).opacity(blends).blendMode(.colorDodge)
+                        shape.fill(SwiftlyGlassTone.color(tone.brightKnee)).opacity(blends).blendMode(.overlay)
+                        // Layer 5: only a backdrop brighter than the cap is darkened to it (white, yellow pictures).
+                        shape.fill(SwiftlyGlassTone.color(tone.cap)).opacity(blends).blendMode(.darken)
+                        // Layer 6: the even light breath, so a button stands out on a dark page too (same on every device).
+                        shape.fill(SwiftlyTokens.Colors.glassLift.color.opacity(tone.lift))
+                    }
+                    // No sheen and no gradient inside the glass; depth only from the rim.
+                    // Pressed: the pressed overlay on top.
+                    if pressed { shape.fill(SwiftlyTokens.Colors.glassPlayerPressed.color.opacity(presence)) }
                 }
             }
-            // Layer 5: the hairline rim along the rim angle; large glass takes its fainter stops. None at the screen's edge.
+            // Layer 7: the hairline rim along the rim angle; large glass takes its fainter stops. None at the screen's edge.
             .overlay {
-                if !level.edgeToEdge {
+                if rim, !level.edgeToEdge {
                     shape.strokeBorder(LinearGradient(gradient: level.large ? SwiftlyGlass.rimLarge : SwiftlyGlass.rim, startPoint: SwiftlyGlass.rimStart, endPoint: SwiftlyGlass.rimEnd),
                                        lineWidth: Self.rimWidth)
+                        .opacity(presence)
                         .allowsHitTesting(false)
                 }
             }
@@ -138,10 +183,22 @@ private struct SwiftlyGlassModifier<S: InsettableShape>: ViewModifier {
 }
 
 extension View {
+    /// A surface that lies ON glass (the TV search field on its keyboard sheet): no second glass (no blur, no tint, no
+    /// multiply), only the shared selection surface (`surface.selected`) and the glass's own rim.
+    public func swiftlyOnGlass<S: InsettableShape>(in shape: S) -> some View {
+        background { shape.fill(SwiftlyTokens.Colors.surfaceSelected.color) }
+            .overlay {
+                shape.strokeBorder(LinearGradient(gradient: SwiftlyGlass.rim, startPoint: SwiftlyGlass.rimStart, endPoint: SwiftlyGlass.rimEnd),
+                                   lineWidth: SwiftlyGlassRim.width)
+                    .allowsHitTesting(false)
+            }
+    }
+
     /// The one glass of the app. `pressed`: the pressed overlay and the press scale (for buttons whose style knows it).
+    /// `rim`: false drops the rim line where the glass marks a place and is no button (the open tab on Apple TV).
     /// `blur`: optional progress of the backdrop blur (0 = none, 1 = full), for the sheet that opens from no blur to the full one.
-    public func swiftlyGlass<S: InsettableShape>(_ level: SwiftlyGlass.Level, in shape: S, pressed: Bool = false, blur: CGFloat = 1) -> some View {
-        modifier(SwiftlyGlassModifier(level: level, shape: shape, pressed: pressed, blur: blur))
+    public func swiftlyGlass<S: InsettableShape>(_ level: SwiftlyGlass.Level, in shape: S, pressed: Bool = false, blur: CGFloat = 1, rim: Bool = true) -> some View {
+        modifier(SwiftlyGlassModifier(level: level, shape: shape, pressed: pressed, blur: blur, rim: rim))
     }
 }
 
@@ -156,6 +213,8 @@ struct SwiftlyGlassBlur<S: Shape>: UIViewRepresentable {
     let shape: S
     let radius: CGFloat
     var progress: CGFloat
+    /// How present the glass is in a fading group. Already one value per frame (`SwiftlyFade`), so not animated here.
+    var presence: CGFloat = 1
     /// Glass at the screen's edge: no mask, the pass reaches `2 × radius` past the bounds (see `Level.edgeToEdge`).
     var edgeToEdge = false
 
@@ -170,6 +229,7 @@ struct SwiftlyGlassBlur<S: Shape>: UIViewRepresentable {
         let shape = shape
         host.pathMaker = { shape.path(in: $0).cgPath }
         host.overhang = edgeToEdge ? 2 * radius : 0
+        host.presence = min(max(presence, 0), 1)
         host.radius = radius * min(max(progress, 0), 1)
     }
 }
@@ -178,8 +238,17 @@ final class SwiftlyGlassBlurHost: UIView {
     private let pass = SwiftlyBlurPass(style: SwiftlyBlurStyle.thinDark)
     private let outline = CAShapeLayer()
     private var observer: NSObjectProtocol?
+    private var front: NSObjectProtocol?
     var pathMaker: ((CGRect) -> CGPath)? { didSet { setNeedsLayout() } }
     var radius: CGFloat = 0 { didSet { if radius != oldValue { aim() } } }
+    var presence: CGFloat = 1 {
+        didSet {
+            guard presence != oldValue else { return }
+            aim()
+            // The glass comes back into view: look whether its blur is still the partial one.
+            if oldValue <= 0 { confirm() }
+        }
+    }
     /// How far the pass reaches past the bounds (0: clipped by the shape). A blur samples nothing past its own edge, so a
     /// pass that ends at the screen's edge shows a lighter strip there; one that ends off screen does not.
     var overhang: CGFloat = 0 { didSet { if overhang != oldValue { setNeedsLayout() } } }
@@ -192,6 +261,9 @@ final class SwiftlyGlassBlurHost: UIView {
         pass.scalesForRadius = true
         pass.layer.mask = outline
         addSubview(pass)
+        front = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.confirm() }
+        }
         #if DEBUG
         SwiftlyBlurProofSwitch.install()
         observer = NotificationCenter.default.addObserver(forName: SwiftlyBlurProofSwitch.changed, object: nil, queue: .main) { [weak self] _ in
@@ -203,13 +275,52 @@ final class SwiftlyGlassBlurHost: UIView {
 
     isolated deinit {
         if let observer { NotificationCenter.default.removeObserver(observer) }
+        if let front { NotificationCenter.default.removeObserver(front) }
         pass.stop()
     }
 
     private func aim() {
-        pass.setIntensity(min(radius / SwiftlyBlurCalibration.systemRadius, 1))
+        if SwiftlyBlurPass.scaled {
+            // The Mac's material has one strength at every radius: its own opacity takes it away (on the pass itself, so
+            // it still sees what is behind it).
+            pass.alpha = presence
+            pass.setIntensity(min(radius / SwiftlyBlurCalibration.systemRadius, 1))
+        } else {
+            // The radius stays, the pass's own mask takes it away evenly. A fading radius did not: down to the smallest one
+            // the pass goes on drawing its whole shape softened, a plate with an edge that went only with the group (F-241).
+            // The mask, not `alpha`: UIKit promises the blur only at an alpha of 1. A faded-out glass keeps its paused blur
+            // too: built anew in the first frame of a fade-in the system draws the whole material (`SwiftlyBlurPass.armed`).
+            pass.setIntensity(min(radius / SwiftlyBlurCalibration.systemRadius, 1))
+            fadeMask()
+        }
         // A pass that takes its radius from its scale changes its own size with the radius: place it and its outline anew.
         if SwiftlyBlurPass.scaled { setNeedsLayout() }
+    }
+
+    private func fadeMask() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        outline.opacity = SwiftlyBlurPass.scaled ? 1 : Float(presence)
+        // Glass at the screen's edge has no mask at rest; while it fades, a plain one over all of the pass.
+        if overhang > 0 {
+            let mask = presence < 1 && !SwiftlyBlurPass.scaled ? outline : nil
+            if let mask {
+                mask.frame = pass.bounds
+                mask.path = CGPath(rect: pass.bounds, transform: nil)
+            }
+            if pass.layer.mask !== mask { pass.layer.mask = mask }
+        }
+        CATransaction.commit()
+    }
+
+    /// A paused blur that lost its animation (the app was in the background, the glass was built off screen) draws the whole
+    /// material. Looked at after the running update, a few times at most, and only then rebuilt.
+    private func confirm(_ tries: Int = 3) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window != nil, !self.pass.armed else { return }
+            self.pass.rearm()
+            if tries > 1 { self.confirm(tries - 1) }
+        }
     }
 
     override func layoutSubviews() {
@@ -218,7 +329,7 @@ final class SwiftlyGlassBlurHost: UIView {
         CATransaction.setDisableActions(true)
         if overhang > 0 {
             pass.place(in: bounds.insetBy(dx: -overhang, dy: -overhang))
-            pass.layer.mask = nil
+            fadeMask()
         } else {
             pass.place(in: bounds)
             pass.layer.mask = outline
@@ -238,6 +349,7 @@ final class SwiftlyGlassBlurHost: UIView {
         guard let window else { return }
         SwiftlyBlurCalibration.ensure(in: window, style: SwiftlyBlurStyle.thinDark) { [weak self] in self?.aim() }
         aim()
+        confirm()
     }
 
     #if DEBUG

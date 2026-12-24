@@ -55,8 +55,8 @@ fn p01_duration_shows_the_runtime_before_the_engine_knows_and_the_engine_length_
 #[test]
 fn p02_the_end_puts_the_position_on_the_duration_and_the_phase_on_ended() {
     let r = rig_with(0.0, false, PlayerPrefs::default());
-    r.picture(101.0, 3500.0, 3600.0);
-    r.run(101.0, 103.0, 3500.0);
+    r.picture(101.0, 3598.0, 3600.0);
+    r.run(101.0, 103.0, 3598.0);
     r.vm.engine_event(EngineEvent::State(EngineState::Ended), 103.0);
     r.vm.display_tick(103.25);
     r.vm.tick(103.5);
@@ -405,7 +405,7 @@ fn p08_a_stream_torn_down_mid_title_is_rebuilt_at_the_same_position() {
     assert_eq!(rebuilt.len(), 1, "{effects:?}");
     assert!((rebuilt[0].0 - 502.0).abs() < 1.5, "{rebuilt:?}");
     assert!(!rebuilt[0].1);
-    assert_eq!(rebuilt[0].2, "Strom abgerissen, Versuch 1");
+    assert_eq!(rebuilt[0].2, "stream torn down, attempt 1");
     assert!(
         r.engine
             .calls()

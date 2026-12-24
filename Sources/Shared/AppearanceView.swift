@@ -75,10 +75,11 @@ struct PresentationView: View {
         #endif
     }
 
-    /// Apple's list, framed like our cards: the same margin as every other page, the headings in our size.
+    /// Apple's list, framed like our cards: the same margin as every other page, the headings in our size. Grouped, not
+    /// inset grouped: that style rounds its groups with the system's own radius, here the rows draw the card's (`CardEnds`).
     private func list<ContentBody: View>(@ViewBuilder _ content: () -> ContentBody) -> some View {
         List { content() }
-            .listStyle(.insetGrouped)
+            .listStyle(.grouped)
             .scrollContentBackground(.hidden)
             .listSectionSpacing(Theme.groupTop)
             .contentMargins(.horizontal, Theme.margin(wide: wide), for: .scrollContent)
@@ -140,7 +141,7 @@ struct PresentationView: View {
             currentLookRow(saved.look)
             if let season = saved.look.availability, season.isActive(at: LookClock.now) {
                 SwiftlyRow(.toggle, symbol: "sparkles", title: LookEffects.switchTitle(saved.look),
-                          under: Text("Bis \(LooksPanel.end(of: season)) dabei. Farbe und Icon bleiben."),
+                          under: LookClock.seasonNote(for: season),
                           isOn: Binding(get: { store.effectsOn }, set: { store.effectsOn = $0 }))
                     .row()
             }
@@ -158,8 +159,8 @@ struct PresentationView: View {
             }
             // Test builds on the owner's device only (`LookClock.testBuild`): Winter before its window.
             if LookClock.testBuild {
-                SwiftlyRow(.toggle, symbol: "calendar", title: Text(verbatim: "Winter jetzt"),
-                          under: Text(verbatim: "Nur in Testversionen. Die Looks tun so, als wäre der 24. Dezember."),
+                SwiftlyRow(.toggle, symbol: "calendar", title: Text("Winter jetzt"),
+                          under: Text("Nur in Testversionen. Zeigt die Looks vom 24. Dezember."),
                           isOn: Binding(get: { winterNow },
                                       set: { on in
                                           winterNow = on
@@ -181,12 +182,13 @@ struct PresentationView: View {
     /// **The look being worn, with "Change"**: the choice itself happens in the one looks
     /// panel on the home page, where the change is visible at once, like from the profile.
     private func currentLookRow(_ look: Look) -> some View {
-        Button {
+        PlaceButton {
             #if os(iOS)
             SwiftlyHaptics.select()
             #endif
             GiftFlow.shared.openLooksOnHome()
         } label: {
+            // lint-components: allow same gap as the settings rows; the general scale has no 14
             HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
                 SwiftlyLookCard(look: look, size: 32)
                 Text(look.name)
@@ -216,16 +218,21 @@ struct PresentationView: View {
 
     /// A row of the combined list is shown unless it is a fixed row that does not fit right now.
     private func rowShown(_ id: String) -> Bool {
-        guard let rail = StartRail(rawValue: id) else { return true }
+        guard let rail = StartRail(rawValue: id) else { return model.rowNamed(id) }
         return rail.fits(disconnected: model.newAccessDisconnected)
     }
+
+    /// The ends of a row in the list as it stands now.
+    private func ends(of id: String) -> CardEnds { CardEnds(first: id == model.rowOrder.first(where: rowShown)) }
 
     private var rails: some View {
         KitSection {
             // Fixed rows and chosen libraries/collections in ONE list; the drag follows the finger
             // (system List), the order is the core's (`HomeRowOrder`).
-            ForEach(model.rowOrder.filter(rowShown), id: \.self) { id in
+            let shownRows = model.rowOrder.filter(rowShown)
+            ForEach(shownRows, id: \.self) { id in
                 if let library = HomeRowOrder.library(of: id) {
+                    // lint-components: allow same gap as the settings rows; the general scale has no 14
                     HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
                         Image(icon: "rectangle.stack", size: Theme.rowSymbolSize)
                             .font(.app(size: Theme.rowSymbolSize))
@@ -236,20 +243,20 @@ struct PresentationView: View {
                     }
                     .foregroundStyle(Theme.font)
                     .plainRow()
-                    .row(handle: true)
+                    .row(handle: true, ends: ends(of: id))
                     .deleteDisabled(false)
                 } else if id == HomeRowOrder.seerrArrival {
                     SwiftlyRow(.toggle, symbol: "arrow.down.circle", title: Text("Anfrage ist da"), isOn: $arrivalOn)
-                        .row(handle: true)
+                        .row(handle: true, ends: ends(of: id))
                         .deleteDisabled(true)
                 } else if id == HomeRowOrder.live {
                     // Only arranged here; whether Live TV exists at all is switched on the page "Funktionen".
                     SwiftlyRow(.toggle, symbol: "tv", title: Text("Läuft gerade"), isOn: feed.binding("startLive"))
-                        .row(handle: true)
+                        .row(handle: true, ends: ends(of: id))
                         .deleteDisabled(true)
                 } else if id == HomeRowOrder.seerrRequests {
                     SwiftlyRow(.toggle, symbol: "tray.and.arrow.down", title: Text("Meine Anfragen"), isOn: $requestsOn)
-                        .row(handle: true)
+                        .row(handle: true, ends: ends(of: id))
                         .deleteDisabled(true)
                 } else if let rail = StartRail(rawValue: id) {
                     SwiftlyRow(.toggle, symbol: rail.symbol, title: Text(rail.name),
@@ -258,11 +265,11 @@ struct PresentationView: View {
                                               if an { model.startOut.remove(rail) }
                                               else { model.startOut.insert(rail) }
                                           }))
-                        .row(handle: true)
+                        .row(handle: true, ends: ends(of: id))
                         .deleteDisabled(true)
                 }
             }
-            .onMove { model.moveRows(from: $0, to: $1) }
+            .onMove { model.moveRows(from: $0, to: $1, among: model.rowOrder.filter(rowShown)) }
             .onDelete { offsets in
                 let shown = model.rowOrder.filter(rowShown)
                 let gone = Set(offsets.compactMap { HomeRowOrder.library(of: shown[$0]) })
@@ -277,8 +284,9 @@ struct PresentationView: View {
                 SwiftlyRow(.toggle, symbol: "rectangle.stack", title: row.titleText, under: row.underText, isOn: feed.binding("weiterschauenEineReihe"))
                     .row(handleSpace: true)
             }
-            // "Bibliothek hinzufügen" belongs to the rows it adds to.
-            Button { librarySelection = true } label: {
+            // "Reihe hinzufügen" belongs to the rows it adds to.
+            PlaceButton { librarySelection = true } label: {
+                // lint-components: allow same gap as the settings rows; the general scale has no 14
                 HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
                     Image(icon: "plus", size: Theme.rowSymbolSize)
                         .font(.app(size: Theme.rowSymbolSize))
@@ -291,7 +299,7 @@ struct PresentationView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(Theme.PressRow())
-            .row(handleSpace: true)
+            .row(handleSpace: true, ends: CardEnds(last: true))
             .deleteDisabled(true)
         } header: {
             Category(text: "Reihen")
@@ -353,7 +361,7 @@ struct PresentationView: View {
     /// switch, and nobody understood why.
     private var genres: some View {
         KitSection {
-            form("Als eigene Reihen", symbol: "rectangle.grid.1x2", an: !model.genreChips) { model.genreChips = false }
+            form("Als eigene Reihen", symbol: "rectangle.grid.1x2", an: !model.genreChips, ends: CardEnds(first: true)) { model.genreChips = false }
             form("Als Chips über den Reihen", symbol: "capsule", an: model.genreChips) { model.genreChips = true }
 
             ForEach(model.startGenres, id: \.self) { name in
@@ -373,7 +381,8 @@ struct PresentationView: View {
             .onDelete { model.startGenres.remove(atOffsets: $0) }
 
             // A button, not a link: in edit mode a link in a list leads nowhere.
-            Button { genreSelection = true } label: {
+            PlaceButton { genreSelection = true } label: {
+                // lint-components: allow same gap as the settings rows; the general scale has no 14
                 HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
                     Image(icon: "plus", size: Theme.rowSymbolSize)
                         .font(.app(size: Theme.rowSymbolSize))
@@ -387,7 +396,7 @@ struct PresentationView: View {
             }
             // **This row also responds to the press.** It was the one button on the page without any feedback.
             .buttonStyle(Theme.PressRow())
-            .row()
+            .row(ends: CardEnds(last: true))
             .deleteDisabled(true)
         } header: {
             Category(text: "Genres")
@@ -395,8 +404,8 @@ struct PresentationView: View {
     }
 
     /// Like the rows above: symbol, title, checkmark, no smaller.
-    private func form(_ title: LocalizedStringKey, symbol: String, an: Bool, select: @escaping () -> Void) -> some View {
-        Button(action: select) {
+    private func form(_ title: LocalizedStringKey, symbol: String, an: Bool, ends: CardEnds = CardEnds(), select: @escaping () -> Void) -> some View {
+        PlaceButton(action: select) {
             SwiftlyRow(.value, symbol: symbol, title: Text(title)) {
                 if an {
                     Image(icon: "checkmark", size: Theme.chevronSize)
@@ -410,7 +419,7 @@ struct PresentationView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(Theme.PressButton())
-        .row(selected: an)
+        .row(selected: an, ends: ends)
         .deleteDisabled(true)
         .accessibilityAddTraits(an ? .isSelected : [])
     }
@@ -461,6 +470,8 @@ private struct KitSection<Body0: View, Head: View, Foot: View>: View {
                 .padding(.top, SwiftlyTokens.Spacing.sm)
                 .listRowInsets(EdgeInsets())
         }
+        // The grouped style draws a line above and below each group; our cards have none.
+        .listSectionSeparator(.hidden)
     }
 }
 
@@ -481,6 +492,44 @@ private struct Category: View {
     }
 }
 
+/// Which ends of a group's card a list row stands at. The row there carries the card's corners (`Theme.cornerCard`), the
+/// same as `CardView`; the rows between are straight.
+struct CardEnds: Equatable {
+    var first = false
+    var last = false
+
+    var shape: UnevenRoundedRectangle {
+        let top = first ? Theme.cornerCard : 0, bottom = last ? Theme.cornerCard : 0
+        return UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
+                                      bottomTrailingRadius: bottom, topTrailingRadius: top, style: .continuous)
+    }
+}
+
+/// The width the system's drag handle takes from a row of the grouped list: 40 on iPhone, 32 on iPad and the Mac. The lines
+/// under the rows end at the card's edge and the switches stand in one column only with the platform's own width.
+#if targetEnvironment(macCatalyst)
+private let handleColumn: CGFloat = 32
+#else
+@MainActor private let handleColumn: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 32 : 40
+#endif
+
+/// The row's own press wash keeps to the card's corners. On a page of our cards the card itself clips.
+private struct CardEndsClip: ViewModifier {
+    @Environment(\.kitCards) private var cards
+    let ends: @MainActor () -> CardEnds
+    func body(content: Content) -> some View {
+        if cards { content } else { content.clipShape(ends().shape) }
+    }
+}
+
+/// The ground of a row in Apple's list. It asks for its ends itself: after a drag the list keeps the backgrounds its rows had, so
+/// a corner decided outside stayed with the row that had been on top (F-454).
+private struct CardEndsGround: View {
+    let ends: @MainActor () -> CardEnds
+    let selected: Bool
+    var body: some View { ends().shape.fill(selected ? Theme.raised : Theme.groupsArea) }
+}
+
 private extension View {
     func plainRow() -> some View {
         frame(maxWidth: .infinity, minHeight: Theme.rowHeight, alignment: .leading)
@@ -489,17 +538,20 @@ private extension View {
 
     /// A row from our components inside Apple's list: its inner margin removed, since the row brings its own,
     /// the line across the full width like every other card. `handleSpace` keeps a row without a handle
-    /// in line with the switches of the rows that have one; the handle column is 40 wide.
-    func row(selected: Bool = false, handle: Bool = false, handleSpace: Bool = false) -> some View {
-        padding(.trailing, handleSpace ? 40 : 0)
+    /// in line with the switches of the rows that have one (`handleColumn`).
+    func row(selected: Bool = false, handle: Bool = false, handleSpace: Bool = false,
+             ends: @escaping @autoclosure @MainActor () -> CardEnds = CardEnds()) -> some View {
+        let lineEnd = handle ? handleColumn : 0
+        return padding(.trailing, handleSpace ? handleColumn : 0)
+            .modifier(CardEndsClip(ends: ends))
             .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
-            .alignmentGuide(.listRowSeparatorTrailing) { d in d.width + (handle ? 40 : 0) }
+            .alignmentGuide(.listRowSeparatorTrailing) { d in d.width + lineEnd }
             .listRowInsets(EdgeInsets())
             // **Selected means one step higher.** As long as the checkmark was teal, the
             // color was the whole message; in white the selected row needs its ground too,
             // otherwise it no longer stands out. `erhoeht` is the same tone the selected
             // filter chip carries: one sign for "selected", not two.
-            .listRowBackground(selected ? Theme.raised : Theme.groupsArea)
+            .listRowBackground(CardEndsGround(ends: ends, selected: selected))
     }
 }
 
@@ -540,7 +592,7 @@ struct GenreSelectionView: View {
                                 ForEach(Array(free.enumerated()), id: \.element) { spot, name in
                                     if spot > 0 {
                                     }
-                                    Button {
+                                    PlaceButton {
                                         model.startGenres.append(name)
                                         back()
                                     } label: {
@@ -601,7 +653,7 @@ struct LibrarySelectionView: View {
                                 ForEach(Array(pick.enumerated()), id: \.element.id) { spot, item in
                                     if spot > 0 {
                                     }
-                                    Button {
+                                    PlaceButton {
                                         model.startLibraries.append(StartLibrary(item))
                                         back()
                                     } label: {
@@ -618,7 +670,7 @@ struct LibrarySelectionView: View {
                 }
                 .scrollIndicators(.hidden)
             }
-            .fadingUnderSubpageHeader(title: String(localized: "Bibliothek hinzufügen")) { back() }
+            .fadingUnderSubpageHeader(title: String(localized: "Reihe hinzufügen")) { back() }
         }
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
@@ -684,7 +736,7 @@ struct LibraryTogglesView: View {
     }
 
     private func note<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack(spacing: CGFloat(SwiftlyDesignTokens.Touch.spaceTileGap)) { content() }   // token space.tile-gap
+        VStack(spacing: SwiftlyTokens.Spacing.tileGap) { content() }   // token space.tile-gap
             .growing(15)
             .foregroundStyle(Theme.fontQuiet)
             .padding(.horizontal, Theme.margin(wide: wide))
@@ -701,7 +753,7 @@ struct LibraryTogglesView: View {
                                   isOn: Binding(get: { row.on },
                                               set: { feed.setLibrary(row.id, $0) }))
                             .disabled(!row.enabled)
-                            .row()
+                            .row(ends: CardEnds(first: row.id == group.rows.first?.id, last: row.id == group.rows.last?.id))
                     }
                 } header: {
                     HStack {
@@ -717,7 +769,7 @@ struct LibraryTogglesView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.grouped)
         .scrollContentBackground(.hidden)
         .listSectionSpacing(Theme.groupTop)
         .contentMargins(.horizontal, Theme.margin(wide: wide), for: .scrollContent)

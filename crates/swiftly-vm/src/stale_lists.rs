@@ -37,6 +37,20 @@ impl StaleLists {
             }
             true
         });
+        // A switch that changes what the lists show, for every account: the host reads its rows from answers that are
+        // finished, pictures included (F-426).
+        swiftly_model::switches::watch_lists(Arc::downgrade(&this), |this, _| {
+            let bells: Vec<Arc<Bell>> = this
+                .bells
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+                .cloned()
+                .collect();
+            for bell in bells {
+                bell.bump(&[0]);
+            }
+        });
         this
     }
 

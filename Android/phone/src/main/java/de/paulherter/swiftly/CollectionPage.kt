@@ -13,19 +13,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
+import de.paulherter.swiftly.rustcore.SeerrTileCard
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Glyph
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.partText
 import de.paulherter.swiftly.design.smoothRoundedShape
+import de.paulherter.swiftly.design.parts.swiftlyGlideTo
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -71,7 +71,7 @@ private object MosaicCache {
  * posters of its first titles, in the same 2:3 format and with the same corners as any other poster.
  *
  * One layout per count. One title fills the field, two sit side by side, from three it becomes a
- * 2x2 mosaic. Gap 2 on the phone; on TV half of tvOS' 4, so also 2.
+ * 2x2 mosaic. No gap on phone and tablet (iOS `CollectionMosaic.row`); on TV half of tvOS' 4, so 2.
  *
  * `zeichen`: the film icon in the empty field, like `Picture` on iPhone; on TV it stays a plain
  * surface (`Picture` on tvOS).
@@ -95,15 +95,15 @@ fun CollectionMosaic(app: SwiftlyApplication, id: String, art: String?, height: 
         posters.size > 2 -> listOf(posters.take(2), posters.drop(2).take(2))
         else -> listOf(posters)
     }
-    Column(modifier.clip(smoothRoundedShape(corner)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    val gap = if (symbolText) 0.dp else 2.dp
+    Column(modifier.clip(smoothRoundedShape(corner)), verticalArrangement = Arrangement.spacedBy(gap)) {
         rails.forEach { stack ->
-            Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(gap)) {
                 stack.forEach { address ->
                     Box(Modifier.weight(1f).fillMaxHeight().background(Theme.area), contentAlignment = Alignment.Center) {
                         var missing by remember(address) { mutableStateOf(address == null) }
-                        if (missing && symbolText) Symbol(Glyph.Film, 22.dp, color = Theme.fontVeryQuiet)
-                        if (address != null) AsyncImage(model = address, contentDescription = null, contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(), onError = { missing = true })
+                        if (missing && symbolText) Symbol(Glyph.Film, 22.dp, color = Theme.font)
+                        if (address != null) FadingPicture(address, Modifier.fillMaxSize(), onMissing = { missing = true })
                     }
                 }
             }
@@ -112,53 +112,55 @@ fun CollectionMosaic(app: SwiftlyApplication, id: String, art: String?, height: 
 }
 
 /**
- * A collection's tile: `PosterTile` with `mosaicSource` and `inquiry`, same build as
- * `GridTileView`, with the count under the name instead of the year.
+ * A collection's tile: `SwiftlyTile` with `mosaicSource` and `inquiry` (`BrowseViews.swift`), as `GridTileView`,
+ * with the count under the name instead of the year. Landscape (switch on): the wide picture, else the poster cropped.
  */
 @Composable
 fun CollectionTileView(app: SwiftlyApplication, s: CollectionTile, art: String, modifier: Modifier = Modifier,
                        landscape: Boolean = false, perform: () -> Unit) {
     // One tile, one tap target, one announcement; as in `GridTileView`.
     val description = "${s.name}, ${collectionCount(art, s.count)}"
-    Column(modifier.reveal().tapOn(perform).semantics(mergeDescendants = true) { contentDescription = description },
-        verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        // Landscape (switch on): 16:9 with the wide picture, else the poster cropped; the same frame for every tile of the grid.
-        val inputField = Modifier.fillMaxWidth().aspectRatio(if (landscape) 16f / 9f else 2f / 3f)
-        val picture = if (landscape) s.wide ?: s.poster else s.poster
-        if (picture == null) CollectionMosaic(app, s.id, art, 260, inputField)
-        else Box(inputField.clip(smoothRoundedShape(Theme.cornerTile)).background(Theme.area)) {
-            var missing by remember(picture) { mutableStateOf(false) }
-            if (missing) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Symbol(Glyph.Film, 22.dp, color = Theme.fontVeryQuiet)
-            }
-            AsyncImage(model = picture, contentDescription = null, contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(), onError = { missing = true })
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(s.name, style = Theme.tile, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(collectionCount(art, s.count), style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 1)
-        }
+    val picture = if (landscape) s.wide ?: s.poster else s.poster
+    CountedTile(s.name, collectionCount(art, s.count), description, modifier, landscape, perform) {
+        if (picture == null) CollectionMosaic(app, s.id, art, 260, Modifier.fillMaxSize()) else TileCover(picture, Glyph.Film)
     }
 }
 
+/** A grid tile that says how much is in it (a collection, a playlist): `SwiftlyTile` filling its column, two lines kept for the count. */
+@Composable
+internal fun CountedTile(name: String, count: String, description: String, modifier: Modifier, landscape: Boolean = false,
+                         perform: () -> Unit, picture: @Composable () -> Unit) {
+    de.paulherter.swiftly.design.parts.SwiftlyTile(
+        mode = if (landscape) de.paulherter.swiftly.design.parts.SwiftlyTileMode.Landscape else de.paulherter.swiftly.design.parts.SwiftlyTileMode.Poster,
+        size = if (LocalWide.current) de.paulherter.swiftly.design.parts.SwiftlyTileSize.Pad else de.paulherter.swiftly.design.parts.SwiftlyTileSize.Phone,
+        title = name, modifier = modifier.reveal(), subtitle = count, fills = true, look = rememberTileLook(), subtitleLines = 2,
+        accessibilityLabel = description, onClick = perform, picture = picture)
+}
+
 /**
- * A collection's grid: `LibraryModel` with `ShelfSource(collection: true)`. Sorted by year by
+ * A collection's grid on TV (the phone's page shows the core's own list, `LibraryState.collectionLoad`): `LibraryModel` with
+ * `ShelfSource(collection: true)`. Sorted by year by
  * default, ascending (the core sets the direction), so a series of films stands in order. Nothing
  * of this is remembered: a collection is a look into a series, not a place one returns to.
  */
-class CollectionState(val id: String, val art: String?) {
-    var items by mutableStateOf<List<GridTile>>(emptyList()); private set
+class CollectionState(val id: String, val art: String?) : PagedTiles {
+    override var items by mutableStateOf<List<GridTile>>(emptyList()); private set
     var total by mutableIntStateOf(0); private set
     var loads by mutableStateOf(true); private set
     var disrupted by mutableStateOf(false); private set
+    /** Why, in the core's word ([failureWord]): the error page names it. */
+    var cause by mutableStateOf<String?>(null); private set
     var sorting by mutableStateOf(KernRules.collectionPageSorting())
     var filter by mutableStateOf("alle")
     /** The index strip of the list; empty while there is none. */
     var letters by mutableStateOf<List<LetterEntry>>(emptyList()); private set
-    private var loadsPost = false
+    /** How many loads are on their way, also behind titles that stand. */
+    var running by mutableIntStateOf(0); private set
+    override var fetching by mutableStateOf(false); private set
+    override val reloading: Boolean get() = running > 0
     private var loadedFor: String? = null
 
-    val stillMorePresent: Boolean get() = items.size < total
+    override val stillMorePresent: Boolean get() = items.size < total
     /** For series the same sentence as on the series library. */
     val filterSelection: List<String> get() =
         if (art == "tvshows") listOf("alle", "angefangen", "merkliste") else Choices.filter.map { it.value }
@@ -166,37 +168,43 @@ class CollectionState(val id: String, val art: String?) {
     suspend fun load(kern: RustKern) {
         loads = items.isEmpty()
         disrupted = false
+        running++
         try {
-            val (new, figure) = page(kern, 0)
             val of = "$sorting|$filter"
-            items = if (loadedFor == of && figure == total && items.size > new.size) {
-                val known = new.mapTo(HashSet()) { it.id }
-                new + items.drop(new.size).filter { known.add(it.id) }
-            } else new.distinctBy { it.id }
+            while (true) {
+                // The same list read again: as far as it is shown, or a changed total cut it to the first page.
+                val shown = if (loadedFor == of) items.size else 0
+                val (new, figure) = readUpTo(maxOf(60, shown).toLong()) { since, count -> page(kern, since.toInt(), count) }
+                // Another page came in meanwhile: this answer is shorter than what is shown.
+                if (loadedFor == of && items.size > maxOf(60, shown)) continue
+                items = new
+                total = figure
+                break
+            }
             loadedFor = of
-            total = figure
-        } catch (e: CancellationException) { throw e } catch (_: Exception) {
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            cause = failureWord(e)
             disrupted = items.isEmpty()
-        }
+        } finally { running-- }
         loads = false
     }
 
     suspend fun loadMore(kern: RustKern, count: Long = 60L) {
-        if (!stillMorePresent || loadsPost || loads) return
-        loadsPost = true
+        if (!stillMorePresent || fetching || loads) return
+        fetching = true
         try {
-            val before = loadedFor
-            val (new, figure) = page(kern, items.size, count)
-            if (loadedFor != before) return
+            val before = loadedFor; val since = items.size
+            val (new, figure) = page(kern, since, count)
+            if (loadedFor != before || since != items.size) return
             val known = items.mapTo(HashSet()) { it.id }
             items = items + new.filter { known.add(it.id) }
             total = figure
         } catch (e: CancellationException) { throw e } catch (_: Exception) {
-        } finally { loadsPost = false }
+        } finally { fetching = false }
     }
 
     suspend fun jumpTarget(kern: RustKern, letter: String): Int? =
-        alphabetJumpTarget(letter, letters, { items }, { stillMorePresent }, { loadsPost || loads }) { loadMore(kern, it) }
+        alphabetJumpTarget(letter, letters, { items }, { stillMorePresent }, { fetching || loads }) { loadMore(kern, it) }
 
     private suspend fun page(kern: RustKern, since: Int, count: Long = 60L): Pair<List<GridTile>, Int> {
         val o = JSONObject(withContext(Dispatchers.IO) {
@@ -215,33 +223,33 @@ class CollectionState(val id: String, val art: String?) {
  */
 @Composable
 fun CollectionPage(app: SwiftlyApplication, target: Destination, open: (Destination) -> Unit, back: () -> Unit) {
-    val state = remember(target.id, target.role) { CollectionState(target.id, target.role) }
+    // The library page's own list, sheet and pills (`CollectionView` shares `LibraryModel`, `ShelfControls` and `shelfSheets` with it).
+    val state = remember(target.id, target.role) { LibraryState(target.role.orEmpty(), app.store, KernRules.collectionPageSorting()) }
+    DisposableEffect(state) { onDispose { state.close() } }
     val section = rememberCoroutineScope()
-    LaunchedEffect(state, state.sorting, state.filter) { state.load(app.rk) }
-    // Without the watchlist when it is switched off; a filter no longer offered falls back to "all".
-    val filterSelection = offeredFilters(state.filterSelection, app.settings.watchlist)
-    LaunchedEffect(filterSelection) { if (state.filter !in filterSelection) state.filter = "alle" }
-    WatchStateChange(app) { state.load(app.rk) }
+    suspend fun load() = state.collectionLoad(app.rk, target.id, target.role)
+    LaunchedEffect(state) { load() }
+    // For series the same choice as on the series library; without the watchlist when it is switched off, and a filter no longer
+    // offered falls back to "all".
+    val filterSelection = offeredFilters(if (target.role == "tvshows") listOf("alle", "angefangen", "merkliste") else Choices.filter.map { it.value },
+                                         app.settings.watchlist)
+    LaunchedEffect(filterSelection) { if (app.rk.filterStatus(state.filter) !in filterSelection) state.filterReset() }
+    // No `followListsStale` here: the list is the core's `LibraryVm`, which follows the same signals by itself.
+    WatchStateChange(app) { load() }
+    AsksWhenServerSilent(app, state.moreSilent) { state.loadMore(app.rk) }
+    val missing = missingParts(app, target.id)
+    val reduce = de.paulherter.swiftly.shared.motionReduced()
     val grid = rememberLazyGridState()
     val density = LocalDensity.current
     val offset by remember {
         derivedStateOf { if (grid.firstVisibleItemIndex > 0) 100f else grid.firstVisibleItemScrollOffset / density.density }
     }
-    Subpage(PushedTitle(target.name, back), { offset }, below = { distance ->
+    val wide = LocalWide.current
+    // Wide, the count stands up in the title row, not after the pills.
+    Subpage(PushedTitle(target.name, back), { offset }, rest = grid, right = { if (wide && state.total > 0) CountMark(state.total) }, below = { distance ->
         // `ShelfControls`: the same row as on the library page.
         ValueRail({ distance }, Modifier.padding(horizontal = Theme.edgeSpacing)) {
-            ValuePill(Glyph.Filter, Choices.text(Choices.filter, state.filter)) {
-                app.sheet.value = SheetRequest(translated("Filtern"), Choices.filter.filter { it.value in filterSelection }, state.filter) {
-                    state.filter = it
-                }
-            }
-            ValuePill(Glyph.Sort, Choices.text(Choices.sortings, state.sorting)) {
-                app.sheet.value = SheetRequest(translated("Sortieren"), Choices.sortings, state.sorting) {
-                    state.sorting = it
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            if (state.total > 0) CountMark(state.total)
+            ShelfPills(app, state, filterSelection)
         }
     }) { headerDp ->
         BoxWithConstraints(Modifier.fillMaxSize().background(Theme.reason)) {
@@ -250,24 +258,23 @@ fun CollectionPage(app: SwiftlyApplication, target: Destination, open: (Destinat
                 state.letters else emptyList()
             val lane = if (shownLetters.isEmpty()) Theme.edgeSpacing else maxOf(Theme.edgeSpacing, AlphabetRailWidth)
             val count = Theme.columns((maxWidth - Theme.edgeSpacing - lane).value, LocalWide.current)
-            LaunchedEffect(grid, count) {
-                snapshotFlow { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) to state.items.size }
-                    .collect { (lastOne, loaded) ->
-                        if (loaded > 0 && lastOne >= loaded - count * 3) state.loadMore(app.rk)
-                    }
-            }
-            LazyVerticalGrid(posterCells(count, LocalWide.current), state = grid,
-                contentPadding = PaddingValues(start = Theme.edgeSpacing, end = lane, top = headerDp + 8.dp, bottom = 40.dp),
+            AsksAtTheEnd(grid, count, state) { state.loadMore(app.rk) }
+            LazyVerticalGrid(posterCells(count, LocalWide.current), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), state = grid,
+                contentPadding = PaddingValues(start = Theme.edgeSpacing, end = lane, top = headerDp + 8.dp, bottom = 40.dp + LocalHeaderRestRoom.current + gestureBarRoom()),
                 horizontalArrangement = Arrangement.spacedBy(posterGap(LocalWide.current)),
                 verticalArrangement = Arrangement.spacedBy(Theme.gridRow),
-                modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+                modifier = Modifier.fillMaxSize()) {
                 if (state.items.isEmpty() && state.loads) items(count * 3, key = { "platzhalter$it" }, contentType = { "platzhalter" }) { TilePlaceholder() }
                 items(state.items, key = { it.rowKey }, contentType = { "kachel" }) { k -> GridTileView(k) { open(Destination(k.id, k.title, k.type)) } }
                 if (state.items.isNotEmpty() && state.stillMorePresent) items(count, key = { "nachschub$it" }, contentType = { "platzhalter" }) { TilePlaceholder() }
+                // After the own parts, dimmed with the calm capsule; a tap opens the Seerr page (CollectionPage.swift:189).
+                if (state.items.isNotEmpty() && app.rk.filterStatus(state.filter) == "alle") items(missing, key = { "seerr" + it.key }, contentType = { "seerr" }) { card ->
+                    SeerrCardTile(card) { section.launch { openSeerrCard(app, card, open) } }
+                }
             }
             if (shownLetters.isNotEmpty()) {
                 val current by remember(state) {
-                    derivedStateOf { state.items.getOrNull(grid.firstVisibleItemIndex)?.letter }
+                    derivedStateOf { state.letterAt(grid.firstVisibleItemIndex) }
                 }
                 AlphabetRail(shownLetters, current,
                              Modifier.align(Alignment.TopEnd).navigationBarsPadding()
@@ -275,24 +282,44 @@ fun CollectionPage(app: SwiftlyApplication, target: Destination, open: (Destinat
                     section.launch {
                         // Under the title, not under the faded pills (see `LibraryPage`); the first row stays.
                         state.jumpTarget(app.rk, letter)?.let {
-                            grid.animateScrollToItem(it, if (it >= count) with(density) { Theme.valueRailsDistance.roundToPx() } else 0)
+                            grid.swiftlyGlideTo(it, if (it >= count) with(density) { Theme.valueRailsDistance.roundToPx() } else 0, reduce)
                         }
                     }
                 }
             }
             if (state.disrupted) {
-                PageDisruption(app, retry = { section.launch { state.load(app.rk) } })
+                PageDisruption(app, state.cause, retry = { section.launch { load() } })
             } else if (state.items.isEmpty() && !state.loads) {
                 val all = state.filter == "alle"
-                EmptyState(if (all) Glyph.Store else Glyph.Filter,
+                EmptyState(if (all) Glyph.Tray else Glyph.Filter,
                     translated(if (all) "Hier ist noch nichts" else "Nichts gefunden"),
                     if (all) translated("Sobald in dieser Sammlung etwas liegt, taucht es hier auf.")
-                    else translated("Unter „%@“ liegt gerade nichts. Nimm einen anderen Filter.", Choices.text(Choices.filter, state.filter)),
-                    quietButton = if (all) translated("Aktualisieren") to { section.launch { state.load(app.rk) } }
-                                   else translated("Filter zurücksetzen") to { state.filter = "alle" })
+                    else translated("Mit diesem Filter liegt gerade nichts in der Liste."),
+                    quietButton = if (all) translated("Aktualisieren") to { section.launch { load() } }
+                                   else translated("Filter zurücksetzen") to { state.filterReset() })
             }
         }
     }
+}
+
+/**
+ * The parts of a collection the own server does not have (iOS `CollectionView.loadSeerrCards`): the server's entry names the
+ * collection's TMDB id, Seerr lists what is missing. Empty without Seerr, without an id and without an answer.
+ */
+@Composable
+private fun missingParts(app: SwiftlyApplication, id: String): List<SeerrTileCard> {
+    var cards by remember(id) { mutableStateOf<List<SeerrTileCard>>(emptyList()) }
+    val connected = app.seerrConnected.value
+    LaunchedEffect(id, connected) {
+        if (!connected) { cards = emptyList(); return@LaunchedEffect }
+        cards = try {
+            withContext(Dispatchers.IO) {
+                val o = JSONObject(app.rk.title(id).await())
+                if (o.isNull("tmdb")) emptyList() else app.seerr.ready().lists().collectionParts(o.getLong("tmdb"))
+            }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { return@LaunchedEffect }
+    }
+    return cards
 }
 
 /** A "Part of the collection" row: the collection and the other titles in it, in order. */
@@ -322,15 +349,15 @@ suspend fun collectionRailsLoad(kern: RustKern, titleIdentifier: String): List<C
 fun CollectionRail(rails: List<CollectionRailsData>, open: (Destination) -> Unit) {
     rails.forEach { rail ->
         Column(Modifier.padding(top = Theme.railsSpacing).reveal(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.padding(horizontal = Theme.edgeSpacing).tapOn { open(collectionTarget(rail.id, rail.name, rail.art)) },
-                   verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(translated("Teil der Sammlung"), style = Theme.section, color = Theme.font)
-                    Symbol(Glyph.AngleRight, 13.dp, color = Theme.fontVeryQuiet, strength = Strength.Semibold)
+            Column(Modifier.padding(horizontal = Theme.edgeSpacing).tapOn { open(collectionTarget(rail.id, rail.name, rail.art)) }) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
+                    // iOS `RailTitle` and a chevron in the same colour, the name directly below.
+                    Text(translated("Teil der Sammlung"), style = partText(SwiftlyTokens.TypeScale.headingRail), color = Theme.font)
+                    Symbol(Glyph.AngleRight, 13.dp, color = Theme.font, strength = Strength.Semibold)
                 }
                 Text(rail.name, style = Theme.body, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            LazyRow(contentPadding = PaddingValues(horizontal = Theme.edgeSpacing),
+            LazyRow(flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), contentPadding = PaddingValues(horizontal = Theme.edgeSpacing),
                     horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
                 items(rail.title, key = { it.rowKey }) { k ->
                     GridTileView(k, Modifier.width(Theme.tileWidth)) { open(Destination(k.id, k.title, k.type)) }

@@ -17,7 +17,9 @@ import org.robolectric.annotation.GraphicsMode
  * pixels whatever the outline thickness.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+// Native graphics run in a sandbox of their own: with the real application it would load the core a second time and take the callbacks
+// of every test that comes after in the other sandbox (whether they went red depended on the order).
+@Config(sdk = [34], application = android.app.Application::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CaptionOutlineTest {
     private fun fillPixels(thickness: Int, line: String): Int {
@@ -36,7 +38,7 @@ class CaptionOutlineTest {
     }
 
     @Test fun aThickOutlineLeavesTheLettersWhole() {
-        for (line in listOf("Hörst du das auch?", "Il bambino mangia")) {
+        for (line in listOf("Hörst du das auch?", "Il bambino mangia", "Why don't we go to...")) {
             val plain = fillPixels(0, line)
             assertTrue("no letters drawn for '$line'", plain > 500)
             for (thickness in listOf(3, 6, 10)) {

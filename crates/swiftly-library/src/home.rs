@@ -6,7 +6,7 @@ use std::future::Future;
 
 use futures_util::future::join_all;
 use swiftly_model::Item;
-use swiftly_net::ErrorKind;
+use swiftly_net::{ErrorKind, ErrorTopic};
 
 use crate::anime;
 use crate::list_rules::ListRules;
@@ -149,8 +149,8 @@ pub struct Home {
     pub genre_rails: Vec<GenreRail>,
     /// Nothing arrived: no continue watching, no next up, no new items.
     pub disrupted: bool,
-    /// Why the two throwing fetches (continue watching, next up) failed, the first one's reason; `None` when
-    /// neither failed. Lets the page tell "unreachable" from "refused" and "server error".
+    /// Why the two throwing fetches (continue watching, next up) failed, the first one's reason (a 403 only when the other
+    /// one has no other reason); `None` when neither failed. Lets the page tell "unreachable" from "refused" and "server error".
     pub failure: Option<swiftly_net::ErrorTopic>,
     /// The server did not answer at all (both asking rows timed out or never connected, nothing new came): the load stopped
     /// early, and whatever else waits on the same server can stop too.
@@ -226,7 +226,7 @@ const FETCH: i64 = 200;
 fn count_text(list: &Option<Vec<Item>>) -> String {
     list.as_ref().map_or_else(
         || "did not come through".to_string(),
-        |l| format!("{} Titel", l.len()),
+        |l| format!("{} titles", l.len()),
     )
 }
 
@@ -263,7 +263,8 @@ impl HomeLoader {
         }
     }
 
-    /// Resolves the current selections with one batched request. Missing items drop out; an empty
+    /// Resolves the current selections with one batched request. Missing items and libraries of books or photos
+    /// (chosen in an older version) drop out; an empty
     /// server name never replaces a known runtime name. Ids, kinds and order stay unchanged.
     pub async fn resolve_libraries(
         source: &impl HomePageSource,
@@ -283,7 +284,9 @@ impl HomeLoader {
             choice
                 .iter()
                 .filter_map(|library| {
-                    let item = by_id.get(&normalized_id(&library.id))?;
+                    let item = by_id
+                        .get(&normalized_id(&library.id))
+                        .filter(|item| !item.is_books_or_photos())?;
                     let name = if item.name.is_empty() {
                         library.name.clone()
                     } else {
@@ -411,7 +414,7 @@ impl HomeLoader {
         let series_list = source.new_series(None, SHOW).await;
         if let Some(list) = series_list.as_ref().filter(|l| !l.is_empty()) {
             source.log(&format!(
-                "Startseite: Neu tvshows: Serien-Abfrage (Series, DateLastContentAdded), {} Titel",
+                "Startseite: Neu tvshows: series query (Series, DateLastContentAdded), {} titles",
                 list.len()
             ));
             return series_list;
@@ -419,7 +422,7 @@ impl HomeLoader {
         let rung = if series_list.is_none() {
             "did not come through"
         } else {
-            "leer"
+            "empty"
         };
         let rest = Self::new_levels(source, library, art).await.map(|r| {
             r.into_iter()
@@ -427,7 +430,7 @@ impl HomeLoader {
                 .collect::<Vec<_>>()
         });
         source.log(&format!(
-            "Startseite: Neu tvshows: Serien-Abfrage {rung}; Rueckfall ueber Bibliotheken/Folgen ohne Filme: {}",
+            "Startseite: Neu tvshows: series query {rung}; fallback over libraries and episodes without movies: {}",
             count_text(&rest)
         ));
         rest
@@ -484,16 +487,16 @@ impl HomeLoader {
             reason = if matches.is_empty() {
                 let kinds: Vec<&str> = all
                     .iter()
-                    .map(|i| i.collection_type.as_deref().unwrap_or("ohne"))
+                    .map(|i| i.collection_type.as_deref().unwrap_or("none"))
                     .collect();
                 format!(
-                    "keine Bibliothek der Art ({} Bibliotheken: {})",
+                    "no library of this kind ({} libraries: {})",
                     all.len(),
                     kinds.join(",")
                 )
             } else {
                 format!(
-                    "{} Bibliothek(en) der Art, {empty} leer, Rest nicht erreichbar",
+                    "{} libraries of this kind, {empty} empty, the rest out of reach",
                     matches.len()
                 )
             };
@@ -504,7 +507,7 @@ impl HomeLoader {
         let only_genre = source.new_arrivals(genre, FETCH, SHOW).await;
         if let Some(og) = only_genre.as_ref().filter(|g| !g.is_empty()) {
             source.log(&format!(
-                "Startseite: Neu {art}: {reason}; Rueckfall ohne Bibliothek ({genre}), {} Titel",
+                "Startseite: Neu {art}: {reason}; fallback without a library ({genre}), {} titles",
                 og.len()
             ));
             return only_genre;
@@ -513,10 +516,10 @@ impl HomeLoader {
         let level1 = if only_genre.is_none() {
             "did not come through"
         } else {
-            "leer"
+            "empty"
         };
         source.log(&format!(
-            "Startseite: Neu {art}: {reason}; Rueckfall {genre} {level1}; gemischt wie 1.0.4: {}",
+            "Startseite: Neu {art}: {reason}; fallback {genre} {level1}; mixed as in 1.0.4: {}",
             count_text(&mixed)
         ));
         mixed.or(only_genre)
@@ -592,9 +595,14 @@ impl HomeLoader {
             }
         };
 
-        let failure = [&begun, &next]
+        // A 403 is the reason only when nothing else went wrong: it takes the rows off the page (`HomeState::refused`), and a
+        // server that is just stumbling must not.
+        let failures = [&begun, &next].map(|r| r.as_ref().err().map(swiftly_net::ErrorKind::topic));
+        let failure = failures
             .into_iter()
-            .find_map(|r| r.as_ref().err().map(swiftly_net::ErrorKind::topic));
+            .flatten()
+            .find(|topic| *topic != ErrorTopic::Forbidden)
+            .or(failures.into_iter().flatten().next());
         // Nothing came at all: the genre rows and the anime split would each wait out the timeout once more.
         if unanswered(&begun)
             && unanswered(&next)
@@ -1146,7 +1154,7 @@ mod tests {
                 .flatten()
                 .all(|i| i.type_.as_deref() == Some("Movie"))
         );
-        assert!(q.lines().contains("Neu tvshows: Serien-Abfrage"));
+        assert!(q.lines().contains("Neu tvshows: series query"));
     }
     #[test]
     fn series_row_never_shows_movies() {
@@ -1180,8 +1188,8 @@ mod tests {
         };
         run(&q, &LoadRequest::new(true));
         let rows = q.lines();
-        assert!(rows.contains("Neu movies: keine Bibliothek der Art"));
-        assert!(rows.contains("Neu tvshows: keine Bibliothek der Art"));
+        assert!(rows.contains("Neu movies: no library of this kind"));
+        assert!(rows.contains("Neu tvshows: no library of this kind"));
     }
     #[test]
     fn nothing_arrived_is_disrupted_one_row_is_enough() {
@@ -1338,6 +1346,40 @@ mod tests {
             q.id_requests.lock().map(|requests| requests.clone()).ok(),
             Some(vec![vec!["c1".to_string(), "a-b".to_string()]])
         );
+    }
+
+    #[test]
+    fn a_chosen_library_of_books_or_photos_drops_out_mixed_and_home_videos_stay() {
+        let kinds = [
+            ("mixed", None),
+            ("home", Some("homevideos")),
+            ("books", Some("books")),
+            ("photos", Some("Photos")),
+        ];
+        let q = Source {
+            latest: map(&kinds.map(|(id, _)| (id, vec![t("1")]))),
+            by_ids: Some(
+                kinds
+                    .iter()
+                    .map(|(id, kind)| {
+                        let mut item = Item::new(*id, *id, Some("CollectionFolder"));
+                        item.collection_type = kind.map(Into::into);
+                        item
+                    })
+                    .collect(),
+            ),
+            ..Source::base()
+        };
+        let mut choice: Vec<StartLibrary> = kinds
+            .iter()
+            .map(|(id, _)| StartLibrary::new(id, "", false))
+            .collect();
+        let rails = block_on(HomeLoader::library_rails_resolved(&q, &mut choice));
+        assert_eq!(
+            rails.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["mixed", "home"]
+        );
+        assert_eq!(choice.len(), 2);
     }
 
     #[test]

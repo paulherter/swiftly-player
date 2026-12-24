@@ -99,8 +99,8 @@ impl SyncPlayEvent {
     /// German wording (the l10n keys are the German text).
     pub fn text(&self) -> String {
         match &self.art {
-            EventArt::Present(n) => format!("{n} ist dabei"),
-            EventArt::Gone(n) => format!("{n} ist gegangen"),
+            EventArt::Present(n) => format!("{n} ist dabei"), // l10n:keep (German source wording, the vm translates through its own table)
+            EventArt::Gone(n) => format!("{n} ist gegangen"), // l10n:keep (German source wording, the vm translates through its own table)
             EventArt::WaitsOnAll => "Wartet auf alle".into(), // l10n:keep (German source wording, the vm translates through its own table)
             EventArt::Halted => "Angehalten".into(), // l10n:keep (German source wording, the vm translates through its own table)
             EventArt::GoesNext => "Geht weiter".into(), // l10n:keep (German source wording, the vm translates through its own table)

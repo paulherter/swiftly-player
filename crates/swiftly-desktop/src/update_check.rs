@@ -54,20 +54,23 @@ pub fn reduce(s: &UpdateState, e: UpdateEvent) -> UpdateState {
 
 /// Turns the answer of the releases request into an event (pure, tested).
 pub fn outcome(status: u16, body: &[u8], here_version: &str, here_build: i64) -> UpdateEvent {
-    match logic::parse_latest(status, body, here_version, here_build, cfg!(windows)) {
+    let package = if cfg!(windows) {
+        logic::DesktopPackage::Windows
+    } else {
+        logic::DesktopPackage::Linux
+    };
+    match logic::parse_releases(status, body, here_version, here_build, package) {
         Ok(found) => UpdateEvent::Found(found.map(|r| {
             let headline = logic::notes_headline(&r.notes);
             (r.version, headline)
         })),
-        // A release whose installer is not uploaded yet is no release yet (not "GitHub does not answer").
-        Err(logic::UpdateFailure::NoInstaller) => UpdateEvent::Found(None),
         Err(_) => UpdateEvent::Broke,
     }
 }
 
-/// The address of the release page the "Update available" row opens.
-pub fn release_link() -> &'static str {
-    logic::RELEASES_PAGE_URL
+/// The address of the release page the "Update available" row opens: the page of the version it names.
+pub fn release_link(version: &str) -> String {
+    logic::release_page_url(version)
 }
 
 /// The check the screen owns.
@@ -110,7 +113,7 @@ fn fetch(version: &str) -> UpdateEvent {
             .build()
             .ok()?;
         let transport = ReqwestTransport::new().ok()?;
-        let mut req = HttpRequest::new(Method::Get, Url::parse(logic::LATEST_RELEASE_URL).ok()?);
+        let mut req = HttpRequest::new(Method::Get, Url::parse(logic::RELEASES_URL).ok()?);
         for (n, v) in logic::request_headers(version) {
             req.set_header(&n, &v);
         }
@@ -167,19 +170,12 @@ mod tests {
     fn answers_become_events() {
         assert_eq!(outcome(500, b"", "1.0.0", 0), Broke);
         assert_eq!(outcome(200, b"nonsense", "1.0.0", 0), Broke);
-        let body = br#"{"tag_name":"v99.0.0","body":"Build 5\nNeu: alles","assets":[{"name":"Swiftly-99.0.0-setup.exe","browser_download_url":"https://x/y","size":5}]}"#;
+        let body = br#"[{"tag_name":"v99.0.0","body":"Build 5\nNeu: alles","assets":[{"name":"Swiftly-99.0.0-setup.exe","browser_download_url":"https://x/y","size":5},{"name":"swiftly-jellyfin_99.0.0_amd64.deb"}]}]"#;
         assert!(matches!(outcome(200, body, "1.0.0", 0), Found(Some((v, _))) if v == "99.0.0"));
-        // Windows: a newer release without its installer yet counts as current.
-        let bare = br#"{"tag_name":"v99.0.0","body":"x","assets":[]}"#;
-        assert_eq!(
-            outcome(200, bare, "1.0.0", 0),
-            if cfg!(windows) {
-                Found(None)
-            } else {
-                Found(Some(("99.0.0".into(), None)))
-            }
-        );
-        let old = br#"{"tag_name":"v0.0.1","body":"x","assets":[]}"#;
-        assert_eq!(outcome(200, old, "1.0.0", 0), Found(None));
+        // A newer release without this desktop's package (another platform's, or not uploaded yet) counts as current.
+        let other =
+            br#"[{"tag_name":"v99.0.0.1","body":"x","assets":[{"name":"swiftly-android.apk"}]}]"#;
+        assert_eq!(outcome(200, other, "1.0.0", 0), Found(None));
+        assert_eq!(outcome(200, b"[]", "1.0.0", 0), Found(None));
     }
 }

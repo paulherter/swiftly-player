@@ -239,8 +239,10 @@ private struct SwiftlyChipBody: View {
         if isFocused { return SwiftlyTokens.Colors.surfaceBase.color }
         switch device {
         // Resting is quiet: the secondary word, so a row of pills never outshouts the content under it.
-        // The Mac takes the iPad's chosen chip („macOS ist ja basically iPadOS“); only the pointer's hover is its own.
-        case .phone, .pad, .mac: return spec.selected ? SwiftlyTokens.Colors.accentSelection.color : SwiftlyTokens.Colors.textSecondary.color
+        // The Mac takes the iPad's chosen chip; only the pointer's hover is its own.
+        // On glass (touch at rest) the word is pure white (`text.on-glass`); the Mac's own chip is no glass and stays quiet.
+        case .phone, .pad: return spec.selected ? SwiftlyTokens.Colors.accentSelection.color : SwiftlyTokens.Colors.textOnGlass.color
+        case .mac: return spec.selected ? SwiftlyTokens.Colors.accentSelection.color : SwiftlyTokens.Colors.textSecondary.color
         case .tv: return SwiftlyTokens.Colors.textPrimary.color
         }
     }
@@ -260,15 +262,15 @@ private struct SwiftlyChipBody: View {
             .background { fill }
             .contentShape(surface)
             // The finger's touch target is taller than the 32 pt chip.
-            .padding(.vertical, device.isTouch ? SwiftlyPartsTheme.chipTouchExtra : 0)
+            .padding(.vertical, device.isTouch ? SwiftlyPartsTheme.chipTouchExtra : .zero)
             .contentShape(Rectangle())
-            .padding(.vertical, device.isTouch ? -SwiftlyPartsTheme.chipTouchExtra : 0)
+            .padding(.vertical, device.isTouch ? -SwiftlyPartsTheme.chipTouchExtra : .zero)
             .scaleEffect(scale)
             #if !os(tvOS)
             .onHover { hovering = $0 }
             #endif
             .animation(SwiftlyMotion.resolve(pressed ? SwiftlyMotion.instant : SwiftlyMotion.press, reduceMotion: reduceMotion), value: pressed)
-            .animation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: reduceMotion), value: isFocused)
+            .animation(SwiftlyMotion.animation(.focus, reduceMotion: reduceMotion), value: isFocused)
             .animation(SwiftlyMotion.resolve(SwiftlyMotion.toggle, reduceMotion: reduceMotion), value: spec.selected)
             .animation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: reduceMotion), value: isHovering)
     }
@@ -292,8 +294,9 @@ private struct SwiftlyChipBody: View {
                         Color.clear.swiftlyGlass(.chip, in: Capsule())
                     }
                 }
-                .overlay { if let veil = SwiftlyChipStyle.restingVeil(pressed: pressed) { surface.fill(veil.color) } }
+                .overlay { if let veil = SwiftlyChipStyle.restingVeil(pressed: pressed) { surface.fill(veil.color).swiftlyFollowsFade() } }
                 .allowsHitTesting(false)
+                .transition(.swiftlyFade)
             }
         case .mac:
             ZStack {
@@ -396,7 +399,7 @@ public struct SwiftlyBadge<Content: View>: View {
             content
                 .foregroundStyle(tint)
                 .padding(.horizontal, compact ? SwiftlyChipTheme.badgeCompactPadH : (device == .tv ? SwiftlyChipTheme.tvBadgePadH : SwiftlyChipTheme.badgePadH))
-                .padding(.vertical, compact || device == .tv ? 0 : SwiftlyChipTheme.badgePadV)
+                .padding(.vertical, compact || device == .tv ? .zero : SwiftlyChipTheme.badgePadV)
                 .frame(minHeight: compact ? SwiftlyChipTheme.badgeCompactHeight : (device == .tv ? SwiftlyChipTheme.tvBadgeHeight : nil))
                 .background(fill ?? Self.tintedFill(tint), in: RoundedRectangle(cornerRadius: device == .tv ? SwiftlyTokens.TV.Radius.small : SwiftlyTokens.Radius.small, style: .continuous))
                 .frame(minHeight: touchHeight)
@@ -537,7 +540,7 @@ public struct SwiftlyCapsuleTV: ButtonStyle {
                 if let trailing { trailing.partText(SwiftlyChipTheme.tvIconLabel).accessibilityHidden(true) }
             }
             .partText(SwiftlyChipTheme.tvLabel)
-            .foregroundStyle(on ? SwiftlyTokens.Colors.surfaceBase.color : SwiftlyTokens.Colors.textPrimary.color)
+            .foregroundStyle(on ? SwiftlyTokens.Colors.surfaceBase.color : SwiftlyTokens.Colors.textOnGlass.color)
             .padding(.horizontal, SwiftlyChipTheme.tvPadding)
             .frame(height: SwiftlyChipTheme.tvHeight)
             // **The iPhone's own filter glass at rest** (`.chip`, the same as `SwiftlyChip` on iPhone and iPad), white only on
@@ -546,7 +549,7 @@ public struct SwiftlyCapsuleTV: ButtonStyle {
                 if on { Capsule().fill(SwiftlyTokens.Colors.stateFocusFill.color) }
                 else {
                     // Exactly the iPhone chip's resting surface, no TV-only fill.
-                    Color.clear.swiftlyGlass(.chip, in: Capsule())
+                    Color.clear.swiftlyGlass(.chip, in: Capsule()).transition(.swiftlyFade)
                 }
             }
             .scaleEffect(configuration.isPressed && !reduceMotion ? SwiftlyPartsTheme.tvPressedScale : (on ? SwiftlyPartsTheme.focusScale : 1))
@@ -588,7 +591,7 @@ public struct SwiftlyBadgeButtonTV: ButtonStyle {
                 .background { fill }
                 .overlay { Capsule().strokeBorder(SwiftlyTokens.Colors.borderEdge.color.opacity(focused || otherDevice ? 0 : 1)) }
                 .scaleEffect(focused ? SwiftlyChipTheme.tvFocusWide : 1)
-                .animation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: reduceMotion), value: focused)
+                .animation(SwiftlyMotion.animation(.focus, reduceMotion: reduceMotion), value: focused)
         }
 
         @ViewBuilder private var fill: some View {
@@ -627,21 +630,22 @@ public struct SwiftlyTopTabTV: ButtonStyle {
                 .partText(SwiftlyChipTheme.tvTabLabel)
                 .lineLimit(1)
                 .minimumScaleFactor(SwiftlyTokens.State.tvTabLabelMinScale)
-                // The iPad sidebar's row at the TV size: the open tab's name is white on the selected surface (its glyph
-                // carries the accent, set by the app), the others rest in the quiet text colour.
+                // The iPad sidebar's row at the TV size: the open tab's name is pure white on its glass (its glyph carries the
+                // accent, set by the app), the others rest in the quiet text colour.
                 .foregroundStyle(focused ? SwiftlyTokens.Colors.surfaceBase.color
-                                         : (selected ? SwiftlyTokens.Colors.textPrimary.color : SwiftlyTokens.Colors.textSecondary.color))
+                                         : (selected ? SwiftlyTokens.Colors.textOnGlass.color : SwiftlyTokens.Colors.textSecondary.color))
                 .padding(.horizontal, SwiftlyChipTheme.tvTabPadding)
                 .frame(height: SwiftlyChipTheme.tvTabHeight)
                 .background {
                     // The iPad sidebar row's radius (8) at the type step, like the row's text: 16. At 12 the open tab read
                     // nearly square.
                     let shape = RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small * SwiftlyPartsTheme.tvTypeStep, style: .continuous)
+                    // The open tab rests on the one glass, without the rim line: over a bright hero the line stood out as a hard outline.
                     if focused { shape.fill(SwiftlyTokens.Colors.stateFocusFill.color) }
-                    else if selected { shape.fill(SwiftlyTokens.Colors.surfaceSelected.color) }
+                    else if selected { Color.clear.swiftlyGlass(.chip, in: shape, rim: false).transition(.swiftlyFade) }
                 }
                 .scaleEffect(focused ? SwiftlyPartsTheme.focusScale : 1)
-                .animation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: reduceMotion), value: focused)
+                .animation(SwiftlyMotion.animation(.focus, reduceMotion: reduceMotion), value: focused)
         }
     }
 }

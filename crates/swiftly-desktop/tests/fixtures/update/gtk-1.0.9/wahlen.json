@@ -1,0 +1,60 @@
+{
+ "immerDirectPlay": true,
+ "bitratenGrenze": 0,
+ "wiedergabeJeServer": {
+  "https://jellyfin.example": {
+   "immerDirectPlay": false,
+   "bitratenGrenze": 8
+  }
+ },
+ "tonSprache": "",
+ "untertitelSprache": "ger",
+ "untertitelAutomatisch": false,
+ "neuzugaengeGetrennt": false,
+ "zurueckSekunden": 10,
+ "vorSekunden": 15,
+ "fortschrittAufKacheln": false,
+ "merklisteAn": true,
+ "alphabetAn": true,
+ "titelAlsLogo": true,
+ "bildfuellend": false,
+ "restzeitAlsEnde": true,
+ "lautstaerke": 0.7,
+ "lautstaerkeDavor": 1,
+ "technikschild": false,
+ "introAbspannAuto": true,
+ "downloadsAn": true,
+ "nurUeberWLAN": true,
+ "pufferstufe": "normal",
+ "discordAnzeigen": false,
+ "suchverlauf": "",
+ "suchverlaufJeKonto": {
+  "letzteSuchen.https://jellyfin.example|0a1b2c3d4e5f60718293a4b5c6d7e8f9": "Testfilm"
+ },
+ "fertigGeschaut": 3,
+ "discordHinweisGezeigt": false,
+ "merkgattung": "filme",
+ "startReihen": [
+  "naechsteFolge",
+  "weiterschauen",
+  "neueFilme",
+  "neueSerien"
+ ],
+ "startAus": [],
+ "startGenres": [
+  "Drama"
+ ],
+ "genreChips": false,
+ "startBibliothekenJeServer": {},
+ "sortierungJeOrt": {
+  "filme": "neueste"
+ },
+ "filterJeOrt": {
+  "serien": "ungesehen"
+ },
+ "bibliothekJeGattung": {},
+ "fensterBreite": 1280,
+ "fensterHoehe": 800,
+ "fensterMaximiert": false,
+ "oberflaeche": 1.1
+}

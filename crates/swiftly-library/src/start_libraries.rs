@@ -119,7 +119,7 @@ impl StartLibraries {
         Some(text.replace('/', "\\/").into_bytes())
     }
 
-    /// Whether a library has titles to show; music, playlists, live TV and books carry no
+    /// Whether a library has titles to show; music, playlists, live TV, books and photos carry no
     /// poster row (:92-97).
     pub fn selectable(library: &Item) -> bool {
         !matches!(
@@ -128,7 +128,7 @@ impl StartLibraries {
                 .as_deref()
                 .map(str::to_lowercase)
                 .as_deref(),
-            Some("music" | "playlists" | "livetv" | "books")
+            Some("music" | "playlists" | "livetv" | "books" | "photos")
         )
     }
 
@@ -236,5 +236,18 @@ mod tests {
         );
         let b = Item::new("c", "C", Some("BoxSet"));
         assert!(StartLibrary::from_item(&b).collection);
+    }
+    #[test]
+    fn books_and_photos_are_not_offered_mixed_and_home_videos_are() {
+        let library = |kind: Option<&str>| Item {
+            collection_type: kind.map(Into::into),
+            ..t("l")
+        };
+        for kind in ["books", "photos", "Photos"] {
+            assert!(!StartLibraries::selectable(&library(Some(kind))), "{kind}");
+        }
+        for kind in [None, Some("mixed"), Some("homevideos")] {
+            assert!(StartLibraries::selectable(&library(kind)), "{kind:?}");
+        }
     }
 }

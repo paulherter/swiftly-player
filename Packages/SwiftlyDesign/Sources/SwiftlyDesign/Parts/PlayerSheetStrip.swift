@@ -1,7 +1,7 @@
 import SwiftUI
 
 // The pieces of the player sheet that hold a strip of tiles (Folgen, Kapitel) and the header that goes with it
-// (v2 Design-Chat, Design-Arbeit/player/MENUE-VARIANTEN/v2.html: `.mh`, `.seg.fit-c`, `.drop`, `.ep`). Nothing here knows what a tile
+// (the player menu design: `.mh`, `.seg.fit-c`, `.drop`, `.ep`). Nothing here knows what a tile
 // means: the host gives the picture, the words and the progress.
 
 /// One tab of the sheet's header (the id comes back on a tap, the label is already in the right language).
@@ -47,7 +47,7 @@ public struct SwiftlyPlayerSheetTabs: View {
                     Text(verbatim: tab.label).partFont(SwiftlyPending.playerSheetSegmentText)
                         .foregroundStyle(on ? SwiftlyTokens.Colors.textPrimary.color : SwiftlyPending.playerSheetSegmentInk.color)
                         .lineLimit(1)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, SwiftlyTokens.Spacing.md)
                         .frame(height: SwiftlyPending.playerSegmentHeight - 4)
                         .background {
                             if on {
@@ -61,7 +61,7 @@ public struct SwiftlyPlayerSheetTabs: View {
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(2)
+        .padding(SwiftlyTokens.Size.insetFine)
         .frame(height: SwiftlyPending.playerSegmentHeight)
         .background(SwiftlyPending.playerSheetFillQuiet.color, in: Capsule())
         .animation(SwiftlyMotion.resolve(SwiftlyMotion.select, reduceMotion: reduceMotion), value: selected)
@@ -79,10 +79,10 @@ public struct SwiftlyPlayerSheetDrop: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 Text(verbatim: label).partFont(SwiftlyPending.playerSheetSegmentText).lineLimit(1)
-                look.icon("chevron.down", 16).font(.system(size: 13, weight: .bold)).accessibilityHidden(true)
+                look.icon("chevron.down", 16).font(.system(size: SwiftlyTokens.Size.sheetChevronFont, weight: .bold)).accessibilityHidden(true)
             }
             .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
-            .padding(.leading, 12).padding(.trailing, 10)
+            .padding(.leading, SwiftlyTokens.Spacing.md).padding(.trailing, SwiftlyTokens.Size.playerStripTrail)
             .frame(height: SwiftlyPending.playerSegmentHeight)
             .background(SwiftlyPending.playerSheetFillQuiet.color, in: Capsule())
             .contentShape(Capsule())
@@ -117,22 +117,22 @@ public struct SwiftlyPlayerSheetTile<Still: View>: View {
                     .clipShape(shape)
                     .overlay(alignment: .bottom) {
                         if let progress, progress > 0 {
-                            ProgressLine(share: progress).padding(.horizontal, 8).padding(.bottom, 8)
+                            ProgressLine(share: progress).padding(.horizontal, SwiftlyTokens.Spacing.sm).padding(.bottom, SwiftlyTokens.Spacing.sm)
                         }
                     }
                     .overlay(alignment: .topLeading) {
                         if now {
                             nowLabel.partFont(SwiftlyPending.playerTileNow)
                                 .foregroundStyle(SwiftlyPending.playerTileNowInk.color)
-                                .padding(.horizontal, 8).frame(height: 16)
+                                .padding(.horizontal, SwiftlyTokens.Spacing.sm).frame(height: SwiftlyTokens.Size.sheetNowPillHeight)
                                 .background(SwiftlyPending.playerTileWhite.color, in: Capsule())
-                                .padding(8)
+                                .padding(SwiftlyTokens.Spacing.sm)
                         }
                     }
                     .overlay { if now { shape.strokeBorder(SwiftlyPending.playerTileWhite.color, lineWidth: 2) } }
                 Text(verbatim: title).partFont(SwiftlyPending.playerTileName)
                     .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
-                    .lineLimit(1).padding(.top, 8)
+                    .lineLimit(1).padding(.top, SwiftlyTokens.Spacing.sm)
                 if let meta, !meta.isEmpty {
                     Text(verbatim: meta).partFont(SwiftlyPending.playerSheetHint)
                         .foregroundStyle(SwiftlyPending.playerSheetCaption.color).lineLimit(1)
@@ -148,7 +148,7 @@ public struct SwiftlyPlayerSheetTile<Still: View>: View {
     private struct ProgressLine: View {
         let share: Double
         var body: some View {
-            Capsule().fill(SwiftlyPending.playerTileTrack.color).frame(height: 3)
+            Capsule().fill(SwiftlyPending.playerTileTrack.color).frame(height: SwiftlyTokens.Size.sheetTileTrackHeight)
                 .overlay(alignment: .leading) {
                     GeometryReader { proxy in Capsule().fill(SwiftlyPending.playerTileWhite.color).frame(width: proxy.size.width * min(max(share, 0), 1)) }
                 }

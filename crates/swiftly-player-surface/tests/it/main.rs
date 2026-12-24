@@ -1,6 +1,7 @@
 //! The crate's integration tests as one test binary: every file in this folder is a module below
 //! (`Werkzeuge/check-test-mods.py` fails on a file that is not listed here).
 
+mod f55_line_follows_the_player;
 mod mpv_close;
 mod mpv_cycles;
 mod mpv_eof;
@@ -8,6 +9,7 @@ mod mpv_no_audio_daemon;
 mod mpv_parallel_new;
 mod mpv_seek;
 mod mpv_ui_never_waits;
+mod mpv_zoom;
 mod pv_subtitle_load_never_blocks_tracks;
 mod pv_track_mapping;
 mod u5_10_dead_sidecar_delays_later_files;

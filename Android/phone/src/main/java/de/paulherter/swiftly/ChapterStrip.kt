@@ -76,7 +76,7 @@ internal fun FolgenTabWord(label: String, on: Boolean, perform: () -> Unit) {
 internal fun ChapterStripRow(chapters: ChapterList, preview: (Double) -> Bitmap?, bottom: Dp, jump: (Double) -> Unit, modifier: Modifier = Modifier) {
     val state = rememberLazyListState(initialFirstVisibleItemIndex = (chapters.rows.indexOfFirst { it.current } - 1).coerceAtLeast(0))
     Box(modifier, contentAlignment = Alignment.Center) {
-        LazyRow(state = state, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+        LazyRow(flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), state = state, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
                 contentPadding = PaddingValues(bottom = bottom)) {
             items(chapters.rows, key = { it.index }) { c -> ChapterStripTile(c, chapters.numberTitle, preview(c.start)) { jump(c.start) } }
         }

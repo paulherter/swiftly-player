@@ -74,8 +74,15 @@ struct PersonView: View {
 
                 if disrupted, title.isEmpty {
                     // Seerr is not awaited: what the own server says is the main answer of this page.
+                    // As high as its words and its button need, never cut at a row's height, and drawn a little higher so the button
+                    // ends inside the safe area (F-449, like the series page's `EpisodesNotice`). Its button takes the focus unless
+                    // Seerr's row is there to hold it: with nothing in focus the page could not be scrolled either.
                     DisturbState(model: model, retry: { Task { await load() } })
-                        .frame(height: Theme.posterHeight)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: Theme.posterHeight, alignment: .top)
+                        .environment(\.swiftlyStatusTakesFocus, requestable.isEmpty)
+                        .padding(.top, requestable.isEmpty ? -SwiftlyTokens.TV.Spacing.xl : 0)
+                        .focusSection()
                 } else if let empty = page?.emptyText {
                     Text(verbatim: empty)
                         .font(Theme.tile)

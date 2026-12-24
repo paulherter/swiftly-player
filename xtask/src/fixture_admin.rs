@@ -173,14 +173,21 @@ fn answer_with(
             | ["System", "Info", "Storage"],
         ) => true,
         ("GET", ["System", "Logs"] | ["System", "Logs", "Log"]) => true,
-        ("GET", ["Sessions"]) => query.contains("activeWithinSeconds"),
+        // The server page asks for everybody's streams. A question for the devices the user may control
+        // (`controllableByUserId`) is the hand-over's and goes to the device list, also with `activeWithinSeconds`.
+        ("GET", ["Sessions"]) => {
+            query.contains("activeWithinSeconds") && !query.contains("controllableByUserId")
+        }
         ("GET", ["Items"]) => {
             query.contains("Limit=0") && (query.contains("Is4K=") || query.contains("IsHd="))
         }
         ("GET", ["JellyTwiggy", ..]) => true,
         ("POST", ["System", "Restart"] | ["Library", "Refresh"]) => true,
         ("DELETE", ["ScheduledTasks", "Running", _]) => true,
-        ("POST", ["Sessions", _, "Playing", "Stop"] | ["Sessions", _, "Message"]) => true,
+        // Only this module's own streams: a stop for another device must reach that device.
+        ("POST", ["Sessions", id, "Playing", "Stop"] | ["Sessions", id, "Message"]) => {
+            id.starts_with("sess-")
+        }
         _ => false,
     };
     if !admin_route {
@@ -463,17 +470,22 @@ mod tests {
         );
         // A plain item listing and the device registry are not this module's.
         assert!(answer_with(&mut w, false, "GET", "/Items", "Recursive=true", "").is_none());
-        assert!(
-            answer_with(
-                &mut w,
-                false,
-                "GET",
-                "/Sessions",
-                "controllableByUserId=u1",
-                ""
-            )
-            .is_none()
-        );
+        for query in [
+            "controllableByUserId=u1",
+            // What the app asks for "\u{DC}bergeben an" (`remote_sessions`).
+            "controllableByUserId=u1&activeWithinSeconds=120",
+        ] {
+            assert!(
+                answer_with(&mut w, false, "GET", "/Sessions", query, "").is_none(),
+                "{query}"
+            );
+        }
+        for path in ["/Sessions/fx-tv/Playing/Stop", "/Sessions/fx-tv/Message"] {
+            assert!(
+                answer_with(&mut w, false, "POST", path, "", "").is_none(),
+                "{path}"
+            );
+        }
     }
 
     #[test]

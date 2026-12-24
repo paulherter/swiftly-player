@@ -156,7 +156,16 @@ impl<T: HttpTransport> JellyfinClient<T> {
     }
 
     /// Sets or clears the session (`setSession`, JellyfinClient.swift:177).
+    ///
+    /// The token of a Plex account stays out: a Plex server knows none of the calls made here, and only its own client
+    /// finds out first where the token may go.
     pub fn set_session(&self, session: Option<Session>) {
+        let session = session.map(|mut s| {
+            if s.kind == ServerKind::Plex {
+                s.access_token.clear();
+            }
+            s
+        });
         let mut state = self.state();
         state.session = session;
         // The permission belongs to the account (JellyfinClient.swift:187-193).
@@ -188,6 +197,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
             &c.client_version,
             self.current_session()
                 .as_ref()
+                .filter(|s| s.kind != ServerKind::Plex)
                 .map(|s| s.access_token.as_str()),
         )
     }
@@ -243,6 +253,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
             if matches!(response.status, 401 | 403) && response.is_login_page() {
                 return Err(ErrorKind::Transport(TransportReason::LoginPage));
             }
+            swiftly_net::note_refusal(&response);
             return Err(ErrorKind::Http {
                 status: response.status,
                 body: response.text_prefix(400),
@@ -264,6 +275,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
         if response.is_success() {
             Ok(())
         } else {
+            swiftly_net::note_refusal(&response);
             Err(ErrorKind::Http {
                 status: response.status,
                 body: response.text_prefix(300),

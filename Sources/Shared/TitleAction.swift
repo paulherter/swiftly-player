@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyCore
 import SwiftlyDesign
 
 /// An action a sheet offers: icon, label, what it does.
@@ -11,6 +12,24 @@ import SwiftlyDesign
 ///
 /// How the list **looks** is up to the platform. iPhone shows it as a bottom
 /// sheet, TV will do something else. What it contains is the same question.
+enum TitleActionRank {
+    static let trailer = 0, description = 1, fromStart = 2, other = 3, watched = 4, shuffle = 5, together = 6, elsewhere = 7, refresh = 8
+
+    static func of(_ kind: MenuKind) -> Int {
+        switch kind {
+        case .trailer: trailer
+        case .overview: description
+        case .play, .playFromStart, .playEpisodeFromStart, .nextEpisode: fromStart
+        case .markWatched, .markUnwatched, .markSeasonWatched: watched
+        case .shuffle: shuffle
+        case .together: together
+        case .playOn: elsewhere
+        case .refreshMetadata: refresh
+        default: other
+        }
+    }
+}
+
 struct TitleAction: Identifiable {
     let id = UUID()
     let symbol: String
@@ -19,6 +38,8 @@ struct TitleAction: Identifiable {
     /// deletes or discards.
     var cautionary = false
     let perform: () -> Void
+    /// Where the row stands in a title's "Mehr" list on the TV: lower first, ties keep their order.
+    var rank = TitleActionRank.other
 
     /// **Verbatim, not looked up** - for names from the server. A library named
     /// "Filme" would be searched in the catalog as a `LocalizedStringKey` and

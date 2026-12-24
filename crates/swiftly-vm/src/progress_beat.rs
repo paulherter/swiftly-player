@@ -9,11 +9,21 @@
 
 use swiftly_rules::playback_tick::{PAUSED_HEARTBEAT, REPORT_SPACING, Snapshot, WorkItem};
 
+/// The first progress report follows the start report after this long (seconds), so a server (and every other
+/// device watching) sees a real position about two seconds into the film instead of 0 s until the first full
+/// spacing has passed.
+pub const FIRST_REPORT_SPACING: f64 = 2.0;
+
 /// Where the schedule stands.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ProgressBeat {
     /// No start report went out yet (or the title was replaced): nothing is due.
     Idle,
+    /// The start report went out at `last`; the first progress report is due after [`FIRST_REPORT_SPACING`].
+    Early {
+        /// When the start report was handed to the reporter.
+        last: f64,
+    },
     /// The server heard from the player at `last`.
     Running {
         /// When the newest start or progress report was handed to the reporter.
@@ -24,12 +34,12 @@ pub enum ProgressBeat {
 impl ProgressBeat {
     /// The start report went out (or an episode switch carried it on).
     pub fn started(&mut self, now: f64) {
-        *self = Self::Running { last: now };
+        *self = Self::Early { last: now };
     }
 
     /// Any progress report went out (the ten second one, a pause, a seek, the background report).
     pub fn reported(&mut self, now: f64) {
-        if matches!(self, Self::Running { .. }) {
+        if matches!(self, Self::Running { .. } | Self::Early { .. }) {
             *self = Self::Running { last: now };
         }
     }
@@ -48,7 +58,10 @@ impl ProgressBeat {
     }
 
     fn due_after(&self, now: f64, spacing: f64) -> bool {
-        matches!(self, Self::Running { last } if now - last >= spacing)
+        match self {
+            Self::Idle => false,
+            Self::Early { last } | Self::Running { last } => now - last >= spacing,
+        }
     }
 
     /// One tick: does a progress report go out now? This is the **only** place that decides it.
@@ -72,7 +85,13 @@ impl ProgressBeat {
                 && self.due_after(
                     now,
                     if snap.running {
-                        REPORT_SPACING
+                        // The first one comes early; a paused title keeps its long heartbeat (the pause itself
+                        // reports at once).
+                        if matches!(self, Self::Early { .. }) {
+                            FIRST_REPORT_SPACING
+                        } else {
+                            REPORT_SPACING
+                        }
                     } else {
                         PAUSED_HEARTBEAT
                     },
@@ -93,6 +112,7 @@ mod tests {
     fn due_after_ten_seconds_and_reset_by_any_report() {
         let mut b = ProgressBeat::Idle;
         b.started(100.0);
+        b.reported(100.0);
         assert!(!b.due(109.9));
         assert!(b.due(110.0));
         b.reported(104.0);
@@ -128,7 +148,28 @@ mod tests {
             }
         }
         assert!(at.windows(2).all(|w| w[1] - w[0] >= 10.0), "{at:?}");
-        assert_eq!(at.len(), 3, "{at:?}");
+        // The first report is early (2.4 s), then every ten seconds or a little more.
+        assert_eq!(at.len(), 4, "{at:?}");
+    }
+
+    /// The engine showed position 0 s 15 s into a film and 20 s at 35 s: the first progress report came a full ten
+    /// seconds after the start report. Now it follows about two seconds after, then the normal spacing resumes.
+    #[test]
+    fn the_first_progress_report_follows_the_start_report_after_two_seconds() {
+        let mut b = ProgressBeat::Idle;
+        b.started(100.0);
+        let job = WorkItem::default();
+        let mut snap = shown();
+        assert!(!b.progress_due(&job, &mut snap, 101.9));
+        assert!(b.progress_due(&job, &mut snap, 102.0));
+        b.reported(102.0);
+        assert!(!b.progress_due(&job, &mut snap, 111.9));
+        assert!(b.progress_due(&job, &mut snap, 112.0));
+        // Paused from the start: no early report, the long heartbeat applies.
+        let mut c = ProgressBeat::Idle;
+        c.started(0.0);
+        snap.running = false;
+        assert!(!c.progress_due(&job, &mut snap, 5.0));
     }
 
     #[test]

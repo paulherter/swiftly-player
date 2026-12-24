@@ -213,23 +213,23 @@ struct AccountsFlowParityTests {
         var bundle = try #require(old.bundle(for: .jellyfin))
         bundle.switchTo(toward: first)
         old.set(bundle, for: .jellyfin)
-        _ = model.switchTo(key: first)
+        _ = try model.switchTo(key: first)
         try same("switched to the first")
 
         // An unknown key changes nothing.
-        _ = model.switchTo(key: "https://nowhere|x")
+        _ = try model.switchTo(key: "https://nowhere|x")
         try same("unknown key")
 
         // Remove the active one: the next in line takes over.
         let afterFirst = try #require(old.bundle(for: .jellyfin)?.removed(first))
         old.set(afterFirst, for: .jellyfin)
-        _ = model.remove(key: first)
+        _ = try model.remove(key: first)
         try same("removed the active one")
 
         // One after the other until nobody is left: every stored trace goes.
         for account in afterFirst.accounts {
             old.set(old.bundle(for: .jellyfin)?.removed(account.accountKey), for: .jellyfin)
-            _ = model.remove(key: account.accountKey)
+            _ = try model.remove(key: account.accountKey)
         }
         #expect(secrets.get(name: "konten") == nil)
         #expect(secrets.get(name: "aktiveArt") == nil)

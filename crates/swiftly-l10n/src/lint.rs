@@ -32,6 +32,8 @@ pub enum Category {
     Generated,
     /// A text used in code that `en/` does not contain.
     CodeKey,
+    /// A sentence in an error (or a text constant) of the Rust code that bypasses translation: it reaches every platform.
+    ErrorText,
     /// A user-visible literal in code that bypasses translation (heuristic).
     UntranslatedLiteral,
 }
@@ -53,12 +55,13 @@ impl Category {
             Self::Stale => "stale",
             Self::Generated => "generated",
             Self::CodeKey => "code-key",
+            Self::ErrorText => "error-text",
             Self::UntranslatedLiteral => "untranslated-literal",
         }
     }
 
     /// All categories in report order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Missing,
         Self::Extra,
         Self::Placeholders,
@@ -67,6 +70,7 @@ impl Category {
         Self::Stale,
         Self::Generated,
         Self::CodeKey,
+        Self::ErrorText,
         Self::UntranslatedLiteral,
     ];
 }

@@ -156,6 +156,7 @@ fn plex_account() -> AccountRef {
         device_id: "dev-1".into(),
         plex_machine_id: None,
         plex_account_token: None,
+        plex_is_local: None,
     }
 }
 

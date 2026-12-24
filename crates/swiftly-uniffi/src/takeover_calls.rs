@@ -248,11 +248,13 @@ impl TakeoverCalls {
             self.transport.foreign(),
             &self.host,
             &self.account,
-            &item_id,
-            None,
-            false,
-            max_bitrate,
-            None,
+            &crate::play_start::PlanOnlyRequest {
+                item_id: item_id.clone(),
+                source_id: None,
+                hardware_av1: false,
+                max_bitrate,
+                subtitle: None,
+            },
         )
         .await
         {

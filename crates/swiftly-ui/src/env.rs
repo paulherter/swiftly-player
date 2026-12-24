@@ -70,6 +70,9 @@ pub struct Env {
     /// The window draws the back and forward arrows itself (desktop with a sidebar). A pushed page then draws no back
     /// control of its own: a second copy would slide in with the page while the window's stays still.
     pub window_nav: bool,
+    /// Room something that floats over the foot of the window takes (the mini player of another device): a page scrolls that
+    /// much further, so its last lines come clear of it.
+    pub foot: f32,
 }
 
 /// Size classes by RF section 6: a phone is horizontally regular from 900 pt (only Plus/Max landscape, ~930; a plain iPhone landscape is ~852 and compact; the research text says "~700", which contradicts its own table) and
@@ -112,6 +115,7 @@ impl Env {
             },
             reduce_motion: false,
             window_nav: false,
+            foot: 0.0,
         }
     }
 

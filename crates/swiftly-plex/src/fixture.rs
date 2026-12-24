@@ -10,6 +10,8 @@
 pub fn fixture_base() -> Option<String> {
     #[cfg(debug_assertions)]
     {
+        // Only a core that follows the variable carries this name; the test builds are checked for it.
+        std::hint::black_box("swiftly-core-follows-plex-fixture");
         fixture_base_in(std::env::var("SWIFTLY_PLEX_FIXTURE").ok())
     }
     #[cfg(not(debug_assertions))]

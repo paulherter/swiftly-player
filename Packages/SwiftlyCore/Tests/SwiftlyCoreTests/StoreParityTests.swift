@@ -166,8 +166,8 @@ struct StoreParityTests {
         let service = "swiftly.parity.\(UUID().uuidString)"
         let secrets = KeychainSecretStore(service: service, dataProtection: false)
         defer {
-            secrets.remove(name: "konten")
-            secrets.remove(name: "aktiveArt")
+            try? secrets.remove(name: "konten")
+            try? secrets.remove(name: "aktiveArt")
         }
         // Old build wrote the bundle like `Keychain.save`.
         var add = oldQuery(service, "konten")
@@ -204,7 +204,7 @@ struct StoreParityTests {
         #expect(dict?[kSecAttrAccount as String] as? String == "aktiveArt")
 
         // Remove: gone for the old reader as well.
-        secrets.remove(name: "aktiveArt")
+        try? secrets.remove(name: "aktiveArt")
         #expect(try secrets.get(name: "aktiveArt") == nil)
         #expect(SecItemCopyMatching(oldQuery(service, "aktiveArt") as CFDictionary, nil) == errSecItemNotFound)
     }

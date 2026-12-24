@@ -27,5 +27,15 @@ class SettingsProfileSwitchTest {
         assertEquals(listOf("b", "c"), settings.startRails)
     }
 
+    /** The settings page counts only rows with a name: a row added on the TV went missing from "5 Reihen" until Home loaded again. */
+    @Test fun aChosenLibraryKeepsItsNameWhenTheSettingsAreReadAgain() {
+        val disk = MapBacking(); val settings = Settings(disk)
+        settings.startLibraries = listOf(StartLibraryItem("a", "Filme", false))
+        // The core writes the new row into the file (ids only); the page names it and reads the settings again.
+        disk.map["startBibliotheken|"] = """[{"id":"a","sammlung":false},{"id":"b","sammlung":true}]"""
+        settings.libraryNamed("b", "Hafen-Abende"); settings.reloadAll()
+        assertEquals(listOf("Filme", "Hafen-Abende"), settings.startLibraries.map { it.name })
+    }
+
     private fun afterSwitch(settings: Settings) = settings.reloadAll()
 }

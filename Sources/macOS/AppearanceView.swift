@@ -135,7 +135,7 @@ struct PresentationView: View {
             CurrentLookRow(look: saved.look)
                 if let season = saved.look.availability, season.isActive(at: LookClock.now) {
                     SwiftlyRow(.toggle, symbol: "sparkles", title: Text("Fledermäuse und Spinnennetz"),
-                              under: Text("Bis \(LooksPanel.end(of: season)) dabei. Farbe und Icon bleiben."),
+                              under: LookClock.seasonNote(for: season),
                               isOn: Binding(get: { store.effectsOn }, set: { store.effectsOn = $0 }))
                 }
                 if saved.look.iconName != nil {
@@ -158,7 +158,7 @@ struct PresentationView: View {
         model.rowOrder.filter { id in
             // The core lists the Seerr sections only while Seerr is connected; each has its own switch.
             if id == HomeRowOrder.seerrArrival || id == HomeRowOrder.seerrRequests { return true }
-            guard let rail = StartRail(rawValue: id) else { return true }
+            guard let rail = StartRail(rawValue: id) else { return model.rowNamed(id) }
             return rail.fits(disconnected: model.newAccessDisconnected)
         }
     }
@@ -198,7 +198,7 @@ struct PresentationView: View {
                 }
                 SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
                 Button { navigator.openIt(.librarySelection, in: section) } label: {
-                    SwiftlyRow(.navigation, symbol: "plus", title: Text("Bibliothek hinzufügen"))
+                    SwiftlyRow(.navigation, symbol: "plus", title: Text("Reihe hinzufügen"))
                 }
                 .buttonStyle(Theme.PressRow())
                 SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
@@ -502,7 +502,7 @@ struct LibrarySelectionView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                SubpageHeader(title: "Bibliothek hinzufügen", back: back)
+                SubpageHeader(title: "Reihe hinzufügen", back: back)
 
                 if loaded, pick.isEmpty {
                     Text(model.views.isEmpty ? "Auf deinem Server gibt es keine Bibliotheken."

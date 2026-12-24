@@ -65,6 +65,8 @@ pub struct Net {
     pub offline: AtomicBool,
     /// Answer every request with this status and body instead (`401`: refused, `200` + junk: unreadable).
     pub force: Mutex<Option<(u16, String)>>,
+    /// Answer only the requests whose path ends like this with this status and body.
+    pub force_path: Mutex<Vec<(&'static str, u16, String)>>,
     /// Serve 30 generated movies as the "recently added" list.
     pub many: AtomicBool,
     /// The continue list has only two titles (a row needs three).
@@ -75,6 +77,8 @@ pub struct Net {
     pub refuse_user_data: AtomicBool,
     /// "r1" was taken out of Continue Watching (a `UserData` post for it went through): the continue list no longer has it.
     pub r1_removed: AtomicBool,
+    /// Libraries and collections with their own title count, by id: what a chosen Start row is answered with.
+    pub shelves: Mutex<Vec<(String, usize)>>,
     pub seen: Mutex<Vec<HttpRequest>>,
 }
 
@@ -88,11 +92,13 @@ impl Net {
             gate,
             offline: AtomicBool::new(false),
             force: Mutex::new(None),
+            force_path: Mutex::new(Vec::new()),
             many: AtomicBool::new(false),
             thin: AtomicBool::new(false),
             r1_finished: AtomicBool::new(false),
             refuse_user_data: AtomicBool::new(false),
             r1_removed: AtomicBool::new(false),
+            shelves: Mutex::new(Vec::new()),
             seen: Mutex::new(Vec::new()),
         })
     }
@@ -182,7 +188,27 @@ impl Net {
                         }));
                     }
                 }
+                for (id, _) in self.shelves.lock().unwrap().iter() {
+                    if ids.contains(&id.as_str()) && !found.iter().any(|f| f["Id"] == **id) {
+                        found.push(serde_json::json!({
+                            "Id": id, "Name": format!("Reihe {id}"), "Type": "BoxSet"
+                        }));
+                    }
+                }
                 return list(&found);
+            }
+            let parent = param(r, "ParentId").unwrap_or_default();
+            if let Some((id, len)) = self
+                .shelves
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(id, _)| *id == parent)
+            {
+                let own: Vec<_> = (0..*len)
+                    .map(|n| serde_json::json!({"Id": format!("{id}-{n}"), "Name": format!("Titel {id}-{n}"), "Type": "Movie"}))
+                    .collect();
+                return list(&own);
             }
             if self.many.load(Ordering::SeqCst) {
                 let many: Vec<_> = (0..30)
@@ -213,6 +239,15 @@ impl HttpTransport for Net {
         let reply = if self.offline.load(Ordering::SeqCst) {
             Err(ErrorKind::Network { code: -1009 })
         } else if let Some((status, body)) = self.force.lock().unwrap().clone() {
+            Ok(HttpResponse::new(status, body))
+        } else if let Some((_, status, body)) = self
+            .force_path
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(end, ..)| request.url.path().ends_with(end))
+            .cloned()
+        {
             Ok(HttpResponse::new(status, body))
         } else if request.url.path().ends_with("/UserData") {
             if self.refuse_user_data.load(Ordering::SeqCst) {
@@ -270,6 +305,7 @@ pub fn account(token: &str) -> AccountRef {
         device_id: "device-1".into(),
         plex_machine_id: None,
         plex_account_token: None,
+        plex_is_local: None,
     }
 }
 

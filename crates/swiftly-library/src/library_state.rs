@@ -18,6 +18,9 @@ use crate::store::KeyValue;
 /// appears quickly (`AppModel.pagesSize`, `AppModel.swift:2082`).
 pub const PAGES_SIZE: usize = 60;
 
+/// The most entries one request of a reload asks for.
+const PIECE: usize = 300;
+
 /// The most titles one load more may ask for when a letter jump needs far more than a page.
 pub const JUMP_MAX: usize = 50_000;
 
@@ -142,10 +145,22 @@ pub struct LibraryState {
     /// all known already must still move on (Plex repeats entries across pages).
     plain_raw: usize,
     loaded_for: Option<String>,
+    /// The list was sifted by a rule that no longer holds: the next answer replaces it, even with the same total.
+    replace: bool,
     fill: Option<Fill>,
     more: Option<Option<String>>,
     /// The run a plain load more was asked in; only an answer of that run counts (see `more_page_arrived`).
     more_run: u64,
+    /// The server offset the next page in flight starts at (plain grid).
+    more_since: usize,
+    /// The list was replaced while that page was on its way: it only fits when it counts the same total.
+    more_replaced: bool,
+    /// How many entries the running load asked for last, and what its earlier pieces brought: a long list is read
+    /// again in several pieces and only replaced once all are there.
+    asked: usize,
+    pieces: Vec<Item>,
+    /// The end of the list was on screen while a sifted list is read again: the load brings the next page along.
+    fill_further: bool,
 }
 
 fn len64(n: usize) -> i64 {
@@ -188,9 +203,15 @@ impl LibraryState {
             raw_total: 0,
             plain_raw: 0,
             loaded_for: None,
+            replace: false,
             fill: None,
             more: None,
             more_run: 0,
+            more_since: 0,
+            more_replaced: false,
+            asked: 0,
+            pieces: Vec::new(),
+            fill_further: false,
         };
         if let Some(name) = remember_name {
             if let Some(v) = store
@@ -361,6 +382,25 @@ impl LibraryState {
         }
     }
 
+    /// The task that fetched a next page is gone without an answer: paging is free again.
+    pub fn more_lost(&mut self) {
+        if self.more.is_some() {
+            self.drop_fill();
+            self.load_more_failed = true;
+        }
+    }
+
+    /// How many of the server's entries the plain grid has asked through.
+    fn shown_raw(&self) -> usize {
+        self.plain_raw.max(self.items.len())
+    }
+
+    /// What the shown titles were sifted by has changed ("Leere Serien ausblenden"): the next answer replaces the list as far
+    /// as it is shown; until then it stands.
+    pub fn replace_at_next_load(&mut self) {
+        self.replace = true;
+    }
+
     /// Starts a load (`load(_:from:)`, :174-231). `views_empty` is `model.views.isEmpty`.
     pub fn begin_load(
         &mut self,
@@ -370,7 +410,8 @@ impl LibraryState {
     ) -> LoadStart {
         self.run += 1;
         let run = self.run;
-        self.drop_fill();
+        self.pieces.clear();
+        self.fill_further = false;
         // Empty right after an account switch, so placeholders show until the new account fades in.
         if self.outdated(account_switch) {
             self.items.clear();
@@ -383,6 +424,14 @@ impl LibraryState {
         self.disrupted = false;
         self.load_more_failed = false;
         self.for_account = account_switch;
+        // The same list read again keeps a next page that is on its way; for any other list that page is foreign.
+        let same = source
+            .is_some_and(|source| self.loaded_for.as_deref() == Some(self.key_of(source).as_str()));
+        let waits = same && self.more.as_ref() == Some(&self.loaded_for);
+        if !waits || self.fill.is_some() {
+            self.drop_fill();
+            self.fill_further = waits;
+        }
         let Some(source) = source else {
             // A server without a library of this type, or one that did not answer at all: tell
             // them apart by whether any libraries are known.
@@ -401,13 +450,13 @@ impl LibraryState {
             };
         }
         self.filter_ref = None;
-        // When refreshing, fetch as many as are already shown (up to 300).
-        let for_retrieval = self.key_of(source);
-        let reach = if self.loaded_for.as_deref() == Some(for_retrieval.as_str()) {
-            300.min(PAGES_SIZE.max(self.items.len()))
+        // When refreshing, fetch as many as are already shown (300 at a time, see `page_loaded`).
+        let reach = if same {
+            PIECE.min(PAGES_SIZE.max(self.shown_raw()))
         } else {
             PAGES_SIZE
         };
+        self.asked = reach;
         LoadStart {
             run,
             command: Some(self.page_command(run, 0, reach)),
@@ -416,29 +465,43 @@ impl LibraryState {
 
     /// The first page arrived (the end of `load`, :206-230). `None` is a failed fetch;
     /// `cancelled` says it failed because the task was cancelled, which is not an outage.
+    /// The returned command, if any, fetches the next piece of a long list for this same method.
     pub fn page_loaded(
         &mut self,
         run: u64,
         source: &ShelfSource,
         answer: Option<Page>,
         cancelled: bool,
-    ) {
+    ) -> Option<LibraryCommand> {
         if run != self.run {
-            return;
+            return None;
         }
         if let Some(page) = answer {
             let of = self.key_of(source);
             let same = self.loaded_for.as_deref() == Some(of.as_str());
-            self.plain_raw = if same {
-                self.plain_raw.max(page.items.len())
+            let full = page.items.len() >= self.asked;
+            let mut fresh = std::mem::take(&mut self.pieces);
+            fresh.extend(page.items);
+            if same && page.total == self.total && !self.replace {
+                self.items = ListRules::refresh(&fresh, &self.items, self.total, page.total);
+                self.plain_raw = self.plain_raw.max(fresh.len());
             } else {
-                page.items.len()
-            };
-            self.items = if same {
-                ListRules::refresh(&page.items, &self.items, self.total, page.total)
-            } else {
-                ListRules::without_double(&page.items)
-            };
+                // Another total moved every title behind the change, so nothing old can stay. The list is replaced
+                // once the answer reaches as far as it is shown; until then it stands as it is.
+                let shown = self
+                    .shown_raw()
+                    .min(usize::try_from(page.total).unwrap_or(0));
+                if same && full && fresh.len() < shown {
+                    let since = fresh.len();
+                    self.asked = PIECE.min(shown - since);
+                    self.pieces = fresh;
+                    return Some(self.page_command(run, since, self.asked));
+                }
+                self.items = ListRules::without_double(&fresh);
+                self.more_replaced = true;
+                self.replace = false;
+                self.plain_raw = fresh.len();
+            }
             self.loaded_for = Some(of);
             self.total = page.total;
         } else if !cancelled {
@@ -447,6 +510,7 @@ impl LibraryState {
         }
         self.loads = false;
         self.running = false;
+        None
     }
 
     /// The title filter for "All" arrived (`filteredLoad`, :244-266). Returns the first fetch of
@@ -475,6 +539,7 @@ impl LibraryState {
         } else {
             0
         });
+        self.fill_further |= self.more.is_some() && self.more.as_ref() == Some(&self.loaded_for);
         self.drop_fill();
         self.fill = Some(Fill {
             run,
@@ -502,11 +567,18 @@ impl LibraryState {
         if self.outdated(account_switch) {
             return None;
         }
-        if !self.still_more_present() || self.loads_post || self.loads || self.fill.is_some() {
+        if !self.still_more_present() || self.loads_post || self.loads {
+            return None;
+        }
+        if self.fill.is_some() || (self.running && self.sifts(source)) {
+            // A sifted list is being read again: its pages and a next one cannot be told apart, so that load goes on
+            // by one page.
+            self.fill_further = self.loaded_for.as_deref() == Some(self.key_of(source).as_str());
             return None;
         }
         self.loads_post = true;
-        let before = self.loaded_for.clone();
+        // The list the page is asked for: right after a new order was picked that is not yet the one shown.
+        let before = Some(self.key_of(source));
         self.load_more_failed = false;
         self.more = Some(before.clone());
         self.more_run = self.run;
@@ -525,7 +597,9 @@ impl LibraryState {
             });
             return Some(self.page_command(run, self.raw_offset, count));
         }
-        self.plain_raw = self.plain_raw.max(self.items.len());
+        self.plain_raw = self.shown_raw();
+        self.more_since = self.plain_raw;
+        self.more_replaced = false;
         Some(self.page_command(self.run, self.plain_raw, count))
     }
 
@@ -550,7 +624,9 @@ impl LibraryState {
             return;
         };
         // If it was re-sorted or filtered meanwhile, the page belongs to a different list.
-        if self.loaded_for != before {
+        // After a reload the list may end or start somewhere else: the page would leave a gap.
+        let shifted = self.more_replaced && page.total != self.total;
+        if self.loaded_for != before || self.more_since != self.plain_raw || shifted {
             return;
         }
         self.items = ListRules::append(&page.items, &self.items);
@@ -582,9 +658,10 @@ impl LibraryState {
                 fill.offset += page.items.len();
                 fill.raw = page.total;
                 fill.count = PAGES_SIZE;
-                let go_on = !page.items.is_empty()
-                    && fill.new.len() < PAGES_SIZE / 2
-                    && len64(fill.offset) < fill.raw;
+                let open = !page.items.is_empty() && len64(fill.offset) < fill.raw;
+                let enough = fill.new.len() >= PAGES_SIZE / 2;
+                let further = enough && std::mem::take(&mut self.fill_further);
+                let go_on = open && (!enough || further);
                 if go_on {
                     let cmd = self.page_command(run, fill.offset, fill.count);
                     self.fill = Some(fill);

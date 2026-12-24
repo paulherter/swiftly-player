@@ -59,3 +59,8 @@ internal suspend fun trailerShelf(app: SwiftlyApplication, id: String, extras: L
         .map { Extra(it.getString("id"), it.getString("name"), it.fieldText("bild"), it.fieldText("laufzeit")) }
     return (files + extras).distinctBy { it.id }
 }
+
+/** Whether a TV can play a trailer of this title: a file the server keeps (tvOS `trailerCandidates(canOpenWeb: false)`), never only a link. */
+internal suspend fun trailerPlayable(app: SwiftlyApplication, id: String): Boolean =
+    try { JSONArray(withContext(Dispatchers.IO) { app.rk.trailers(id, false).await() }).length() > 0 }
+    catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }

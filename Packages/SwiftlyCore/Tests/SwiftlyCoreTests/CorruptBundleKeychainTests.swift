@@ -54,8 +54,8 @@ struct CorruptBundleKeychainTests {
         #expect(accounts.unreadableNotice() != nil, "the core says so")
 
         // Two saves: switch account, then remove one; each rewrites every bundle.
-        _ = accounts.switchTo(key: try #require(list.first).key)
-        _ = accounts.remove(key: try #require(list.last).key)
+        _ = try accounts.switchTo(key: #require(list.first).key)
+        _ = try accounts.remove(key: #require(list.last).key)
 
         #expect(raw(gate, service, "konten.emby") == junk.1, "the damaged item is untouched after a save")
         let remaining = try #require(raw(gate, service, "konten").flatMap { String(data: $0, encoding: .utf8) })

@@ -1,11 +1,10 @@
-//! The sign-in screen over a scripted backend (the real clients are tested in `signin_flows`): Emby address and users,
-//! the Plex steps with the browser hand-off, the "Server ist abgetaucht" line for Jellyfin, and hover.
+//! The older sign-in pages over a scripted backend: text editing, Quick Connect, and the page that approves the code of
+//! another device. This is NOT the path of the installed app: its sign-in runs over the core's flow and is tested in
+//! `signin_real_path.rs`.
 
 use std::rc::Rc;
-use std::sync::mpsc::channel;
-use swiftly_desktop::login_mac::PlexStep;
 use swiftly_desktop::login_screen::{LoginScreen, Pending, SignInBackend, Step};
-use swiftly_desktop::signin_flows::{EmbyFound, JELLYFIN_DOWN, PlexEvent, QuickAnswer};
+use swiftly_desktop::signin_flows::{EmbyFound, JELLYFIN_DOWN, QuickAnswer};
 use swiftly_layout::Size;
 use swiftly_ui::{Cx, Env, Idiom};
 
@@ -27,14 +26,6 @@ struct Fake {
     offers: bool,
     /// The answers of the next Quick Connect polls (the last one repeats).
     polls: std::cell::RefCell<Vec<QuickAnswer>>,
-    /// The Plex profiles the account has.
-    profiles: Vec<(String, bool)>,
-    /// The Plex servers the account lists (name, line).
-    servers: Vec<(String, String)>,
-    /// Connecting to a Plex server fails.
-    finish_fails: bool,
-    /// The Plex worker ends with this instead of the profiles.
-    plex_ends: Option<PlexEvent>,
     /// The codes the Quick Connect share was asked with; "000000" is refused.
     shared: std::cell::RefCell<Vec<String>>,
 }
@@ -87,50 +78,17 @@ impl SignInBackend for Fake {
     fn emby_users(&self) -> Pending<Vec<String>> {
         done(vec!["Paul".into(), "Mama".into()])
     }
-    fn plex_begin(&self) -> Option<std::sync::mpsc::Receiver<PlexEvent>> {
-        let (tx, rx) = channel();
-        tx.send(PlexEvent::Open(
-            "https://app.plex.tv/auth#?code=K7QM".into(),
-        ))
-        .ok()?;
-        if let Some(end) = self.plex_ends.clone() {
-            tx.send(end).ok()?;
-            return Some(rx);
-        }
-        tx.send(PlexEvent::Account("viewer@plex.test".into()))
-            .ok()?;
-        tx.send(PlexEvent::Profiles(self.profiles.clone())).ok()?;
-        Some(rx)
-    }
-    fn plex_pick(&self, _i: usize, pin: &str) -> Pending<Result<Vec<(String, String)>, String>> {
-        if pin == "0000" {
-            done(Err("Die PIN des Profils stimmt nicht.".into()))
-        } else {
-            done(Ok(self.servers.clone()))
-        }
-    }
-    fn plex_finish(&self, _i: usize) -> Pending<Result<String, String>> {
-        done(if self.finish_fails {
-            Err("Plex ist gerade nicht erreichbar.".into())
-        } else {
-            Ok("Paul".into())
-        })
-    }
 }
 
 fn screen(up: bool) -> LoginScreen {
     screen_with(up, true, vec![])
 }
 
-fn plex_fake() -> Fake {
+fn quick_fake() -> Fake {
     Fake {
         jellyfin_up: true,
         offers: true,
         polls: std::cell::RefCell::new(vec![]),
-        profiles: vec![("Paul".into(), false), ("Mama".into(), true)],
-        servers: vec![("Wohnzimmer".into(), "Dein Server · im WLAN".into())],
-        finish_fails: false,
-        plex_ends: None,
         shared: Default::default(),
     }
 }
@@ -140,10 +98,6 @@ fn screen_with(up: bool, offers: bool, polls: Vec<QuickAnswer>) -> LoginScreen {
         jellyfin_up: up,
         offers,
         polls: std::cell::RefCell::new(polls),
-        profiles: vec![("Paul".into(), false), ("Mama".into(), true)],
-        servers: vec![("Wohnzimmer".into(), "Dein Server · im WLAN".into())],
-        finish_fails: false,
-        plex_ends: None,
         shared: Default::default(),
     };
     screen_of(fake)
@@ -184,32 +138,6 @@ fn emby_flow_shows_the_server_and_the_users() {
     l.submit();
     run(&mut l, 600.0);
     assert_eq!(l.signed_in(), Some("Mama"));
-}
-
-#[test]
-fn plex_flow_hands_the_page_to_the_shell_and_signs_in() {
-    let mut l = screen(true);
-    l.press("kind:1");
-    assert_eq!(l.step(), Step::Plex);
-    l.press("plexstart");
-    run(&mut l, 300.0);
-    assert_eq!(
-        l.take_open().as_deref(),
-        Some("https://app.plex.tv/auth#?code=K7QM")
-    );
-    assert!(l.take_open().is_none());
-    assert_eq!(l.plex_step(), PlexStep::Profiles);
-    l.press("profile:1");
-    assert_eq!(l.plex_step(), PlexStep::Pin);
-    l.type_text("0000");
-    run(&mut l, 200.0);
-    assert_eq!(l.plex_step(), PlexStep::Pin);
-    l.type_text("1234");
-    run(&mut l, 200.0);
-    assert_eq!(l.plex_step(), PlexStep::Servers);
-    l.press("server:0");
-    run(&mut l, 300.0);
-    assert_eq!(l.signed_in(), Some("Paul"));
 }
 
 #[test]
@@ -372,134 +300,6 @@ fn escape_goes_back_while_a_field_has_the_cursor() {
     assert_eq!(l.step(), Step::Address);
 }
 
-/// The Plex page after "Mit Plex anmelden" was pressed.
-fn plex_started(fake: Fake) -> LoginScreen {
-    let mut l = screen_of(fake);
-    l.press("kind:1");
-    l.press("plexstart");
-    run(&mut l, 300.0);
-    let _ = l.take_open();
-    l
-}
-
-#[test]
-fn seite_noch_mal_oeffnen_opens_the_same_page_again() {
-    let mut fake = plex_fake();
-    fake.plex_ends = Some(PlexEvent::Open(
-        "https://app.plex.tv/auth#?code=K7QM".into(),
-    ));
-    let mut l = screen_of(fake);
-    l.press("kind:1");
-    l.press("plexstart");
-    run(&mut l, 300.0);
-    assert!(l.take_open().is_some());
-    l.press("plexreopen");
-    assert_eq!(
-        l.take_open().as_deref(),
-        Some("https://app.plex.tv/auth#?code=K7QM")
-    );
-}
-
-#[test]
-fn one_plex_profile_goes_straight_to_the_servers_and_back_leaves() {
-    let mut fake = plex_fake();
-    fake.profiles = vec![("Paul".into(), false)];
-    let mut l = plex_started(fake);
-    run(&mut l, 300.0);
-    assert_eq!(
-        l.plex_step(),
-        PlexStep::Servers,
-        "no chooser for one profile"
-    );
-    assert!(l.back(0.0));
-    assert_eq!(
-        l.step(),
-        Step::Kind,
-        "back from the servers leaves the Plex page"
-    );
-}
-
-#[test]
-fn an_account_without_a_server_can_search_again_or_switch_account() {
-    let mut fake = plex_fake();
-    fake.profiles = vec![("Paul".into(), false)];
-    fake.servers = vec![];
-    let mut l = plex_started(fake);
-    run(&mut l, 300.0);
-    assert_eq!(l.plex_step(), PlexStep::Servers);
-    assert!(l.frame_of("plexreload").is_some(), "Noch mal suchen");
-    assert!(l.frame_of("plexother").is_some(), "Anderes Plex-Konto");
-    l.press("plexother");
-    assert_eq!(l.plex_step(), PlexStep::Start);
-}
-
-#[test]
-fn a_server_that_does_not_answer_stays_in_the_list() {
-    let mut fake = plex_fake();
-    fake.profiles = vec![("Paul".into(), false)];
-    fake.finish_fails = true;
-    let mut l = plex_started(fake);
-    run(&mut l, 300.0);
-    l.press("server:0");
-    run(&mut l, 300.0);
-    assert_eq!(
-        l.plex_step(),
-        PlexStep::Servers,
-        "the list stays, not the failed page"
-    );
-    assert!(l.frame_of("server:0").is_some(), "tap for a new try");
-    assert!(l.signed_in().is_none());
-}
-
-#[test]
-fn an_expired_plex_code_gets_its_own_page_with_a_new_code() {
-    let mut fake = plex_fake();
-    fake.plex_ends = Some(PlexEvent::Expired);
-    let mut l = plex_started(fake);
-    run(&mut l, 300.0);
-    assert_eq!(l.plex_step(), PlexStep::Failed);
-    assert!(l.frame_of("plexagain").is_some(), "Neuen Code holen");
-}
-
-#[test]
-fn the_fourth_pin_digit_sends_the_pin_without_return() {
-    let mut l = plex_started(plex_fake());
-    run(&mut l, 300.0);
-    l.press("profile:1");
-    assert_eq!(l.plex_step(), PlexStep::Pin);
-    l.type_text("1234");
-    run(&mut l, 300.0);
-    assert_eq!(l.plex_step(), PlexStep::Servers);
-}
-
-#[test]
-fn backspace_edits_the_pin_and_a_wrong_pin_keeps_the_page_for_another_try() {
-    let mut l = plex_started(plex_fake());
-    run(&mut l, 300.0);
-    l.press("profile:1");
-    l.type_text("12");
-    l.backspace();
-    l.type_text("3");
-    run(&mut l, 300.0);
-    assert_eq!(l.plex_step(), PlexStep::Pin, "two digits are not sent");
-    l.backspace();
-    l.backspace();
-    l.type_text("0000");
-    run(&mut l, 300.0);
-    assert_eq!(
-        l.plex_step(),
-        PlexStep::Pin,
-        "a wrong PIN stays on the page"
-    );
-    l.type_text("1234");
-    run(&mut l, 300.0);
-    assert_eq!(
-        l.plex_step(),
-        PlexStep::Servers,
-        "the next try goes through"
-    );
-}
-
 fn share_page(fake: Fake) -> LoginScreen {
     let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);
     LoginScreen::share(env, Cx::deterministic(), Rc::new(fake))
@@ -507,7 +307,7 @@ fn share_page(fake: Fake) -> LoginScreen {
 
 #[test]
 fn the_quick_connect_share_page_approves_a_code_and_closes_after_two_seconds() {
-    let mut l = share_page(plex_fake());
+    let mut l = share_page(quick_fake());
     assert_eq!(l.step(), Step::Share);
     assert!(l.wants_text());
     l.type_text("123");
@@ -529,7 +329,7 @@ fn the_quick_connect_share_page_approves_a_code_and_closes_after_two_seconds() {
 
 #[test]
 fn a_refused_share_code_shows_the_sentence_and_stays() {
-    let mut l = share_page(plex_fake());
+    let mut l = share_page(quick_fake());
     l.type_text("000000");
     l.press("share");
     run(&mut l, 2600.0);

@@ -33,6 +33,8 @@ pub(crate) struct VideoLayer {
     /// blur the film too. `None` for a texture the host owns.
     cpu: Option<Vec<u8>>,
     pub(crate) fit: VideoFit,
+    /// The picture's size as a share of the one `fit` gives it, about its middle.
+    pub(crate) scale: f32,
 }
 
 impl VideoLayer {
@@ -127,6 +129,7 @@ impl VideoLayer {
             external: false,
             cpu: None,
             fit: VideoFit::Fit,
+            scale: 1.0,
         }
     }
 
@@ -142,7 +145,7 @@ impl VideoLayer {
             w: *w,
             h: *h,
             rgba,
-            rect: Self::clip_rect((*w, *h), target, self.fit),
+            rect: Self::scaled(Self::clip_rect((*w, *h), target, self.fit), self.scale),
         })
     }
 
@@ -260,6 +263,11 @@ impl VideoLayer {
         [-hx, hy, hx, -hy]
     }
 
+    /// `rect` (clip space, the middle at 0) at `scale` of its size.
+    fn scaled(rect: [f32; 4], scale: f32) -> [f32; 4] {
+        rect.map(|v| v * scale)
+    }
+
     /// Draws the frame into an open pass; nothing before the first upload.
     pub(crate) fn draw(
         &self,
@@ -267,11 +275,22 @@ impl VideoLayer {
         pass: &mut wgpu::RenderPass<'_>,
         target: (u32, u32),
         window_corner: f32,
+        top_inset: u32,
     ) {
         let (Some((_, _, size)), Some(group)) = (&self.texture, &self.bind_group) else {
             return;
         };
-        let rect = Self::clip_rect(*size, target, self.fit);
+        let inset = top_inset.min(target.1.saturating_sub(1));
+        let mut rect = Self::scaled(
+            Self::clip_rect(*size, (target.0, target.1 - inset), self.fit),
+            self.scale,
+        );
+        if inset > 0 {
+            // Clip space runs from -1 (bottom) to 1 (top): the picture's range is squeezed under the inset.
+            let k = (target.1 - inset) as f32 / target.1 as f32;
+            rect[1] = -1.0 + (rect[1] + 1.0) * k;
+            rect[3] = -1.0 + (rect[3] + 1.0) * k;
+        }
         // Second vec4: the target in pixels and the window's corner radius (the picture is cut to the rounded outline
         // too, or a film that fills the window would paint over the transparent corners).
         let bytes: Vec<u8> = rect
@@ -289,6 +308,15 @@ impl VideoLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shrunk_picture_keeps_its_middle_and_its_shape() {
+        let whole = VideoLayer::clip_rect((1600, 900), (1000, 1000), VideoFit::Fit);
+        assert_eq!(VideoLayer::scaled(whole, 1.0), whole);
+        let r = VideoLayer::scaled(whole, 0.94);
+        assert!((r[0] + 0.94).abs() < 1e-6 && (r[2] - 0.94).abs() < 1e-6);
+        assert!((r[1] - 0.5625 * 0.94).abs() < 1e-6 && (r[1] + r[3]).abs() < 1e-6);
+    }
 
     #[test]
     fn fit_letterboxes_and_fill_crops() {

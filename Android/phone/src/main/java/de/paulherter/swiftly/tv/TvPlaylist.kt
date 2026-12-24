@@ -38,9 +38,9 @@ fun TvPlaylist(app: SwiftlyApplication, target: Destination, open: (Destination)
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
         TvGrid(state.items, {}, focus, open, loads = state.loads, withUnderRow = false, header = {
             Column(Modifier.padding(bottom = 10.dp)) {
-                Text(target.name, style = TvTheme.rail, color = Theme.font, maxLines = 1,
-                     modifier = Modifier.padding(top = 48.dp, bottom = TvTheme.titleSpacing))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(target.name, style = TvTheme.rail, color = Theme.fontText, maxLines = 1,
+                     modifier = Modifier.padding(top = 48.dp, bottom = tvDp(48f)))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(tvDp(de.paulherter.swiftly.design.SwiftlyTokens.TV.Spacing.sm))) {
                     TvCapsule(translated("Abspielen"), symbol = Glyph.Play) {
                         if (state.items.isEmpty() || prepares) return@TvCapsule
                         prepares = true
@@ -55,10 +55,10 @@ fun TvPlaylist(app: SwiftlyApplication, target: Destination, open: (Destination)
                     Spacer(Modifier.weight(1f))
                     if (state.items.isNotEmpty()) Text(playlistCount(state.items.size), style = TvTheme.small, color = Theme.fontVeryQuiet)
                 }
-                if (state.disrupted) TvDisruption(app, buttonModifier = Modifier.focusRequester(focus), retry = { run.launch { state.load(app.rk) } })
+                if (state.disrupted) TvDisruption(app, cause = state.cause, buttonModifier = Modifier.focusRequester(focus), retry = { run.launch { state.load(app.rk) } })
                 else if (!state.loads && state.items.isEmpty())
                     TvEmpty(translated("Hier ist noch nichts"), translated("Sobald in dieser Wiedergabeliste etwas liegt, taucht es hier auf."),
-                        symbol = Glyph.Store, button = translated("Aktualisieren") to { run.launch { state.load(app.rk) } }, buttonModifier = Modifier.focusRequester(focus))
+                        symbol = Glyph.Tray, button = translated("Aktualisieren") to { run.launch { state.load(app.rk) } }, buttonModifier = Modifier.focusRequester(focus))
             }
         })
     }

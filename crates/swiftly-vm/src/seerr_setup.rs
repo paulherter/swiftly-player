@@ -18,9 +18,21 @@ use swiftly_seerr::setup::{check_session, sign_in};
 
 use crate::settings_sync_run::seerr_cookie_name;
 use swiftly_seerr::{
-    AddressEntry, Attempt, CookieJar, Seerr, SeerrAccess, SeerrServerConfig, SeerrSetup,
-    SetupEvent, SignInCause, SignInKind, SignInMethod,
+    AddressEntry, Attempt, CookieJar, HttpsMove, LinkEvent, LinkReason, MoveEnd, MovedSessions,
+    RefusedMoves, Seerr, SeerrAccess, SeerrLink, SeerrMode, SeerrServerConfig, SeerrSetup,
+    SetupEvent, SignInCause, SignInKind, SignInMethod, has_scheme, is_leftover_of_search,
+    is_local_address, may_sign_in_by_itself, move_to_https, same_address,
 };
+
+/// A person opened the page: what was refused before is asked again.
+struct AskAgain;
+
+impl RefusedMoves for AskAgain {
+    fn refused_at(&self) -> Option<String> {
+        None
+    }
+    fn remember(&self, _: &str) {}
+}
 
 /// Whose Seerr account this is: the media server profile. Plex servers use their machine id as
 /// `server_id` and the Plex home user as `user_id`; the rule is the same for every kind.
@@ -143,6 +155,65 @@ pub struct SeerrSetupInfo {
     /// Shown over the form for a user who signed in with Quick Connect: Seerr needs the password
     /// once (typed in the Jellyfin row, never stored).
     pub quick_connect_note: Option<String>,
+    /// The stored Seerr address was not trusted by the automatic mode (no origin, or an address of this device): the host
+    /// deletes it from its settings (and so from the sync).
+    pub forget_server_config: bool,
+    /// The stored session is for another address than the automatic mode uses: the host disconnects it.
+    pub forget_session: bool,
+    /// Opening the page moved the stored http session to Seerr on https: the host keeps `connection()` without telling the
+    /// settings sync. Every device moves by itself; told, the others would take the address without a cookie.
+    pub moved: bool,
+}
+
+/// The states of the status row, for the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkState {
+    /// Looking for Seerr / signing in.
+    Detecting,
+    /// Signed in.
+    SignedIn,
+    /// Automatic mode ended without a session.
+    Failed,
+    /// Seerr is found, but no password of the media server account is stored: the page asks for it once.
+    NeedsPassword,
+    /// Automatic mode found no Seerr next to the media server: the page asks for the address (and the password, when none is stored).
+    NeedsAddress,
+    /// Seerr does not answer.
+    Unreachable,
+    /// Manual mode, not signed in.
+    Manual,
+}
+
+/// One mode of the picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeerrModeRow {
+    /// Which mode.
+    pub mode: SeerrMode,
+    /// The row's title.
+    pub title: String,
+}
+
+/// What the status row and the mode picker show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeerrLinkInfo {
+    /// Automatic mode asks for the Seerr address on the page (none found, or the typed one failed).
+    pub asks_address: bool,
+    /// Automatic mode asks for the media server password on the page (none stored, or Seerr refused it).
+    pub asks_password: bool,
+    /// The state.
+    pub state: LinkState,
+    /// The mode in force.
+    pub mode: SeerrMode,
+    /// The Seerr account's name when signed in.
+    pub user: Option<String>,
+    /// The status line ("Angemeldet als X", "Nicht angemeldet", ...).
+    pub status: String,
+    /// Why, in one sentence, when it did not work.
+    pub detail: Option<String>,
+    /// The Seerr address when signed in.
+    pub address: Option<String>,
+    /// The two modes.
+    pub modes: Vec<SeerrModeRow>,
 }
 
 /// The sentence of a failed sign-in.
@@ -201,13 +272,46 @@ struct Inner {
     profile: Option<SeerrProfile>,
     /// The profile signed in without a password, so Seerr needs it once.
     quick_connect: bool,
+    /// The status row's state (see `swiftly_seerr::link`).
+    link: SeerrLink,
+    /// Who finds Seerr and signs in.
+    mode: SeerrMode,
+    /// The media server's address, where the host gave it (`start_linked`).
+    media_address: Option<String>,
+    /// The host holds a password of the media server account for the automatic sign-in (read at the start of the page).
+    has_password: bool,
+    /// The automatic mode did not trust the stored address (no origin, or an address of this device): the host deletes it.
+    forget_server_config: bool,
+    /// The stored session belongs to another address than the one the automatic mode uses: the host deletes it.
+    forget_session: bool,
+    /// The http session an earlier search left and what opening the page made of it (see [`SeerrSetupVm::left`]).
+    left: Option<(SeerrAccess, MoveEnd)>,
     version: u64,
+}
+
+/// The configuration for the calls, with the person's own headers of the session where it has none of its own.
+fn with_headers_of(
+    config: Option<SeerrServerConfig>,
+    session: Option<&SeerrAccess>,
+) -> Option<SeerrServerConfig> {
+    config.map(|mut config| {
+        if let Some(session) = session
+            && config.headers.is_empty()
+        {
+            config.headers = session.headers_for(&config.address).to_vec();
+        }
+        config
+    })
 }
 
 /// The Seerr sign-in screen. All methods take `&self`: the state sits behind a lock that is never held
 /// across a call to Seerr.
 pub struct SeerrSetupVm<T: HttpTransport, J: CookieJar> {
     transport: T,
+    /// See [`with_strict`](Self::with_strict).
+    strict: Option<T>,
+    /// See [`with_sessions`](Self::with_sessions).
+    sessions: Arc<MovedSessions>,
     jar: J,
     words: Translator,
     secrets: Option<Arc<dyn SecretStore>>,
@@ -219,6 +323,8 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
     pub fn new(transport: T, jar: J, locale: &str) -> Self {
         Self {
             transport,
+            strict: None,
+            sessions: Arc::default(),
             jar,
             words: Translator::new(Locale::parse(locale)),
             secrets: None,
@@ -228,9 +334,31 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
                 to_store: None,
                 profile: None,
                 quick_connect: false,
+                link: SeerrLink::new(),
+                mode: SeerrMode::Auto,
+                media_address: None,
+                has_password: false,
+                forget_server_config: false,
+                forget_session: false,
+                left: None,
                 version: 0,
             }),
         }
+    }
+
+    /// The transport for the question whether Seerr is on https, for a host whose own one may take an invalid certificate:
+    /// that is no https there.
+    #[must_use]
+    pub fn with_strict(mut self, transport: Option<T>) -> Self {
+        self.strict = transport;
+        self
+    }
+
+    /// The host's list of moved sessions: while this page moves one, the requests of the other pages with it wait.
+    #[must_use]
+    pub fn with_sessions(mut self, sessions: Arc<MovedSessions>) -> Self {
+        self.sessions = sessions;
+        self
     }
 
     /// Keeps the session in the host's secret store, one slot per (server, user).
@@ -273,6 +401,9 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
         let moved = self.apply(SetupEvent::SessionLost);
         if moved {
             self.forget_stored();
+            self.apply_link(LinkEvent::Failed(LinkReason::Refused(
+                SignInCause::SessionLost,
+            )));
         }
         moved
     }
@@ -316,6 +447,138 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The only way the status row moves; `false` when the machine refused the event.
+    fn apply_link(&self, event: LinkEvent) -> bool {
+        let mut g = self.lock();
+        match g.link.clone().transition(event) {
+            Ok(next) => {
+                g.link = next;
+                g.version += 1;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// After a run ended: the status row says what the sign-in state says. A connected session is asked for the
+    /// name Seerr shows for the account.
+    async fn settle_link(&self) {
+        let (state, mode) = {
+            let g = self.lock();
+            (g.state.clone(), g.mode)
+        };
+        let event = match state {
+            SeerrSetup::Connected { access, .. } => {
+                let user = SeerrClient::<T, J>::user_name(&self.transport, &access)
+                    .await
+                    .unwrap_or_default();
+                LinkEvent::Signed { user }
+            }
+            SeerrSetup::Failed { cause, .. } => LinkEvent::of_cause(cause),
+            SeerrSetup::Impossible { .. } => LinkEvent::Failed(LinkReason::NoPassword),
+            SeerrSetup::NotConnected { entry } => match (mode, entry) {
+                (SeerrMode::Manual, _) => LinkEvent::Begin(SeerrMode::Manual),
+                (SeerrMode::Auto, AddressEntry::Known { .. }) => {
+                    LinkEvent::Failed(LinkReason::NoPassword)
+                }
+                (SeerrMode::Auto, _) => LinkEvent::Failed(LinkReason::NotFound),
+            },
+            SeerrSetup::SigningIn { .. } => return,
+        };
+        self.apply_link(event);
+    }
+
+    /// What the settings page's status row shows.
+    pub fn link_info(&self) -> SeerrLinkInfo {
+        let g = self.lock();
+        let t = &self.words;
+        let (state, user, status, detail) = match &g.link {
+            SeerrLink::Detecting => (LinkState::Detecting, None, t.t("Sucht Seerr…"), None),
+            SeerrLink::SignedIn { user } => (
+                LinkState::SignedIn,
+                Some(user.clone()).filter(|u| !u.is_empty()),
+                if user.is_empty() {
+                    t.t("Angemeldet")
+                } else {
+                    t.t_args("Angemeldet als %@", &[Arg::Str(user.clone())])
+                },
+                None,
+            ),
+            // Automatic mode: the status line says the one thing that is wrong (the page adds the one field or button it needs).
+            SeerrLink::Unreachable if g.mode == SeerrMode::Auto => {
+                (LinkState::Unreachable, None, t.t("Seerr antwortet nicht"), None)
+            }
+            SeerrLink::Unreachable => (
+                LinkState::Unreachable,
+                None,
+                t.t("Server nicht erreichbar"),
+                Some(cause_text(t, &SignInCause::Unreachable)),
+            ),
+            SeerrLink::Manual => (LinkState::Manual, None, t.t("Nicht angemeldet"), None),
+            SeerrLink::Failed(reason) => match reason {
+                LinkReason::NoPassword => (
+                    LinkState::NeedsPassword,
+                    None,
+                    t.t("Passwort nötig"),
+                    Some(t.t("Seerr braucht einmal dein Jellyfin-Passwort. Gib es hier ein, danach meldet Swiftly dich selbst an.")),
+                ),
+                LinkReason::NotFound => (
+                    LinkState::NeedsAddress,
+                    None,
+                    t.t("Seerr nicht gefunden"),
+                    Some(t.t("Swiftly hat bei deinem Server kein Seerr gefunden. Gib die Adresse ein, danach meldet Swiftly dich mit deinem Jellyfin-Konto an.")),
+                ),
+                LinkReason::Refused(SignInCause::Wrong(_)) => {
+                    (LinkState::Failed, None, t.t("Passwort stimmt nicht"), None)
+                }
+                LinkReason::Disconnected => (
+                    LinkState::Failed,
+                    None,
+                    t.t("Nicht angemeldet"),
+                    Some(t.t("Du hast die Verbindung getrennt. Mit „Erneut versuchen“ meldet Swiftly dich wieder an.")),
+                ),
+                LinkReason::Refused(cause) => {
+                    (LinkState::Failed, None, t.t("Nicht angemeldet"), Some(cause_text(t, cause)))
+                }
+            },
+        };
+        let address = match &g.state {
+            SeerrSetup::Connected { access, .. } => Some(access.address.clone()),
+            _ => None,
+        };
+        let automatic =
+            g.mode == SeerrMode::Auto && !matches!(g.state, SeerrSetup::Connected { .. });
+        let asks_address = automatic && matches!(g.state.entry(), AddressEntry::Ask);
+        let asks_password = automatic
+            && (!g.has_password
+                || matches!(
+                    g.link,
+                    SeerrLink::Failed(
+                        LinkReason::NoPassword | LinkReason::Refused(SignInCause::Wrong(_))
+                    )
+                ));
+        SeerrLinkInfo {
+            asks_address,
+            asks_password,
+            state,
+            mode: g.mode,
+            user,
+            status,
+            detail,
+            address,
+            modes: vec![
+                SeerrModeRow {
+                    mode: SeerrMode::Auto,
+                    title: t.t("Automatisch"),
+                },
+                SeerrModeRow {
+                    mode: SeerrMode::Manual,
+                    title: t.t("Manuell"),
+                },
+            ],
+        }
+    }
+
     /// The only way the state moves; `false` when the machine refused the event.
     fn apply(&self, event: SetupEvent) -> bool {
         let mut g = self.lock();
@@ -340,8 +603,9 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
         let looking = stored.is_some();
         {
             let mut g = self.lock();
-            g.config = config.clone();
+            g.config = with_headers_of(config.clone(), stored.as_ref());
             g.to_store = None;
+            g.left = None;
         }
         self.apply(SetupEvent::Begin {
             is_admin,
@@ -356,6 +620,247 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
     /// Returns `true` when Seerr refused the password `auto` gave: the host then deletes it, and the
     /// form shows so the user types it once by hand (which the host remembers again).
     pub async fn start(
+        &self,
+        is_admin: bool,
+        config: Option<SeerrServerConfig>,
+        stored: Option<SeerrAccess>,
+        auto: impl FnOnce() -> Option<SignInKind> + Send,
+    ) -> bool {
+        self.lock().media_address = None;
+        let refused = self.start_core(is_admin, config, stored, auto).await;
+        self.settle_link().await;
+        refused
+    }
+
+    /// Like [`start`](Self::start) for the settings page: in [`SeerrMode::Auto`] with no address set up for the
+    /// server, Seerr is looked for next to the media server (`media_address`, see `swiftly_seerr::link`) and, when
+    /// found, the address is kept for the server (`SeerrSetupInfo::server_config`) so every profile uses it; in
+    /// [`SeerrMode::Manual`] everyone may type the address. The status row ([`link_info`](Self::link_info)) is
+    /// settled at the end.
+    ///
+    /// With a media server on https nothing is signed in by itself over http ([`may_sign_in_by_itself`]). An http
+    /// session an earlier search left ([`is_leftover_of_search`]) goes the way of the silent move at the start
+    /// ([`move_to_https`]): Seerr on https takes it over; it is given up only when Seerr there says no; while Seerr is down it
+    /// stays stored; and where Seerr is not on https it goes on as it is. In the manual mode it stays: the person chose the
+    /// address there.
+    ///
+    /// What became of such a session is in [`left`](Self::left).
+    pub async fn start_linked(
+        &self,
+        mode: SeerrMode,
+        media_address: Option<&str>,
+        is_admin: bool,
+        config: Option<SeerrServerConfig>,
+        stored: Option<SeerrAccess>,
+        auto: impl FnOnce() -> Option<SignInKind> + Send,
+    ) -> bool {
+        // Read once, up front: the page must know whether it has to ask for the password.
+        let credentials = auto();
+        {
+            let mut g = self.lock();
+            g.mode = mode;
+            g.media_address = media_address.map(str::to_owned);
+            g.has_password = credentials.is_some();
+            g.version += 1;
+        }
+        self.apply_link(LinkEvent::Begin(mode));
+        let old = stored.clone().filter(|a| {
+            mode == SeerrMode::Auto
+                && is_leftover_of_search(media_address, config.as_ref(), &a.address)
+        });
+        let had = stored.clone();
+        let mut given_up = false;
+        if let (Some(old), Some(media)) = (&old, media_address) {
+            let net = self.strict.as_ref().unwrap_or(&self.transport);
+            let deciding = self.sessions.begin(old);
+            // The session alone: signing in with the account is this page's own step below.
+            let end = move_to_https(
+                net,
+                &self.jar,
+                media,
+                config.as_ref(),
+                old,
+                &AskAgain,
+                || None,
+            )
+            .await;
+            // The account may still sign in below; until then the others go on with the old session on https.
+            deciding.end(&match &end {
+                MoveEnd::Moved(moved) => MoveEnd::Waits(moved.access.clone()),
+                other => other.clone(),
+            });
+            match end {
+                MoveEnd::Moved(HttpsMove { access, .. }) | MoveEnd::Waits(access) => {
+                    let refused = self
+                        .start_on_https(is_admin, access.clone(), credentials)
+                        .await;
+                    self.settle_left(old, MoveEnd::Waits(access));
+                    return refused;
+                }
+                MoveEnd::SignInAgain => given_up = true,
+                MoveEnd::Stays => {}
+            }
+        }
+        let stored = stored.filter(|_| !given_up);
+        let allowed =
+            |c: &SeerrServerConfig| may_sign_in_by_itself(media_address, Some(c), &c.address);
+        let blocked =
+            mode == SeerrMode::Auto && config.as_ref().is_some_and(|c| c.trusted() && !allowed(c));
+        // A session of an address the search would not come back to: an http one an earlier search found, or one an
+        // older version stored without saying where the address came from. It is asked first and never lost unseen.
+        let unsure = mode == SeerrMode::Auto
+            && !media_address.is_some_and(|m| has_scheme(m, "http"))
+            && (blocked || !config.as_ref().is_some_and(SeerrServerConfig::trusted));
+        if unsure
+            && stored
+                .as_ref()
+                .is_some_and(|a| !is_local_address(&a.address))
+        {
+            let known = config.clone().filter(|c| !is_local_address(&c.address));
+            self.start_core(is_admin || known.is_none(), known, stored.clone(), || None)
+                .await;
+            // Still good: nothing to change. No answer: no verdict, unless Seerr is found on https below.
+            let (works, silent) = match &self.lock().state {
+                SeerrSetup::Connected { .. } => (true, false),
+                SeerrSetup::Failed { .. } => (false, true),
+                _ => (false, false),
+            };
+            if works || (silent && self.find(media_address).await.is_none()) {
+                {
+                    let mut g = self.lock();
+                    g.forget_server_config = false;
+                    g.forget_session = false;
+                }
+                if let Some(old) = &old {
+                    self.settle_left(old, MoveEnd::Stays);
+                }
+                self.settle_link().await;
+                return false;
+            }
+        }
+        let had_stored = stored.clone();
+        let (is_admin, config, found, dropped_config) = match (mode, config) {
+            (SeerrMode::Manual, config) => (true, config, None, false),
+            (SeerrMode::Auto, Some(config)) if config.trusted() && !blocked => {
+                (is_admin, Some(config), None, false)
+            }
+            (SeerrMode::Auto, untrusted) => {
+                let config = self.find(media_address).await;
+                // Something stored that was not trusted, and nothing found to replace it: it goes. A found http
+                // address stays stored: another profile may still have a session for it.
+                let dropped = untrusted.is_some() && config.is_none() && !blocked;
+                // Not found: every user is asked for the address, not only the admin.
+                (
+                    is_admin || config.is_none(),
+                    config.clone(),
+                    config,
+                    dropped,
+                )
+            }
+        };
+        let dropped_session = mode == SeerrMode::Auto
+            && had_stored.is_some_and(|a| {
+                !config
+                    .as_ref()
+                    .is_some_and(|c| same_address(&c.address, &a.address))
+            });
+        // The automatic mode uses only an address it found or a person typed, and a session only for that address.
+        let stored = match (mode, &config) {
+            (SeerrMode::Auto, config) => stored.filter(|a| {
+                config
+                    .as_ref()
+                    .is_some_and(|c| same_address(&c.address, &a.address))
+            }),
+            _ => stored,
+        };
+        let credentials = credentials.filter(|_| config.as_ref().is_none_or(allowed));
+        let known = config.is_some();
+        // A session given up a moment ago still knows the headers for its host.
+        let config = with_headers_of(config, had.as_ref());
+        let refused = self
+            .start_core(is_admin, config, stored, move || credentials)
+            .await;
+        {
+            let mut g = self.lock();
+            if let Some(found) = found {
+                g.to_store = Some(found);
+            }
+            g.forget_server_config = dropped_config;
+            // Seerr went away between the two questions: the next opening asks again.
+            g.forget_session = dropped_session || (given_up && known && !g.state.is_silent());
+        }
+        if let Some(old) = &old {
+            let end = if given_up {
+                MoveEnd::SignInAgain
+            } else {
+                MoveEnd::Stays
+            };
+            self.settle_left(old, end);
+        }
+        self.settle_link().await;
+        refused
+    }
+
+    /// Keeps what opening the page made of the http session `old`; `end` where the screen came to no verdict of its own.
+    fn settle_left(&self, old: &SeerrAccess, end: MoveEnd) {
+        let mut g = self.lock();
+        let moved = match &g.state {
+            SeerrSetup::Connected { access, .. } if has_scheme(&access.address, "https") => {
+                SeerrServerConfig::found(&access.address).map(|config| {
+                    MoveEnd::Moved(HttpsMove {
+                        access: access.clone(),
+                        config,
+                    })
+                })
+            }
+            _ => None,
+        };
+        let end = match moved {
+            Some(moved) => moved,
+            None if g.forget_session => MoveEnd::SignInAgain,
+            None => end,
+        };
+        g.left = Some((old.clone(), end));
+    }
+
+    /// The http session an earlier search left and what opening the page made of it, for
+    /// [`MovedSessions`](swiftly_seerr::MovedSessions): the pages built with it do not go on over http. `None` when there was
+    /// none, and after a sign-in by hand.
+    pub fn left(&self) -> Option<(SeerrAccess, MoveEnd)> {
+        self.lock().left.clone()
+    }
+
+    /// Goes on with the old session at the address of Seerr on https. Kept there once Seerr takes it; forgotten once Seerr
+    /// says no; no answer changes nothing in the store.
+    async fn start_on_https(
+        &self,
+        is_admin: bool,
+        access: SeerrAccess,
+        credentials: Option<SignInKind>,
+    ) -> bool {
+        let config = SeerrServerConfig::found(&access.address);
+        let refused = self
+            .start_core(is_admin, config.clone(), Some(access), move || credentials)
+            .await;
+        {
+            let mut g = self.lock();
+            if matches!(g.state, SeerrSetup::Connected { .. }) {
+                g.to_store = config;
+            }
+            g.forget_server_config = false;
+            g.forget_session = !g.state.is_silent();
+        }
+        self.settle_link().await;
+        refused
+    }
+
+    /// The Seerr next to the media server, as the configuration to keep.
+    async fn find(&self, media_address: Option<&str>) -> Option<SeerrServerConfig> {
+        let found = swiftly_seerr::link::detect(&self.transport, media_address?).await?;
+        SeerrServerConfig::found(&found)
+    }
+
+    async fn start_core(
         &self,
         is_admin: bool,
         config: Option<SeerrServerConfig>,
@@ -410,6 +915,12 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
     /// The user signs in. The address comes from the per-server configuration when there is one (the
     /// typed text and `headers` are then ignored); the admin's first sign-in uses what was typed.
     pub async fn sign_in(&self, typed: &str, headers: &[OwnHeader], kind: SignInKind) {
+        self.lock().left = None;
+        self.sign_in_core(typed, headers, kind).await;
+        self.settle_link().await;
+    }
+
+    async fn sign_in_core(&self, typed: &str, headers: &[OwnHeader], kind: SignInKind) {
         let entry = self.lock().state.entry().clone();
         match entry {
             AddressEntry::NotSetUp => {}
@@ -456,8 +967,19 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
         }
         match result {
             Ok(access) => {
-                if asked {
-                    self.lock().to_store = Some(SeerrServerConfig::of(&access));
+                {
+                    let mut g = self.lock();
+                    // Typed just now, or signed in to by hand where it does not go by itself: the person's choice
+                    // from here on, so an ended session does not ask again.
+                    let chosen = attempt != Attempt::Automatic
+                        && !may_sign_in_by_itself(
+                            g.media_address.as_deref(),
+                            g.config.as_ref(),
+                            &access.address,
+                        );
+                    if asked || chosen {
+                        g.to_store = Some(SeerrServerConfig::of(&access));
+                    }
                 }
                 self.apply(SetupEvent::Signed(access));
                 self.remember();
@@ -484,6 +1006,8 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
         let moved = self.apply(SetupEvent::Disconnect);
         if moved {
             self.forget_stored();
+            let mode = self.lock().mode;
+            self.apply_link(LinkEvent::Disconnect(mode));
         }
         moved
     }
@@ -570,6 +1094,10 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
                 t.t("Seerr ist für diesen Server noch nicht eingerichtet. Das kann nur, wer den Server verwaltet.")
             }),
             server_config: g.to_store.as_ref().map(SeerrServerConfig::to_json),
+            forget_server_config: g.forget_server_config,
+            forget_session: g.forget_session,
+            moved: matches!(g.state, SeerrSetup::Connected { .. })
+                && matches!(g.left, Some((_, MoveEnd::Moved(_)))),
             quick_connect_note: (forms && g.quick_connect).then(|| {
                 t.t("Mit Quick Connect angemeldet: Seerr braucht einmal dein Passwort.")
             }),

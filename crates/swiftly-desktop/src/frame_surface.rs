@@ -143,16 +143,22 @@ pub const APP_IMAGE_PAGE: u32 = 4096;
 /// page (720 and the icons that share its shelf row), and the rows kept for the episode stills (640) and the trickplay
 /// still (360). With a square 4096 page the icons of the first screens found no room (the server marks, the wordmark and
 /// the player's centre buttons stayed empty). The region was cut to 2226 rows by the page's 4864 rows, so a 4K window (about
-/// 105 poster tiles built at once) found no room for the last 29: the page grew by the 1024 rows the region asks for.
-pub const APP_IMAGE_ROWS: u32 = 5888;
+/// 105 poster tiles built at once) found no room for the last 29: the page grew by the 1024 rows the region asks for. The covers of the downloads have 640
+/// more of their own (`COVER_ROWS`).
+pub const APP_IMAGE_ROWS: u32 = 5888 + swiftly_ui::cx::COVER_ROWS;
 
 /// The shared services of the real app: the image page that posters, icons and video frames live on.
 pub fn app_cx() -> Cx {
     let cx = Cx::new().with_image_page_size(APP_IMAGE_PAGE, APP_IMAGE_ROWS);
     // Room for the trickplay still, kept from the start: a long session fills the rest of the page.
     cx.images.borrow_mut().keep_preview();
+    // And for the covers of the downloads.
+    cx.images.borrow_mut().keep_covers();
     // And for the sample picture of the subtitle page (it was added when the page opened, after the posters).
     crate::settings_pages::reserve_preview_room(&cx);
+    // And for the box of the player's subtitles, beside it in the same shelf row: it costs no rows there. Taken at the first
+    // subtitle it was cut out of the icons' rows, and icons drawn for the first time after a film stayed away (F-394).
+    let _ = crate::caption_box::room_on(&cx, crate::caption_box::PLAYER);
     cx
 }
 
@@ -228,6 +234,7 @@ impl GpuVideoHost {
                 renderer.upload_video(frame.w, frame.h, &frame.rgba, swiftly_render::VideoFit::Fit);
                 v.spare = frame.rgba;
             }
+            renderer.set_video_scale(1.0 - v.shrink);
         } else {
             v.pending = None;
             v.shown = false;
@@ -242,6 +249,27 @@ mod picture_tests {
 
     fn solid(r: u8, g: u8, b: u8) -> Vec<u8> {
         [r, g, b, 255].repeat(64 * 64)
+    }
+
+    /// F-394: the first subtitle in a box cut 512 rows out of the ones the icons need.
+    #[test]
+    fn the_box_of_a_subtitle_takes_no_room_from_the_icons() {
+        let cx = super::app_cx();
+        let hub = crate::hub::ImageHub::fixture(&cx, 2.0, swiftly_images::Device::Mac);
+        let before = cx.images.borrow().shelf_free();
+        assert!(before >= crate::hub::ICON_RESERVE_ROWS, "{before}");
+        let line = swiftly_support::subtitle_box::LineRect {
+            x: 0.0,
+            y: 0.0,
+            w: 300.0,
+            h: 40.0,
+        };
+        for room in [crate::caption_box::PLAYER, crate::caption_box::PREVIEW] {
+            let shape = crate::caption_box::node(&cx, room, &[line], 300.0, 30.0, 160);
+            assert!(shape.is_some(), "the box is drawn");
+            assert_eq!(cx.images.borrow().shelf_free(), before);
+        }
+        drop(hub);
     }
 
     #[test]

@@ -1443,6 +1443,7 @@ impl EngineModel {
     }
 
     /// `GET /system`: needs no sign-in.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn system(&self) -> Result<EngineSystemInfo, CoreError> {
         self.client
             .system()
@@ -1452,6 +1453,7 @@ impl EngineModel {
     }
 
     /// `POST /auth/login`: keeps the token for the calls that follow.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn login(
         &self,
         username: String,
@@ -1469,17 +1471,20 @@ impl EngineModel {
     }
 
     /// `GET /me`.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn me(&self) -> Result<EngineMe, CoreError> {
         self.client.me().await.map(Into::into).map_err(|e| fail(&e))
     }
 
     /// `GET /libraries`.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn libraries(&self) -> Result<Vec<EngineLibrary>, CoreError> {
         let list = self.client.libraries().await.map_err(|e| fail(&e))?;
         Ok(list.libraries.into_iter().map(Into::into).collect())
     }
 
     /// `GET /home`: continue watching, next up and the latest rows.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn home(&self, limit: Option<u32>) -> Result<EngineHome, CoreError> {
         self.client
             .home(limit)
@@ -1489,6 +1494,7 @@ impl EngineModel {
     }
 
     /// `GET /items`.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn items(&self, query: EngineItemsQuery) -> Result<EngineItemPage, CoreError> {
         let q = ItemsQuery {
             library_id: parse_opt_id(query.library_id.as_deref(), "library id")?,
@@ -1509,6 +1515,7 @@ impl EngineModel {
     }
 
     /// `GET /items/{id}`.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn item(&self, id: String) -> Result<EngineItem, CoreError> {
         let id = parse_id(&id, "item id")?;
         self.client
@@ -1519,6 +1526,7 @@ impl EngineModel {
     }
 
     /// `GET /user-data/{id}`.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn user_data(&self, id: String) -> Result<EngineUserData, CoreError> {
         let id = parse_id(&id, "item id")?;
         self.client
@@ -1529,6 +1537,7 @@ impl EngineModel {
     }
 
     /// `PATCH /user-data/{id}`: only the set fields change; answers the new state.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn patch_user_data(
         &self,
         id: String,
@@ -1548,6 +1557,7 @@ impl EngineModel {
     }
 
     /// `POST /playback/plan`: how to play a file, with segments, trickplay and chapters.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn playback_plan(&self, request: EnginePlanRequest) -> Result<EnginePlan, CoreError> {
         let req = play::PlanRequest {
             item_id: parse_id(&request.item_id, "item id")?,
@@ -1569,6 +1579,7 @@ impl EngineModel {
 
     /// `GET /sync`: changes since `since` (opaque; `None` = full sync). The failure code `cursor_expired` means
     /// start a full sync.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn sync(
         &self,
         since: Option<String>,
@@ -1586,6 +1597,7 @@ impl EngineModel {
         })
     }
     /// `GET /items/{id}/people`: cast and crew.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn people(&self, id: String) -> Result<Vec<EnginePerson>, CoreError> {
         let id = parse_id(&id, "item id")?;
         let page = self.client.people(&id).await.map_err(|e| fail(&e))?;
@@ -1593,6 +1605,7 @@ impl EngineModel {
     }
 
     /// `GET /persons/{id}`: one person with their credits.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn person(&self, id: String) -> Result<EnginePersonDetail, CoreError> {
         let id = parse_id(&id, "person id")?;
         self.client
@@ -1603,6 +1616,7 @@ impl EngineModel {
     }
 
     /// `GET /items/{id}/extras`: trailers first.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn extras(&self, id: String) -> Result<Vec<EngineExtra>, CoreError> {
         let id = parse_id(&id, "item id")?;
         let list = self.client.extras(&id).await.map_err(|e| fail(&e))?;
@@ -1610,6 +1624,7 @@ impl EngineModel {
     }
 
     /// `GET /search`: hits grouped by kind. `kinds` narrows the groups (snake_case words); empty = all.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn search(
         &self,
         query: String,
@@ -1624,6 +1639,7 @@ impl EngineModel {
     }
 
     /// `POST /playback/capabilities`: sends the profile once; answers the id later plans carry.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn playback_capabilities(
         &self,
         capabilities: EngineCapabilities,
@@ -1636,6 +1652,7 @@ impl EngineModel {
     }
 
     /// `POST /playback/prepare`: warms a file up while the detail page is open.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn playback_prepare(
         &self,
         item_id: String,
@@ -1657,6 +1674,7 @@ impl EngineModel {
     }
 
     /// `POST /playback/{playSessionId}/progress`: position report, about every 10 seconds.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn playback_progress(
         &self,
         play_session_id: String,
@@ -1675,6 +1693,7 @@ impl EngineModel {
     }
 
     /// `POST /playback/{playSessionId}/stop`: the final position.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn playback_stop(
         &self,
         play_session_id: String,
@@ -1687,6 +1706,7 @@ impl EngineModel {
     }
 
     /// `GET /playback/bandwidth`: downloads the test bytes and times them.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn bandwidth_test(&self) -> Result<EngineBandwidthTest, CoreError> {
         let start = std::time::Instant::now();
         let bytes = self
@@ -1706,6 +1726,7 @@ impl EngineModel {
     }
 
     /// `GET /playback/bandwidth/last`: the speed of this account's last test in kbit/s, if a young one exists.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn bandwidth_last(&self) -> Result<Option<u32>, CoreError> {
         self.client
             .bandwidth_last()
@@ -1715,6 +1736,7 @@ impl EngineModel {
     }
 
     /// `POST /auth/quick-connect`: this device asks for a code. Needs no sign-in.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn quick_connect_start(&self) -> Result<EngineQuickConnectStart, CoreError> {
         let out = self
             .client
@@ -1731,6 +1753,7 @@ impl EngineModel {
 
     /// `POST /auth/quick-connect/poll`: the long poll. `Some` once approved (the token is kept, like `login`);
     /// `None` = the wait ended without an answer, ask again. An unknown or dead code fails with `not_found`.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn quick_connect_poll(
         &self,
         secret: String,
@@ -1747,6 +1770,7 @@ impl EngineModel {
     }
 
     /// `GET /auth/quick-connect/{code}`: what the approving device shows.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn quick_connect_info(
         &self,
         code: String,
@@ -1768,6 +1792,7 @@ impl EngineModel {
 
     /// `POST /auth/quick-connect/{code}/approve`: let the device behind `code` in. Needs sign-in. A dead,
     /// unknown, approved or malformed code fails with `not_found` (404); no sign-in fails with 401.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn quick_connect_approve(&self, code: String) -> Result<(), CoreError> {
         self.client
             .quick_connect_approve(&code)
@@ -1776,6 +1801,7 @@ impl EngineModel {
     }
 
     /// `POST /auth/quick-connect/{code}/deny`: refuse the device behind `code`. Same answers as approve.
+    #[uniffi::method(async_runtime = "tokio")]
     pub async fn quick_connect_deny(&self, code: String) -> Result<(), CoreError> {
         self.client
             .quick_connect_deny(&code)

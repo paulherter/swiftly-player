@@ -562,6 +562,150 @@ fn rust_literals(c: &[char]) -> Vec<RustLit> {
     out
 }
 
+/// The source with strings, characters and comments blanked out (same length, same lines): what is left is code.
+fn code_only(c: &[char]) -> Vec<char> {
+    let mut out = c.to_vec();
+    let mut blank = |from: usize, to: usize| {
+        for ch in &mut out[from..to.min(c.len())] {
+            if *ch != '\n' {
+                *ch = ' ';
+            }
+        }
+    };
+    let mut i = 0;
+    while i < c.len() {
+        let start = i;
+        match c[i] {
+            '/' if c.get(i + 1) == Some(&'/') => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+                blank(start, i);
+            }
+            '/' if c.get(i + 1) == Some(&'*') => {
+                i += 2;
+                while i + 1 < c.len() && !(c[i] == '*' && c[i + 1] == '/') {
+                    i += 1;
+                }
+                i += 2;
+                blank(start, i);
+            }
+            '"' => {
+                i = read_string(c, i, Syntax::Rust).map_or(i + 1, |(_, end)| end);
+                blank(start, i);
+            }
+            '\'' if c.get(i + 1) == Some(&'\\') => {
+                i += 3;
+                while i < c.len() && c[i] != '\'' {
+                    i += 1;
+                }
+                i += 1;
+                blank(start, i);
+            }
+            '\'' if c.get(i + 2) == Some(&'\'') => {
+                i += 3;
+                blank(start, i);
+            }
+            ch if is_ident(ch) => {
+                while i < c.len() && is_ident(c[i]) {
+                    i += 1;
+                }
+                let raw = matches!(c[start..i], ['r'] | ['b', 'r']);
+                let hashes = c[i..].iter().take_while(|h| **h == '#').count();
+                if raw && c.get(i + hashes) == Some(&'"') {
+                    i += hashes + 1;
+                    while i < c.len()
+                        && !(c[i] == '"' && (1..=hashes).all(|h| c.get(i + h) == Some(&'#')))
+                    {
+                        i += 1;
+                    }
+                    i += 1 + hashes;
+                    blank(start, i);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// The source without its `#[cfg(test)]` items (blanked, so every line keeps its number). A file often has a small test
+/// helper in the middle: stopping at the first `#[cfg(test)]` left everything after it unchecked.
+pub fn without_test_items(src: &str) -> String {
+    let mut c: Vec<char> = src.chars().collect();
+    let code = code_only(&c);
+    let mark: Vec<char> = "#[cfg(test)]".chars().collect();
+    let mut i = 0;
+    while i < code.len() {
+        if !code[i..].starts_with(&mark) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut depth = 0usize;
+        i += mark.len();
+        // The item ends with its body, or at the `;` or `,` of one without a body (a `use`, a field).
+        while i < code.len() {
+            let ch = code[i];
+            i += 1;
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    if depth == 0 {
+                        i -= 1; // the closer of what holds the item (its last field)
+                        break;
+                    }
+                    depth -= 1;
+                    if depth == 0 && ch == '}' {
+                        break;
+                    }
+                }
+                ';' | ',' if depth == 0 => break,
+                _ => {}
+            }
+        }
+        for ch in &mut c[start..i] {
+            if *ch != '\n' {
+                *ch = ' ';
+            }
+        }
+    }
+    c.into_iter().collect()
+}
+
+/// The text of a `format!` literal as the catalogue spells it: every `{…}` is a hole, `{{` a brace.
+fn normalise_format(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(ch) = it.next() {
+        match ch {
+            '{' | '}' if it.peek() == Some(&ch) => {
+                it.next();
+                out.push(ch);
+            }
+            '{' => {
+                for inner in it.by_ref() {
+                    if inner == '}' {
+                        break;
+                    }
+                }
+                out.push(HOLE);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Whether the literal is the pattern of a `format!`, a text like any other (`format!("{title} laden")`).
+fn is_format_arg(c: &[char], lit_start: usize) -> bool {
+    let mut j = lit_start;
+    while j > 0 && (c[j - 1].is_whitespace() || c[j - 1] == '(') {
+        j -= 1;
+    }
+    c[..j].ends_with(&['f', 'o', 'r', 'm', 'a', 't', '!'])
+}
+
 /// The identifier of the call a literal is the first argument of (`tr` for `tr("x"` and `a::tr( "x"`).
 fn call_before(c: &[char], lit_start: usize) -> Option<String> {
     let mut j = lit_start;
@@ -653,6 +797,36 @@ fn is_demo(lines: &[&str], at: usize) -> bool {
     false
 }
 
+/// The calls that carry the text of a failure to the user (`TransportReason::Other`, `Err`, a `Rejected` state).
+const ERROR_FNS: &[&str] = &[
+    "Other",
+    "transport_error",
+    "Err",
+    "map_err",
+    "ok_or",
+    "ok_or_else",
+    "Rejected",
+    "Refused",
+    "Failed",
+];
+
+/// Whether `s` is a written sentence: a capital letter, more than one word, a full stop, `!` or `?` at the end.
+fn is_sentence(s: &str) -> bool {
+    s.chars().next().is_some_and(char::is_uppercase)
+        && s.trim().contains(' ')
+        && s.ends_with(['.', '!', '?'])
+}
+
+/// Whether the literal is the value of a `const NAME: &str = "..."`.
+fn is_str_const(line: &str) -> bool {
+    let t = line.trim_start();
+    let t = t
+        .strip_prefix("pub(crate) ")
+        .or_else(|| t.strip_prefix("pub "))
+        .unwrap_or(t);
+    (t.starts_with("const ") || t.starts_with("static ")) && t.contains("str = \"")
+}
+
 /// A constant name such as `XDG_RUNTIME_DIR`: upper case, digits and underscores only.
 fn screaming_case(s: &str) -> bool {
     s.contains('_')
@@ -663,7 +837,7 @@ fn screaming_case(s: &str) -> bool {
 /// Scans Rust source. Translation calls are always checked against `en/`; with `literals` also hard-coded
 /// user-visible texts (a literal that is a catalogue key but not passed to a translation call, or that looks German).
 pub fn scan_rust(src: &str, file: &str, known: &Known, literals: bool) -> Vec<Finding> {
-    let src = src.find("#[cfg(test)]").map_or(src, |p| &src[..p]);
+    let src = &without_test_items(src);
     let c: Vec<char> = src.chars().collect();
     let starts = line_starts(&c);
     let lines: Vec<&str> = src.lines().collect();
@@ -671,7 +845,12 @@ pub fn scan_rust(src: &str, file: &str, known: &Known, literals: bool) -> Vec<Fi
     let mut out = Vec::new();
     for lit in rust_literals(&c) {
         let line = line_of(&starts, lit.start);
-        let norm = normalise(&lit.value);
+        let format = is_format_arg(&c, lit.start);
+        let norm = if format {
+            normalise_format(&lit.value)
+        } else {
+            normalise(&lit.value)
+        };
         let after = skip_ws(&c, lit.end);
         let call = call_before(&c, lit.start);
         let translated = call
@@ -691,7 +870,7 @@ pub fn scan_rust(src: &str, file: &str, known: &Known, literals: bool) -> Vec<Fi
             }
             continue;
         }
-        if !literals || !has_letter(&norm) || is_macro_arg(&c, lit.start) {
+        if !literals || !has_letter(&norm) || (is_macro_arg(&c, lit.start) && !format) {
             continue;
         }
         let next2: String = c[after..(after + 2).min(c.len())].iter().collect();
@@ -710,6 +889,22 @@ pub fn scan_rust(src: &str, file: &str, known: &Known, literals: bool) -> Vec<Fi
         {
             continue;
         }
+        // The name inside `{…}` is code and never drawn: `format!("home.{dir}.{i}")` is no German for its `dir`.
+        let drawn = if format {
+            norm.replace(HOLE, " ")
+        } else {
+            lit.value.clone()
+        };
+        // A text in a failure stops the gate, anywhere else it is a hint: a screen may carry a key on purpose.
+        let in_error = lit
+            .enclosing
+            .as_deref()
+            .is_some_and(|f| ERROR_FNS.contains(&f));
+        let category = if in_error {
+            Category::ErrorText
+        } else {
+            Category::UntranslatedLiteral
+        };
         if known.contains(&norm) {
             // A declared key function carries the key to the UI, which translates it: the text exists in en/, which is
             // what makes it a valid key (a text that is not there is not matched by `known` and is judged below).
@@ -723,20 +918,33 @@ pub fn scan_rust(src: &str, file: &str, known: &Known, literals: bool) -> Vec<Fi
                 continue;
             }
             out.push(finding(
-                Category::UntranslatedLiteral,
+                category,
                 "rust",
                 file,
                 line,
                 &lit.value,
                 "literal equals a catalogue text but is not passed through a translation call",
             ));
+        } else if is_sentence(&drawn)
+            && (in_error || lines.get(line - 1).is_some_and(|l| is_str_const(l)))
+        {
+            // "Adresse unbrauchbar." has no umlaut and no word of the German list: a sentence in a failure, or kept in a
+            // constant, is judged by its form, in any language.
+            out.push(finding(
+                Category::ErrorText,
+                "rust",
+                file,
+                line,
+                &lit.value,
+                "a sentence in an error that is not in the catalogue",
+            ));
         } else if let Some(why) =
-            super::german_reason(&lit.value, "xx").filter(|_| !src.contains("l10n:match-data-file"))
+            super::german_reason(&drawn, "xx").filter(|_| !src.contains("l10n:match-data-file"))
         {
             // `l10n:match-data-file (reason)`: the whole file is data that incoming texts are matched against (spellings
             // of language names in track titles) and endonyms, never a text the app shows; only this finding is waived.
             out.push(finding(
-                Category::UntranslatedLiteral,
+                category,
                 "rust",
                 file,
                 line,
@@ -793,8 +1001,8 @@ fn walk(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
 
 /// Whether a Rust file under `crates` is compiled for tests only, so nothing in it reaches a screen: the hardening
 /// crate (generators of test inputs for the oracle and the fuzzers), or a module that its parent declares behind
-/// `#[cfg(test)]` (`#[cfg(test)] mod tests;` in `connect.rs` for `connect/tests.rs`). `scan_rust` already stops at an
-/// inline `#[cfg(test)]`, but cannot see that a whole file is one.
+/// `#[cfg(test)]` (`#[cfg(test)] mod tests;` in `connect.rs` for `connect/tests.rs`). `scan_rust` leaves out an inline
+/// `#[cfg(test)]` item, but cannot see that a whole file is one.
 fn test_only_rust_file(root: &Path, rel: &str) -> bool {
     if rel.starts_with("crates/swiftly-hardening/") {
         return true;
@@ -971,6 +1179,49 @@ mod tests {
     }
 
     #[test]
+    fn code_after_a_test_helper_is_read_too() {
+        let src = r##"
+            #[cfg(test)]
+            fn helper() -> (char, &'static str) { ('{', "}") }
+            struct S {
+                a: u8,
+                #[cfg(test)]
+                b: Vec<(u8, u8)>,
+            }
+            fn f(title: &str) {
+                let a = "Filme";
+                let b = format!("{title} laden");
+                let c = format!("{}:{}", 1, 2);
+            }
+            #[cfg(test)]
+            mod tests { fn x() { let a = "Das ist nicht zu sehen"; } }
+            fn last() { let a = "Und noch ein Müll"; }
+        "##;
+        let known = Known::from_keys(["Filme", "%@ laden"]);
+        assert_eq!(
+            keys(&scan_rust(src, "a.rs", &known, true)),
+            ["Filme", "{title} laden", "Und noch ein Müll"]
+        );
+        assert_eq!(without_test_items(src).lines().count(), src.lines().count());
+    }
+
+    #[test]
+    fn a_placeholder_name_is_no_text_but_the_words_around_it_are() {
+        let src = r##"
+            fn f(dir: &str, i: u8) {
+                let id = format!("home.{dir}.{i}");
+                let a = format!("Das ist {dir} nicht");
+                let b = format!("{i} Müll");
+                let c = "home.{dir}";
+            }
+        "##;
+        assert_eq!(
+            keys(&scan_rust(src, "a.rs", &Known::from_keys([]), true)),
+            ["Das ist {dir} nicht", "{i} Müll", "home.{dir}"]
+        );
+    }
+
+    #[test]
     fn rust_literals_that_bypass_translation() {
         let src = r##"
             fn f() {
@@ -1012,6 +1263,36 @@ mod tests {
             f.iter()
                 .all(|f| f.category == Category::UntranslatedLiteral)
         );
+    }
+
+    #[test]
+    fn a_sentence_in_an_error_goes_through_the_catalogue() {
+        let src = r#"
+            const BARE: &str = "Adresse unbrauchbar.";
+            const KNOWN: &str = "Hallo Welt.";
+            fn f() -> Result<(), E> {
+                let a = Err(ErrorKind::Transport(TransportReason::Other("Zugang gesperrt.".into())));
+                let b = x.ok_or("Adresse unbrauchbar.".to_owned());
+                let c = State::Rejected("Hallo Welt.".into());
+                let d = TransportReason::Other(tr("Hallo Welt.").into());
+                let e = TransportReason::Other("no host".into());
+                let g = ErrorKind::Decoding("No token in the answer.".into());
+                Err(Fehler::Other(format!("Adresse {x} unbrauchbar.")))
+            }
+        "#;
+        let f = scan_rust(src, "a.rs", &Known::from_keys(["Hallo Welt."]), true);
+        assert_eq!(
+            keys(&f),
+            [
+                "Adresse unbrauchbar.",
+                "Zugang gesperrt.",
+                "Adresse unbrauchbar.",
+                "Hallo Welt.",
+                "Adresse {x} unbrauchbar."
+            ]
+        );
+        assert!(f.iter().all(|f| f.category == Category::ErrorText));
+        assert!(Category::ErrorText.is_hard(), "the gate stops on it");
     }
 
     #[test]

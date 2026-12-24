@@ -323,29 +323,6 @@
         }
       }
     },
-    "Gilt bis %@." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gilt bis %@."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Valid until %@."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Действует до %@."
-          }
-        }
-      }
-    },
     "Gilt für immer." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -595,6 +572,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Получаем ключ …"
+          }
+        }
+      }
+    },
+    "Swiftly aus dem Play Store kann diesen Kauf nicht übernehmen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swiftly aus dem Play Store kann diesen Kauf nicht übernehmen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swiftly from the Play Store can’t take over this purchase."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swiftly из Play Маркета не может принять эту покупку."
           }
         }
       }

@@ -5,8 +5,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import de.paulherter.swiftly.shared.Glyph
-import de.paulherter.swiftly.shared.Symbol
-import de.paulherter.swiftly.shared.Strength
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -18,43 +16,104 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.border
-import androidx.compose.ui.graphics.Color
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 
-/**
- * Mirrors `genreChips` in `HomeView.swift`: a row of genres above the rows when "As chips" is
- * chosen. Corners like a button, not round: round is for images. Names come from the server and
- * are not translated.
- */
+/** Mirrors `genreChips` in `HomeView.swift`: a row of genres above the rows when "As chips" is chosen. The names come from the server and are not translated. */
 @Composable
 fun GenreChips(genres: List<String>, select: (String) -> Unit) {
-    val form = androidx.compose.foundation.shape.CircleShape
-    LazyRow(contentPadding = PaddingValues(horizontal = Theme.edgeSpacing), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(genres, key = { it }) { g ->
-            // Glass chip (iPhone `SelectionChip`): white 8 % fill, 1 dp white 12 % border (`margin`), capsule,
-            // 13 medium. These chips only navigate, so there is no active state here; an active chip would be
-            // the accent fill with `onAccent` text.
-            Box(Modifier.tapOn { select(g) }.heightIn(min = 34.dp).clip(form).background(Color.White.copy(alpha = 0.08f))
-                    .border(1.dp, Theme.margin, form)
-                    .padding(horizontal = 14.dp),
-                contentAlignment = Alignment.Center) {
-                Text(g, style = Theme.tile, color = Theme.font)
-            }
-        }
+    LazyRow(flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), contentPadding = PaddingValues(horizontal = Theme.margin(LocalWide.current)),
+            horizontalArrangement = Arrangement.spacedBy(de.paulherter.swiftly.design.SwiftlyTokens.Spacing.sm.dp)) {
+        items(genres, key = { it }) { g -> de.paulherter.swiftly.design.parts.SwiftlyChip(g, { select(g) }) }
     }
+}
+
+/**
+ * The first [reach] titles of a list and its total, three hundred at a time: a long list that is read again never gets shorter
+ * (iOS `GenreModel.upTo`).
+ */
+internal suspend fun readUpTo(reach: Long, page: suspend (since: Long, count: Long) -> Pair<List<GridTile>, Int>): Pair<List<GridTile>, Int> {
+    var found = emptyList<GridTile>(); var since = 0L; var total: Int
+    do {
+        val count = minOf(300L, reach - since)
+        val (new, figure) = page(since, count)
+        found = found + new; total = figure; since += count
+    } while (since < reach && since < total)
+    return found.distinctBy { it.id } to total
+}
+
+/**
+ * A genre's titles page by page (iOS `GenreView.fetch` and `loadMore`), for phone and TV. [fetch] asks for `count` titles from `since`
+ * and gets the core's page (`titel`, `gesamt`).
+ */
+class GenreState(private val fetch: suspend (since: Long, count: Long) -> String) : PagedTiles {
+    override var items by mutableStateOf<List<GridTile>>(emptyList()); private set
+    /** What the server has in total: the count badge and "is there more". */
+    var total by mutableIntStateOf(0); private set
+    var loads by mutableStateOf(true); private set
+    /** Failed, which is not the same as empty. */
+    var disrupted by mutableStateOf(false); private set
+    /** Why, in the core's word ([failureWord]): the error page names it. */
+    var cause by mutableStateOf<String?>(null); private set
+    /** The server's entries already fetched. Not `items.size`: a work in two libraries drops out of the page, but the server counts it. */
+    private var retrieved by mutableLongStateOf(0L)
+    private var running by mutableIntStateOf(0)
+    override var fetching by mutableStateOf(false); private set
+    override val reloading: Boolean get() = running > 0
+    override val stillMorePresent: Boolean get() = retrieved < total
+
+    /** The first load, "Erneut versuchen" and the quiet reload: with as much as is already shown. */
+    suspend fun load() {
+        loads = items.isEmpty()
+        // A retry shows the page loading, not the old failure over it.
+        disrupted = false
+        running++
+        try {
+            while (true) {
+                val before = retrieved
+                val reach = maxOf(PAGE, before)
+                val (new, figure) = readUpTo(reach, ::page)
+                // Another page came in meanwhile: this answer is shorter than what is shown.
+                if (before != retrieved) continue
+                items = new; total = figure; retrieved = reach
+                break
+            }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            cause = failureWord(e)
+            // What is already shown stays; the failure does not replace an existing list.
+            disrupted = items.isEmpty()
+        } finally { running-- }
+        loads = false
+    }
+
+    suspend fun loadMore() {
+        if (retrieved >= total || fetching || loads) return
+        fetching = true
+        try {
+            val since = retrieved
+            val (new, figure) = page(since, PAGE)
+            if (since != retrieved) return
+            val known = items.mapTo(HashSet()) { it.id }
+            items = items + new.filter { known.add(it.id) }
+            total = figure; retrieved = since + PAGE
+        } catch (e: CancellationException) { throw e } catch (_: Exception) {
+        } finally { fetching = false }
+    }
+
+    private suspend fun page(since: Long, count: Long): Pair<List<GridTile>, Int> {
+        val o = JSONObject(withContext(Dispatchers.IO) { fetch(since, count) })
+        val a = o.getJSONArray("titel")
+        return (0 until a.length()).map { gridTileRead(a.getJSONObject(it)) } to o.getInt("gesamt")
+    }
+
+    private companion object { const val PAGE = 60L }
 }
 
 /**
@@ -63,22 +122,10 @@ fun GenreChips(genres: List<String>, select: (String) -> Unit) {
  */
 @Composable
 fun GenrePage(app: SwiftlyApplication, target: Destination, open: (Destination) -> Unit, back: () -> Unit) {
-    var title by remember(target.id) { mutableStateOf<List<GridTile>?>(null) }
-    // `disrupted` means failed, empty means empty. `catch { emptyList() }` turned every network error
-    // into "nothing in this genre". The same bug existed as `?? []` in iOS `GenreView` and is fixed there.
-    var disrupted by remember(target.id) { mutableStateOf(false) }
+    val state = remember(target.id) { GenreState { since, count -> app.rk.genrePage(target.id, since, count).await() } }
     var attempt by remember(target.id) { mutableIntStateOf(0) }
     WatchStateChange(app) { attempt++ }
-    LaunchedEffect(target.id, attempt) {
-        disrupted = false
-        try {
-            title = JSONArray(withContext(Dispatchers.IO) { app.rk.genre(target.id).await() })
-                .let { a -> (0 until a.length()).map { gridTileRead(a.getJSONObject(it)) } }
-        } catch (e: CancellationException) { throw e } catch (_: Exception) {
-            // What is already shown stays; the failure does not replace an existing list.
-            if (title.isNullOrEmpty()) { disrupted = true; title = emptyList() }
-        }
-    }
+    LaunchedEffect(state, attempt) { state.load() }
     val grid = rememberLazyGridState()
     val density = LocalDensity.current
     val offset by remember {
@@ -86,21 +133,21 @@ fun GenrePage(app: SwiftlyApplication, target: Destination, open: (Destination) 
     }
     // The `Subpage` frame owns the header (posters run under its glass). On the right the count badge, since "am I through here?" applies here too.
     Subpage(PushedTitle(target.name, back), { offset },
-        right = { title?.takeIf { it.isNotEmpty() }?.let { CountMark(it.size) } }) { headerDp ->
+        right = { if (state.items.isNotEmpty()) CountMark(maxOf(state.total, state.items.size)) }, rest = grid) { headerDp ->
         BoxWithConstraints(Modifier.fillMaxSize().background(Theme.reason)) {
             val count = Theme.columns((maxWidth - Theme.edgeSpacing * 2).value, LocalWide.current)
-            LazyVerticalGrid(posterCells(count, LocalWide.current), state = grid,
-                contentPadding = PaddingValues(start = Theme.edgeSpacing, end = Theme.edgeSpacing, top = headerDp + 8.dp, bottom = 40.dp),
+            AsksAtTheEnd(grid, count, state) { state.loadMore() }
+            LazyVerticalGrid(posterCells(count, LocalWide.current), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), state = grid,
+                contentPadding = PaddingValues(start = Theme.edgeSpacing, end = Theme.edgeSpacing, top = headerDp + 8.dp, bottom = 40.dp + LocalHeaderRestRoom.current + gestureBarRoom()),
                 horizontalArrangement = Arrangement.spacedBy(posterGap(LocalWide.current)),
                 verticalArrangement = Arrangement.spacedBy(Theme.gridRow),
-                modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
-                val list = title
-                if (list == null) items(count * 3, key = { "platzhalter$it" }) { TilePlaceholder() }
-                else items(list, key = { it.rowKey }) { k -> GridTileView(k) { open(Destination(k.id, k.title, k.type)) } }
+                modifier = Modifier.fillMaxSize()) {
+                if (state.items.isEmpty() && state.loads) items(count * 3, key = { "platzhalter$it" }) { TilePlaceholder() }
+                items(state.items, key = { it.rowKey }) { k -> GridTileView(k) { open(Destination(k.id, k.title, k.type)) } }
             }
-            if (disrupted) {
-                PageDisruption(app, retry = { attempt++ })
-            } else if (title?.isEmpty() == true) {
+            if (state.disrupted) {
+                PageDisruption(app, state.cause, retry = { attempt++ })
+            } else if (state.items.isEmpty() && !state.loads) {
                 EmptyState(Glyph.Tag, translated("Nichts in diesem Genre"),
                             translated("In diesem Genre gibt es auf deinem Server gerade keine Filme und Serien."))
             }

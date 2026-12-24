@@ -235,7 +235,8 @@ public enum PlayTargets {
                                now: Date = Date()) -> [RemoteSession] {
         var freshest: [String: RemoteSession] = [:]
         for s in sessions where fits(s, ownDevicesIdentifier: ownDevicesIdentifier,
-                                     ownUserIdentifier: ownUserIdentifier, now: now) {
+                                     ownUserIdentifier: ownUserIdentifier, now: now)
+            && !Takeover.isOwnOldSession(s, in: sessions, ownDevicesIdentifier: ownDevicesIdentifier) {
             // `fits` has made sure the device ID exists.
             let device = s.devicesIdentifier ?? ""
             // **One entry per device.** A TV whose app was restarted keeps its old

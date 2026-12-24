@@ -46,7 +46,7 @@ public final class KeychainSecretStore: SecretStore {
         if let data = try read(name) { return try text(data, name) }
         #if os(macOS)
         // One-time migration; the old entry stays, so an older version keeps its login.
-        guard dataProtection, let old = try? read(name, oldCache: true) else { return nil }
+        guard dataProtection, let old = try read(name, oldCache: true) else { return nil }
         _ = save(old, name)
         return try text(old, name)
         #else
@@ -69,15 +69,23 @@ public final class KeychainSecretStore: SecretStore {
         guard status == errSecSuccess else { throw SecretError.Unwritable(detail: "Keychain status \(status)") }
     }
 
-    public func remove(name: String) {
+    /// Throws when the entry is still there: a sign-out must not look done. No entry, and no such keychain for this build,
+    /// are fine.
+    public func remove(name: String) throws {
         unreadableLock.lock()
         let keep = unreadable.contains(name)
         unreadableLock.unlock()
         if keep { return }
-        gate.delete(query(name) as CFDictionary)
+        try gone(gate.delete(query(name) as CFDictionary))
         #if os(macOS)
+        // An old entry belongs to the program that made it and may refuse; that must not stop a sign-out for good.
         if dataProtection { gate.delete(query(name, oldCache: true) as CFDictionary) }
         #endif
+    }
+
+    private func gone(_ status: OSStatus) throws {
+        guard [errSecSuccess, errSecItemNotFound, errSecMissingEntitlement].contains(status)
+        else { throw SecretError.Unwritable(detail: "Keychain status \(status)") }
     }
 
     private func read(_ name: String, oldCache: Bool = false) throws -> Data? {
@@ -86,14 +94,17 @@ public final class KeychainSecretStore: SecretStore {
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var found: CFTypeRef?
         let status = gate.copyMatching(request as CFDictionary, &found)
-        if !oldCache {
-            unreadableLock.lock()
-            if status == errSecSuccess || status == errSecItemNotFound { unreadable.remove(name) } else { unreadable.insert(name) }
-            unreadableLock.unlock()
-        }
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw SecretError.Unreadable(detail: "Keychain status \(status)") }
-        return found as? Data
+        let data = found as? Data
+        // Of the Mac's old keychain only "locked" is a failure; its other errors say that there is no such store (as in
+        // `Sources/Shared/Keychain.swift`).
+        let absent = status == errSecItemNotFound || (oldCache && status != errSecSuccess && status != errSecInteractionNotAllowed)
+        // Success without the bytes says that there is an entry, not that there is none.
+        let failed = !absent && data == nil
+        unreadableLock.lock()
+        if failed { unreadable.insert(name) } else { unreadable.remove(name) }
+        unreadableLock.unlock()
+        if failed { throw SecretError.Unreadable(detail: "Keychain status \(status)") }
+        return absent ? nil : data
     }
 
     @discardableResult

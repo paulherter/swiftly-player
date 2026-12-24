@@ -62,6 +62,6 @@ pub use start_order::{
 };
 pub use start_rails::{
     LibraryJump, MAX_RAILS, MIN_TILES, SMALL_LIBRARY, SMALL_RAIL_ID, StartRail, StartRailsEpisode,
-    rail_shows, small_library,
+    chosen_rail_shows, rail_shows, small_library,
 };
 pub use store::{KeyValue, MemoryKeyValue, MemoryStore, Store};

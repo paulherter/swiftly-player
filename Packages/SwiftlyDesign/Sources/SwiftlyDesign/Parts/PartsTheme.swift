@@ -1,12 +1,12 @@
 import SwiftUI
 
 /// Values the five parts share that no design token names yet. They live here, in the package theme, and not in
-/// `design/tokens.json`: a value that two parts need gets a name once, never a number inside a view.
+/// `design/tokens/tokens.json`: a value that two parts need gets a name once, never a number inside a view.
 public enum SwiftlyPartsTheme {
     /// The primary button's fill: white, as the button has always been (`text.primary` is F5F5F7, slightly off).
-    public static let buttonFill = Color(.sRGB, red: 1, green: 1, blue: 1, opacity: 1)
+    public static let buttonFill = SwiftlyTokens.Colors.baseWhite.color
     /// The unfilled rest of the progress line inside the button's bottom edge.
-    public static let progressTrackOnFill = Color(.sRGB, red: 0, green: 0, blue: 0, opacity: 0.08)
+    public static let progressTrackOnFill = SwiftlyTokens.Colors.buttonProgressTrack.color
     /// A pointer over the white button: a little less than full.
     public static let hoverFill: CGFloat = 0.9
     /// The poster of a poster row, compact (a report) and regular (a request).
@@ -52,7 +52,7 @@ public enum SwiftlyPartsTheme {
 
     // MARK: Skeleton
     /// Lowest opacity of a breathing placeholder; one breath is `motion.skeleton` (1.4 s).
-    public static let skeletonLow: Double = 0.5
+    public static let skeletonLow: Double = Double(SwiftlyTokens.State.skeletonLow)
     /// The band of light over placeholder bars: share of the width, seconds for one pass.
     public static let lightWidth: CGFloat = 0.55
     public static let lightPass: Double = 1.8
@@ -159,7 +159,7 @@ public enum SwiftlyPartsTheme {
         #endif
     }
     /// A focused field of the action row (its iPad look while the menu is open, a touch stronger at ten feet).
-    public static let tvColumnFocus = Color.white.opacity(0.18)
+    public static let tvColumnFocus = SwiftlyTokens.Colors.focusTvColumn.color
     /// The switch knob.
     public static let knobFill = buttonFill
 
@@ -207,16 +207,16 @@ public enum SwiftlyPartsTheme {
     public static let rowUnderTV = TypeToken(size: 24, weight: .regular, tracking: 0, lineHeight: 30)
     public static let rowGroupTitleTV = TypeToken(size: 44, weight: .bold, tracking: -0.4, lineHeight: 52)
     public static let rowGroupTitleGapTV: CGFloat = 20
-    public static let rowGroupRadiusTV: CGFloat = 26
+    /// The settings group on Apple TV: `radius.group` at the TV step (36: the touch 22 against the 84 pt row).
+    public static let rowGroupRadiusTV: CGFloat = SwiftlyTokens.TV.Radius.group
     /// The arrow at the end of a row: touch and Mac, Apple TV.
     public static let rowArrow = TypeToken(size: 13, weight: .semibold, tracking: 0, lineHeight: 16)
     public static let rowArrowTV = TypeToken(size: 24, weight: .semibold, tracking: 0, lineHeight: 30)
     /// Apple TV focus on a row: radius of the white surface, growth, the opacity of a locked row.
     public static let rowFocusRadius: CGFloat = 16
-    public static let rowFocusScale: CGFloat = 1.03
+    public static let rowFocusScale: CGFloat = 1   // a focused settings row turns white only, it does not grow
     public static let rowLockedTV: Double = 0.4
-    /// Apple TV focus change on a row with Reduce Motion: linear and shorter (the normal one is `SwiftlyTokens.Motion.tvFocus`).
-    public static let tvFocusReducedDuration: Double = 0.1
+
     /// The label of a plain pick-list row while it holds focus.
     public static let rowPlainFocusedTV = TypeToken(size: 30, weight: .semibold, tracking: 0, lineHeight: 36)
     /// The line between rows.

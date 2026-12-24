@@ -32,14 +32,14 @@ struct SecretGateTests {
         #expect(try secrets.get(name: "konten") == #"{"konten":[1]}"#, "the run still reads back what it wrote")
         // The system Keychain, asked directly, has nothing under that service.
         #expect(SecItemCopyMatching(query(service, "konten") as CFDictionary, nil) == errSecItemNotFound)
-        secrets.remove(name: "konten")
+        try? secrets.remove(name: "konten")
         #expect(try secrets.get(name: "konten") == nil)
     }
 
     @Test func memoryModeNeverReadsTheKeychain() throws {
         let service = "swiftly.gate.\(UUID().uuidString)"
         let system = KeychainSecretStore(service: service, dataProtection: false, gate: SecretGate(memoryOnly: false))
-        defer { system.remove(name: "konten") }
+        defer { try? system.remove(name: "konten") }
         var add = query(service, "konten")
         add[kSecValueData as String] = Data("stored account".utf8)
         guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else {
@@ -49,7 +49,7 @@ struct SecretGateTests {
         #expect(try system.get(name: "konten") == "stored account", "the system gate does read it")
         let memory = KeychainSecretStore(service: service, dataProtection: false, gate: SecretGate(memoryOnly: true))
         #expect(try memory.get(name: "konten") == nil, "a memory run does not see a stored account")
-        memory.remove(name: "konten")
+        try? memory.remove(name: "konten")
         #expect(try system.get(name: "konten") == "stored account", "and its remove leaves the stored account alone")
     }
 
@@ -61,7 +61,7 @@ struct SecretGateTests {
         let b = KeychainSecretStore(service: "swiftly.gate.shared", dataProtection: false, gate: gate)
         try a.set(name: "aktiveArt", value: "jellyfin")
         #expect(try b.get(name: "aktiveArt") == "jellyfin")
-        b.remove(name: "aktiveArt")
+        try? b.remove(name: "aktiveArt")
         #expect(try a.get(name: "aktiveArt") == nil)
     }
 

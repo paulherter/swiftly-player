@@ -30,18 +30,21 @@ fn the_subtitle_look_page_renders_with_the_preview_standing_on_its_bottom_gap() 
             img.pixels[(y * img.width + x) * 4 + 2],
         ]
     };
+    // The picture stands at the left of the right column, beside the profile's list (F-346), and ends above 400: the rows of
+    // the page stand under it (F-360).
     let rows = |test: &dyn Fn([u8; 3]) -> bool| -> Option<(usize, usize)> {
-        let hit: Vec<usize> = (100..img.height - 100)
-            .filter(|y| (30..620).any(|x| test(px(x, *y))))
+        let hit: Vec<usize> = (100..400)
+            .filter(|y| (450..866).any(|x| test(px(x, *y))))
             .collect();
         Some((*hit.first()?, *hit.last()?))
     };
     let white = rows(&|p| p.iter().all(|c| *c > 235)).expect("preview text");
     let black = rows(&|p| p.iter().all(|c| *c < 6)).expect("outline");
     eprintln!("white rows {white:?}, black rows {black:?}");
-    // Two short lines (the Apple sample), not a wrapped third.
+    // Two short lines (the Apple sample), not a wrapped third. In Onest, the default face since 18.12., the two lines span
+    // 76 px; a third line would make them over 120.
     assert!(
-        white.1 - white.0 < 62,
+        white.1 - white.0 < 100,
         "two lines of text, not three ({white:?})"
     );
     assert!(
@@ -63,28 +66,38 @@ fn open_subtitles(w: f32, h: f32, scale: f32) -> SettingsScreen {
     s
 }
 
-/// A 1280 px window at 125 % (the page is about 800 pt wide beside the sidebar): the segments of Größe, Rand and Position do not fit beside their titles ("Posi…"), so
-/// they stack under them like the Mac's `ViewThatFits`; in a wide window they stay beside the title.
+/// F-360: the page is about 800 pt wide beside the profile's list, too narrow for two columns of 420. As on the Mac the
+/// picture then stands over the rows, and the strips of Größe, Farbe, Rand and Position all stay beside their titles; squeezed
+/// into a second column, Größe and Rand slid under theirs and the other two did not. In a wide window there are two columns.
 #[test]
-fn the_segment_rows_stack_when_the_window_is_narrow_and_stay_inline_when_wide() {
-    let narrow = open_subtitles(800.0, 640.0, 1.25);
+fn the_page_is_one_column_where_two_do_not_fit() {
+    let narrow = open_subtitles(1220.5, 640.0, 1.25);
     let wide = open_subtitles(1920.0, 1080.0, 1.0);
-    let xs = |s: &SettingsScreen| -> Vec<f32> {
-        ["sub.size.0", "sub.outline.0", "sub.position.0"]
-            .iter()
-            .map(|k| s.frame_of(k).unwrap_or_else(|| panic!("{k}"))[0])
-            .collect()
-    };
-    // Stacked strips start at the same left edge (under the icon); inline ones are right-aligned, so their widths decide.
-    let (n, w) = (xs(&narrow), xs(&wide));
-    assert!(
-        (n[0] - n[1]).abs() < 1.0 && n[2] > n[0] + 20.0,
-        "Größe and Rand stack under their titles in a narrow window (Position still fits beside its own): {n:?}"
-    );
-    assert!(
-        w.iter().any(|x| (x - w[0]).abs() > 20.0),
-        "the strips stack in a wide window: {w:?}"
-    );
+    let at = |s: &SettingsScreen, k: &str| s.frame_of(k).unwrap_or_else(|| panic!("{k}"));
+    for (s, name) in [(&narrow, "narrow"), (&wide, "wide")] {
+        // Beside its title a strip ends at the card's right edge, under it it starts at the left one.
+        let ends = [
+            "sub.size.3",
+            "sub.colour.2",
+            "sub.outline.2",
+            "sub.position.1",
+        ]
+        .map(|k| {
+            let [x, _, w, _] = at(s, k);
+            x + w
+        });
+        assert!(
+            ends.iter().all(|e| (e - ends[0]).abs() < 1.0),
+            "{name}: a strip slid under its title: {ends:?}"
+        );
+    }
+    // One column: the group starts at the page's left margin, under the picture; two columns: right of the picture.
+    let list = 420.0;
+    let (n, w) = (at(&narrow, "sub.file"), at(&wide, "sub.file"));
+    assert!((n[0] - list - 28.0).abs() < 2.0, "one column: {n:?}");
+    assert!(w[0] > list + 28.0 + 420.0, "two columns: {w:?}");
+    // The picture is 420 wide and 16:9, the rows begin under it.
+    assert!(at(&narrow, "sub.style")[1] > 420.0 * 9.0 / 16.0);
 }
 
 /// The sample picture has its room from the start: a page filled with posters and icons no longer takes it away.

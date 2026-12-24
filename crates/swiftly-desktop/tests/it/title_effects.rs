@@ -72,11 +72,21 @@ fn the_series_menu_entry_next_episode_plays_the_next_episode() {
     s.vm().send(swiftly_vm::SeriesIntent::Menu(
         swiftly_vm::MenuKind::NextEpisode,
     ));
-    for _ in 0..4 {
+    // The core asks the server which episode comes next, on its own thread: frames until the answer is there. Four frames were
+    // enough only as long as each of them took long to build.
+    let began = std::time::Instant::now();
+    let req = loop {
         now += 17.0;
         let _ = s.frame(now);
-    }
-    let req = s.take_play().expect("the core's effect started playback");
+        if let Some(req) = s.take_play() {
+            break req;
+        }
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(10),
+            "the core's effect started playback"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
     assert_eq!(
         req.item_id, "e4",
         "the episode after the one the main button names"

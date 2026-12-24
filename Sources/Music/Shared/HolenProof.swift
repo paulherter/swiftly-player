@@ -72,8 +72,8 @@ enum HolenProof {
     static func patched(_ rails: [Rail]) -> [Rail] {
         guard scene != nil, !rails.contains(where: { $0.kind == .charts }) else { return rails }
         let tiles = items.enumerated().map { i, pair in
-            Tile(id: "outside:\(pair.0.key)", target: .outside(key: pair.0.key), title: pair.0.title, line: "Olivia Rodrigo", images: nil, mosaic: [], badge: nil, tintKey: nil, trackCount: nil)
-        } + [Tile(id: "outside:album:proof-7", target: .outside(key: "album:proof-7"), title: "APT.", line: "ROSÉ & Bruno Mars", images: nil, mosaic: [], badge: nil, tintKey: nil, trackCount: nil)]
+            Tile(id: "outside:\(pair.0.key)", rowKey: "outside:\(pair.0.key)", target: .outside(key: pair.0.key), title: pair.0.title, line: "Olivia Rodrigo", images: nil, mosaic: [], badge: nil, tintKey: nil, trackCount: nil)
+        } + [Tile(id: "outside:album:proof-7", rowKey: "outside:album:proof-7", target: .outside(key: "album:proof-7"), title: "APT.", line: "ROSÉ & Bruno Mars", images: nil, mosaic: [], badge: nil, tintKey: nil, trackCount: nil)]
         var copy = rails
         copy.insert(Rail(kind: .charts, title: "Charts", tiles: tiles), at: scene == "charts" ? 0 : min(2, copy.count))   // the real order is the core's (third); the proof puts it first so it is on screen
         return copy

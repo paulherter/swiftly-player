@@ -254,6 +254,8 @@ struct Record {
 struct Queue {
     items: VecDeque<Record>,
     draining: bool,
+    /// The session whose stop is on the wire right now, and who waits for it besides its own caller.
+    stopping: Option<(String, Vec<Slot>)>,
 }
 
 fn key_of(m: &ReportMessage) -> String {
@@ -314,6 +316,27 @@ impl Desk {
         result
     }
 
+    /// A slot that is filled when the stop of `key` that is queued or on the wire is through; `None`: there is none.
+    fn join_stop(&self, key: &str) -> Option<Slot> {
+        let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = Slot::default();
+        if let Some(queued) = q
+            .items
+            .iter_mut()
+            .find(|r| r.message.kind == ReportKind::Stop && key_of(&r.message) == key)
+        {
+            queued.waiting.push(slot.clone());
+            return Some(slot);
+        }
+        match &mut q.stopping {
+            Some((running, joined)) if running == key => {
+                joined.push(slot.clone());
+                Some(slot)
+            }
+            _ => None,
+        }
+    }
+
     async fn send_timed(&self, m: ReportMessage) -> ReportOutcome {
         let work = self.wire.send(m);
         let verdict = |ok: bool| {
@@ -337,8 +360,12 @@ impl Desk {
             let next = {
                 let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
                 let next = q.items.pop_front();
-                if next.is_none() {
-                    q.draining = false;
+                match &next {
+                    None => q.draining = false,
+                    Some(r) if r.message.kind == ReportKind::Stop => {
+                        q.stopping = Some((key_of(&r.message), Vec::new()));
+                    }
+                    Some(_) => {}
                 }
                 next
             };
@@ -347,7 +374,16 @@ impl Desk {
             let (kind, item, key) = (m.kind, m.item_id.clone(), key_of(&m));
             let ticks = ticks_from_seconds(m.seconds);
             let outcome = self.send_timed(m).await;
+            let mut joined = Vec::new();
             if kind == ReportKind::Stop {
+                joined = self
+                    .queue
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .stopping
+                    .take()
+                    .map(|(_, slots)| slots)
+                    .unwrap_or_default();
                 if outcome == ReportOutcome::Sent {
                     self.pending.forget(&item, &self.account);
                 } else {
@@ -361,7 +397,7 @@ impl Desk {
                     ));
                 }
             }
-            for slot in record.waiting {
+            for slot in record.waiting.into_iter().chain(joined) {
                 slot.give(outcome);
             }
         }
@@ -393,6 +429,7 @@ impl ReportDesk {
                 queue: Mutex::new(Queue {
                     items: VecDeque::new(),
                     draining: false,
+                    stopping: None,
                 }),
             }),
             spawner,
@@ -456,11 +493,17 @@ impl ReportDesk {
     }
 
     /// Enqueues and waits until exactly this report is through or its deadline has passed. A
-    /// progress replaced by a newer one gets the newer one's result.
+    /// progress replaced by a newer one gets the newer one's result. A second stop is not sent, but it still waits for
+    /// the first one: the player's close and the page both report the end, and the page reloads after its own. Without
+    /// the wait it read the title before the server had the stop, and the watched mark stayed empty.
     pub async fn report_and_wait(&self, message: ReportMessage) -> ReportOutcome {
         let slot = Slot::default();
+        let second_stop = (message.kind == ReportKind::Stop).then(|| key_of(&message));
         let (accepted, trigger) = self.desk.enqueue(message, Some(slot.clone()));
         if !accepted {
+            if let Some(first) = second_stop.and_then(|key| self.desk.join_stop(&key)) {
+                first.await;
+            }
             return ReportOutcome::Discarded;
         }
         self.start_drain(trigger);

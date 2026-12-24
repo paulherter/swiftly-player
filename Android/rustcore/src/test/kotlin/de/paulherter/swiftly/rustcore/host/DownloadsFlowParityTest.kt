@@ -54,7 +54,7 @@ class DownloadsFlowParityTest {
     private val oldList = """[{"id":"m0","konto":"u1","art":"film","titel":"Nordlicht","bytes":8,"geladen":8,"stand":"fertig","gesehen":false,"angelegt":1,"nochAufDemServer":true},{"id":"e1","konto":"u1","art":"folge","titel":"Folge 1","serie":"Hafenlichter","serienId":"s1","staffel":1,"folge":1,"bytes":8,"geladen":8,"stand":"fertig","gesehen":true,"angelegt":1,"nochAufDemServer":true},{"id":"gone9","konto":"u1","art":"film","titel":"Weg","bytes":8,"geladen":8,"stand":"fertig","gesehen":false,"angelegt":1,"nochAufDemServer":true}]"""
 
     private fun norm(s: String) = s.replace(Regex("\"angelegt\":[-0-9.eE+]+"), "\"angelegt\":0")
-    private fun old(name: String) = File(golden!!, "$name.json").readText()
+    private fun old(name: String) = GoldenSince.old(name, File(golden!!, "$name.json").readText(), url!!)
     private fun items() = String(vm.itemsJson())
 
     private fun sameExtendedList(name: String, new: String, failures: MutableList<String>) {

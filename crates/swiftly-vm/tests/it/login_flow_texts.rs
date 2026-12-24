@@ -298,6 +298,7 @@ fn table() -> Vec<(
             "who, add account",
             who(Entry::AddAccount {
                 server: ADDR.into(),
+                kind: ServerKind::Jellyfin,
             }),
             "Wer kommt dazu?",
             None,

@@ -2,13 +2,12 @@ package de.paulherter.swiftly
 
 import de.paulherter.swiftly.rustcore.AccountRef
 import de.paulherter.swiftly.rustcore.Badge
+import de.paulherter.swiftly.rustcore.Core
 import de.paulherter.swiftly.rustcore.HomeIntent
 import de.paulherter.swiftly.rustcore.HomeLibraryChoice
 import de.paulherter.swiftly.rustcore.HomePrefs
 import de.paulherter.swiftly.rustcore.HomeVm
 import de.paulherter.swiftly.rustcore.ImageKind
-import de.paulherter.swiftly.rustcore.LoadFailKind
-import de.paulherter.swiftly.rustcore.LoadState
 import de.paulherter.swiftly.rustcore.RailKind
 import de.paulherter.swiftly.shared.Texts
 import de.paulherter.swiftly.shared.translated
@@ -20,9 +19,10 @@ import org.json.JSONObject
 import de.paulherter.swiftly.rustcore.Rail as CoreRail
 import de.paulherter.swiftly.rustcore.Status as CoreStatus
 import de.paulherter.swiftly.rustcore.Tile as CoreTile
+import de.paulherter.swiftly.rustcore.TileDetails
 
 /**
- * **The Home rows from the core's `HomeVm`, the model the iPhone reads** (`HomePageModel.loadRust` / `HomeModel` in SwiftlyCore).
+ * **The Home rows from the core's `HomeVm`, the model the iPhone and the Apple TV read**, for the phone and the TV (`HomePageModel.loadRust` / `HomeModel` in SwiftlyCore).
  * The core decides what a row holds, among others the one small-library row ("Deine Mediathek") that takes the place of the
  * split "new" rows on a small server. The page keeps its own `Rail`/`Tile` shapes; this only moves the core's rails into them.
  */
@@ -32,40 +32,68 @@ internal object HomeVmFeed {
         val disturbed: Boolean get() = failure != null
     }
 
-    private var cached: Triple<AccountRef, HomePrefs, HomeVm>? = null
+    /** What the page asks for, read from the settings: which rows the user chose, moved and switched off. */
+    class Wish(val prefs: HomePrefs, val libraries: List<HomeLibraryChoice> = emptyList(), val order: List<String> = emptyList(),
+               val librariesOff: List<String> = emptyList(), val hidden: Set<String> = emptySet(), val downloaded: List<String> = emptyList())
+
+    private class Held(val core: Core, val account: AccountRef, val prefs: HomePrefs, val vm: HomeVm)
+    @Volatile private var cached: Held? = null
+
+    private fun prefs(e: Settings) = HomePrefs(e.newAccessDisconnected, e.genreChips, e.startGenres, !e.nextUpRewatching,
+                                               e.nextUpMaxDays.toLong(), e.continueAndNextUpOneRow)
+
+    fun wish(app: SwiftlyApplication): Wish {
+        val e = app.settings
+        return Wish(prefs(e), e.startLibraries.map { HomeLibraryChoice(it.id, it.name, it.collection) }, startOrderEffective(app),
+                    app.rk.librariesOff(), e.startOut.toSet(), app.downloads.homeItems().toList())
+    }
 
     /** One model per account and settings, as `RustHomeFeed.model(for:prefs:)` keeps it on iOS. Off the main thread. */
     @Synchronized
-    private fun model(app: SwiftlyApplication): HomeVm? {
-        val account = app.rk.account() ?: return null
-        val e = app.settings
-        val prefs = HomePrefs(e.newAccessDisconnected, e.genreChips, e.startGenres, !e.nextUpRewatching,
-                              e.nextUpMaxDays.toLong(), e.continueAndNextUpOneRow)
-        cached?.let { if (it.first == account && it.second == prefs) return it.third }
-        return app.rk.core().homeVmWith(account, Texts.language, prefs).also { cached = Triple(account, prefs, it) }
+    private fun model(core: Core, account: AccountRef, prefs: HomePrefs): HomeVm {
+        cached?.let { if (it.core === core && it.account == account && it.prefs == prefs) return it.vm }
+        return core.homeVmWith(account, Texts.language, prefs).also { cached = Held(core, account, prefs, it) }
     }
+
+    private fun model(app: SwiftlyApplication): HomeVm? = app.rk.account()?.let { model(app.rk.core(), it, prefs(app.settings)) }
 
     /**
      * The core's facts line per title ("2015 · Drama", "2020 · 2 Staffeln · Krimi") for the TV header zone, one request for
      * every id (`HomeVm.tileDetailsMany`, tvOS `HomePageModel.enrichForHeader`). Empty when the server cannot be asked.
      */
-    suspend fun factsLines(app: SwiftlyApplication, ids: List<String>): Map<String, String> = withContext(Dispatchers.IO) {
+    suspend fun factsLines(app: SwiftlyApplication, ids: List<String>): Map<String, String> =
+        tileDetails(app, ids).filterValues { it.detailsLine.isNotBlank() }.mapValues { it.value.detailsLine }
+
+    /** The same request with everything the TV header zone reads: facts line, description, stars and age rating. */
+    suspend fun tileDetails(app: SwiftlyApplication, ids: List<String>): Map<String, TileDetails> = withContext(Dispatchers.IO) {
         if (ids.isEmpty()) return@withContext emptyMap()
         val vm = model(app) ?: return@withContext emptyMap()
         val answer = runCatching { vm.tileDetailsMany(ids) }
         answer.exceptionOrNull()?.let { AppLog.writeOut("[Start] Angaben nicht geladen: ${it.message}") }
-        answer.getOrNull().orEmpty().filter { it.detailsLine.isNotBlank() }.associate { it.id to it.detailsLine }
+        answer.getOrNull().orEmpty().associateBy { it.id }
             .also { AppLog.writeOut("[Start] Angaben fuer ${it.size} von ${ids.size} Titeln") }
+    }
+
+    /**
+     * What the TV header's zone knows without the server: the facts of the last answers, from the core's store (tvOS
+     * `HomePageModel.adoptRustNow`). The server's answer replaces them.
+     */
+    suspend fun keptDetails(app: SwiftlyApplication): Map<String, TileDetails> = withContext(Dispatchers.IO) {
+        runCatching { model(app)?.cachedTileDetails() }.getOrNull().orEmpty().associateBy { it.id }
     }
 
     /** Loads until the core's status settles (`HomeModel.loadSettled`): ready and not refreshing, offline or signed out. */
     suspend fun load(app: SwiftlyApplication): Answer = withContext(Dispatchers.IO) {
-        val vm = model(app) ?: throw IllegalStateException("home")
-        val e = app.settings
-        vm.setStartLibraries(e.startLibraries.map { HomeLibraryChoice(it.id, it.name, it.collection) })
-        vm.setRowOrder(startOrderEffective(app))
-        vm.setLibrariesOff(app.rk.librariesOff())
-        vm.setDownloaded(app.downloads.homeItems().toList())
+        load(app.rk.core(), app.rk.account() ?: throw IllegalStateException("home"), wish(app))
+    }
+
+    /** The same without the app around it: core, account and wish in, rows out. */
+    suspend fun load(core: Core, account: AccountRef, wish: Wish): Answer = withContext(Dispatchers.IO) {
+        val vm = model(core, account, wish.prefs)
+        vm.setStartLibraries(wish.libraries)
+        vm.setRowOrder(wish.order)
+        vm.setLibrariesOff(wish.librariesOff)
+        vm.setDownloaded(wish.downloaded)
         var seen = vm.version()
         vm.send(HomeIntent.Load)
         withTimeoutOrNull(90_000) {
@@ -80,30 +108,22 @@ internal object HomeVmFeed {
                 seen = vm.changed(seen).version
             }
         }
-        val failure = when (val l = vm.load().load) {
-            is LoadState.Offline -> "offline"
-            is LoadState.Failed -> when (l.kind) {
-                LoadFailKind.SERVER -> "server"
-                LoadFailKind.DENIED -> "abgelehnt"
-                LoadFailKind.UNREADABLE -> "unlesbar"
-            }
-            else -> if (vm.status().status == CoreStatus.SIGNED_OUT) "abgelehnt" else null
-        }
-        Answer(rails(app, vm), failure)
+        val failure = failureWord(vm.load().load) ?: if (vm.status().status == CoreStatus.SIGNED_OUT) "abgelehnt" else null
+        Answer(rails(vm, wish), failure)
     }
 
-    private fun rails(app: SwiftlyApplication, vm: HomeVm): List<Rail> {
-        val e = app.settings
-        val hidden = e.startOut.toSet()
-        return vm.rails().rails.mapNotNull { r ->
+    /** The wide picture of a title on the page for the TV's backdrop (tvOS `rustHeroURL`), or `null`. Reads memory only. */
+    fun heroImage(id: String): String? = cached?.vm?.heroImage(id, 1600u)?.address
+
+    private fun rails(vm: HomeVm, wish: Wish): List<Rail> =
+        vm.rails().rails.mapNotNull { r ->
             // The small-library row stands where the first "new" row would (iOS `HomeView` draws it in that row's case).
-            val id = if (r.id == SMALL_ROW) (if (e.newAccessDisconnected) "neueFilme" else "neuzugaenge") else r.id
+            val id = if (r.id == SMALL_ROW) (if (wish.prefs.disconnected) "neueFilme" else "neuzugaenge") else r.id
             // The rows switched off (`startAus`); the anime row follows the new series row (the Mac's `fixedRails`).
-            if ((if (id == "neueAnime") "neueSerien" else id) in hidden) return@mapNotNull null
+            if ((if (id == "neueAnime") "neueSerien" else id) in wish.hidden) return@mapNotNull null
             val tiles = vm.tiles(r.id, 0u, r.count).ifEmpty { r.tiles }
             railOf(r, id, tiles)
         }
-    }
 
     private fun railOf(r: CoreRail, id: String, tiles: List<CoreTile>): Rail {
         val key = r.titleKey.ifEmpty { null }
@@ -125,8 +145,13 @@ internal object HomeVmFeed {
         }
         val f = t.facts
         val episode = f.kind == "Episode"
-        // On the two personal rows an episode's subtitle is its code ("S2 · E2"); the details line is that and the year.
-        val code = if (episode && (kind == RailKind.CONTINUE_WATCHING || kind == RailKind.NEXT_EPISODE)) t.subtitle else null
+        // An episode's details line is its code ("S2 · F2") and the year, on every row: the TV head and the long-press menu say which episode
+        // it is. On the two personal rows the subtitle is that code; on the others it is the season, so the code comes from the numbers.
+        val code = when {
+            !episode -> null
+            kind == RailKind.CONTINUE_WATCHING || kind == RailKind.NEXT_EPISODE -> t.subtitle
+            else -> f.seasonNumber?.let { s -> f.episodeNumber?.let { e -> translated("S%lld · F%lld", s, e) } }
+        }
         val details = listOfNotNull(code, f.year?.toString()).joinToString(" · ").ifEmpty { null }
         val address = t.image?.address
         val wide = t.image?.kind == ImageKind.BACKDROP
@@ -136,7 +161,7 @@ internal object HomeVmFeed {
                     watched = t.badges.any { it is Badge.Watched }, episodeName = if (episode) f.name else null,
                     runtimeSeconds = f.runTimeTicks?.let { it / 10_000_000.0 },
                     positionSeconds = f.positionTicks?.takeIf { it > 0 }?.let { it / 10_000_000.0 },
-                    continueWatchingRow = t.remaining, rowKey = t.rowKey)
+                    continueWatchingRow = t.remaining, rowKey = t.rowKey, seriesId = f.seriesId)
     }
 
     /** The rows in the shape `railsRead` reads, for the cold-start preview (`StartPreview`). */
@@ -148,7 +173,7 @@ internal object HomeVmFeed {
                     .put("plakat", k.poster).put("quer", k.landscape).put("fortschritt", k.progress).put("marke", k.mark)
                     .put("markenzahl", k.markCount).put("angabenzeile", k.detailsRow).put("gesehen", k.watched)
                     .put("folgenname", k.episodeName).put("laufzeitSekunden", k.runtimeSeconds).put("positionSekunden", k.positionSeconds)
-                    .put("weiterschauenzeile", k.continueWatchingRow).put("row_key", k.rowKey)
+                    .put("weiterschauenzeile", k.continueWatchingRow).put("row_key", k.rowKey).put("serienId", k.seriesId)
             }))
     })).toString()
 

@@ -11,6 +11,7 @@ use swiftly_livetv::GuideFailure;
 use swiftly_livetv::guide_state::GuideState;
 
 use crate::channels_vm::{ListView, SearchHits, failure_text};
+use crate::player_menu::MenuSystem;
 
 /// The channel rows a shell asks for and tells the core are on screen (the first screens' worth).
 pub const WINDOW_ROWS: u32 = 40;
@@ -54,8 +55,10 @@ pub struct PageInput {
     pub updated_text: Option<String>,
     /// What the search field holds.
     pub query: String,
-    /// What the search finds.
+    /// The programmes the search finds.
     pub hits: SearchHits,
+    /// The channels the search finds in the whole list, best match first (`ChannelsState::search_rows`).
+    pub found: Vec<String>,
     /// The guide's "now" (UTC ms).
     pub now: i64,
     /// The guide ruler.
@@ -162,6 +165,88 @@ pub enum NoticeAction {
     ClearSearch,
 }
 
+/// What an entry of a channel's menu (long press, right click) does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelAction {
+    /// Watch the channel.
+    Tune,
+    /// Add it to the favourites or take it out.
+    Favourite,
+    /// The page of the programme on air.
+    Info,
+    /// The programme of the channel.
+    Programme,
+    /// Hide the channel.
+    Hide,
+    /// Open "Sender bearbeiten", where a hidden channel is shown again.
+    Edit,
+}
+
+/// One entry of a channel's menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelMenuEntry {
+    /// What it does.
+    pub action: ChannelAction,
+    /// The words.
+    pub label: String,
+    /// The icon's name in the app's set, as Apple writes it.
+    pub symbol: &'static str,
+}
+
+/// The menu of the channel `name`, the same on every system: `info` while there is a programme to tell about. The
+/// televisions have "Sender bearbeiten" in the profile and nothing to open it from the guide, so it is left out there.
+#[must_use]
+pub fn channel_menu(
+    tr: &Translator,
+    name: &str,
+    favourite: bool,
+    info: bool,
+    system: MenuSystem,
+) -> Vec<ChannelMenuEntry> {
+    let entry = |action, label, symbol| ChannelMenuEntry {
+        action,
+        label,
+        symbol,
+    };
+    let mut menu = vec![
+        entry(ChannelAction::Tune, tr.t("Einschalten"), "play.fill"),
+        if favourite {
+            entry(
+                ChannelAction::Favourite,
+                tr.t("Aus Favoriten"),
+                "heart.slash",
+            )
+        } else {
+            entry(ChannelAction::Favourite, tr.t("Zu Favoriten"), "heart")
+        },
+    ];
+    if info {
+        menu.push(entry(
+            ChannelAction::Info,
+            tr.t("Infos zur Sendung"),
+            "info.circle",
+        ));
+    }
+    menu.push(entry(
+        ChannelAction::Programme,
+        tr.t_args("Programm von %@", &[Arg::Str(name.to_owned())]),
+        "list.bullet",
+    ));
+    menu.push(entry(
+        ChannelAction::Hide,
+        tr.t("Sender ausblenden"),
+        "eye.slash",
+    ));
+    if !matches!(system, MenuSystem::AppleTv | MenuSystem::AndroidTv) {
+        menu.push(entry(
+            ChannelAction::Edit,
+            tr.t("Sender bearbeiten"),
+            "slider.horizontal.3",
+        ));
+    }
+    menu
+}
+
 /// A whole-page notice with its way out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -204,6 +289,8 @@ pub fn page_state(tr: &Translator, input: &PageInput) -> PageState {
     let count = u32::try_from(input.rows.len()).unwrap_or(u32::MAX);
     let cached = count > 0;
     match &input.list {
+        // A search looks through every channel, so a chosen group without channels does not end it.
+        ListView::EmptyGroup if !input.query.trim().is_empty() => rows_or_search(tr, input),
         ListView::Idle | ListView::Loading => PageState::Loading,
         // A list that says "rows" while there is no row to draw is still loading (no empty page, no "0 channels").
         ListView::Rows | ListView::BackOnline if !cached => PageState::Loading,
@@ -265,14 +352,11 @@ fn rows_or_search(tr: &Translator, input: &PageInput) -> PageState {
     if input.query.trim().is_empty() {
         return PageState::Rows(rows_page(tr, input));
     }
-    let channel_ids: Vec<String> = input
-        .hits
-        .channels
-        .iter()
-        .filter_map(|&i| input.rows.get(i as usize))
-        .map(|r| r.id.clone())
-        .collect();
+    let channel_ids = input.found.clone();
     let has_programmes = !input.hits.airing.is_empty() || !input.hits.later.is_empty();
+    if channel_ids.is_empty() && !has_programmes && input.hits.waiting {
+        return PageState::Loading;
+    }
     if channel_ids.is_empty() && !has_programmes {
         return PageState::NoSearchHits(Notice {
             kind: NoticeKind::NoSearchHits,
@@ -409,6 +493,7 @@ mod tests {
             updated_text: None,
             query: String::new(),
             hits: SearchHits::default(),
+            found: Vec::new(),
             now: NOW,
             ticks: Vec::new(),
         }
@@ -520,6 +605,62 @@ mod tests {
     }
 
     #[test]
+    fn a_channels_menu_leads_to_the_edit_page_wherever_only_the_menu_can() {
+        let menu = |favourite, info, system| {
+            channel_menu(&de(), "Das Erste", favourite, info, system)
+                .into_iter()
+                .map(|e| (e.action, e.label, e.symbol))
+                .collect::<Vec<_>>()
+        };
+        for system in [MenuSystem::Apple, MenuSystem::Android, MenuSystem::Desktop] {
+            assert_eq!(
+                menu(false, true, system),
+                [
+                    (ChannelAction::Tune, "Einschalten".into(), "play.fill"),
+                    (ChannelAction::Favourite, "Zu Favoriten".into(), "heart"),
+                    (
+                        ChannelAction::Info,
+                        "Infos zur Sendung".into(),
+                        "info.circle"
+                    ),
+                    (
+                        ChannelAction::Programme,
+                        "Programm von Das Erste".into(),
+                        "list.bullet"
+                    ),
+                    (ChannelAction::Hide, "Sender ausblenden".into(), "eye.slash"),
+                    (
+                        ChannelAction::Edit,
+                        "Sender bearbeiten".into(),
+                        "slider.horizontal.3"
+                    ),
+                ]
+            );
+        }
+        // The televisions keep it in the profile.
+        for system in [MenuSystem::AppleTv, MenuSystem::AndroidTv] {
+            let actions: Vec<_> = menu(true, false, system).into_iter().map(|e| e.0).collect();
+            assert_eq!(
+                actions,
+                [
+                    ChannelAction::Tune,
+                    ChannelAction::Favourite,
+                    ChannelAction::Programme,
+                    ChannelAction::Hide
+                ]
+            );
+        }
+        assert_eq!(
+            menu(true, false, MenuSystem::Apple)[1],
+            (
+                ChannelAction::Favourite,
+                "Aus Favoriten".into(),
+                "heart.slash"
+            )
+        );
+    }
+
+    #[test]
     fn all_hidden_leads_to_the_edit_page() {
         let PageState::AllHidden(n) = page_state(&de(), &input(ListView::AllHidden, Vec::new()))
         else {
@@ -554,10 +695,31 @@ mod tests {
     }
 
     #[test]
-    fn search_hits_map_row_indexes_to_channel_ids() {
+    fn a_search_without_hits_waits_while_the_channels_load() {
+        let mut i = input(ListView::Rows, rows());
+        i.query = "Tatort".into();
+        i.hits.waiting = true;
+        assert_eq!(page_state(&de(), &i), PageState::Loading);
+    }
+
+    #[test]
+    fn a_search_shows_channels_outside_the_chosen_group() {
+        for (list, group) in [(ListView::Rows, rows()), (ListView::EmptyGroup, Vec::new())] {
+            let mut i = input(list, group);
+            i.query = "z".into();
+            i.found = vec!["z".into()];
+            let PageState::Search(s) = page_state(&de(), &i) else {
+                panic!("search expected")
+            };
+            assert_eq!(s.channel_ids, ["z"]);
+        }
+    }
+
+    #[test]
+    fn a_search_names_the_found_channels() {
         let mut i = input(ListView::Rows, rows());
         i.query = "b".into();
-        i.hits.channels = vec![1];
+        i.found = vec!["b".into()];
         let PageState::Search(s) = page_state(&de(), &i) else {
             panic!("search expected")
         };

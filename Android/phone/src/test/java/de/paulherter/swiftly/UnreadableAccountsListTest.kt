@@ -13,7 +13,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * u7-1b on Android: the core says an account could not be read (`needsSignIn`, `unreadableNotice`, `needsSignInLabel`);
+ * u7-1b on Android: the core says an account could not be read (`signInRows`, `unreadableNotice`);
  * the screen shows the notice and one "Neu anmelden nötig" row per server, and a tap leads to that server's sign-in
  * while the notice stays (it was hidden for good after the first tap).
  */
@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 class UnreadableAccountsListTest {
     @get:Rule val rule = createComposeRule()
 
-    private val core = UnreadableAccounts("Dein Konto bei Emby konnte nicht gelesen werden.", listOf("emby"), "Neu anmelden nötig")
+    private val core = UnreadableAccounts("Dein Konto bei Emby konnte nicht gelesen werden.", listOf(SignInAgainRow("emby", null, null, "Neu anmelden nötig")))
 
     @Test fun showsTheNoticeAndTheRowFromTheCoreState() {
         rule.setContent { UnreadableAccountsList(core) { _, _, _ -> } }

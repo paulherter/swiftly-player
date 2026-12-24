@@ -294,7 +294,7 @@ fn filmography_dedupes() {
 fn second_attempt_addresses() {
     assert_eq!(
         Seerr::addresses("seerr.beispiel.de"),
-        ["https://seerr.beispiel.de", "http://seerr.beispiel.de"]
+        ["https://seerr.beispiel.de"]
     );
     assert_eq!(
         Seerr::addresses("192.168.1.9:5055"),
@@ -778,6 +778,33 @@ mod auto {
     }
 
     #[test]
+    fn a_rejected_sign_in_says_why_in_the_language_of_the_app() {
+        // The hosts show this text as it is: never the German key, never the name of the failure in the code.
+        let said = |language: &str, kind: ErrorKind| {
+            swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse(language)));
+            let end = S::SigningIn.transition(E::Failed(kind));
+            swiftly_l10n::set_thread_locale(None);
+            match end {
+                Ok(S::Rejected(text)) => text,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        let no_session = || {
+            ErrorKind::Transport(TransportReason::Other(
+                "Seerr hat keine Sitzung mitgegeben.".into(),
+            ))
+        };
+        assert_eq!(
+            said("de", no_session()),
+            "Seerr hat keine Sitzung mitgegeben."
+        );
+        assert_eq!(said("en", no_session()), "Seerr didn’t hand out a session.");
+        assert_eq!(said("ru", no_session()), "Seerr не выдал сессию.");
+        let page = said("en", ErrorKind::Transport(TransportReason::LoginPage));
+        assert!(page.contains(' ') && !page.contains("LoginPage"), "{page}");
+    }
+
+    #[test]
     fn signs_in_with_the_jellyfin_credentials_when_there_is_no_session() {
         let t = MockTransport::new().route_response(
             "auth/jellyfin",
@@ -855,6 +882,49 @@ mod auto {
         assert_eq!(end, S::NoPassword);
     }
 
+    /// Red: the same test after `perl -0pi -e 's/access\.headers_for\(typed\)\.to_vec\(\)/Vec::new()/' crates/swiftly-seerr/src/auto.rs`.
+    #[test]
+    fn a_renewed_sign_in_takes_the_own_headers_of_the_session_and_only_to_its_host() {
+        let own = [swiftly_jellyfin::OwnHeader::new("X-Gate", "made-up")];
+        for (typed, sent) in [
+            ("https://s.test/", Some("made-up")),
+            ("https://s.test:5055", Some("made-up")),
+            ("http://s.test", None),
+            ("https://other.test", None),
+        ] {
+            let t = MockTransport::new()
+                .route("auth/me", 401, "{}")
+                .route_response(
+                    "auth/jellyfin",
+                    HttpResponse::new(200, "{}")
+                        .with_header("Set-Cookie", "connect.sid=s%3Aneu; Path=/"),
+                );
+            let stored = SeerrAccess::new("https://s.test", "connect.sid=alt", &own);
+            let end = block_on(auto_sign_in(
+                &t,
+                &NoCookies,
+                typed,
+                "jane",
+                Some(stored),
+                || Some("p".into()),
+                &[],
+            ));
+            assert!(matches!(end, S::SignedIn(_)), "{typed}");
+            let request = t.last_request().unwrap();
+            assert_eq!(request.method, Method::Post);
+            assert_eq!(request.header("X-Gate"), sent, "{typed}");
+        }
+    }
+
+    #[test]
+    fn only_the_accounts_own_name_keeps_its_password() {
+        use swiftly_seerr::is_account_name;
+        assert!(is_account_name("Jane", " jane "));
+        assert!(!is_account_name("jane", "joe"));
+        // The account's name is not known: nothing is kept.
+        assert!(!is_account_name(" ", ""));
+    }
+
     #[test]
     fn wrong_credentials_are_rejected_and_not_configured_does_nothing() {
         let t = MockTransport::new().route("auth/jellyfin", 401, "{}");
@@ -906,6 +976,15 @@ mod auto {
     #[test]
     fn the_password_slot_is_per_server_and_user_and_holds_no_secret() {
         use swiftly_seerr::{legacy_password_slot, password_slot};
+        // The names are on people's devices: they must never change.
+        assert_eq!(
+            password_slot("https://j.test", " Jane "),
+            "seerr|https://j.test|jane|passwort"
+        );
+        assert_eq!(
+            legacy_password_slot("https://j.test"),
+            "seerr|https://j.test|passwort"
+        );
         assert_ne!(
             password_slot("https://j.test", "jane"),
             password_slot("https://j.test", "joe")

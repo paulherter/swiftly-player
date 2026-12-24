@@ -282,6 +282,139 @@ fn offline_is_told_apart_from_empty() {
     assert_eq!(vm.button().label, "Keine Folgen");
 }
 
+/// F-328: without the server the button said "Keine Folgen" over a downloaded episode. It names and plays the first one on
+/// this device not yet watched, from where it was left; what the server says wins again as soon as it answers.
+#[test]
+fn without_the_server_the_button_plays_the_downloaded_episode() {
+    use swiftly_downloads::{Art, DownloadItem, DownloadState};
+    let file = |id: &str, series: &str, n: i64| {
+        let mut e = DownloadItem::new(id, "u1", Art::Episode, format!("Folge {n}"), 1_000, 20.0);
+        e.series_identifier = Some(series.into());
+        (e.season, e.episode) = (Some(1), Some(n));
+        e.runtime_ticks = Some(27_000_000_000);
+        e.state = DownloadState::Done;
+        e
+    };
+    let mut watched = file("d1", "ser", 1);
+    watched.watched = true;
+    let mut begun = file("d2", "ser", 2);
+    begun.point_ticks = Some(9_000_000_000);
+    let mut running = file("d0", "ser", 0);
+    running.state = DownloadState::Loads;
+    let all = [file("x1", "other", 1), running, begun, watched];
+
+    let net = server();
+    net.offline.store(true, Ordering::SeqCst);
+    let vm = vm(&net, SeriesSpec::default());
+    vm.set_downloads(&all);
+    assert_ne!(
+        vm.button().next_episode.as_deref(),
+        Some("d2"),
+        "first the server"
+    );
+    vm.send(SeriesIntent::Load);
+    wait_for("failure", || vm.button().label_ready);
+    let button = vm.button();
+    assert_eq!(button.next_episode.as_deref(), Some("d2"));
+    assert!(button.label.starts_with("Fortsetzen"), "{}", button.label);
+    assert!(button.enabled && button.remaining.is_some());
+    assert_eq!(
+        vm.play_next(None),
+        PlayAction::Start {
+            item_id: "d2".into(),
+            since: 900.0,
+            source_id: None,
+        }
+    );
+    assert!(vm.item_json(Some("d2")).is_some(), "the host can read it");
+
+    vm.set_downloads(&[]);
+    assert_eq!(vm.button().label, "Keine Folgen", "the file is gone");
+    assert_eq!(vm.play_next(None), PlayAction::Wait);
+
+    vm.set_downloads(&all);
+    net.offline.store(false, Ordering::SeqCst);
+    vm.send(SeriesIntent::Load);
+    wait_for("the server's episode", || {
+        vm.button().next_episode.as_deref() == Some("e2-2")
+    });
+}
+
+/// F-328: a series opened before remembers the server's episode. Without the server, and without that episode's file, the
+/// button names and plays the downloaded one; with its file, that one from this device's own position.
+#[test]
+fn a_remembered_episode_without_its_file_gives_way_to_the_downloaded_one() {
+    use swiftly_downloads::{Art, DownloadItem, DownloadState};
+    let file = |id: &str, n: i64| {
+        let mut e = DownloadItem::new(id, "u1", Art::Episode, format!("Folge {n}"), 1_000, 20.0);
+        e.series_identifier = Some("ser".into());
+        (e.season, e.episode) = (Some(2), Some(n));
+        e.runtime_ticks = Some(27_000_000_000);
+        e.state = DownloadState::Done;
+        e
+    };
+    let cache = stored_cache();
+    let net = server();
+    let open = || {
+        SeriesVm::new(
+            net.clone(),
+            swiftly_vm::Host {
+                cache: Some(cache.clone()),
+                ..host()
+            },
+            entry(),
+            SeriesSpec::default(),
+            Some(account("TOKEN-A")),
+        )
+        .unwrap()
+    };
+    let first = open();
+    first.send(SeriesIntent::Load);
+    wait_for("the first visit", || {
+        ready(&first) && first.button().next_episode.as_deref() == Some("e2-2")
+    });
+    drop(first);
+
+    net.offline.store(true, Ordering::SeqCst);
+    let vm = open();
+    vm.set_downloads(&[file("e2-3", 3)]);
+    assert_eq!(
+        vm.button().next_episode.as_deref(),
+        Some("e2-2"),
+        "remembered, the server not asked yet"
+    );
+    vm.send(SeriesIntent::Load);
+    wait_for("the downloaded episode", || {
+        vm.button().next_episode.as_deref() == Some("e2-3")
+    });
+    let start = |id: &str, since: f64| PlayAction::Start {
+        item_id: id.into(),
+        since,
+        source_id: None,
+    };
+    assert_eq!(vm.play_next(None), start("e2-3", 0.0));
+    assert!(vm.versions_next().is_empty());
+
+    // The remembered episode is on this device too: it stays, from where it was left here.
+    let mut own = file("e2-2", 2);
+    own.point_ticks = Some(9_000_000_000);
+    vm.set_downloads(&[own.clone(), file("e2-3", 3)]);
+    assert_eq!(vm.button().next_episode.as_deref(), Some("e2-2"));
+    assert_eq!(vm.play_next(None), start("e2-2", 900.0));
+
+    // Watched to the end without the server: the next file follows.
+    own.watched = true;
+    vm.set_downloads(&[own, file("e2-3", 3)]);
+    assert_eq!(vm.play_next(None), start("e2-3", 0.0));
+
+    // The server is back: its word counts.
+    net.offline.store(false, Ordering::SeqCst);
+    vm.send(SeriesIntent::Load);
+    wait_for("the server's episode", || {
+        vm.button().next_episode.as_deref() == Some("e2-2")
+    });
+}
+
 #[test]
 fn mark_season_watched_asks_says_so_and_reloads() {
     let net = server();
@@ -937,4 +1070,152 @@ fn a_titled_season_is_named_by_its_number() {
         names,
         ["Specials", "Staffel 1", "Staffel 6", "Hinter den Kulissen"]
     );
+}
+
+/// F-433: a page on which only the similar titles failed counts as loaded, but loading it again has to fetch them too.
+#[test]
+fn loading_again_fetches_similar_titles_that_alone_had_failed() {
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let similar_up = up.clone();
+    let net = Script::new(move |r| {
+        let p = r.url.path();
+        if p.ends_with("/Similar") {
+            let other = serde_json::json!({"Id": "o1", "Name": "Andere", "Type": "Series"});
+            return similar_up.load(Ordering::SeqCst).then(|| list(&[other], 1));
+        }
+        if p.ends_with("/Items/ser") {
+            return Some(
+                serde_json::json!({"Id": "ser", "Name": "Serie", "Type": "Series"}).to_string(),
+            );
+        }
+        if p.ends_with("Shows/ser/Seasons") {
+            return Some(list(&[season(1)], 1));
+        }
+        if p.ends_with("Shows/ser/Episodes") {
+            return Some(list(&[episode(1, 1, false)], 1));
+        }
+        Some("{\"Items\":[]}".into())
+    });
+    let vm = vm(&net, SeriesSpec::default());
+    vm.send(SeriesIntent::Load);
+    wait_for("ready", || ready(&vm) && vm.more().similar_failed);
+    assert_eq!(vm.episodes().status, EpisodesStatus::Ready);
+
+    up.store(true, Ordering::SeqCst);
+    vm.send(SeriesIntent::Load);
+    wait_for("similar titles", || vm.more().similar.len() == 1);
+    assert!(!vm.more().similar_failed);
+    // Nothing is missing any more: entering the page again only refreshes it.
+    let asked = net.count("/Similar");
+    vm.send(SeriesIntent::Load);
+    wait_for("refreshed", || net.count("Shows/ser/Seasons") >= 2);
+    assert_eq!(net.count("/Similar"), asked);
+}
+
+/// F-433: every part of the series page tells silence from a refusal, alone and together.
+#[test]
+fn a_series_page_waits_for_a_silent_server_and_not_after_a_refusal() {
+    let net = server();
+    net.offline.store(true, Ordering::SeqCst);
+    let page = vm(&net, SeriesSpec::default());
+    assert!(!page.more().waits_for_server, "nothing was asked yet");
+    page.send(SeriesIntent::Load);
+    wait_for("silent", || {
+        page.seasons().disturbed && page.more().similar_failed && page.more().waits_for_server
+    });
+    assert_eq!(page.load(), swiftly_vm::Load::Offline);
+
+    net.offline.store(false, Ordering::SeqCst);
+    page.send(SeriesIntent::Load);
+    wait_for("everything there", || {
+        ready(&page) && !page.more().waits_for_server && !page.more().similar_failed
+    });
+
+    for status in [401_u16, 403, 404, 500] {
+        let net = server();
+        *net.force.lock().unwrap() = Some((status, String::new()));
+        let page = vm(&net, SeriesSpec::default());
+        page.send(SeriesIntent::Load);
+        wait_for("refused", || {
+            page.seasons().disturbed && page.more().similar_failed && !page.more().similar_loads
+        });
+        assert!(!page.more().waits_for_server, "{status} is an answer");
+    }
+
+    for path in ["/Similar", "Shows/ser/Seasons", "Shows/ser/Episodes"] {
+        for (status, waits) in [(503_u16, true), (500, false)] {
+            let net = server();
+            *net.force_path.lock().unwrap() = Some((path.into(), status, String::new()));
+            let page = vm(&net, SeriesSpec::default());
+            page.send(SeriesIntent::Load);
+            wait_for("the page", || {
+                !page.more().similar_loads
+                    && (page.more().similar_failed
+                        || page.seasons().disturbed
+                        || page.episodes().status == EpisodesStatus::Disturbed)
+            });
+            assert_eq!(page.more().waits_for_server, waits, "{path} {status}");
+        }
+    }
+}
+
+/// F-426: "Fehlende Folgen zeigen" and "Leere Serien ausblenden" reach an open series page. Seasons and episodes stand
+/// meanwhile, and stay when the server is away.
+#[test]
+fn the_missing_episodes_switch_changes_the_open_series_page() {
+    if swiftly_test_support::alone(
+        module_path!(),
+        "the_missing_episodes_switch_changes_the_open_series_page",
+    ) {
+        return;
+    }
+    use swiftly_model::switches::{set_hide_empty_series, set_show_missing_episodes};
+    let net = Script::new(|r| {
+        let p = r.url.path();
+        let missing = param(r, "isMissing").as_deref() != Some("false");
+        if p.ends_with("Shows/ser/Seasons") {
+            let mut hollow = season(2);
+            hollow["ChildCount"] = 0.into();
+            return Some(list(&[season(1), hollow], 2));
+        }
+        if p.ends_with("Shows/ser/Episodes") {
+            let mut all = vec![episode(1, 1, false)];
+            if missing {
+                let mut gap = episode(1, 2, false);
+                gap["LocationType"] = "Virtual".into();
+                all.push(gap);
+            }
+            let n = all.len();
+            return Some(list(&all, n));
+        }
+        if p.ends_with("/Items/ser") {
+            return Some(
+                serde_json::json!({"Id": "ser", "Name": "Serie", "Type": "Series"}).to_string(),
+            );
+        }
+        Some("{\"Items\":[]}".into())
+    });
+    let vm = vm(&net, SeriesSpec::default());
+    vm.send(SeriesIntent::Load);
+    wait_for("ready", || ready(&vm) && !vm.seasons().seasons.is_empty());
+    let counts = || {
+        let (seasons, rows) = (vm.seasons().seasons.len(), vm.episodes().rows.len());
+        assert!(seasons > 0 && rows > 0, "the page stands");
+        assert_eq!(vm.episodes().status, EpisodesStatus::Ready);
+        (seasons, rows)
+    };
+    assert_eq!(counts(), (1, 1));
+    set_show_missing_episodes(true);
+    wait_for("the gaps", || counts() == (2, 2));
+    set_show_missing_episodes(false);
+    wait_for("without them", || counts() == (1, 1));
+    set_hide_empty_series(false);
+    wait_for("the empty season", || counts() == (2, 1));
+
+    net.offline.store(true, Ordering::SeqCst);
+    let asked = net.count("Shows/ser/Seasons");
+    set_hide_empty_series(true);
+    wait_for("asked", || net.count("Shows/ser/Seasons") > asked);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(counts(), (2, 1), "no answer changes nothing");
 }

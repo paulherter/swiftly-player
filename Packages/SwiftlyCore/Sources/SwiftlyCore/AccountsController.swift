@@ -40,16 +40,16 @@ public final class AccountsController {
     }
 
     @discardableResult
-    public func switchTo(_ key: String) -> AccountRef? {
-        let account = model.switchTo(key: key)
-        reread()
+    public func switchTo(_ key: String) throws -> AccountRef? {
+        defer { reread() }
+        let account = try model.switchTo(key: key)
         return account
     }
 
     @discardableResult
-    public func remove(_ key: String) -> AccountRef? {
-        let account = model.remove(key: key)
-        reread()
+    public func remove(_ key: String) throws -> AccountRef? {
+        defer { reread() }
+        let account = try model.remove(key: key)
         return account
     }
 

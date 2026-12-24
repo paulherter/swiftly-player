@@ -33,8 +33,10 @@ struct TVLiveChannelPane: View {
                             channelRow(channel, rows[channel.id], current: channel.id == playing)
                         }
                     }
+                    .scrollTargetLayout()
                     .padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
                 }
+                .onScrollTargetVisibilityChange(idType: String.self) { live.visibleChannelRows($0) }
                 .onAppear { if let playing { proxy.scrollTo(playing, anchor: .center) } }
             }
         }
@@ -69,8 +71,8 @@ struct TVLiveChannelPane: View {
     private func backRow(_ channel: LiveChannelCard, _ row: LiveChannelRow?) -> some View {
         Button { onPick(channel.id) } label: {
             HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
-                Image(systemName: "clock.arrow.circlepath").font(.system(size: 30))  // lint-components: allow tv type role pending (Design)
-                    .frame(width: 120, height: 68).foregroundStyle(Theme.fontQuiet)
+                Image(icon: "clock.arrow.circlepath", size: 30).font(.system(size: 30))  // lint-components: allow tv type role pending (Design)
+                    .frame(width: 120, height: 68).tvRowInk(Theme.fontQuiet, quiet: true)
                 VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                     Text("Zurück zu \(channel.name)").font(Theme.tile).fontWeight(.semibold).lineLimit(1)
                     if let line = detail(row, current: false) {
@@ -122,9 +124,9 @@ private struct LogoMark: View {
         ZStack {
             Color(hue: Double(channel.hue) / 360, saturation: 0.35, brightness: 0.35)  // lint-components: allow tv colour without token pending (Design)
             if let logo = channel.logo, let url = URL(string: logo.url) {
-                AsyncImage(url: url) { $0.resizable().scaledToFit().padding(SwiftlyTokens.TV.Spacing.xs) } placeholder: { Color.clear }
+                SettledImage(url: url) { $0.resizable().scaledToFit().padding(SwiftlyTokens.TV.Spacing.xs) }
             } else {
-                Text(channel.name).font(.app(size: 18, weight: .semibold)).foregroundStyle(Theme.fontQuiet)  // lint-components: allow tv type role pending (Design)
+                Text(channel.name).font(.app(size: SwiftlyPending.tvChannelName.size, weight: .semibold)).foregroundStyle(Theme.fontQuiet)
                     .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8).padding(.horizontal, SwiftlyTokens.TV.Spacing.xs)
             }
         }

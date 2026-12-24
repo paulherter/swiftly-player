@@ -13,9 +13,9 @@ impl Locale {
     pub const SOURCE_LANGUAGE: &'static str = "de";
 
     /// Parses a tag. `_` and `-` both separate; `.UTF-8` or `@calendar` suffixes are
-    /// dropped; an empty or broken tag gives the source language.
+    /// dropped; an empty or broken tag uses English.
     pub fn parse(tag: &str) -> Self {
-        Self::try_parse(tag).unwrap_or_default()
+        Self::for_device(Some(tag))
     }
 
     /// English, the language of every device that names none of ours.

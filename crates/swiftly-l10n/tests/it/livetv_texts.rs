@@ -85,8 +85,11 @@ const KEYS: &[(&str, bool)] = &[
     ("Wiederholung", false),
     ("HD", true),
     ("S%lld · F%lld", false),
-    ("Geht auf diesem Server nicht", false),
-    ("Konnte nicht beendet werden", false),
+    (
+        "Auf diesem Server kannst du den anderen Stream nicht beenden.",
+        false,
+    ),
+    ("Der andere Stream ließ sich nicht beenden.", false),
 ];
 
 /// Counted keys, resolved with `Translator::plural` (the number is argument 1).

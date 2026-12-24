@@ -5,6 +5,7 @@ import SwiftlyMusicCore
 /// One track line for every Mac track page (album, playlist, Lieblingssongs): the album's `TrackRow` and the playlist's
 /// `SongRow` both become this, so the list, its keys and its menu exist once.
 struct MusicMacTrack: Identifiable, Hashable {
+    /// The row's own key: a playlist can hold the same song twice, and selection, dragging and scrolling mean one of them.
     let id: String
     let index: Int
     let number: Int
@@ -16,6 +17,10 @@ struct MusicMacTrack: Identifiable, Hashable {
     /// The song's album and (first) artist, when the core knows them (the playlist's `SongRow`; the album's `TrackRow` carries the artist only, you are on the album).
     var albumId: String?
     var artistId: String?
+    /// The song's id where it differs from the row's key (a playlist).
+    var songId: String?
+
+    var trackId: String { songId ?? id }
 }
 
 /// "Zum Album" and "Zum Künstler" for a song menu: an entry only when the core has the id.
@@ -45,9 +50,9 @@ extension MusicMacTrack {
 
     /// A playlist song: its place in the list is the number, the artist line stands under the title.
     init(_ row: SongRow) {
-        self.init(id: row.id, index: Int(row.index), number: Int(row.index) + 1, title: row.title, extra: row.line,
+        self.init(id: row.rowKey, index: Int(row.index), number: Int(row.index) + 1, title: row.title, extra: row.line,
                   duration: row.duration, playing: row.playing, favourite: row.favourite,
-                  albumId: row.albumId, artistId: row.artistId)
+                  albumId: row.albumId, artistId: row.artistId, songId: row.id)
     }
 }
 

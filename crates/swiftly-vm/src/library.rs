@@ -677,6 +677,7 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
         }
         let vm = Self { inner };
         vm.watch_cache();
+        vm.watch_switches();
         Ok(vm)
     }
 
@@ -716,6 +717,22 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
                 }
             }
             true
+        });
+    }
+
+    /// A switch for lists changed (F-426). "Folgenbild in Listen": the loaded grid gets its tiles anew, without asking the
+    /// server (the Merkliste can hold episodes). "Leere Serien ausblenden": the list is read again as far as it is shown and
+    /// stands until the answer is there.
+    fn watch_switches(&self) {
+        use swiftly_model::switches::{ListSwitch, watch_lists};
+        watch_lists(Arc::downgrade(&self.inner), |inner, switch| match switch {
+            ListSwitch::EpisodeImages => inner.publish(&mut inner.live()),
+            ListSwitch::HollowSeries => {
+                inner.live().state.replace_at_next_load();
+                Inner::start_load(inner);
+            }
+            // A series page, and the collection cards of the hosts (`StaleLists`).
+            ListSwitch::MissingEpisodes | ListSwitch::LandscapeCollections => {}
         });
     }
 
@@ -1745,6 +1762,9 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 live.state.loads = false;
                 live.state.running = false;
                 live.state.disrupted = true;
+                if mode == Mode::More {
+                    live.state.more_lost();
+                }
                 live.more_running = false;
                 *live.failure.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some(swiftly_net::ErrorTopic::Server);
@@ -1800,7 +1820,10 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     let remembered = (mode == Mode::Load && since == 0 && !sifts)
                         .then(|| self.remember(switch, sorting, descending, &filter, count))
                         .flatten();
-                    let mut painted = false;
+                    // The stored copy this load put on screen. The answer is compared with it and not with what the store
+                    // holds by then: another load of the same list may have stored the new answer in between, and the
+                    // old titles stayed until the next start (F-379).
+                    let mut painted: Option<Page> = None;
                     if let Some(memory) = &remembered
                         && let Some(cached) = memory.read()
                     {
@@ -1821,18 +1844,17 @@ impl<T: HttpTransport + 'static> Inner<T> {
                                     .unwrap_or_else(PoisonError::into_inner)
                                     .insert(self.strip_key(sorting, &filter, switch), strip);
                             }
+                            painted = Some(cached.clone());
                             live.state.page_loaded(run, source, Some(cached), false);
                             self.publish(&mut live);
-                            painted = true;
                         }
                     }
                     let page = self
                         .fetch_page(client, switch, sorting, descending, &filter, since, count)
                         .await;
-                    let changed = match (&remembered, &page) {
-                        (Some(memory), Some(page)) => memory.write(page),
-                        _ => true,
-                    };
+                    if let (Some(memory), Some(page)) = (&remembered, &page) {
+                        memory.write(page);
+                    }
                     let mut live = self.live();
                     if live.switch != switch {
                         return;
@@ -1844,14 +1866,14 @@ impl<T: HttpTransport + 'static> Inner<T> {
                                 .title("Keine Verbindung. Versuch es gleich noch mal."),
                         );
                     }
-                    if painted && page.is_some() && !changed {
+                    if painted.is_some() && painted == page {
                         // Same answer as the painted copy: nothing to patch, nothing to redraw.
                     } else if live.state.sifts(source) {
                         if let FillStep::Fetch(next) = live.state.fill_page(run, page, false) {
                             command = Some(next);
                         }
                     } else if mode == Mode::Load {
-                        live.state.page_loaded(run, source, page, false);
+                        command = live.state.page_loaded(run, source, page, false);
                     } else {
                         live.state.more_page_arrived(run, page, false);
                     }

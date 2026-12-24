@@ -19,14 +19,14 @@ const ROUND_64: &[u8] = include_bytes!("../../../Distribution/desktop/icons/swif
 
 /// The embedded logo picture (`small`: 64 px, otherwise 256 px) as straight-alpha RGBA with its size; `None` when it
 /// cannot be decoded.
-pub fn icon_rgba(small: bool) -> Option<(Vec<u8>, u32, u32)> {
+pub fn icon_rgba(small: bool) -> Option<Picture> {
     decode(if small { ICON_64 } else { ICON_256 })
 }
 
 /// The logo as the shell shows it for the app itself (window icon, taskbar, task switcher). Linux shells draw a picture
 /// exactly as given, where iOS and macOS cut the square's corners themselves, so on Linux this is the picture with its
 /// corners cut; everywhere else it is [`icon_rgba`].
-pub fn shell_icon_rgba(small: bool) -> Option<(Vec<u8>, u32, u32)> {
+pub fn shell_icon_rgba(small: bool) -> Option<Picture> {
     #[cfg(all(
         unix,
         not(any(target_os = "macos", target_os = "ios", target_os = "android"))
@@ -44,7 +44,7 @@ pub fn shell_icon_rgba(small: bool) -> Option<(Vec<u8>, u32, u32)> {
 }
 
 /// The original wordmark of a server product (rasterized from the brand's own SVG, never redrawn), straight-alpha RGBA.
-pub fn brand_rgba(kind: swiftly_jellyfin::ServerKind) -> Option<(Vec<u8>, u32, u32)> {
+pub fn brand_rgba(kind: swiftly_jellyfin::ServerKind) -> Option<Picture> {
     use swiftly_jellyfin::ServerKind as K;
     decode(match kind {
         K::Jellyfin => include_bytes!("../assets/brand/jellyfin.png").as_slice(),
@@ -55,7 +55,53 @@ pub fn brand_rgba(kind: swiftly_jellyfin::ServerKind) -> Option<(Vec<u8>, u32, u
     })
 }
 
-fn decode(png_bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+/// A decoded picture: straight-alpha RGBA, width, height.
+pub type Picture = (Vec<u8>, u32, u32);
+
+/// The pictures of the support card's look stack (`SwiftlyLookStack`: build 61 draws the look tiles, the same pictures as the looks panel; `LookFan-Sunset`, `LookIcon-Original`,
+/// `LookIcon-NeonNight` of the Mac asset catalogue), straight-alpha RGBA with their size.
+pub fn look_stack_rgba(index: usize) -> Option<&'static Picture> {
+    static PICTURES: std::sync::OnceLock<[Option<Picture>; 3]> = std::sync::OnceLock::new();
+    PICTURES
+        .get_or_init(|| {
+            [
+                decode(include_bytes!("../assets/looks/tile-sunset.png")),
+                decode(include_bytes!("../assets/looks/tile-original.png")),
+                decode(include_bytes!("../assets/looks/tile-neonNight.png")),
+            ]
+        })
+        .get(index)?
+        .as_ref()
+}
+
+/// The tile of a look in the pickers (`LookIcon-*` of the Catalyst asset catalogue, `Look.tileName`), straight-alpha RGBA with
+/// its size, by the look's id. An unknown id gets the original's tile, like `tileName`'s default.
+pub fn look_tile_rgba(id: &str) -> Option<&'static Picture> {
+    // One list in the order of `Look::all()`; the ids are matched by position below, not spelled out as strings here.
+    static TILES: std::sync::OnceLock<Vec<Option<Picture>>> = std::sync::OnceLock::new();
+    let tiles = TILES.get_or_init(|| {
+        vec![
+            decode(include_bytes!("../assets/looks/tile-original.png")),
+            decode(include_bytes!("../assets/looks/tile-winter.png")),
+            decode(include_bytes!("../assets/looks/tile-halloween.png")),
+            decode(include_bytes!("../assets/looks/tile-neonNight.png")),
+            decode(include_bytes!("../assets/looks/tile-sunset.png")),
+            decode(include_bytes!("../assets/looks/tile-aurora.png")),
+            decode(include_bytes!("../assets/looks/tile-ice.png")),
+            decode(include_bytes!("../assets/looks/tile-ember.png")),
+            decode(include_bytes!("../assets/looks/tile-gold.png")),
+            decode(include_bytes!("../assets/looks/tile-emerald.png")),
+            decode(include_bytes!("../assets/looks/tile-silver.png")),
+        ]
+    });
+    let at = swiftly_support::look::Look::ALL
+        .iter()
+        .position(|l| l.id == id)
+        .unwrap_or(0);
+    tiles.get(at)?.as_ref()
+}
+
+fn decode(png_bytes: &[u8]) -> Option<Picture> {
     let mut reader = png::Decoder::new(std::io::Cursor::new(png_bytes))
         .read_info()
         .ok()?;
@@ -77,7 +123,7 @@ fn decode(png_bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
 
 /// The app icon picture (the 256 px logo, straight-alpha RGBA, width, height) decoded once, for pages that show the icon
 /// itself (the first-start and sign-in pages). `None` when the embedded picture cannot be decoded.
-pub fn app_icon_picture() -> Option<&'static (Vec<u8>, u32, u32)> {
-    static PICTURE: std::sync::OnceLock<Option<(Vec<u8>, u32, u32)>> = std::sync::OnceLock::new();
+pub fn app_icon_picture() -> Option<&'static Picture> {
+    static PICTURE: std::sync::OnceLock<Option<Picture>> = std::sync::OnceLock::new();
     PICTURE.get_or_init(|| icon_rgba(false)).as_ref()
 }

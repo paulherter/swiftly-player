@@ -13,7 +13,7 @@ import SwiftlyAether
 // include, so Apple TV had no version info. That is exactly the information
 // a bug report needs.
 
-/// What the profile page shows at the bottom: "Swiftly Player 1.0.1 (Build 1)".
+/// What the profile page shows at the bottom: "Swiftly Player 1.0.1 (1)".
 ///
 /// **Read from the bundle, not typed.** The iPhone once showed "Swiftly 1.0",
 /// a number nobody updated that had been wrong since the first submission. A

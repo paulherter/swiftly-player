@@ -6,9 +6,9 @@
 use swiftly_vm::{
     ActionRow, ChoicePage, DeviceRow, EpisodesPage, GroupInfo, GroupMember, HandoffDevice,
     HandoffInput, HandoffPage, HandoffState, LookGroup, LookPage, MemberRow, MemberStatus,
-    MenuAction, MenuChoice, MenuInputs, MenuLevel, OptionsPage, PanelTab, PlayerIntent as VmIntent,
-    PlayerMenus as VmMenus, QualityPage, SeasonRow, SleepPage, TimePage, TimeTab, TogetherPage,
-    TrackChoice, TrackTab, TrackTabPage, TracksPage, ValueRow, Words,
+    MenuAction, MenuChoice, MenuInputs, MenuLevel, MenuSystem, OptionsPage, PanelTab,
+    PlayerIntent as VmIntent, PlayerMenus as VmMenus, QualityPage, SeasonRow, SleepPage, TimePage,
+    TimeTab, TogetherPage, TrackChoice, TrackTab, TrackTabPage, TracksPage, ValueRow, Words,
 };
 
 use crate::looks::{SubtitleLookInfo, subtitle_info, subtitle_of};
@@ -691,6 +691,31 @@ impl From<VmMenus> for PlayerMenus {
 
 // ---- What the host gives ---------------------------------------------------------------------------------------------
 
+/// `swiftly_vm::MenuSystem`: the system the player runs on.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerMenuSystem {
+    /// iPhone, iPad and Mac.
+    Apple,
+    AppleTv,
+    /// Android phones and tablets.
+    Android,
+    AndroidTv,
+    /// Windows and Linux.
+    Desktop,
+}
+
+impl From<PlayerMenuSystem> for MenuSystem {
+    fn from(s: PlayerMenuSystem) -> Self {
+        match s {
+            PlayerMenuSystem::Apple => Self::Apple,
+            PlayerMenuSystem::AppleTv => Self::AppleTv,
+            PlayerMenuSystem::Android => Self::Android,
+            PlayerMenuSystem::AndroidTv => Self::AndroidTv,
+            PlayerMenuSystem::Desktop => Self::Desktop,
+        }
+    }
+}
+
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayerMenuMemberStatus {
     Watching,
@@ -753,17 +778,14 @@ pub struct PlayerMenusInputs {
     /// `SeasonsPart.selected`.
     pub shown_season: Option<String>,
     pub handoff: PlayerMenuHandoffInput,
-    /// Offer an AirPlay row.
-    pub airplay: bool,
+    /// The system the menus are for: the core offers only what its player can do.
+    pub system: PlayerMenuSystem,
 }
 
 impl From<PlayerMenusInputs> for MenuInputs {
     fn from(i: PlayerMenusInputs) -> Self {
         Self {
-            decimal_separator: swiftly_vm::decimal_separator(
-                swiftly_l10n::Locale::parse(&i.language).language(),
-            )
-            .to_owned(),
+            language: i.language,
             tech_badge: i.tech_badge,
             group: i.group.map(|g| GroupInfo {
                 name: g.name,
@@ -806,7 +828,7 @@ impl From<PlayerMenusInputs> for MenuInputs {
                     },
                 }
             },
-            airplay: i.airplay,
+            system: i.system.into(),
         }
     }
 }
@@ -954,7 +976,7 @@ mod tests {
                     detail: Some("Folge 2".into()),
                 }],
             },
-            airplay: true,
+            system: PlayerMenuSystem::Apple,
         };
         build_menus(&state, &inputs.into())
     }
@@ -1055,7 +1077,7 @@ mod tests {
             seasons: vec![],
             shown_season: None,
             handoff: PlayerMenuHandoffInput::Loading,
-            airplay: false,
+            system: PlayerMenuSystem::Android,
         };
         let m = player_menus_for(state, inputs);
         assert_eq!(m.tracks.audio.rows.len(), 2);

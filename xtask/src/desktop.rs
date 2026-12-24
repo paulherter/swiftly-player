@@ -259,24 +259,41 @@ pub fn smoke_for_check(root: &Path, os: &str) -> Smoke {
     linux_smoke(root, false)
 }
 
+/// The variable of `package-desktop.sh` for `--beta <n>` or `--final`.
+fn package_version(args: &[String]) -> Result<String, String> {
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["--final"] => Ok("SWIFTLY_FINAL=1".to_owned()),
+        ["--beta", n] if n.parse::<u32>().is_ok() => Ok(format!("SWIFTLY_BETA={n}")),
+        _ => Err("beta or finished version? package-desktop --beta <number> | --final".to_owned()),
+    }
+}
+
 /// `package-desktop`: runs `Werkzeuge/package-desktop.sh` on the Linux build host and pulls the results into
 /// `target/desktop-dist` (Linux: tar.gz, deb, rpm; Windows: Setup.exe and the portable zip with libmpv-2.dll).
-pub fn package_cmd(root: &Path, _args: &[String]) -> Result<(), String> {
+/// `--beta <n>` or `--final` says which version it is; the script refuses to guess.
+pub fn package_cmd(root: &Path, args: &[String]) -> Result<(), String> {
+    let which = package_version(args)?;
     if !linux_machine_ready() {
         return Err("no Linux build host connected".to_owned());
     }
     let listing = run_linux(
         root,
-        "Werkzeuge/package-desktop.sh >/dev/null && ls -1 target/desktop-dist",
+        &format!("{which} Werkzeuge/package-desktop.sh >/dev/null && ls -1 target/desktop-dist"),
         &[],
     )?;
     let dist = root.join("target/desktop-dist");
     std::fs::create_dir_all(&dist).map_err(|e| e.to_string())?;
-    for f in listing
-        .lines()
-        .map(str::trim)
-        .filter(|f| f.starts_with("swiftly-player") || f.starts_with("Swiftly-Player"))
-    {
+    for f in listing.lines().map(str::trim).filter(|f| {
+        // The deb and the rpm keep the package name of the released app.
+        [
+            "swiftly-player",
+            "swiftly-jellyfin",
+            "Swiftly-Player",
+            "BUILD.txt",
+        ]
+        .iter()
+        .any(|p| f.starts_with(p))
+    }) {
         if !cfg!(target_os = "linux") {
             let (tool, host) = remote()
                 .ok_or("no Linux build host: set SWIFTLY_REMOTE_TOOL and SWIFTLY_REMOTE_HOST")?;
@@ -295,4 +312,25 @@ pub fn package_cmd(root: &Path, _args: &[String]) -> Result<(), String> {
     }
     println!("MSIX: not produced (needs the Windows SDK and a signing certificate)");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::package_version;
+
+    #[test]
+    fn package_desktop_says_which_version_it_packs() {
+        let of =
+            |a: &[&str]| package_version(&a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(of(&["--beta", "10"]).as_deref(), Ok("SWIFTLY_BETA=10"));
+        assert_eq!(of(&["--final"]).as_deref(), Ok("SWIFTLY_FINAL=1"));
+        for wrong in [
+            &[][..],
+            &["--beta"],
+            &["--beta", "x; true"],
+            &["--final", "--beta", "9"],
+        ] {
+            assert!(of(wrong).is_err(), "{wrong:?}");
+        }
+    }
 }

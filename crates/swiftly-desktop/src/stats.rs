@@ -15,6 +15,17 @@ fn report_every_ms() -> f64 {
     })
 }
 
+/// `SWIFTLY_DESKTOP_TRACE=1`: prints how long a step of the start took (the start-up is measured with these lines).
+pub fn phase(label: &str, since: std::time::Instant) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("SWIFTLY_DESKTOP_TRACE").is_some()) {
+        eprintln!(
+            "swiftly-desktop: start step {label}: {:.1} ms",
+            since.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
 /// A frame is counted as dropped when it comes later than this many refresh periods after the previous one.
 const LATE_FACTOR: f64 = 1.5;
 

@@ -33,6 +33,9 @@ struct TVLoginFlowView: View {
     private var canGoBack: Bool { ![.welcome, .welcomeIn, .done, .saveFailed].contains(s.step) }
 
     @State private var reveal = false
+    /// The greeting as it stood while it showed: it is drawn unchanged through the hand-over, so name and picture do not change
+    /// under the fade.
+    @State private var hello: (state: SwiftlyCore.LoginFlowState, image: URL?)?
     /// The code boxes breathe while a code is fetched.
     @State private var pulse = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -42,7 +45,7 @@ struct TVLoginFlowView: View {
             Theme.reason.ignoresSafeArea()
             LookGlowLayer(glow: [.welcome, .checking, .found, .welcomeIn, .done].contains(s.step) ? .bright : .soft)
                 .ignoresSafeArea().allowsHitTesting(false)
-            VStack(alignment: .center, spacing: 0) {
+            if onHello { helloBlock } else { VStack(alignment: .center, spacing: 0) {
                 header
                 page
                 if let e = s.error, s.step != .password, !problemCard, !(s.code?.gaveUp ?? false) { Text(e).font(Theme.small).foregroundStyle(Theme.error).multilineTextAlignment(.leading).frame(width: Spec.formWidth, alignment: .leading).padding(.top, SwiftlyTokens.TV.Spacing.sm) }
@@ -55,11 +58,12 @@ struct TVLoginFlowView: View {
             // The PIN page is centred in the design's full 1080 pt stage (header margin both sides); the shared top margin alone
             // sat it 46 pt low, so it gets the matching margin below.
             .padding(.bottom, s.step == .plexPin ? 92 : 0)
-            .focusSection()
+            .focusSection() }
         }
         .animation(Theme.reveal, value: s.step)
         .onAppear { focusFirst() }
         .task { run.begin() }
+        .searchesNetwork(for: run)
         #if DEBUG
         // Proof hook: `-SwiftlyLoginServer <url>` walks welcome -> Jellyfin -> address -> Verbinden without typing (found continues by itself).
         .task(id: s.step) {
@@ -96,8 +100,36 @@ struct TVLoginFlowView: View {
         .onChange(of: s.step) { _, step in
             focusFirst()
             if step == .found { Task { try? await Task.sleep(for: .milliseconds(700)); run.send(.foundShown) } }
-            if step == .welcomeIn { Task { try? await Task.sleep(for: .milliseconds(1200)); run.send(.shown) } }
+            if step == .welcomeIn { hello = (s, helloImage); Task { try? await Task.sleep(for: .milliseconds(1200)); run.send(.shown) } }
         }
+    }
+
+    private var onHello: Bool { s.step == .welcomeIn || s.step == .done }
+
+    /// The picture of the person who just signed in, as on the iPhone: the one the "Wer schaut?" page knows for a picked person,
+    /// else the account's own picture on its server (Quick Connect, a typed name).
+    private var helloImage: URL? {
+        if let picked = s.publicUsers.first(where: { $0.name == s.user })?.image { return URL(string: picked) }
+        return AccountsHost.shared.activeAccountImage
+    }
+
+    /// "Hallo, <Name>": the person's picture above the greeting, the block alone in the middle of the screen
+    /// (Android TV 4c2f40699, iPhone `LoginHelloPage`).
+    private var helloBlock: some View {
+        let shown = hello?.state ?? s
+        return VStack(spacing: 0) {
+            ProfileCharacter(name: shown.user, image: hello != nil ? hello?.image : helloImage, size: Spec.passwordAvatar).accessibilityHidden(true)
+            Text(shown.title).font(Theme.titleLarge).tracking(Theme.lockTitle).foregroundStyle(Theme.font).lineLimit(2)
+                .padding(.top, SwiftlyTokens.TV.Spacing.lg)
+            if let line = shown.line, !line.isEmpty {
+                Text(line).font(Theme.body).foregroundStyle(Theme.fontQuiet).padding(.top, SwiftlyTokens.TV.Spacing.xs)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: Spec.wideWidth)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The whole screen, not the safe area: its middle is the screen's middle.
+        .ignoresSafeArea()
     }
 
     /// Focus on the first control of the page, or on the one pressed before when Back returns to it.
@@ -107,12 +139,12 @@ struct TVLoginFlowView: View {
         case .address: "Adresse"
         case .password: s.userEditable ? "Benutzername" : "Passwort"
         case .who: s.publicUsers.first?.name
-        case .plexLink: "page"
+        case .plexLink: "primary"
         case .found: s.serverCard?.name
         case .plexProfiles: s.profiles.first?.name
-        case .plexServers: s.servers.first?.name
+        case .plexServers: s.servers.first?.name ?? "primary"
         case .plexPin: "pin"
-        case .welcome: s.found.first?.name ?? s.needsSignIn.first?.user ?? "k:swiftly"
+        case .welcome: s.found.first?.name ?? "k:swiftly"
         default: "primary"
         }
         Task { try? await Task.sleep(for: .milliseconds(150)); focused = picks[step] ?? first }
@@ -125,7 +157,7 @@ struct TVLoginFlowView: View {
         } else if s.step == .who || s.step == .password {
             let kind = s.kind ?? s.serverCard?.kind ?? .jellyfin
             AppParts.tvServerChip(kind: kind, text: s.serverCard?.name ?? kind.tvName)
-        } else if let kind = s.kind {
+        } else if let kind = s.kind ?? plexPage {
             AppParts.tvBrandPill(kind: kind)
         }
         if s.step == .password && !s.userEditable {
@@ -144,11 +176,20 @@ struct TVLoginFlowView: View {
         Text(s.title).font(Theme.titleLarge).tracking(Theme.lockTitle).foregroundStyle(Theme.font).lineLimit(2)
             .padding(.top, s.step == .welcome ? 32 : (s.step == .plexPin ? 24 : s.step == .password && !s.userEditable ? 20 : 28))
         if let account = s.account, !problemCard, s.step != .plexPin { Text(account).font(Theme.body).foregroundStyle(Theme.fontQuiet).padding(.top, SwiftlyTokens.TV.Spacing.xs) }
-        if let line = s.line, !problemCard { Text(line).font(Theme.body).foregroundStyle(Theme.fontQuiet).padding(.top, SwiftlyTokens.TV.Spacing.xs) }
+        // On the code page the first sentence stands beside the code.
+        if let line = s.line, !problemCard, s.step != .plexLink { Text(line).font(Theme.body).foregroundStyle(Theme.fontQuiet).padding(.top, SwiftlyTokens.TV.Spacing.xs) }
     }
 
-    /// The two pages whose cause sits on a card (design LG-19): not reachable and certificate.
-    private var problemCard: Bool { s.step == .certificate || s.step == .unreachable }
+    /// The core names no kind on the Plex steps; the PIN page has the person's picture instead of the wordmark.
+    private var plexPage: SwiftlyCore.ServerKind? {
+        [.plexOpening, .plexLink, .plexLoading, .plexProfiles, .plexServers, .plexFailed].contains(s.step) ? .plex : nil
+    }
+
+    /// The pages whose cause sits on a card (design LG-19): not reachable, certificate and the two Plex problems.
+    private var problemCard: Bool { s.step == .certificate || s.step == .unreachable || s.step == .plexFailed || s.noPlexServer }
+
+    /// Whose problem it is: the server, else the Plex account.
+    private var problemName: String { s.certificateHost ?? s.serverCard?.name ?? (s.address.isEmpty ? s.account ?? "" : s.address) }
 
     /// The card of LG-19: an alert plate, the server's name (the core's `certificateHost` for a certificate), the cause below.
     private var problemCardView: some View {
@@ -159,7 +200,7 @@ struct TVLoginFlowView: View {
                     .frame(width: Spec.appMark, height: Spec.appMark)
                     .background(Mark.markArea, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
                     .accessibilityHidden(true)
-                Text(verbatim: s.certificateHost ?? s.serverCard?.name ?? s.address)
+                Text(verbatim: problemName)
                     .font(.app(size: SwiftlyTokens.TV.Metrics.catFont, weight: .semibold)).foregroundStyle(Theme.font).lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -171,6 +212,35 @@ struct TVLoginFlowView: View {
         .padding(SwiftlyTokens.TV.Spacing.lg).frame(width: Spec.formWidth, alignment: .leading)
         .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
         .padding(.top, SwiftlyTokens.TV.Spacing.xl).padding(.bottom, SwiftlyTokens.TV.Spacing.xl)
+    }
+
+    /// Whose sign-in is gone: the person, else the address.
+    private var accountName: String { s.user.isEmpty ? s.address : s.user }
+
+    /// The card of the page that signs a known account in again, as on the phone: the person, the address below (F-263: the
+    /// page showed neither).
+    @ViewBuilder private var accountCard: some View {
+        if !accountName.isEmpty {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.titleGap) {
+                Image(icon: "person.crop.circle")
+                    .font(.app(size: 52, weight: .medium)).foregroundStyle(Theme.font)  // lint-components: allow tv type role pending (Design)
+                    .frame(width: Spec.appMark, height: Spec.appMark)
+                    .background(Mark.markArea, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.guideCellGap) {
+                    Text(verbatim: accountName)
+                        .font(.app(size: SwiftlyTokens.TV.Metrics.catFont, weight: .semibold)).foregroundStyle(Theme.font).lineLimit(2)
+                    if !s.user.isEmpty, !s.address.isEmpty {
+                        Text(verbatim: s.address).font(Theme.body).foregroundStyle(Theme.fontQuiet).lineLimit(2)
+                    }
+                }
+                .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityElement(children: .combine)
+            .padding(SwiftlyTokens.TV.Spacing.lg).frame(width: Spec.formWidth, alignment: .leading)
+            .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+            .padding(.vertical, SwiftlyTokens.TV.Spacing.xl)
+        }
     }
 
     /// Measures of Design-Arbeit/login/tv-login.html (1920 x 1080 points).
@@ -212,14 +282,15 @@ struct TVLoginFlowView: View {
         .focused($focused, equals: title)
     }
 
-    private var kindTiles: some View {
+    /// `low`: rows stand above the tiles; lower tiles keep the page on one screen.
+    private func kindTiles(low: Bool) -> some View {
         // The iPhone's 2x2 grid: Swiftly Engine, Jellyfin / Plex, Emby.
         VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.tileGap) {
             ForEach([[SwiftlyCore.ServerKind.swiftly, .jellyfin], [.plex, .emby]], id: \.self) { row in
                 HStack(spacing: SwiftlyTokens.TV.Spacing.tileGap) {
                     ForEach(row, id: \.self) { kind in
                         Button { picks[s.step] = "k:\(kind)"; run.send(.pickKind(kind: kind)) } label: {
-                            TVKindWordmark(kind: kind).frame(width: 400, height: 200)
+                            TVKindWordmark(kind: kind).frame(width: 400, height: low ? 160 : 200)
                         }
                         .buttonStyle(TVKindCardStyle())
                         .focused($focused, equals: "k:\(kind)")
@@ -228,6 +299,7 @@ struct TVLoginFlowView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity)
         .focusSection()
     }
 
@@ -265,7 +337,7 @@ struct TVLoginFlowView: View {
                         }
                     }
                     .padding(.top, SwiftlyTokens.TV.Spacing.lg)
-                    .animation(fetching && !reduceMotion ? .easeInOut(duration: SwiftlyTokens.Motion.skeleton.response).repeatForever(autoreverses: true) : nil, value: pulse)
+                    .animation(fetching && !reduceMotion ? SwiftlyMotion.breath : nil, value: pulse)
                     .onAppear { pulse = true }
                     if fetching {
                         Text("Code wird geholt").font(Theme.small).foregroundStyle(Theme.fontVeryQuiet).padding(.top, SwiftlyTokens.TV.Spacing.md)
@@ -284,31 +356,29 @@ struct TVLoginFlowView: View {
     @ViewBuilder private var page: some View {
         switch s.step {
         case .welcome:
-            let none = s.found.isEmpty && s.needsSignIn.isEmpty
+            let none = s.found.isEmpty
             VStack(alignment: .leading, spacing: 0) {
                 if !s.found.isEmpty {
                     sectionLabel("Im WLAN gefunden")
-                    ForEach(s.found, id: \.id) { card in
+                    ForEach(s.found, id: \.rowKey) { card in
                         serverRow(kind: card.kind, title: card.name, under: [card.kind.tvName, card.version].compactMap { $0 }.joined(separator: " ") + " \u{00B7} " + String(localized: "im WLAN"), dot: true) { run.send(.pickFound(card: card)) }
                     }
                 }
-                ForEach(s.needsSignIn, id: \.address) { n in
+                // Accounts the core could not read: one row per server, the sentence under them (once per launch).
+                if let signIn = unreadableSignIn, !unreadable.rows.isEmpty {
                     sectionLabel("Neu anmelden")
-                    serverRow(kind: n.kind, title: n.user, under: n.address, dot: false) { run.send(.pickNeedsSignIn(user: n.user, address: n.address, kind: n.kind)) }
-                }
-                // Accounts the core could not read: one row per kind, the sentence under them (once per launch).
-                if let signIn = unreadableSignIn, !unreadable.kinds.isEmpty {
-                    sectionLabel("Neu anmelden")
-                    ForEach(unreadable.kinds, id: \.self) { kind in
-                        serverRow(kind: UnreadableAccounts.core(kind), title: UnreadableAccounts.name(kind), under: unreadable.label, dot: false) { signIn(kind) }
+                    ForEach(unreadable.rows) { row in
+                        serverRow(kind: UnreadableAccounts.core(row.kind), title: UnreadableAccounts.name(row.kind), under: row.under, dot: false) { signIn(row) }
                     }
                     if let notice = unreadable.notice {
-                        Text(verbatim: notice).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet)
+                        Text(verbatim: notice).font(Theme.body).foregroundStyle(Theme.fontQuiet)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, SwiftlyTokens.TV.Spacing.sm)
                     }
                 }
+                let rows = unreadableSignIn != nil && !unreadable.rows.isEmpty
+                if none, rows { Color.clear.frame(height: SwiftlyTokens.TV.Spacing.xl) }
                 if !none { sectionLabel("Oder selbst wählen").padding(.top, SwiftlyTokens.TV.Spacing.xl) }
-                kindTiles
+                kindTiles(low: !none || rows)
             }
             .padding(.top, SwiftlyTokens.TV.Spacing.gridRow)
             .task { unreadable.refresh() }
@@ -319,32 +389,33 @@ struct TVLoginFlowView: View {
                 .frame(width: Spec.formWidth).padding(.top, SwiftlyTokens.TV.Spacing.xl)
             // Focus order: field, Erweitert (and its rows), Verbinden.
             TVAdvanced(rows: $headers, quiet: true, intro: s.headersIntro).multilineTextAlignment(.leading).frame(width: Spec.formWidth, alignment: .leading).padding(.top, SwiftlyTokens.TV.Spacing.md)
-            button("Verbinden", primary: true) { connect() }.padding(.top, headers.isEmpty ? 40 : 56)
+            button("Verbinden", primary: true, busy: s.working) { connect() }.padding(.top, headers.isEmpty ? 40 : 56)
         case .checking, .plexOpening, .plexLoading:
-            HStack(spacing: SwiftlyTokens.TV.Spacing.sm) { ProgressView(); Text("Moment…").foregroundStyle(Theme.fontQuiet) }
+            HStack(spacing: SwiftlyTokens.TV.Spacing.sm) { ProgressView(); Text("Moment…").foregroundStyle(Theme.fontQuiet) }.padding(.top, SwiftlyTokens.TV.Spacing.xl)
         case .found:
-            if let card = s.serverCard { row(card.name, card.version ?? card.address, "checkmark.circle") { run.send(.foundContinue) } }
+            if let card = s.serverCard { row(card.name, card.version ?? card.address, "checkmark.circle") { run.send(.foundContinue) }.padding(.top, SwiftlyTokens.TV.Spacing.xl) }
         case .wrongKind, .unreachable, .certificate:
             if problemCard { problemCardView }
             if problemCard {
                 HStack(spacing: SwiftlyTokens.TV.Spacing.lg) {
-                    button("Noch mal versuchen", primary: true, hug: true) { run.send(.retry) }
+                    button("Erneut versuchen", primary: true, hug: true) { run.send(.retry) }
                     quietLink("Adresse ändern") { run.send(.otherAddress) }
                 }
             } else {
-                button("Noch mal versuchen", primary: true) { run.send(.retry) }
-                button("Andere Adresse") { run.send(.otherAddress) }
+                button("Erneut versuchen", primary: true) { run.send(.retry) }.padding(.top, SwiftlyTokens.TV.Spacing.xl)
+                button("Andere Adresse") { run.send(.otherAddress) }.padding(.top, SwiftlyTokens.TV.Spacing.sm)
             }
-            if s.step == .wrongKind { button("Weiter") { run.send(.switchKind) } }
+            if s.step == .wrongKind { button("Weiter") { run.send(.switchKind) }.padding(.top, SwiftlyTokens.TV.Spacing.sm) }
         case .insecure:
             HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                 button("Abbrechen") { run.send(.answer(allow: false)) }
                 button("Verbinden", primary: true) { run.send(.answer(allow: true)) }
             }
+            .padding(.top, SwiftlyTokens.TV.Spacing.xl)
         case .who:
             HStack(alignment: .center, spacing: 120) {  // lint-components: allow tv layout offset above the 48 pt scale step, no spacing token
-                HStack(alignment: .top, spacing: s.code != nil ? 32 : 40) {
-                    ForEach(s.publicUsers, id: \.id) { u in avatar(u.name, lock: false) { run.send(.pickUser(id: u.id)) } }
+                peopleRow(spacing: s.code != nil ? 32 : 40) {
+                    ForEach(s.publicUsers, id: \.rowKey) { u in avatar(u.name, lock: false) { run.send(.pickUser(id: u.id)) } }
                     avatar(nil, lock: false) { run.send(.otherUser) }
                 }
                 if s.code != nil { quickConnectPanel }
@@ -372,8 +443,8 @@ struct TVLoginFlowView: View {
                     }
                     .frame(width: Spec.formWidth).padding(.top, s.userEditable ? 0 : 40)
                     if let e = s.error { Text(e).font(Theme.small).foregroundStyle(Theme.error).multilineTextAlignment(.leading).frame(width: Spec.formWidth, alignment: .leading).padding(.top, SwiftlyTokens.TV.Spacing.sm) }
-                    button("Anmelden", primary: true) { run.send(.signIn) }.padding(.top, SwiftlyTokens.TV.Spacing.tileGap)
-                    if !panel { button("Quick Connect") { run.send(.useQuickConnect) }.padding(.top, SwiftlyTokens.TV.Spacing.sm) }
+                    button("Anmelden", primary: true, busy: s.working) { run.send(.signIn) }.padding(.top, SwiftlyTokens.TV.Spacing.tileGap)
+                    if s.quickConnect { button("Quick Connect") { run.send(.useQuickConnect) }.padding(.top, SwiftlyTokens.TV.Spacing.sm) }
                 }
                 if panel { quickConnectPanel }
             }
@@ -381,33 +452,46 @@ struct TVLoginFlowView: View {
             // No control on this page: a focusable spot keeps Back (`onExitCommand`) reachable.
             if !(s.code?.gaveUp ?? false) { Color.clear.frame(width: 1, height: 1).focusable().focused($focused, equals: "page") }
             if let c = s.code {
-                SwiftlyCode(Array(c.code ?? ""), slots: 6, split: 3, device: .tv)
-                ProgressView(value: c.fraction).tint(Theme.accent).frame(maxWidth: 600)
-                if c.gaveUp { button("Neuen Code holen", primary: true) { run.send(.useQuickConnect) } }
+                SwiftlyCode(Array(c.code ?? ""), slots: 6, split: 3, device: .tv).padding(.top, SwiftlyTokens.TV.Spacing.xl)
+                ProgressView(value: c.fraction).tint(Theme.accent).frame(maxWidth: 600).padding(.top, SwiftlyTokens.TV.Spacing.lg)
+                if c.gaveUp { button("Neuen Code holen", primary: true) { run.send(.useQuickConnect) }.padding(.top, SwiftlyTokens.TV.Spacing.xl) }
             }
         case .plexLink:
-            // Same cause as the Quick Connect page: nothing focusable, so Menu never reaches `onExitCommand`.
-            Color.clear.frame(width: 1, height: 1).focusable().focused($focused, equals: "page")
-            if let l = s.plexLink {
-                SwiftlyCode(Array(l.code ?? ""), device: .tv)
-                Text(l.url).font(Theme.body).foregroundStyle(Theme.fontQuiet)
-            }
+            if let l = s.plexLink { plexCode(l) }
+            button("Neuen Code holen", primary: true, hug: true) { run.send(.plexOtherAccount) }.padding(.top, SwiftlyTokens.TV.Spacing.xl)
         case .plexProfiles:
-            HStack(alignment: .top, spacing: SwiftlyTokens.TV.Spacing.tileGap) {
-                ForEach(s.profiles, id: \.id) { p in avatar(p.name, lock: p.protected) { run.send(.plexPickProfile(id: p.id)) } }
+            peopleRow(spacing: SwiftlyTokens.TV.Spacing.tileGap) {
+                ForEach(s.profiles, id: \.rowKey) { p in avatar(p.name, lock: p.protected) { run.send(.plexPickProfile(id: p.id)) } }
             }
+            .padding(.top, SwiftlyTokens.TV.Spacing.gridRow)
         case .plexPin:
             if let p = s.pin { pinEntry(p) }
         case .plexServers:
-            ForEach(Array(s.servers.enumerated()), id: \.element.id) { i, srv in row(srv.name, srv.sharedBy ?? "", "server.rack") { run.send(.plexTapServer(index: UInt32(i))) } }
+            if s.noPlexServer {
+                problemCardView
+                HStack(spacing: SwiftlyTokens.TV.Spacing.lg) {
+                    button("Noch mal suchen", primary: true, hug: true) { run.send(.plexSearchAgain) }
+                    quietLink("Anderes Plex-Konto") { run.send(.plexOtherAccount) }
+                }
+            } else {
+                VStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
+                    ForEach(Array(s.servers.enumerated()), id: \.element.rowKey) { i, srv in
+                        serverChoice(srv) { run.send(.plexTapServer(index: UInt32(i))) }
+                            .disabled(!srv.connecting && s.servers.contains { $0.connecting })
+                    }
+                }
+                .padding(.top, SwiftlyTokens.TV.Spacing.xl)
+            }
         case .plexFailed:
+            problemCardView
             button("Erneut versuchen", primary: true) { run.send(.plexSearchAgain) }
         case .saveFailed:
-            button("Erneut versuchen", primary: true) { run.send(.retry) }
+            button("Erneut versuchen", primary: true) { run.send(.retry) }.padding(.top, SwiftlyTokens.TV.Spacing.xl)
         case .welcomeIn, .done:
-            ProgressView()
+            EmptyView()  // `helloBlock` is the whole page
         case .signInAgain:
-            button("Anmelden", primary: true) { run.send(.continue) }
+            accountCard
+            button("Anmelden", primary: true) { run.send(.continue) }.padding(.top, accountName.isEmpty ? SwiftlyTokens.TV.Spacing.xl : 0)
         }
     }
 
@@ -449,7 +533,7 @@ struct TVLoginFlowView: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text("PIN"))
-            .accessibilityValue(Text("\(p.filled) von 4"))
+            .accessibilityValue(Text("\(Int(p.filled)) von \(4)"))
             // The design's status line under the boxes keeps its 40 pt, so the page sits where the design has it.
             // The text is the core's (`hint`: wrong PIN, checking, or the idle "OK opens the digits" line).
             Group {
@@ -475,13 +559,27 @@ struct TVLoginFlowView: View {
             .focused($focused, equals: "b:link")
     }
 
-    private func button(_ title: LocalizedStringKey, primary: Bool = false, hug: Bool = false, _ action: @escaping () -> Void) -> some View {
-        Button { picks[s.step] = primary ? "primary" : "b:\(title)"; action() } label: { Text(title).frame(minWidth: hug ? nil : (primary ? Spec.formWidth - 80 : 320)) }
+    private func button(_ title: LocalizedStringKey, primary: Bool = false, hug: Bool = false, busy: Bool = false, _ action: @escaping () -> Void) -> some View {
+        Button { picks[s.step] = primary ? "primary" : "b:\(title)"; action() } label: { HStack(spacing: SwiftlyTokens.TV.Spacing.sm) { if busy { ProgressView().accessibilityHidden(true) }; Text(title) }.frame(minWidth: hug ? nil : (primary ? Spec.formWidth - 80 : 320)) }
             .buttonStyle(.tv())
             .focused($focused, equals: primary ? "primary" : "b:\(title)")
     }
 
     /// A round profile mark with the initial and the name under it (design: 120 pt, dimmed at rest). `nil` = "Andere Person".
+    /// The people side by side, centred while they fit. More than fit scroll: without it the row ran over both edges, and the
+    /// first people and "Andere Person" could not be seen (F-313).
+    private func peopleRow<Row: View>(spacing: CGFloat, @ViewBuilder _ people: () -> Row) -> some View {
+        let row = HStack(alignment: .top, spacing: spacing, content: people)
+        // Room for the focused picture, which grows over its frame; the page keeps the place the row has without scrolling.
+        let room = SwiftlyTokens.TV.Spacing.lg
+        return ViewThatFits(in: .horizontal) {
+            row
+            ScrollView(.horizontal, showsIndicators: false) { row.padding(room) }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(-room)
+        }
+    }
+
     private func avatar(_ name: String?, lock: Bool, _ action: @escaping () -> Void) -> some View {
         let key = name ?? "other"
         return Button { picks[s.step] = key; action() } label: {
@@ -489,7 +587,7 @@ struct TVLoginFlowView: View {
                 ZStack(alignment: .topTrailing) {
                     if let name { ProfileCharacter(name: name, size: 120, withoutImage: true) }
                     else { Circle().fill(Theme.area).frame(width: 120, height: 120).overlay(Image(icon: "plus").font(.app(size: SwiftlyTokens.TV.Metrics.titleSize, weight: .medium))) }
-                    if lock { Image(icon: "lock.fill").font(.app(size: 18, weight: .medium)).frame(width: 36, height: 36).background(Theme.area, in: RoundedRectangle(cornerRadius: 8)) }  // lint-components: allow tv odd radius pending (Design)
+                    if lock { Image(icon: "lock.fill").font(.app(size: 18, weight: .medium)).frame(width: 36, height: 36).background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerSmall)) }  // lint-components: allow tv lock glyph size pending (Design)
                 }
                 Text(name ?? String(localized: "Andere Person")).font(.app(size: SwiftlyTokens.TV.Metrics.capFont, weight: .medium)).foregroundStyle(Theme.fontQuiet)
                     .lineLimit(2).multilineTextAlignment(.center).frame(width: 160)
@@ -497,6 +595,51 @@ struct TVLoginFlowView: View {
         }
         .buttonStyle(ProfilePickerStyle())
         .focused($focused, equals: key)
+    }
+
+    /// The code page: the QR code of the link for the phone in hand, beside it where to type the code, the code and the time left.
+    private func plexCode(_ link: SwiftlyCore.LoginPlexLink) -> some View {
+        HStack(alignment: .center, spacing: TVSpec.plexWaitingGap) {
+            if let url = URL(string: link.url), let image = CodeHost.code(url) {
+                Image(decorative: image, scale: 1).interpolation(.none).resizable()
+                    .frame(width: TVSpec.plexQrSize, height: TVSpec.plexQrSize)
+                    .padding(TVSpec.plexQrInset)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.md) {
+                Text("Geh auf \("plex.tv/link") und gib diesen Code ein.").font(Theme.body).foregroundStyle(Theme.font)
+                if let code = link.code { SwiftlyCode(Array(code), device: .tv) }
+                Group {
+                    if let left = link.secondsLeft { Text("Warte auf Plex · noch \(Int(left) / 60):\(String(format: "%02d", Int(left) % 60))") }
+                    else { Text("Warte auf Plex") }
+                }
+                .font(Theme.small).monospacedDigit().foregroundStyle(Theme.fontVeryQuiet)
+            }
+            .multilineTextAlignment(.leading)
+        }
+        .padding(.top, SwiftlyTokens.TV.Spacing.xl)
+    }
+
+    /// A Plex server: while it is tried a spinner and "Verbinden…", after a try without an answer the sentence that says so.
+    private func serverChoice(_ srv: SwiftlyCore.LoginPlexServer, _ action: @escaping () -> Void) -> some View {
+        Button { picks[s.step] = srv.name; action() } label: {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
+                Image(icon: "server.rack").font(.app(size: SwiftlyTokens.TV.Metrics.body, weight: .medium))
+                VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.guideCellGap) {
+                    Text(srv.name).lineLimit(1)
+                    if srv.unreachable { srv.rowLine.font(Theme.small).tvRowInk(Theme.error) }
+                    else { srv.rowLine.font(Theme.small).opacity(0.7) }
+                }
+                Spacer(minLength: 0)
+                if srv.connecting { ProgressView().tvRowInk(Theme.font).accessibilityHidden(true) }
+            }
+            // Two lines are taller than the row's least height, so the row needs its own room above and below.
+            .padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
+        }
+        .buttonStyle(SwiftlyRowTVStyle(.settings(inset: SettingsLook.groupInset)))
+        .environment(\.settingsLook, true)
+        .focused($focused, equals: srv.name)
     }
 
     private func row(_ title: String, _ under: String, _ icon: String, _ action: @escaping () -> Void) -> some View {

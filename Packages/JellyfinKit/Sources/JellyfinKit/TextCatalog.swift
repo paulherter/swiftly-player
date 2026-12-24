@@ -348,8 +348,8 @@ public struct TextCatalog: Sendable {
 
     /// The plural form, if the key is in the `stringsdict`.
     ///
-    /// **Only the case we have: one variable, one number.** The catalog contains
-    /// exactly one such entry (`%lld neue Folgen`). Several variables in one
+    /// **Only the case we have: one variable, one number.** The catalog's
+    /// plural entries (`%lld Staffeln`) are all of this kind. Several variables in one
     /// sentence would not come out right without the full CLDR rules anyway; they
     /// therefore fall back to the plain translation instead of being guessed.
     ///

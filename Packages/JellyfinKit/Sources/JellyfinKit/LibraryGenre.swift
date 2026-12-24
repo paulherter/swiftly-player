@@ -24,7 +24,7 @@ public enum LibraryGenre {
         case "movies":     ["Movie"]
         case "tvshows":    ["Series"]
         case "music":      ["MusicAlbum"]
-        case "homevideos": ["Video", "Photo"]
+        case "homevideos": ["Video"]
         case "books":      ["Book"]
         // **Unknown means: do not restrict.** A mixed library or an unknown kind should
         // show everything instead of nothing. Better one folder too many than an empty

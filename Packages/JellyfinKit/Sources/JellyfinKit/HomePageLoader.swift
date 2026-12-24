@@ -170,7 +170,7 @@ public enum HomeLoader {
         let byID = Dictionary(fetched.map { (StartLibraries.normalizedID($0.id), $0) },
                               uniquingKeysWith: { first, _ in first })
         return choice.compactMap { library in
-            guard let item = byID[StartLibraries.normalizedID(library.id)] else { return nil }
+            guard let item = byID[StartLibraries.normalizedID(library.id)], !item.isBooksOrPhotos else { return nil }
             let name = item.name.isEmpty ? library.name : item.name
             return name.isEmpty ? nil : StartLibrary(id: library.id, name: name,
                                                      collection: library.collection)

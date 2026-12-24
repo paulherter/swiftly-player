@@ -46,7 +46,7 @@ fn the_biography_opens_with_the_leap_so_the_toggle_slides_down_instead_of_jumpin
 }
 
 #[test]
-fn the_season_list_carries_the_pages_own_tone_instead_of_a_neutral_grey() {
+fn the_season_list_is_the_apps_box_in_its_own_surface_colour() {
     use swiftly_desktop::series_screen::SeriesScreen;
     let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);
     let mut s = SeriesScreen::new(env, Cx::deterministic(), Scenario::Ready);
@@ -68,7 +68,8 @@ fn the_season_list_carries_the_pages_own_tone_instead_of_a_neutral_grey() {
     }
     assert!(s.menu_open());
     let img = s.render_software(&list.unwrap());
-    // Inside the panel, at its right end of the second row, away from the labels and the check mark.
+    // Inside the box, at the right end of its second row, away from the labels and the check mark. The app's box at the click
+    // has one opaque ground, `surfaceControl` (0x1A1A1C), whatever the page's tone is (`MenuAtPointer`).
     let (x, y) = (
         (f[0] + 205.0) as usize,
         (f[1] + f[3] + 6.0 + 28.0 + 14.0) as usize,
@@ -79,9 +80,5 @@ fn the_season_list_carries_the_pages_own_tone_instead_of_a_neutral_grey() {
         i32::from(img.pixels[i + 1]),
         i32::from(img.pixels[i + 2]),
     );
-    let spread = r.max(g).max(b) - r.min(g).min(b);
-    assert!(
-        spread >= 4,
-        "the panel is tinted by the page, got {r},{g},{b}"
-    );
+    assert_eq!((r, g, b), (0x1A, 0x1A, 0x1C), "the box's own ground");
 }

@@ -28,6 +28,7 @@ final class SettingsRowsFeed {
     @ObservationIgnored private var facts: SwiftlyCore.SettingsFacts
     @ObservationIgnored private var observing: [Task<Void, Never>] = []
     @ObservationIgnored private var reloadQueued = false
+    @ObservationIgnored private var namesGiven: [SwiftlyCore.HomeLibraryChoice] = []
 
     private init() {
         let first = Self.blank
@@ -67,6 +68,7 @@ final class SettingsRowsFeed {
     /// (`.onChange(of: feed.facts(model), initial: true) { feed.apply($0, model) }`).
     func facts(_ model: AppModel) -> SwiftlyCore.SettingsFacts {
         let allocation = DownloadRules.allocation(model.downloads.entries)
+        handNames(model)
         #if os(iOS)
         let landscape = Orientierung.landscapeLockPossible
         #else
@@ -77,12 +79,21 @@ final class SettingsRowsFeed {
             downloads: Self.platform != .tv, server: String((model.session?.serverSuffix ?? "").drop(while: { $0 == "|" })),
             serverName: model.serverName, serverVersion: model.serverVersion, canConvert: model.convertAllowed,
             watchersPlugin: model.watchersPluginHere, landscapeLockPossible: landscape,
-            seerrConnected: model.seerr.connected,
+            seerrConnected: model.seerr.connected && model.seerr.carries,
             ownHeaders: UInt32(model.ownHeaders(for: model.session?.serverURL).count),
             subtitleLookSummary: model.subtitleLook.entryValue,
             storedDownloads: UInt32(model.downloads.entries.count), storedBytes: Int64(allocation.bytes),
             accountNextAuto: model.nextAutomaticAccount,
-            libraries: model.views.map { SwiftlyCore.SettingsLibrary(id: $0.id, name: $0.name, kind: $0.collectionType ?? "") })
+            libraries: model.views.map { SwiftlyCore.SettingsLibrary(id: $0.id, name: $0.name, kind: AppModel.libraryKind($0)) })
+    }
+
+    /// The rows of Settings > Startseite are named by what Home resolved: the store keeps only ids, and a row without a
+    /// name is not listed. Read with the facts, so every settings page follows a name that arrives later.
+    private func handNames(_ model: AppModel) {
+        let now = model.startLibraries.map { SwiftlyCore.HomeLibraryChoice(id: $0.id, name: $0.name, collection: $0.collection) }
+        guard now != namesGiven else { return }
+        namesGiven = now
+        core.setStartLibraries(now)
     }
 
     func apply(_ new: SwiftlyCore.SettingsFacts, _ model: AppModel) {
@@ -114,7 +125,7 @@ final class SettingsRowsFeed {
         let facts = SwiftlyCore.SettingsAppFactsNow(
             kind: kind, liveTv: model.liveTvOffered, look: .noLook, accountName: session?.userName ?? "",
             isAdministrator: false, hub: nil, downloadsRunning: 0,
-            version: VersionNumber.outBundle, supporter: false, cloudAvailable: kind == .plex,
+            version: VersionNumber.outBundle, supporter: false, cloudAvailable: false,
             addable: SwiftlyCore.SettingsAddable(loaded: false, offline: false, libraries: [], genres: [], collections: []),
             seerr: nil, diskTotalBytes: 0, severalServers: false)
         return AppCore.shared.raw.settingsTreeInputNow(facts: facts, locale: AppCore.language)
@@ -253,7 +264,7 @@ final class SettingsRowsFeed {
         adopt()
     }
 
-    /// "Verbindung prüfen": the core runs the check (state, effect, result text); the shell only asks the server.
+    /// The connection check: the core runs the check (state, effect, result text); the shell only asks the server.
     func checkServer(_ model: AppModel) {
         app = model
         try? core.action("verbindungPruefen")
@@ -356,6 +367,8 @@ final class SettingsRowsFeed {
     ]
 
     static func symbol(_ key: String) -> String { symbols[key] ?? "gearshape" }
+    /// The switch "Anfragen (Bereich)", which is a row of the pages and not of the core.
+    static let requestsSymbol = symbol("seerr")
 }
 
 extension SwiftlyCore.SettingsRow {
@@ -370,7 +383,7 @@ enum CoreLibraryScope {
     /// The off list that counts (empty when it would switch off every library).
     static func effectiveOff(views: [Item], off: [String]) -> [String] {
         SwiftlyCore.effectiveLibrariesOff(
-            libraries: views.map { SwiftlyCore.SettingsLibrary(id: $0.id, name: $0.name, kind: $0.collectionType ?? "") },
+            libraries: views.map { SwiftlyCore.SettingsLibrary(id: $0.id, name: $0.name, kind: AppModel.libraryKind($0)) },
             off: off)
     }
 }

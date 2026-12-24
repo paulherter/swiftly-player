@@ -45,6 +45,16 @@ struct LookGiftTests {
         #expect(winter.seasonYear(at: day(2026, 12, 1), calendar: calendar) == 2026)
     }
 
+    @Test("The sentence with the last day ends in one full stop", arguments: ["de", "en", "ru"])
+    func lastDayInTheSentence(language: String) {
+        for season in [LookSeason.winter, .halloween] {
+            let date = season.lastDay(now: day(2026, 12, 22), calendar: calendar, locale: Locale(identifier: language))
+            #expect(date.contains("\(season.to.day)"), "\(date)")
+            #expect(!"Gilt bis \(date).".hasSuffix(".."), "\(date)")
+        }
+        #expect(LookSeason.winter.lastDay(now: day(2026, 12, 22), calendar: calendar, locale: Locale(identifier: "de")) == "15. Jan")
+    }
+
     @Test("The next start is this year's before the window, next year's in and after it")
     func nextStart() {
         let season = LookSeason.halloween

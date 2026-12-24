@@ -3,6 +3,52 @@ import Foundation
 import JellyfinKit
 import SwiftlyCore
 
+/// **Where the sign-in searches the local network: only on the Mac.**
+///
+/// The question goes out as a broadcast. On iPhone, iPad and Apple TV that needs Apple's approval for "Multicast Networking"
+/// (`com.apple.developer.networking.multicast`), which this app does not have yet. Without it nothing would ever be found, and the
+/// system would ask for the local network for nothing, so there the search does not start.
+enum NetworkSearch {
+    /// Once Apple has approved it: `true` for every device. This is the only place.
+    private static var approved: Bool {
+        #if targetEnvironment(macCatalyst) || os(macOS)
+        true
+        #else
+        false
+        #endif
+    }
+
+    static var available: Bool {
+        #if DEBUG
+        if TestDiscovery.anyDevice { return true }
+        #endif
+        return approved
+    }
+}
+
+#if DEBUG
+/// Debug builds only. `-SwiftlyTestDiscovery <port>`: the search asks 127.0.0.1 on that port and nobody else.
+/// `-SwiftlyTestDiscoveryAnyDevice` (only together with it) lets a simulator search too, ahead of Apple's approval.
+enum TestDiscovery {
+    static let port: UInt16? = {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-SwiftlyTestDiscovery"), i + 1 < args.count else { return nil }
+        return UInt16(args[i + 1])
+    }()
+    static var anyDevice: Bool { port != nil && ProcessInfo.processInfo.arguments.contains("-SwiftlyTestDiscoveryAnyDevice") }
+
+    /// A test or a proof run without a stand-in asks nobody: the names of real servers belong in no picture.
+    static let silent: Bool = {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return ProcessInfo.processInfo.environment["SWIFTLY_SHOT_DIR"] != nil
+            || ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-Swiftly") }
+        #endif
+    }()
+}
+#endif
+
 /// **The socket half of the server search.** The core decides what to ask, whom, and what the answers
 /// mean (`LegacyLogin.serverSearch`); this only owns one UDP socket per round: send to a target, then
 /// read what comes back until the time is up.
@@ -19,6 +65,10 @@ private final class BroadcastSocket: DatagramHost, @unchecked Sendable {
 
     func send(payload: Data, target: UInt32, port: UInt16) -> Bool {
         guard handle >= 0 else { return false }
+        var (target, port) = (target, port)
+        #if DEBUG
+        if let own = TestDiscovery.port { (target, port) = (0x7F00_0001, own) } else if TestDiscovery.silent { return false }
+        #endif
         var a = sockaddr_in()
         a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         a.sin_family = sa_family_t(AF_INET)

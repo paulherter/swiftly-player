@@ -80,17 +80,20 @@ private var sheetInMacBox: Bool {
 /// The heading of a sheet: left-aligned, no line below (the spacing does it).
 public struct SwiftlySheetTitle: View {
     private let text: Text
-    public init(text: Text) { self.text = text }
+    private let lines: Int
+    /// `lines`: a heading keeps to one line; a question is read before something is deleted, so it may wrap.
+    public init(text: Text, lines: Int = 1) { self.text = text; self.lines = lines }
 
     public var body: some View {
         text
             .partText(SwiftlyTokens.TypeScale.headingSection)
             .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
-            .lineLimit(1)
+            .lineLimit(lines)
+            .fixedSize(horizontal: false, vertical: lines > 1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, SwiftlyTokens.Spacing.page)
             // The card from below has its grabber above the title; the Mac's menu box has nothing there, so the title brings
-            // the box's own air (Mac: „Titel ohne Abstand oben, riesige Abstände darunter“; measured 8 pt above
+            // the box's own air (Mac: the title sat tight at the top with large gaps below; measured 8 pt above
             // the title against 24 and 35 pt below it).
             .padding(.top, SwiftlyDevice.current.isTouch && !sheetInMacBox ? SwiftlyPartsTheme.sheetTitleTop : SwiftlyPartsTheme.sheetTitleTopPanel)
             .padding(.bottom, sheetInMacBox ? SwiftlyPartsTheme.sheetTitleBottomBox : SwiftlyPartsTheme.sheetTitleBottom)
@@ -136,7 +139,7 @@ public struct SwiftlySheetCancel: View {
 }
 
 /// **The end of a sheet: a hairline and the Cancel row.** On the Mac (Catalyst) a choice is a menu at the pointer, and a Mac menu
-/// has no "Abbrechen": a click outside closes it (Emil pass 11.12.), so there the end is empty.
+/// has no "Abbrechen": a click outside closes it (a review pass), so there the end is empty.
 public struct SwiftlySheetEnd: View {
     private let text: String?
     private let perform: () -> Void
@@ -181,10 +184,10 @@ private struct SheetListFade: ViewModifier {
             }
             .mask {
                 VStack(spacing: 0) {
-                    LinearGradient(colors: [.black.opacity(1 - edges.top), .black], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [SwiftlyTokens.Colors.baseBlack.color.opacity(1 - edges.top), SwiftlyTokens.Colors.baseBlack.color], startPoint: .top, endPoint: .bottom)
                         .frame(height: SwiftlyPartsTheme.sheetFadeDepth)
-                    Color.black
-                    LinearGradient(colors: [.black, .black.opacity(1 - edges.bottom)], startPoint: .top, endPoint: .bottom)
+                    SwiftlyTokens.Colors.baseBlack.color
+                    LinearGradient(colors: [SwiftlyTokens.Colors.baseBlack.color, SwiftlyTokens.Colors.baseBlack.color.opacity(1 - edges.bottom)], startPoint: .top, endPoint: .bottom)
                         .frame(height: SwiftlyPartsTheme.sheetFadeDepth)
                 }
             }
@@ -377,6 +380,7 @@ enum SwiftlySheetPhysics {
         let beginning = min(max(Double(momentum / leg), -limit), limit)
         let stiffness = SwiftlyPartsTheme.sheetSpringStiffness
         let damping = critical ? 2 * stiffness.squareRoot() : SwiftlyPartsTheme.sheetSpringDamping
+        // lint-motion: allow the release keeps the finger's velocity (sheet physics, SwiftlyPartsTheme)
         return .interpolatingSpring(mass: 1, stiffness: stiffness, damping: damping, initialVelocity: beginning)
     }
 }
@@ -431,6 +435,12 @@ private struct SwiftlySheetCarrier<SheetContent: View>: ViewModifier {
     }
 }
 
+/// How much room a sheet card keeps under its last row.
+enum SwiftlySheetFoot {
+    /// `home`: the home indicator's height. A floating card keeps at least its own margin where there is no indicator.
+    static func room(home: CGFloat, floating: Bool) -> CGFloat { floating ? max(home, SwiftlyTokens.Spacing.md) : home }
+}
+
 #if !os(macOS) && !os(tvOS)
 /// The card from below, recalculated with Apple's physics. It runs to the bottom edge (rounded at the top; the iPad card floats), is ours because there is no API for it, and brings what makes motion smooth:
 /// - a rubber band upward (the formula of `UIScrollView`): nothing to see up there, but the finger must feel something;
@@ -441,7 +451,7 @@ private struct CardFromBelow<SheetContent: View>: ViewModifier {
     let dimmed: Bool
     let light: AnyView?
     var onGone: (() -> Void)?
-    /// Mac: open in the middle of the window, not at the click (the looks panel; „nicht mittig“).
+    /// Mac: open in the middle of the window, not at the click (the looks panel).
     var centered = false
     @ViewBuilder var sheetContent: () -> SheetContent
 
@@ -471,12 +481,12 @@ private struct CardFromBelow<SheetContent: View>: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Rising and leaving; under Reduce Motion the short fade of the reduced token instead of the spring.
-    private var glide: Animation { SwiftlyMotion.resolve(present ? SwiftlyMotion.select : SwiftlyMotion.sheetExit, reduceMotion: reduceMotion) }
+    private var glide: Animation { SwiftlyMotion.animation(.sheet, reduceMotion: reduceMotion, exit: !present) }
 
     /// iPad: the same card as on the phone, rising from the bottom edge (never a fade, so it is never half see-through); only
     /// its width is capped and centred.
     /// A phone in landscape (compact height) takes the same centred card: a sheet over the whole wide screen put its cancel row
-    /// at the edge (Prüfer #131).
+    /// at the edge (a test).
     private var cardWidth: CGFloat { sizeClass == .regular || heightClass == .compact || SwiftlyDevice.current == .pad ? SwiftlyPartsTheme.sheetWidthRegular : .infinity }
     private var present: Bool { opened && settled }
     private var radius: CGFloat { SwiftlyTokens.Radius.sheet }
@@ -485,11 +495,10 @@ private struct CardFromBelow<SheetContent: View>: ViewModifier {
         content
             // No accessibility modifier on `content` here: most hosts hang the card on a full-page `Color.clear`, and
             // `.accessibilityHidden(false)` turned that clear surface into an accessibility element over the page, so
-            // every button beneath stopped being hittable (08.12.: Abspielen in the tree, never hittable). Hiding what
+            // every button beneath stopped being hittable (Abspielen in the tree, never hittable). Hiding what
             // the card covers is the host's job (`PlayerScreen.playerSheetOpen`, SeriesView, BrowseViews, MainView).
             .background(SheetWindowProbe(gap: $window))
-            // The Mac draws no card from below („auf dem Mac hat man eigentlich nicht Pop-ups, die von unten
-            // kommen … da müssen wir ein Menü machen, das sich da öffnet“): the same content opens as a menu at the click.
+            // The Mac draws no card from below (its pop-ups do not come from the bottom edge): the same content opens as a menu at the click.
             .overlay { if SwiftlyPointerSpot.mac { MenuAtPointer(opened: $opened, built: built, centered: centered, sheetContent: sheetContent) } else { sheet } }
             .onChange(of: opened, initial: true) { _, now in
                 #if os(iOS)
@@ -512,30 +521,34 @@ private struct CardFromBelow<SheetContent: View>: ViewModifier {
             }
     }
 
-    /// The card runs to the very bottom edge and is rounded at the top only (04.12.: one family, flush to the bottom), on
+    /// The card runs to the very bottom edge and is rounded at the top only (one family, flush to the bottom), on
     /// the phone and the pad alike.
     private var surface: UnevenRoundedRectangle {
         UnevenRoundedRectangle(topLeadingRadius: radius, bottomLeadingRadius: floating ? radius : 0,
                                bottomTrailingRadius: floating ? radius : 0, topTrailingRadius: radius, style: .continuous)
     }
     /// A card that is narrower than the screen (iPad, a phone in landscape) floats: rounded on all four corners with a margin
-    /// below, not a bar that sits flush on the bottom edge (Prüfer #131: „zentrierte Karte mit Rand“).
+    /// below, not a bar that sits flush on the bottom edge (a centred card with a margin).
     private var floating: Bool { cardWidth != .infinity }
 
     /// The home indicator's height; the cancel row must stay above it although the card reaches down to the margin.
     private var homeInset: CGFloat { window.home }
+    /// The room under the card's last row. The card that runs to the edge fills it with its own surface (the row stays above
+    /// the home indicator); the floating card leaves it free: it stands above the indicator and ends right under its last
+    /// row. Both at once (the inset inside, a margin outside) left a dead strip under "Abbrechen" on the iPad and in landscape.
+    private var foot: CGFloat { SwiftlySheetFoot.room(home: homeInset, floating: floating) }
     /// The content is taller than the card may be: it scrolls inside.
     private var scrolls: Bool { contentHeight > contentMax }
     /// What the content may take: the window minus the handle, the home inset and a page margin at the top.
     private var contentMax: CGFloat {
-        max(carrierHeight - SwiftlyPartsTheme.sheetHandleTop - SwiftlyPartsTheme.sheetHandle.height - homeInset - 2 * SwiftlyTokens.Spacing.page, 120)
+        max(carrierHeight - SwiftlyPartsTheme.sheetHandleTop - SwiftlyPartsTheme.sheetHandle.height - foot - 2 * SwiftlyTokens.Spacing.page, 120)
     }
 
     private var sheet: some View {
         ZStack(alignment: .bottom) {
             Rectangle()
                 // The scrim opens with the pull: pulling the card down already brightens the page behind it.
-                .fill(.black.opacity(present && dimmed ? SwiftlyTokens.Colors.surfaceOverlay.alpha * (1 - share) : 0))
+                .fill(SwiftlyTokens.Colors.baseBlack.color.opacity(present && dimmed ? SwiftlyTokens.Colors.surfaceOverlay.alpha * (1 - share) : 0))
                 .ignoresSafeArea()
                 // The same curve as the card; it does not hang on the pull, so the scrim follows the finger one to one.
                 .animation(glide, value: present)
@@ -551,7 +564,7 @@ private struct CardFromBelow<SheetContent: View>: ViewModifier {
             VStack(spacing: 0) {
                 // White, not dark: something darker than the card reads as a hole. Hidden for VoiceOver; the whole card drags.
                 Capsule()
-                    .fill(Color.white.opacity(SwiftlyPartsTheme.sheetHandleOpacity))
+                    .fill(SwiftlyTokens.Colors.baseWhite.color.opacity(SwiftlyPartsTheme.sheetHandleOpacity))
                     .frame(width: SwiftlyPartsTheme.sheetHandle.width, height: SwiftlyPartsTheme.sheetHandle.height)
                     .padding(.top, SwiftlyPartsTheme.sheetHandleTop)
                     // The handle strip always pulls the card, also when the content below scrolls and keeps its own drag.
@@ -573,8 +586,11 @@ private struct CardFromBelow<SheetContent: View>: ViewModifier {
                 .scrollDisabled(!scrolls)
                 .frame(height: min(contentHeight, contentMax))
             }
-            .padding(.bottom, homeInset + (floating ? SwiftlyTokens.Spacing.md : 0))
+            // A pressed last row follows the floating card's round corners.
+            .clipShape(surface)
+            .padding(.bottom, foot)
             .frame(maxWidth: cardWidth, alignment: .leading)
+            .swiftlyFollowsFade()
             .background(alignment: .top) {
                 // The surface reaches further down than the card ever travels: the spring overshoots on opening, and the
                 // phone's card runs beyond the bottom edge.
@@ -582,18 +598,22 @@ private struct CardFromBelow<SheetContent: View>: ViewModifier {
                     .overlay(alignment: .top) { if let light { light } }
                     .clipShape(surface)
                     .swiftlyGlass(.blatt, in: surface)
-                    .padding(.bottom, floating ? SwiftlyTokens.Spacing.md : -SwiftlyPartsTheme.sheetBleed)
+                    .padding(.bottom, floating ? foot : -SwiftlyPartsTheme.sheetBleed)
             }
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardsHeight = $0 }
             // Reduce Motion: no travel, the card only fades in and out (the finger's pull still moves it).
             .offset(x: floating ? window.side : 0,
                     y: (present || reduceMotion ? pull : cardsHeight + SwiftlyPartsTheme.sheetBleed) + window.below)
-            .opacity(reduceMotion && !present ? 0 : 1)
+            .swiftlyFade(!(reduceMotion && !present))
             // The slide-up belongs here, in both directions: whoever presses cancel or taps beside it sets `opened`
             // without animation of their own, and the card must still glide. The finger's momentum lives in the
             // spring-back, which runs via `pull` and does not touch this animation.
-            .modifier(SheetRise(progress: present ? 1 : 0, gone: reportGone))
             .animation(glide, value: present)
+            // The end of that same animation reports the card gone, so nothing is timed. (A modifier that only watched the
+            // travel and handed its content back unchanged was never run by SwiftUI on iOS 27, so the report never came.)
+            .transaction(value: present) { t in
+                if !present { t.addAnimationCompletion(criteria: .removed) { reportGone() } }
+            }
             // The whole card pulls while the content fits. Once it scrolls (the report sheet in the landscape player), the
             // scroll view owns the finger's travel over the content and the handle strip above it pulls the card.
             .gesture(drag, including: scrolls ? .subviews : .all)
@@ -659,25 +679,6 @@ private struct CardFromBelow<SheetContent: View>: ViewModifier {
 #endif
 
 #if !os(macOS) && !os(tvOS)
-/// Reads the card's travel while the card's animation runs (1 = risen, 0 = away; the same curve as the card's offset or
-/// fade) and reports when it is gone: the end of the animation itself, so nothing is timed.
-/// SwiftUI reads `animatableData` on its render thread, so it must not be main-actor bound (it trapped there).
-private struct SheetRise: ViewModifier, Animatable {
-    var progress: Double
-    let gone: () -> Void
-    nonisolated var animatableData: Double {
-        get { progress }
-        set { progress = newValue }
-    }
-    private func report() {
-        if progress <= 0.01 { DispatchQueue.main.async(execute: gone) }
-    }
-    func body(content: Content) -> some View {
-        let _ = report()
-        content
-    }
-}
-
 /// Where the pointer last was in its window (Mac): a menu opens there, at the control that was just clicked.
 @MainActor public enum SwiftlyPointerSpot {
     /// The iPad app on a Mac: choices open as menus, not as cards from below.
@@ -696,7 +697,7 @@ private struct SheetRise: ViewModifier, Animatable {
     /// Where a menu box that opens now hangs: at the pointer, or **where the menu hung that it follows**. A row of an open
     /// menu that opens the next one (the season list's plus, then "Welche Staffeln?") was clicked somewhere low in the first
     /// box; hung at that click the second box, taller than the room left below, slid down to the window's bottom edge
-    /// (Mac test 3: „dass sich das dann unten in der Mitte so klein öffnet“). It takes the first one's place.
+    /// (it opened small at the bottom, off the first box). It takes the first one's place.
     static func menuOpens(_ id: UUID) -> CGPoint? {
         var spot = last
         var follows = true
@@ -749,11 +750,11 @@ private struct MenuAtPointer<SheetContent: View>: View {
             let origin = geo.frame(in: .global).origin
             ZStack(alignment: .topLeading) {
                 if opened {
-                    Color.black.opacity(0.001)
-                        .onTapGesture { withAnimation(.easeOut(duration: 0.12)) { opened = false } }
+                    SwiftlyTokens.Colors.baseHit.color
+                        .onTapGesture { withAnimation(SwiftlyMotion.quick) { opened = false } }
                     // Esc closes the menu, as every Mac menu does, and only the menu (`EscapeLayers`; Pruefer Mac, sort menu).
-                    Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
-                        .swiftlyEscapeLayer { withAnimation(.easeOut(duration: 0.12)) { opened = false } }
+                    Color.clear.frame(width: .zero, height: .zero).accessibilityHidden(true)
+                        .swiftlyEscapeLayer { withAnimation(SwiftlyMotion.quick) { opened = false } }
                     let at = place(in: geo.size, origin: origin)
                     let cardSize = CGSize(width: cardWidth(in: geo.size), height: min(boxSize.height, geo.size.height - 2 * SwiftlyTokens.Spacing.md))
                     ScrollView {
@@ -767,22 +768,21 @@ private struct MenuAtPointer<SheetContent: View>: View {
                     .background(SwiftlyTokens.Colors.surfaceControl.color,
                                 in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                        .strokeBorder(SwiftlyTokens.Colors.borderEdge.color, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous))
-                    .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+                    .shadow(color: SwiftlyTokens.Shadows.popover.color.color, radius: SwiftlyTokens.Shadows.popover.blur, y: SwiftlyTokens.Shadows.popover.y)
                     .offset(x: at.x, y: at.y)
                     // A menu grows out of the spot it was opened from; the centred panel (looks) has no such spot and grows
-                    // from its own middle (Mac: „Nicht irgendwie aus der Mitte oder von unten oder so, sondern
-                    // sehr komisch“). The scale's anchor counts in the card's frame before the offset, which lies in the
+                    // from its own middle (a menu must not grow from the middle or from below). The scale's anchor counts in the card's frame before the offset, which lies in the
                     // window's top left corner, so the card's own corner or middle is named from there (measured in slowed
                     // window frames: with a plain `.center` the left edge stood still and only the right and lower edge grew).
-                    .transition(.asymmetric(insertion: .scale(scale: 0.96, anchor: Self.anchor(of: cardSize, at: at, centered: centered))
+                    .transition(.asymmetric(insertion: .scale(scale: SwiftlyMotion.token(for: .menu).scale ?? 1, anchor: Self.anchor(of: cardSize, at: at, centered: centered))
                                                 .combined(with: .opacity),
                                             removal: .opacity))
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-            .animation(.easeOut(duration: 0.16 * SwiftlyMacZoom.slow), value: opened)
+            .animation(opened ? SwiftlyMotion.menu : SwiftlyMotion.quick, value: opened)
         }
         .ignoresSafeArea()
         .onChange(of: opened, initial: true) { _, now in
@@ -792,7 +792,7 @@ private struct MenuAtPointer<SheetContent: View>: View {
     }
 
     /// Just below and right of the click (18 pt: clear of the chip or button that was clicked, whose lower half the first
-    /// version at 8 pt covered; Emil pass 11.12.), pushed back inside the window when it would run past an edge.
+    /// version at 8 pt covered; a review pass), pushed back inside the window when it would run past an edge.
     /// A menu is narrow; the centred panel (looks) is as wide as the iPad's card, but never wider than the window.
     private func cardWidth(in size: CGSize) -> CGFloat {
         centered ? min(SwiftlyPartsTheme.sheetWidthRegular, size.width - 2 * SwiftlyTokens.Spacing.md) : boxSize.width

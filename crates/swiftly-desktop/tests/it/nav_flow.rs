@@ -1,9 +1,10 @@
 //! Navigation probe/flow: sidebar pages, panels and transitions through the real `Suite` (demo, software renderer).
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use swiftly_desktop::a11y_bridge;
 use swiftly_desktop::suite::Suite;
 use swiftly_layout::Size;
+use swiftly_motion::catalogue::Id;
 use swiftly_ui::{Cx, Env, Idiom};
 
 const STEP: f64 = 1000.0 / 60.0;
@@ -18,6 +19,14 @@ fn run_for(s: &mut Suite, now: &mut f64, ms: f64) {
 }
 
 fn tap_label(s: &mut Suite, now: &mut f64, label: &str) -> bool {
+    // The Mac's sidebar has no Downloads row and no account footer (`MainView.swift:1297-1300`): Downloads opens with
+    // Ctrl+5 (`cmd.downloads`), the account through the avatar in the top row ("Profil").
+    if label == "Downloads" {
+        let ok = s.run_command("cmd.downloads", *now);
+        *now += 1.0;
+        return ok;
+    }
+    let label = if label == "Konto" { "Profil" } else { label };
     let (title, tree) = s.a11y_nodes();
     let built = a11y_bridge::build(title, &tree, 1.0);
     let id = built
@@ -31,6 +40,9 @@ fn tap_label(s: &mut Suite, now: &mut f64, label: &str) -> bool {
     };
     s.touch_down(x, y, *now);
     s.touch_up(x, y, *now + 40.0);
+    if label == "Suche" {
+        s.type_text("N");
+    }
     *now += 80.0;
     true
 }
@@ -97,18 +109,70 @@ fn sidebar_pages_are_sections_with_the_right_highlight() {
     );
 }
 
+/// The X of the profile place (`forms::place_page`: 40 pt circle, top 34, right margin 30.5).
+fn tap_place_close(s: &mut Suite, now: &mut f64) {
+    let [left, top, w, h] = s.top_frame_of("place:close").expect("profile close");
+    let (x, y) = (left + w / 2.0, top + h / 2.0);
+    s.touch_down(x, y, *now);
+    s.touch_up(x, y, *now + 40.0);
+    *now += 80.0;
+}
+
 #[test]
-fn settings_slide_in_selected_and_slide_out_to_the_right_for_every_page() {
+fn desktop_profile_accepts_the_upper_half_of_the_moving_x() {
+    let (mut suite, mut now) = app();
+    let scale = swiftly_desktop::desk::render_factor();
+    assert!(suite.open_settings(now));
+    run_for(&mut suite, &mut now, 100.0);
+    let [x, y, w, h] = suite.top_frame_of("place:close").expect("visible X");
+    assert!(y > 34.0 / swiftly_desktop::desk::BASE_FACTOR && y + h < SIZE.1);
+    assert_eq!(swiftly_desktop::desk::render_factor(), scale);
+    suite.touch_down(x + w * 0.5, y + h * 0.2, now);
+    run_for(&mut suite, &mut now, 40.0);
+    suite.touch_up(x + w * 0.5, y + h * 0.2, now);
+    assert_eq!(suite.take_window_action(), None);
+    run_for(&mut suite, &mut now, 800.0);
+    assert_eq!(suite.form_open(), None);
+    assert_eq!(swiftly_desktop::desk::render_factor(), scale);
+}
+
+#[test]
+fn desktop_profile_cover_keeps_the_page_behind_still() {
+    let (mut suite, mut now) = app();
+    assert!(suite.open_settings(now));
+    for _ in 0..8 {
+        now += STEP;
+        let (_, wants) = suite.frame(now);
+        assert!(wants, "the profile cover is still moving");
+        assert_eq!(
+            suite.below_shift(),
+            0.0,
+            "the page behind must not slide sideways"
+        );
+    }
+    run_for(&mut suite, &mut now, 700.0);
+    assert!(!suite.sidebar_shown(), "the settled cover fills the window");
+    assert!(suite.back(now));
+    now += STEP;
+    suite.frame(now);
+    assert_eq!(
+        suite.below_shift(),
+        0.0,
+        "closing keeps the same underlying position"
+    );
+    run_for(&mut suite, &mut now, 700.0);
+    assert_eq!(suite.form_open(), None);
+    assert!(suite.sidebar_shown());
+}
+
+/// The X closes the Catalyst profile cover and returns to the section it covers.
+#[test]
+fn settings_open_over_every_page_and_the_x_gives_the_page_back() {
     use swiftly_desktop::nav_machine::Selected;
-    for (label, tab) in [
-        ("Start", 0),
-        ("Filme", 1),
-        ("Serien", 2),
-        ("Suche", 3),
-        ("Merkliste", 4),
-        ("Downloads", 5),
-    ] {
+    for (label, tab) in [("Start", 0), ("Filme", 1), ("Serien", 2), ("Merkliste", 4)] {
         let (mut s, mut now) = app();
+        assert!(tap_label(&mut s, &mut now, label));
+        run_for(&mut s, &mut now, 700.0);
         assert!(tap_label(&mut s, &mut now, "Konto"));
         run_for(&mut s, &mut now, 700.0);
         assert_eq!(
@@ -116,50 +180,24 @@ fn settings_slide_in_selected_and_slide_out_to_the_right_for_every_page() {
             (Some("settings"), Selected::Settings),
             "{label}"
         );
-        assert!(tap_label(&mut s, &mut now, label));
-        // The highlight moves at once; the panel is still on its way out to the right and the page behind travels in.
-        now += STEP;
-        let _ = s.frame(now);
-        assert_ne!(s.selected(), Selected::Settings, "{label}: highlight");
-        let mut shifts = Vec::new();
+        assert!(!s.sidebar_shown(), "{label}: the sheet covers the sidebar");
+        tap_place_close(&mut s, &mut now);
         let mut frames = 0;
         while s.form_open().is_some() && frames < 90 {
             now += STEP;
             let _ = s.frame(now);
-            shifts.push(s.below_shift());
             frames += 1;
-            if frames == 10 {
-                dump(
-                    &mut s,
-                    now,
-                    "target/nav-frames",
-                    &format!("panel-out-{tab}-f10"),
-                );
-            }
         }
-        if tab != 5 {
-            assert_eq!(s.form_open(), None, "{label}: the panel must leave");
-            assert_eq!(s.tab(), tab, "{label}");
-            assert!(
-                shifts.iter().any(|d| *d < -1.0),
-                "{label}: the page behind must travel in from the left ({shifts:?})"
-            );
-            assert!(
-                shifts.windows(2).all(|w| w[1] >= w[0] - 0.5),
-                "{label}: it moves left to right only"
-            );
-        } else {
-            run_for(&mut s, &mut now, 900.0);
-            assert_eq!(
-                (s.form_open(), s.selected()),
-                (Some("downloads"), Selected::Downloads)
-            );
-        }
+        run_for(&mut s, &mut now, 400.0);
+        assert_eq!(s.form_open(), None, "{label}: the panel must leave");
+        assert_eq!(s.tab(), tab, "{label}");
+        assert_ne!(s.selected(), Selected::Settings, "{label}: highlight");
+        assert!(s.sidebar_shown(), "{label}: the sidebar is back");
     }
 }
 
 #[test]
-fn going_back_moves_the_page_behind_from_left_to_right() {
+fn title_entry_and_back_keep_the_underlying_page_stationary() {
     let (mut s, mut now) = app();
     assert!(tap_label(&mut s, &mut now, "Filme"));
     run_for(&mut s, &mut now, 700.0);
@@ -200,19 +238,8 @@ fn going_back_moves_the_page_behind_from_left_to_right() {
         }
     }
     eprintln!("enter dx {enter:?}\nleave dx {leave:?}");
-    assert!(
-        enter.iter().any(|d| *d < -50.0),
-        "the page behind moves back on push"
-    );
-    assert!(
-        leave.iter().any(|d| *d < -50.0),
-        "the page behind must travel on pop: {leave:?}"
-    );
-    let moving: Vec<f32> = leave.iter().copied().filter(|d| *d != 0.0).collect();
-    assert!(
-        moving.windows(2).all(|w| w[1] >= w[0] - 0.5),
-        "left to right only: {moving:?}"
-    );
+    assert!(enter.iter().chain(&leave).all(|dx| *dx == 0.0));
+    assert!(!s.top_open());
 }
 
 #[test]
@@ -274,13 +301,8 @@ fn selected_labels(s: &Suite) -> Vec<String> {
 
 #[test]
 fn the_rendered_sidebar_follows_the_machine_for_settings() {
-    for (label, other) in [
-        ("Start", "Start"),
-        ("Filme", "Filme"),
-        ("Serien", "Serien"),
-        ("Merkliste", "Merkliste"),
-        ("Downloads", "Downloads"),
-    ] {
+    for (label, other) in [("Start", "Start"), ("Filme", "Filme"), ("Serien", "Serien")] {
+        // (No Merkliste here: its heading is no row with a selected state on the Mac's sidebar.)
         let (mut s, mut now) = app();
         assert!(tap_label(&mut s, &mut now, label));
         run_for(&mut s, &mut now, 700.0);
@@ -291,13 +313,13 @@ fn the_rendered_sidebar_follows_the_machine_for_settings() {
         );
         assert!(tap_label(&mut s, &mut now, "Konto"));
         run_for(&mut s, &mut now, 700.0);
-        assert_eq!(
-            selected_labels(&s),
-            ["Konto"],
-            "{label}: with the settings open only the account card is selected"
+        assert!(
+            selected_labels(&s).is_empty(),
+            "{label}: with the settings open no sidebar row is selected (the avatar is no row): {:?}",
+            selected_labels(&s)
         );
-        // Back out through the account card (a second tap closes the panel) and the page row is selected again.
-        assert!(tap_label(&mut s, &mut now, label));
+        // Back out through the sheet's X (Catalyst pass: the sidebar is covered, no row to tap) and the page row is selected again.
+        tap_place_close(&mut s, &mut now);
         run_for(&mut s, &mut now, 900.0);
         assert!(
             selected_labels(&s).contains(&other.to_owned()),
@@ -305,8 +327,8 @@ fn the_rendered_sidebar_follows_the_machine_for_settings() {
             selected_labels(&s)
         );
         assert!(
-            !selected_labels(&s).contains(&"Konto".to_owned()),
-            "{label}: the card must not stay selected"
+            !selected_labels(&s).contains(&"Profil".to_owned()),
+            "{label}: the avatar must not stay selected"
         );
     }
 }
@@ -335,10 +357,10 @@ fn back_from_add_server_returns_to_settings() {
     assert_eq!(s.tab(), 0);
 }
 
-/// Leaving Downloads for another page only fades the new page in: the old page is already gone, so a fade out of the
-/// area behind it would flash that area for a moment (disappear, fade in, disappear, fade in).
+/// Leaving Downloads for another page only brings the new page in: the old page is gone at once, so nothing of it (or of
+/// the area behind it) flashes in between (`Shared/Style.swift` `SectionContent`: only what comes in moves).
 #[test]
-fn leaving_downloads_only_fades_the_new_page_in() {
+fn leaving_downloads_only_brings_the_new_page_in() {
     let (mut s, mut now) = app();
     assert!(tap_label(&mut s, &mut now, "Downloads"));
     run_for(&mut s, &mut now, 700.0);
@@ -347,40 +369,40 @@ fn leaving_downloads_only_fades_the_new_page_in() {
     now += 40.0;
     let _ = s.frame(now);
     assert_eq!(s.tab(), 4);
-    assert!(s.fade_in_only(), "no fade out of the page behind Downloads");
+    assert_eq!(s.form_open(), None, "Downloads is gone with the click");
+    assert!(s.section_running(), "the new page comes in");
     run_for(&mut s, &mut now, 700.0);
-    assert!(!s.fade_in_only());
+    assert!(!s.section_running());
 }
 
-/// Downloads fades in as quickly as any other page (0.22 s). The fade curve carries a 0.12 s delay for the old page's
-/// time to leave; Downloads has no old page, and keeping the delay made its fade start late and last 0.34 s.
+/// Downloads comes in like any other section: at once and as long as `motion.section` takes (`Theme.sectionSwitch`), with
+/// no wait for the page that left.
 #[test]
-fn the_downloads_page_fades_in_without_a_delay() {
+fn the_downloads_page_comes_in_without_a_delay() {
+    let whole = Id::Section.curve().settle_seconds() * 1000.0;
+    assert_eq!(Id::Section.entry().delay, 0.0);
     let (mut s, mut now) = app();
     assert!(tap_label(&mut s, &mut now, "Downloads"));
-    // The tap's frames: the fade started when the page opened (within the next two frames).
+    // The tap's frames: the page started to come in when it opened (within the next two frames).
     let t0 = now;
-    while !s.downloads_fade_running() && now < t0 + 200.0 {
+    while !s.section_running() && now < t0 + 200.0 {
         now += STEP;
         let _ = s.frame(now);
     }
-    assert!(
-        s.downloads_fade_running(),
-        "the fade runs when the page opens"
-    );
+    assert!(s.section_running(), "it comes in when the page opens");
     let started = now;
-    run_for(&mut s, &mut now, 150.0);
-    assert!(s.downloads_fade_running(), "still fading 150 ms in");
-    run_for(&mut s, &mut now, 150.0);
+    run_for(&mut s, &mut now, whole / 2.0);
+    assert!(s.section_running(), "still coming in half way");
+    run_for(&mut s, &mut now, whole / 2.0 + 3.0 * STEP);
     assert!(
-        !s.downloads_fade_running(),
-        "done {} ms after it started (0.22 s curve)",
+        !s.section_running(),
+        "done {} ms after it started (the curve takes {whole} ms)",
         now - started
     );
 }
 
-/// The darkest content-area pixel of every frame while an area change runs: the Mac cross fades over the window ground
-/// (10), so the content area never goes darker than the ground, also between the old page leaving and the new one coming.
+/// The darkest content-area pixel of every frame while an area change runs: the new page stands on the page ground (10)
+/// from its first frame, so the content area never goes darker than the ground.
 fn darkest_content_pixel_during(s: &mut Suite, now: &mut f64, ms: f64) -> u8 {
     let end = *now + ms;
     let mut lowest = 255u8;
@@ -429,8 +451,8 @@ fn drawn_samples(s: &mut Suite, list: &swiftly_render::DrawList) -> usize {
     n
 }
 
-/// The content area is never only the ground while an area changes: the old page stays until the new one draws over it
-/// (one cross fade), as the Mac's section switch never shows an empty window between two pages.
+/// The content area is never only the ground while an area changes: the new page stands there at full strength from its
+/// first frame and only grows the last hair (`SectionContent`), so no empty window shows between two pages.
 #[test]
 fn a_tab_change_never_shows_only_the_ground() {
     let (mut s, mut now) = app();
@@ -512,7 +534,7 @@ fn the_add_sheet_floats_over_the_title_page_not_the_downloads_page() {
     );
 }
 
-/// The add sheet comes from the More menu: the Mac shows no menu while the sheet is up, and none after it closes. The
+/// The add sheet opens while the More menu is open: no menu shows while the sheet is up, and none after it closes. The
 /// window title stays the title page's, not "Downloads".
 #[test]
 fn the_more_menu_is_closed_by_its_sheet_and_the_title_stays_the_page() {
@@ -587,7 +609,7 @@ fn open_a_tile(s: &mut Suite, now: &mut f64) -> Option<(f32, f32)> {
 }
 
 #[test]
-fn a_click_during_the_back_slide_opens_the_tile_behind() {
+fn a_click_while_the_page_fades_out_opens_the_tile_behind() {
     let (mut s, mut now) = app();
     assert!(tap_label(&mut s, &mut now, "Filme"));
     run_for(&mut s, &mut now, 700.0);
@@ -596,18 +618,18 @@ fn a_click_during_the_back_slide_opens_the_tile_behind() {
     assert!(s.title_open());
     let pushes = s.pushes();
     assert!(s.back(now));
-    // 100 ms later the page is still sliding out; the click on the same tile must open it again.
+    // 100 ms later the page is still fading out; the click on the same tile must open it again.
     run_for(&mut s, &mut now, 100.0);
     assert!(
         !s.top_open() && s.top_kind().is_some(),
-        "the page is still sliding out"
+        "the page is still fading out"
     );
     s.touch_down(x, y, now);
     s.touch_up(x, y, now + 40.0);
     run_for(&mut s, &mut now, 400.0);
     assert!(
         s.pushes() > pushes,
-        "the click during the slide opened no page"
+        "the click during the fade opened no page"
     );
     assert!(s.title_open());
 }

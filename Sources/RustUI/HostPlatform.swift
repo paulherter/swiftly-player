@@ -38,7 +38,7 @@ enum HostPlatform {
         return URLSession(configuration: c, delegate: RedirectGuard(), delegateQueue: nil)
     }()
 
-    private static let httpCall: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<UInt8>?, Int, Int32, UnsafeMutablePointer<Int>?) -> UnsafeMutablePointer<UInt8>? = { _, method, url, headers, body, bodyLen, timeoutMs, outLen in
+    private static let httpCall: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<UInt8>?, Int, Int32, Int32, UnsafeMutablePointer<Int>?) -> UnsafeMutablePointer<UInt8>? = { _, method, url, headers, body, bodyLen, timeoutMs, redirects, outLen in
         #if DEBUG
         dispatchPrecondition(condition: .notOnQueue(.main))  // blocks on a semaphore: never on the main thread
         #endif
@@ -55,10 +55,13 @@ enum HostPlatform {
         if timeoutMs > 0 { request.timeoutInterval = Double(timeoutMs) / 1000 }
         let wait = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var answer = Data()
-        session.dataTask(with: request) { data, response, error in
+        let task = session.dataTask(with: request) { data, response, error in
             answer = encode(data: data, response: response, error: error, fallback: u)
             wait.signal()
-        }.resume()
+        }
+        // The rule of the core travels with the task: one session serves every request.
+        task.taskDescription = RedirectRule(rawValue: redirects)?.name ?? RedirectRule.refuse.name
+        task.resume()
         wait.wait()
         guard let out = malloc(answer.count)?.assumingMemoryBound(to: UInt8.self) else { return nil }
         answer.copyBytes(to: out, count: answer.count)
@@ -119,6 +122,25 @@ enum HostPlatform {
     private static let releaseBuffer: @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void = { _, ptr in free(ptr) }
 }
 
+/// What the core lets a request do with a redirect (`redirect_rule` in `platform.rs`). A redirect that is not followed
+/// comes back as the answer.
+enum RedirectRule: Int32 {
+    case follow = 0
+    case keepMethod = 1
+    case refuse = 2
+
+    var name: String { "redirects:\(rawValue)" }
+
+    /// Whether a request sent as `original` may go on as `redirected`; a missing method counts as GET.
+    static func allows(_ description: String?, original: String?, redirected: String?) -> Bool {
+        switch description {
+        case RedirectRule.follow.name: true
+        case RedirectRule.keepMethod.name: (original ?? "GET").uppercased() == (redirected ?? "GET").uppercased()
+        default: false
+        }
+    }
+}
+
 /// As `RedirectGuard` of the real app: a redirect to another origin keeps only Accept, User-Agent and (with a body)
 /// Content-Type, so the token never leaves its server.
 final class RedirectGuard: NSObject, URLSessionTaskDelegate {
@@ -126,6 +148,8 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest
     ) async -> URLRequest? {
+        guard RedirectRule.allows(task.taskDescription, original: task.originalRequest?.httpMethod, redirected: request.httpMethod)
+        else { return nil }
         var next = request
         let from = task.originalRequest?.url
         let hasBody = next.httpBody != nil || next.httpBodyStream != nil

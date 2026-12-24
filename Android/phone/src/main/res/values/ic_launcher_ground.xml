@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ground of the home screen icon: the iPhone's own (`AppIcon.appiconset`). -->
+<resources>
+    <color name="ic_launcher_ground">#FF0A0A0B</color>
+</resources>

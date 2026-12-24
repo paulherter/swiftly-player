@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -25,7 +26,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.Offering
@@ -33,7 +33,6 @@ import de.paulherter.swiftly.SheetRequest
 import de.paulherter.swiftly.SharedGroup
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.Choice
-import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.takeoverIcon
 import de.paulherter.swiftly.werWatch
 import de.paulherter.swiftly.stateTextOf
@@ -120,16 +119,19 @@ fun TvReturnPathStrip(app: SwiftlyApplication) {
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         AnimatedVisibility(name != null, enter = fadeIn(tween(220)), exit = fadeOut(tween(220))) {
-            Row(Modifier.padding(bottom = TvTheme.edgeTop).clip(RoundedCornerShape(50)).background(Theme.area)
-                    .padding(start = 22.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            Row(Modifier.padding(bottom = TvTheme.edgeTop).clip(RoundedCornerShape(50)).background(Theme.raised)
+                    .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(translated("%@ verlassen", remembered[0].orEmpty()), style = TvTheme.body, color = Theme.font,
+                Text(translated("%@ verlassen", remembered[0].orEmpty()), style = TvTheme.body, color = Theme.fontText,
                      maxLines = 1, overflow = TextOverflow.Ellipsis)
                 FocusArea(Modifier.focusRequester(button).onFocusChanged { hasFocus = it.hasFocus }, magnifier = TvTheme.focusPillMagnifier,
                     perform = { run.launch { withContext(Dispatchers.IO) { app.rk.syncPlayAgainJoin().await() } } }) { focus ->
-                    Text(translated("Wieder beitreten"), style = TvTheme.button, color = if (focus) Theme.reason else Theme.accent,
-                         modifier = Modifier.clip(RoundedCornerShape(50)).background(if (focus) TvTheme.focusWhite else Color.Transparent)
-                             .padding(horizontal = 14.dp, vertical = 6.dp))
+                    // The badge of another device (tvOS `.tvBadge(otherDevice: true)`), as in the top bar: 64 pt high, a tint of the accent at rest.
+                    Box(Modifier.height(32.dp).clip(RoundedCornerShape(50)).background(Theme.reason)
+                            .background(if (focus) TvTheme.focusWhite else Theme.accent.copy(alpha = 0.18f)).padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center) {
+                        Text(translated("Wieder beitreten"), style = TvTheme.button, color = if (focus) Theme.reason else Theme.accent, maxLines = 1)
+                    }
                 }
             }
         }

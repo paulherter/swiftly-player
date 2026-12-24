@@ -49,6 +49,7 @@ fn a_change_made_while_a_push_is_on_its_way_reaches_the_server() {
         device_id: "device-1".into(),
         plex_machine_id: None,
         plex_account_token: None,
+        plex_is_local: None,
     };
     let core = SettingsSyncCore::new(&server, &common::script::host(), &account).unwrap();
     let store: Arc<dyn KeyValueStore> = device.clone();

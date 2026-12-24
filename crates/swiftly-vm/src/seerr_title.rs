@@ -5,7 +5,6 @@
 // l10n:key-fns make choice
 
 use std::collections::BTreeSet;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use swiftly_l10n::{Arg, Locale, Translator};
 use swiftly_seerr::models::{TmdbSize, tmdb_image};
@@ -82,10 +81,7 @@ pub fn short_date(t: &Translator, date: &str) -> String {
 /// one). `iso` is the server's timestamp; text that does not read comes back as it is. Days are UTC
 /// days. The one place every platform takes a comment or issue time from.
 pub fn when_text(t: &Translator, iso: &str) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64());
-    when_text_at(t, iso, now)
+    when_text_at(t, iso, crate::host::wall_secs())
 }
 
 /// [`when_text`] with the current time given (seconds since 1970).
@@ -301,11 +297,7 @@ pub fn quota_line(t: &Translator, art: &str, part: &QuotaPart) -> Option<(String
 
 /// Today as `yyyy-mm-dd` (UTC).
 pub fn today_utc() -> String {
-    date_utc(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0.0, |d| d.as_secs_f64()),
-    )
+    date_utc(crate::host::wall_secs())
 }
 
 /// `yyyy-mm-dd` (UTC) of seconds since 1970.
@@ -1287,7 +1279,7 @@ fn season_rows(
                 .find(|s| s.season_number == n)
                 .map(|s| s.episode_count)
                 .filter(|e| *e > 0)
-                .map(|e| t.t_args("%lld Folgen", &[Arg::Int(e)]));
+                .map(|e| t.plural("%lld Folgen", e, &[]));
             let episode_list = c
                 .info
                 .seasons

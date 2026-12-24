@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use swiftly_net::HttpTransport;
 use swiftly_seerr::issues::{Issue, IssueFilter, IssueKind, IssueQuery, IssueSpec};
-use swiftly_seerr::requests::{RequestFilter, RequestQuery};
+use swiftly_seerr::types::RequestStatus;
 use swiftly_seerr::{AskError, CookieJar, SeerrClient};
 
 use crate::seerr_admin::{
@@ -38,7 +38,8 @@ pub struct SeerrRequestCard {
 }
 
 /// Reads request `id` as a card: the row on top as `scope` lists it (the account's own list can withdraw, the queue
-/// decides) and the detail lines under it. `None` when Seerr cannot be asked or does not know the request.
+/// decides) and the detail lines under it. An own waiting request can be withdrawn on its card in both scopes: the
+/// card is where the person looks for it, also when they may decide requests. `None` when Seerr cannot be asked or does not know the request.
 pub(crate) async fn read_card<T: HttpTransport, J: CookieJar>(
     hub: &Arc<SeerrHub<T, J>>,
     scope: RequestScope,
@@ -55,12 +56,19 @@ pub(crate) async fn read_card<T: HttpTransport, J: CookieJar>(
     };
     let rows = request_detail_rows(&hub.locale_of(), &req, service.as_ref());
     let cache = lock(&hub.titles).clone();
+    let own;
     let mut vm = {
         let v = lock(&hub.vm);
+        own = req
+            .requested_by
+            .as_ref()
+            .is_some_and(|u| u.id == v.user_id());
         SeerrRequestsVm::new(hub.locale_of(), &today_utc(), scope, v.user_id(), v.perms())
     };
+    let waiting = req.status == RequestStatus::Pending;
     vm.loaded(Ok(vec![req]));
-    let row = vm.info(&cache).rows.into_iter().next()?;
+    let mut row = vm.info(&cache).rows.into_iter().next()?;
+    row.can_withdraw |= own && waiting;
     Some(SeerrRequestCard { row, rows })
 }
 
@@ -145,10 +153,15 @@ impl<T: HttpTransport, J: CookieJar> SeerrAdminScreen<T, J> {
             },
             None => Err(AskError::SessionLost),
         };
+        let withdrawn = verdict == Verdict::Withdraw && result.is_ok();
         if let Some(vm) = self.queue_vm().as_mut() {
             vm.verdict_done(id, verdict, result);
         }
-        let _ = self.hub.refresh_counts().await;
+        if withdrawn {
+            crate::seerr_my_requests::withdrawn(&self.hub, id).await;
+        } else {
+            let _ = self.hub.refresh_counts().await;
+        }
         self.requests()
     }
 
@@ -162,7 +175,10 @@ impl<T: HttpTransport, J: CookieJar> SeerrAdminScreen<T, J> {
             vm.begin_action();
         }
         let result = call(c, id).await;
-        if let Some(vm) = self.issues_vm().as_mut() {
+        if let Some(vm) = self.issues_vm().as_mut()
+            // An error belongs on the page of its own issue only.
+            && (result.is_ok() || vm.open_id() == Some(id))
+        {
             vm.action_done(result);
         }
         self.issue_detail(false)
@@ -271,12 +287,7 @@ impl<T: HttpTransport, J: CookieJar> SeerrAdminScreen<T, J> {
         }
         let rows = match self.hub.client() {
             Some(c) => c
-                .request_list(&RequestQuery {
-                    filter: RequestFilter::All,
-                    by_modified: true,
-                    take: 100,
-                    ..RequestQuery::default()
-                })
+                .request_list(&crate::seerr_my_requests::queue_query())
                 .await
                 .map(|p| p.results),
             None => Err(AskError::SessionLost),

@@ -11,6 +11,10 @@ publish.workspace = true
 # The texts of the direct distribution (supporter key, website link; `direct-only.txt`). The Play core is built without
 # it and does not contain them; direct builds, the desktop apps and the tests turn it on.
 supporter-key = []
+# The texts of connecting devices (`translations/<lang>/share.json`), and those of the device that is connected
+# (`share-receive.json`). A build without the switch does not contain them; an Apple core never turns the second one on.
+share = []
+share-receive = ["share"]
 
 [dependencies]
 swiftly-net = { path = "../swiftly-net", default-features = false }

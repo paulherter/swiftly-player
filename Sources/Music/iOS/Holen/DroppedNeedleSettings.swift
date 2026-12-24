@@ -6,6 +6,9 @@ import SwiftlyMusicCore
 /// account, the way the Player does for Seerr. The password is asked only when this device does not have it (the account
 /// signed in before DroppedNeedle existed); it stays in the Keychain on this device. Only Jellyfin accounts get this row.
 struct DroppedNeedleSettingsScreen: View {
+    /// A product name and the start of an address: the same in every language.
+    private static let product = "DroppedNeedle"
+    private static let addressStart = "https://"
     @Environment(\.dismiss) private var back
     @Environment(\.horizontalSizeClass) private var sizeClass
     private let session = AppCore.shared.session
@@ -25,7 +28,7 @@ struct DroppedNeedleSettingsScreen: View {
                     .growing(Theme.bodyStep)
                     .foregroundStyle(Theme.fontQuiet)
                 MusicField(label: String(localized: "Server-Adresse"), text: $address, kind: .address, focus: $focus,
-                           placeholder: "https://", submit: connect)
+                           placeholder: Self.addressStart, submit: connect)
                 if needsPassword {
                     Text("Gib dein Jellyfin-Passwort einmal ein. Es bleibt auf diesem Gerät.")
                         .growing(Theme.captionDefaultStep)
@@ -49,7 +52,7 @@ struct DroppedNeedleSettingsScreen: View {
             .padding(.top, 8)   // token-lint: allow under the subpage header
         }
         .scrollDismissesKeyboard(.interactively)
-        .fadingUnderSubpageHeader(title: "DroppedNeedle") { back() }
+        .fadingUnderSubpageHeader(title: Self.product) { back() }
         .background(Theme.reason.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .background(MusicSwipeBack())

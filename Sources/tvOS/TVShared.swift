@@ -368,18 +368,35 @@ extension TitleAction {
     @MainActor
     static func withWatched(_ menu: [MenuEntry], watched: Bool, toggle: @escaping () -> Void,
                             trailer: (() -> Void)? = nil,
+                            elsewhere: (() -> Void)? = nil,
                             entry: (MenuEntry) -> TitleAction) -> [TitleAction] {
-        var actions = menu.map(entry)
+        // One "Abspielen auf …" action for all devices: the per-device entries leave this list, the caller opens a
+        // picker from `elsewhere`. Order by `TitleActionRank`, ties keep the core's order.
+        var actions = menu.filter { if case .playOn = $0.kind { return false } else { return true } }.map { e -> TitleAction in
+            var a = entry(e); a.rank = TitleActionRank.of(e.kind); return a
+        }
         // The trailer is always the first entry (phone and tablet put it there too): the core lists it only with the download
         // field on, so a title without that field lost it on the TV.
         if let trailer, !menu.contains(where: { $0.kind == .trailer }) {
-            actions.insert(TitleAction(symbol: "film", text: "Trailer", perform: trailer), at: 0)
+            var a = TitleAction(symbol: "film", text: "Trailer", perform: trailer); a.rank = TitleActionRank.trailer
+            actions.append(a)
         }
-        let watchedEntry = TitleAction(symbol: watched ? "eye.slash" : "checkmark.circle",
+        var watchedEntry = TitleAction(symbol: watched ? "eye.slash" : "checkmark.circle",
                                        text: watched ? "Als ungesehen markieren" : "Als gesehen markieren", perform: toggle)
-        let shift = actions.count - menu.count
-        let at = menu.firstIndex { $0.kind == .together }.map { $0 + shift } ?? actions.count
-        actions.insert(watchedEntry, at: at)
-        return actions
+        watchedEntry.rank = TitleActionRank.watched
+        actions.append(watchedEntry)
+        if let elsewhere {
+            var a = TitleAction(symbol: "tv", text: "Abspielen auf …", perform: elsewhere); a.rank = TitleActionRank.elsewhere
+            actions.append(a)
+        }
+        return actions.ranked()
+    }
+}
+
+
+extension Array where Element == TitleAction {
+    /// By `rank`, ties in their given order.
+    func ranked() -> [TitleAction] {
+        enumerated().sorted { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }.map(\.element)
     }
 }

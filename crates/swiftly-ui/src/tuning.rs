@@ -33,8 +33,6 @@ pub const PAN_VELOCITY_WINDOW_MS: f64 = 100.0;
 
 // ---- Motion ---------------------------------------------------------------------------------------------------
 
-/// Seconds of every curve under Reduce Motion (linear). Source: D2 Tuning ("every curve linear 0.14"), known as spec.
-pub const REDUCE_MOTION_SECONDS: f64 = 0.14;
 /// Control points of ease-out `(x1, y1, x2, y2)`. Source: `CAMediaTimingFunction(name: .easeOut)` = (0, 0, 0.58, 1), known.
 pub const EASE_OUT: (f64, f64, f64, f64) = (0.0, 0.0, 0.58, 1.0);
 
@@ -92,15 +90,15 @@ pub const FOCUS_SCALE_SMALL: f32 = 1.1;
 /// Magnification of wide items. Source: Swift `TVSpec.focusMagnifierWide`, known.
 pub const FOCUS_SCALE_WIDE: f32 = 1.03;
 /// Alpha of the lift shadow at full focus. Source: Swift `lift()` (black .12), known.
-pub const FOCUS_SHADOW_ALPHA: f32 = 0.12;
+pub const FOCUS_SHADOW_ALPHA: f32 = swiftly_design::look_generated::shadow::LIFT.alpha as f32;
 /// Blur (pt) of the lift shadow. Source: Swift `lift()` (radius 6), known.
-pub const FOCUS_SHADOW_BLUR: f32 = 6.0;
+pub const FOCUS_SHADOW_BLUR: f32 = swiftly_design::look_generated::shadow::LIFT.blur as f32;
 /// Vertical offset (pt) of the lift shadow. Source: Swift `lift()` (y 2), known.
-pub const FOCUS_SHADOW_DY: f32 = 2.0;
+pub const FOCUS_SHADOW_DY: f32 = swiftly_design::look_generated::shadow::LIFT.y as f32;
 /// Alpha of the optional accent glow at full focus. Source: estimated (the Swift app has no glow).
-pub const FOCUS_GLOW_ALPHA: f32 = 0.35;
+pub const FOCUS_GLOW_ALPHA: f32 = swiftly_design::look_generated::shadow::FOCUS_GLOW.alpha as f32;
 /// Blur (pt) of the optional glow. Source: estimated.
-pub const FOCUS_GLOW_BLUR: f32 = 14.0;
+pub const FOCUS_GLOW_BLUR: f32 = swiftly_design::look_generated::shadow::FOCUS_GLOW.blur as f32;
 /// The focused item is kept this far (pt) inside the edges of the scroll views it sits in. Source: estimated.
 pub const FOCUS_REVEAL_MARGIN_PT: f32 = 48.0;
 /// Room (pt) above and below the tiles of a tv rail so the lifted tile is not cut by the scroll view's clip. Source: estimated (6 % of 312 pt is 9.4 pt per side, plus the shadow).

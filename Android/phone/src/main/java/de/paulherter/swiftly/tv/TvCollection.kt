@@ -14,16 +14,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import de.paulherter.swiftly.*
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Glyph
+import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.launch
@@ -54,27 +55,34 @@ fun TvCollection(app: SwiftlyApplication, target: Destination, open: (Destinatio
     val run = rememberCoroutineScope()
     LaunchedEffect(state, state.sorting, state.filter) { state.load(app.rk) }
     de.paulherter.swiftly.WatchStateChange(app) { state.load(app.rk) }
+    LaunchedEffect(state) { de.paulherter.swiftly.followListsStale(app, { state.running > 0 }) { state.load(app.rk) } }
     val focus = firstFocus(!state.loads)
     val lattice = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val spot = remember(state) { TvGridSpot() }
+    val ride = tvTween<Float>(TV_SELECT_MS)
+    val jumps = remember(state) { TvLetterJumps() }
+    fun jump(letter: String, focusToo: Boolean) = jumps.start(run) {
+        state.jumpTarget(app.rk, letter)?.let { tvGridTo(lattice, it, ride); if (focusToo) spot.take(it) }
+    }
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
-        TvGrid(state.items, { run.launch { state.loadMore(app.rk) } }, focus, open, loads = state.loads, withUnderRow = false,
-                 lattice = lattice, header = {
+        TvGrid(state.items, { run.launch { state.loadMore(app.rk) } }, focus, open, paged = state, loads = state.loads, withUnderRow = false,
+                 lattice = lattice, spot = spot, header = {
             Column(Modifier.padding(bottom = 10.dp)) {
                 // The name comes from the server and is not translated, like the genre page title.
-                Text(target.name, style = TvTheme.rail, color = Theme.font, maxLines = 1,
-                     modifier = Modifier.padding(top = 48.dp, bottom = TvTheme.titleSpacing))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    state.filterSelection.forEach { f -> TvChip(Choices.text(Choices.filter, f), state.filter == f) { state.filter = f } }
-                    Spacer(Modifier.weight(1f))
-                    if (state.total > 0) Text(translated("%lld · sortiert nach", state.total), style = TvTheme.small, color = Theme.fontQuiet)
-                    TvCapsule(Choices.text(Choices.sortings, state.sorting)) {
-                        app.sheet.value = SheetRequest(translated("Sortieren"), Choices.sortings, state.sorting) { state.sorting = it }
-                    }
+                Text(target.name, style = TvTheme.rail, color = Theme.fontText, maxLines = 1,
+                     modifier = Modifier.padding(top = 48.dp, bottom = tvDp(48f)))
+                // The library's row: filter and order as one capsule each, only the count on the right (tvOS `LibraryView.chipRail`).
+                Row(Modifier.height(TvTheme.chipHeight), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.sm))) {
+                    TvCapsuleWithPanel(Choices.text(Choices.filter, state.filter), Glyph.Filter, state.filterSelection.map { Choice(it, Choices.text(Choices.filter, it)) },
+                                       state.filter, fromFirst = true) { state.filter = it }
+                    TvCapsuleWithPanel(Choices.text(Choices.sortings, state.sorting), Glyph.Sort, Choices.sortings, state.sorting, fromFirst = true) { state.sorting = it }
+                    Spacer(Modifier.weight(1f).widthIn(min = 20.dp))
+                    if (state.total > 0) Text(translated("%lld Titel", state.total), style = TvTheme.small, color = Theme.fontVeryQuiet)
                 }
-                if (state.disrupted) TvDisruption(app, buttonModifier = Modifier.focusRequester(focus), retry = { run.launch { state.load(app.rk) } })
+                if (state.disrupted) TvDisruption(app, cause = state.cause, buttonModifier = Modifier.focusRequester(focus), retry = { run.launch { state.load(app.rk) } })
                 else if (!state.loads && state.items.isEmpty()) {
                     if (state.filter == "alle") TvEmpty(translated("Hier ist noch nichts"), translated("Sobald in dieser Sammlung etwas liegt, taucht es hier auf."),
-                        symbol = Glyph.Store, button = translated("Aktualisieren") to { run.launch { state.load(app.rk) } }, buttonModifier = Modifier.focusRequester(focus))
+                        symbol = Glyph.Tray, button = translated("Aktualisieren") to { run.launch { state.load(app.rk) } }, buttonModifier = Modifier.focusRequester(focus))
                     else TvEmpty(translated("Nichts gefunden"), translated("Unter diesem Filter liegt gerade nichts."),
                         symbol = Glyph.Filter, button = translated("Filter zurücksetzen") to { state.filter = "alle" }, buttonModifier = Modifier.focusRequester(focus))
                 }
@@ -83,22 +91,19 @@ fun TvCollection(app: SwiftlyApplication, target: Destination, open: (Destinatio
         // The letter strip, as on the library page (`TvLibrary`); tile i is grid item i + 1.
         if (app.settings.alphabet && state.letters.size > 1) {
             val current by remember(state) {
-                derivedStateOf { state.items.getOrNull(maxOf(0, lattice.firstVisibleItemIndex - 1))?.letter }
+                derivedStateOf { state.items.getOrNull(spot.focused ?: maxOf(0, lattice.firstVisibleItemIndex - 1))?.letter }
             }
             TvAlphabetRail(state.letters, current,
                            Modifier.align(Alignment.TopEnd)
-                               .padding(end = (TvTheme.edgePage - TvAlphabetRailWidth) / 2, top = 120.dp, bottom = 24.dp), toGrid = focus) { letter ->
-                run.launch { state.jumpTarget(app.rk, letter)?.let { lattice.animateScrollToItem(it + 1) } }
-            }
+                               .padding(end = (TvTheme.edgePage - TvAlphabetRailWidth) / 2, top = 120.dp, bottom = 24.dp), toGrid = focus, choose = { jump(it, true) }) { jump(it, false) }
         }
     }
 }
 
 /**
  * Mirrors `Sammlungsreihe` in `TitleRails.swift`: "Part of the collection" on the film page,
- * above "Similar films". **The way to the collection page is a capsule next to the heading:** on
- * TV a heading is not a focus target, and a path focus cannot reach is none. The capsule carries
- * the collection's name and the right arrow (`CapsuleStyle(arrow:)`).
+ * above "Similar films". **The heading itself is the way to the collection page**: "Teil der Sammlung ›" and the
+ * collection's name below it, one focus target with the white plate of the season title.
  * At most two rows, without the open title; no collection, no row.
  * `abschnitt`: the per-row modifier from the page (fade-in, section-wise scrolling).
  * **Loading happens on the film page, not here** (`collectionRailsLoad`), as on iOS: the row
@@ -106,21 +111,37 @@ fun TvCollection(app: SwiftlyApplication, target: Destination, open: (Destinatio
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun TvCollectionRail(rails: List<CollectionRailsData>, open: (Destination) -> Unit, segment: (Int) -> Modifier = { Modifier }) {
+fun TvCollectionRail(rails: List<CollectionRailsData>, open: (Destination) -> Unit, segment: @Composable (Int) -> Modifier = { Modifier }) {
     rails.forEachIndexed { i, rail ->
         Column(segment(i).padding(top = TvTheme.railsSpacing - TvTheme.railsPadding)) {
-            Row(Modifier.padding(start = TvTheme.edgePage, bottom = TvTheme.titleSpacing - TvTheme.railsPadding),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(translated("Teil der Sammlung"), style = TvTheme.rail, color = Theme.font, maxLines = 1)
-                TvCapsule(rail.name, arrow = Glyph.AngleRight) { open(collectionTarget(rail.id, rail.name, rail.art)) }
+            TvCollectionHeading(rail.name, Modifier.padding(start = TvTheme.edgePage, bottom = TvTheme.titleSpacing - TvTheme.railsPadding)) {
+                open(collectionTarget(rail.id, rail.name, rail.art))
             }
-            CompositionLocalProvider(LocalBringIntoViewSpec provides TvRailsBringIntoView) {
+            CompositionLocalProvider(LocalBringIntoViewSpec provides TvStaticRail) {
                 LazyRow(contentPadding = PaddingValues(horizontal = TvTheme.edgePage, vertical = TvTheme.railsPadding),
                         horizontalArrangement = Arrangement.spacedBy(TvTheme.tileSpacing)) {
-                    items(rail.title, key = { it.rowKey }) { k -> TvTile(k.poster, k.title, k.subline) { open(Destination(k.id, k.title, k.type)) } }
+                    items(rail.title, key = { it.rowKey }) { k -> TvTitleTile(k, open) }
                 }
             }
         }
     }
 }
 
+/** Inside the heading's surface, left and right: a quiet button's `md` at the TV step (18 pt). */
+private val headingInset = 9.dp
+
+/** The heading of [TvCollectionRail]: its padding hangs out to the left, so the words stand on the headings' line. */
+@Composable
+private fun TvCollectionHeading(name: String, modifier: Modifier = Modifier, perform: () -> Unit) {
+    FocusArea(modifier.offset(x = -headingInset), magnifier = TvTheme.focusPillMagnifier, press = true, perform = perform) { focus ->
+        val ink = if (focus) Theme.reason else Theme.fontText
+        Column(verticalArrangement = Arrangement.Center, modifier = Modifier.clip(smoothRoundedShape(TvTheme.cornerButton)).background(if (focus) TvTheme.focusWhite else Color.White.copy(alpha = 0f))
+                   .heightIn(min = tvDp(66f)).padding(horizontal = headingInset)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(translated("Teil der Sammlung"), style = TvTheme.rail, color = ink, maxLines = 1)
+                Symbol(Glyph.AngleRight, tvDp(SwiftlyTokens.TV.Metrics.tileFont), color = ink, strength = Strength.Semibold)
+            }
+            Text(name, style = TvTheme.body, color = ink.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}

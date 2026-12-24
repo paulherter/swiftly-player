@@ -69,16 +69,10 @@ struct TVSupportGrowView: View {
                                 .tracking(-1.1)
                                 .foregroundStyle(Theme.font)
                                 .accessibilityAddTraits(.isHeader)
-                            Text(verbatim: "🌱")
-                                .font(.app(size: 34))  // lint-components: allow tv type role pending (Design)
-                                .accessibilityHidden(true)
                         }
                         Text("Dein Beitrag hält Swiftly am Laufen.")
                             .font(.app(size: 32))  // lint-components: allow tv type role pending (Design)
                             .foregroundStyle(Theme.font.opacity(0.9))
-                        Text("Open Source, keine Werbung, alles zum Schauen bleibt kostenlos.")
-                            .font(.app(size: 26))  // lint-components: allow tv type role pending (Design)
-                            .foregroundStyle(Theme.fontVeryQuiet)
                     }
                     .padding(.top, SwiftlyTokens.TV.Spacing.md)
                     .padding(.horizontal, SwiftlyTokens.TV.Spacing.sm)

@@ -41,7 +41,7 @@ fn the_desktop_tour_uses_only_catalogued_curves() {
     }
     s.pointer_leave(now);
     run_for(&mut s, &mut now, 300.0);
-    // Every area in turn (the cross fade of the section switch).
+    // Every area in turn (the section switch).
     for tab in [1, 2, 4, 0, 3, 0] {
         let _ = s.goto_tab(tab, now);
         run_for(&mut s, &mut now, 500.0);

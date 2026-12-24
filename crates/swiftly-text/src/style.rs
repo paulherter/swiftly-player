@@ -20,6 +20,27 @@ pub enum LineHeight {
 /// [`LineHeight::MetricsPlus`] needs it because parley has no "metrics + points" height.
 pub const INTER_LINE_EM: f32 = 1.20996;
 
+/// Ascent + descent + line gap of Onest in em (hhea 970 + 305 of 1000, as Core Text reports it).
+pub const ONEST_LINE_EM: f32 = 1.275;
+
+/// The line box of default-family text in em: the text of the desktop that was laid out with Inter's 1.21 em lines before Onest
+/// became the single face keeps those lines (the layouts around it were measured against Catalyst build 61 with them).
+/// Sites that name Onest with [`TextStyle::onest`] keep [`ONEST_LINE_EM`].
+pub const ONEST_BOX_EM: f32 = INTER_LINE_EM;
+
+/// The two typefaces the Mac app sets text in: Inter (`Font.app`, `Theme.*` fonts) and Onest (`Font.swiftly(token)`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Family {
+    /// Inter 4.1: only where Catalyst really uses Inter (nowhere in the UI; the VLC subtitle font).
+    Inter,
+    /// Onest, the default of every desktop text: on Catalyst `Font.app` and `.font(.swiftly(token))` are both Onest
+    /// (`registerFonts()` at app start, `AppFont.onest`).
+    #[default]
+    Onest,
+    /// The system's own typeface of equal widths (`.system(design: .monospaced)`): a log file.
+    Mono,
+}
+
 /// Horizontal alignment inside `max_width`. `Start` and `End` follow the paragraph direction (right edge for Arabic).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Align {
@@ -57,6 +78,10 @@ pub struct TextStyle {
     /// Tabular figures (OpenType `tnum`): every digit has the same advance, so counters do not jitter. SwiftUI
     /// `.monospacedDigit()`.
     pub tabular: bool,
+    /// A text that is too long loses its middle, not its end: SwiftUI `.truncationMode(.middle)` (file names and paths).
+    pub middle: bool,
+    /// The typeface: Inter unless the Mac sets this text with `.swiftly(token)` (Onest).
+    pub family: Family,
 }
 
 impl TextStyle {
@@ -70,13 +95,48 @@ impl TextStyle {
             line_height: LineHeight::Metrics(1.0),
             optical_size: None,
             tabular: false,
+            middle: false,
+            family: Family::Onest,
         }
+    }
+
+    /// The same style in Inter (for the few texts Catalyst sets in Inter).
+    #[must_use]
+    pub const fn inter(mut self) -> TextStyle {
+        self.family = Family::Inter;
+        self
+    }
+
+    /// The same style in the system's typeface of equal widths.
+    #[must_use]
+    pub const fn mono(mut self) -> TextStyle {
+        self.family = Family::Mono;
+        self
+    }
+
+    /// The same style in Onest (the Mac's `.font(.swiftly(token))`; Onest has no optical-size axis).
+    #[must_use]
+    pub const fn onest(mut self) -> TextStyle {
+        self.family = Family::Onest;
+        // The sites that always named Onest were laid out against Onest's own 1.275 em line; the default Onest text keeps
+        // the Inter-tall box (`ONEST_BOX_EM`) the layouts of the other sites were measured with.
+        if let LineHeight::Metrics(k) = self.line_height {
+            self.line_height = LineHeight::Size(ONEST_LINE_EM * k);
+        }
+        self
     }
 
     /// The same style with tabular figures (SwiftUI `.monospacedDigit()`).
     #[must_use]
     pub const fn with_tabular(mut self) -> TextStyle {
         self.tabular = true;
+        self
+    }
+
+    /// The same style shortened in the middle (SwiftUI `.truncationMode(.middle)`).
+    #[must_use]
+    pub const fn with_middle(mut self) -> TextStyle {
+        self.middle = true;
         self
     }
 
@@ -112,6 +172,8 @@ impl From<Token> for TextStyle {
             line_height: LineHeight::Metrics(1.0),
             optical_size: None,
             tabular: false,
+            middle: false,
+            family: Family::Onest,
         }
     }
 }

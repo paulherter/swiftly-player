@@ -1,6 +1,5 @@
 package de.paulherter.swiftly
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -9,6 +8,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
@@ -26,12 +26,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
+import de.paulherter.swiftly.rustcore.AlphabetEntry
+import de.paulherter.swiftly.rustcore.AlphabetPart
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 
@@ -45,6 +45,13 @@ val AlphabetRailMinimumTitles: Int by lazy { KernRules.alphabetRailMinimumTitles
 data class LetterEntry(val letter: String, val first: Int, val label: String = letter,
                        /** A dot before the entry: the next year or rating. */
                        val gap: Boolean = false)
+
+/**
+ * The strip a list shows: the whole list's or the one remembered from the last visit ([known]). Until the fetch of the whole list
+ * has [answered] there is none: a strip from the first page would lack letters and grow (iOS `LibraryModel.loadRust`, `alphabetNow`).
+ */
+internal fun stripLetters(known: AlphabetPart?, answered: Boolean, loaded: () -> AlphabetPart): List<LetterEntry> =
+    (known ?: if (answered) loaded() else null)?.entries.orEmpty().map { e: AlphabetEntry -> LetterEntry(e.key, e.first.toInt(), e.label, e.gap) }
 
 /** Mirrors `AlphabetIndex.gapShare`: a dot takes half an entry's row. */
 const val GapShare = 0.5f
@@ -137,6 +144,8 @@ val AlphabetRailWidth = 22.dp
  */
 @Composable
 fun AlphabetRail(letters: List<LetterEntry>, current: String?, modifier: Modifier = Modifier,
+                 /** Set, no row is taller than this and the strip stands in the middle of its height instead of filling it. */
+                 compactRow: Dp? = null,
                  jump: (String) -> Unit) {
     val jerk = rememberJerk()
     val onJump by rememberUpdatedState(jump)
@@ -151,12 +160,14 @@ fun AlphabetRail(letters: List<LetterEntry>, current: String?, modifier: Modifie
     LaunchedEffect(held) {
         if (held != null) { delay(5_000); held = null }
     }
-    BoxWithConstraints(modifier.width(AlphabetRailWidth).fillMaxHeight()) {
+    BoxWithConstraints(modifier.width(AlphabetRailWidth).fillMaxHeight(), contentAlignment = Alignment.Center) {
         // The smallest row a letter gets is 14 (`AlphabetRail.minimumRow`).
-        val shown = condensed(letters, maxOf(2, (maxHeight / 14.dp).toInt()))
+        val shown = condensed(letters, maxOf(2, (maxHeight / (compactRow ?: 14.dp)).toInt()))
+        val fitted = maxHeight / maxOf(shown.size + shown.count { it.gap } * GapShare, 1f)
+        val row = compactRow?.let { minOf(it, fitted) } ?: fitted
         val lit = touched ?: held ?: current
         Column(
-            Modifier.fillMaxHeight().fillMaxWidth()
+            Modifier.height(row * (shown.size + shown.count { it.gap } * GapShare)).fillMaxWidth()
                 .semantics { contentDescription = translated("Alphabet") }
                 .pointerInput(shown) {
                     fun at(y: Float) {
@@ -183,8 +194,8 @@ fun AlphabetRail(letters: List<LetterEntry>, current: String?, modifier: Modifie
                 }
         ) {
             shown.forEach { entry ->
-                val color by animateColorAsState(if (entry.letter == lit) Theme.accent else Theme.fontQuiet,
-                                                 Motion.reveal(), label = "letter")
+                // The light follows the finger at once: a scrub crosses many letters a second, and a fade on each would trail behind.
+                val color = if (entry.letter == lit) Theme.accent else Theme.fontQuiet
                 // The next step of a scale, half a row high.
                 if (entry.gap) {
                     Box(Modifier.weight(GapShare).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -192,7 +203,7 @@ fun AlphabetRail(letters: List<LetterEntry>, current: String?, modifier: Modifie
                     }
                 }
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text(entry.label, color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text(entry.label, color = color, style = de.paulherter.swiftly.design.swiftlyText(de.paulherter.swiftly.design.SwiftlyTokens.TypeScale.labelIndex, fixed = true))
                 }
             }
         }

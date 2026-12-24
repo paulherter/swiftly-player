@@ -6,22 +6,13 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import de.paulherter.swiftly.shared.Glyph
-import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -42,20 +33,7 @@ fun playlistCount(n: Int): String = translated("%lld Titel", n)
 @Composable
 fun PlaylistTileView(s: CollectionTile, modifier: Modifier = Modifier, perform: () -> Unit) {
     val description = "${s.name}, ${playlistCount(s.count)}"
-    Column(modifier.reveal().tapOn(perform).semantics(mergeDescendants = true) { contentDescription = description },
-        verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(smoothRoundedShape(Theme.cornerTile)).background(Theme.area),
-            contentAlignment = Alignment.Center) {
-            var missing by remember(s.poster) { mutableStateOf(s.poster == null) }
-            if (missing) Symbol(Glyph.Film, 22.dp, color = Theme.fontVeryQuiet)
-            if (s.poster != null) AsyncImage(model = s.poster, contentDescription = null, contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(), onError = { missing = true })
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(s.name, style = Theme.tile, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(playlistCount(s.count), style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 1)
-        }
-    }
+    CountedTile(s.name, playlistCount(s.count), description, modifier, perform = perform) { TileCover(s.poster, Glyph.Film) }
 }
 
 /**
@@ -66,14 +44,21 @@ class PlaylistState(val id: String, val art: String?) {
     var items by mutableStateOf<List<GridTile>>(emptyList()); private set
     var loads by mutableStateOf(true); private set
     var disrupted by mutableStateOf(false); private set
+    /** Why, in the core's word ([failureWord]): the error page names it. */
+    var cause by mutableStateOf<String?>(null); private set
 
-    suspend fun load(kern: RustKern) {
+    suspend fun load(kern: RustKern) { load { kern.playlistPage(id, art.orEmpty()).await() } }
+
+    /** The first load, "Erneut versuchen" and the quiet reload; a retry shows the page loading, not the old failure over it. */
+    internal suspend fun load(fetch: suspend () -> String) {
+        loads = items.isEmpty()
+        disrupted = false
         try {
-            val o = JSONObject(withContext(Dispatchers.IO) { kern.playlistPage(id, art.orEmpty()).await() })
+            val o = JSONObject(withContext(Dispatchers.IO) { fetch() })
             val a = o.getJSONArray("titel")
             items = (0 until a.length()).map { gridTileRead(a.getJSONObject(it)) }
-            disrupted = false
-        } catch (e: CancellationException) { throw e } catch (_: Exception) {
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            cause = failureWord(e)
             disrupted = items.isEmpty()
         }
         loads = false
@@ -101,7 +86,9 @@ fun PlaylistPage(app: SwiftlyApplication, target: Destination, open: (Destinatio
         derivedStateOf { if (grid.firstVisibleItemIndex > 0) 100f else grid.firstVisibleItemScrollOffset / density.density }
     }
     Box(Modifier.fillMaxSize()) {
-        Subpage(PushedTitle(target.name, back), { offset }, below = { distance ->
+        val wide = LocalWide.current
+        // Wide, the count stands up in the title row.
+        Subpage(PushedTitle(target.name, back), { offset }, rest = grid, right = { if (wide && state.items.isNotEmpty()) CountMark(state.items.size) }, below = { distance ->
             ValueRail({ distance }, Modifier.padding(horizontal = Theme.edgeSpacing)) {
                 ValuePill(Glyph.Play, translated("Abspielen")) {
                     if (state.items.isEmpty() || prepares) return@ValuePill
@@ -109,33 +96,33 @@ fun PlaylistPage(app: SwiftlyApplication, target: Destination, open: (Destinatio
                     section.launch {
                         val first = try { state.start(app.rk) } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
                         if (first.isNotEmpty()) playDefault(app, first, null)
-                        else message = translated("Die Folge konnte nicht geladen werden.")
+                        else message = translated("Der Server hat keine Datei zu diesem Titel.")
                         prepares = false
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                if (state.items.isNotEmpty()) CountMark(state.items.size)
+                if (!wide && state.items.isNotEmpty()) CountMark(state.items.size)
             }
         }) { headerDp ->
             BoxWithConstraints(Modifier.fillMaxSize().background(Theme.reason)) {
                 val count = Theme.columns((maxWidth - Theme.edgeSpacing * 2).value, LocalWide.current)
-                LazyVerticalGrid(posterCells(count, LocalWide.current), state = grid,
-                    contentPadding = PaddingValues(start = Theme.edgeSpacing, end = Theme.edgeSpacing, top = headerDp + 8.dp, bottom = 40.dp),
+                LazyVerticalGrid(posterCells(count, LocalWide.current), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), state = grid,
+                    contentPadding = PaddingValues(start = Theme.edgeSpacing, end = Theme.edgeSpacing, top = headerDp + 8.dp, bottom = 40.dp + LocalHeaderRestRoom.current + gestureBarRoom()),
                     horizontalArrangement = Arrangement.spacedBy(posterGap(LocalWide.current)),
                     verticalArrangement = Arrangement.spacedBy(Theme.gridRow),
-                    modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+                    modifier = Modifier.fillMaxSize()) {
                     if (state.items.isEmpty() && state.loads) items(count * 3, key = { "platzhalter$it" }) { TilePlaceholder() }
                     items(state.items, key = { it.rowKey }) { k -> GridTileView(k) { open(Destination(k.id, k.title, k.type)) } }
                 }
                 if (state.disrupted) {
-                    PageDisruption(app, retry = { section.launch { state.load(app.rk) } })
+                    PageDisruption(app, state.cause, retry = { section.launch { state.load(app.rk) } })
                 } else if (state.items.isEmpty() && !state.loads) {
-                    EmptyState(Glyph.Store, translated("Hier ist noch nichts"),
+                    EmptyState(Glyph.Tray, translated("Hier ist noch nichts"),
                         translated("Sobald in dieser Wiedergabeliste etwas liegt, taucht es hier auf."),
                         quietButton = translated("Aktualisieren") to { section.launch { state.load(app.rk) } })
                 }
             }
         }
-        HintStrip(message, Modifier.align(Alignment.BottomCenter)) { message = null }
+        HintStrip(message, Modifier) { message = null }
     }
 }

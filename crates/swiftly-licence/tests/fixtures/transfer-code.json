@@ -1,0 +1,38 @@
+{
+  "note": "Transfer code format and input normalisation. Shared with the Rust core.",
+  "alphabet": "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
+  "length": 8,
+  "ttl_seconds": 300,
+  "display": "ABCD-EFGH",
+  "qr_url": "https://swiftlyplayer.com/t#ABCDEFGH",
+  "normalize": [
+    {
+      "input": "abcd-efgh",
+      "output": "ABCDEFGH"
+    },
+    {
+      "input": " ab cd efgh ",
+      "output": "ABCDEFGH"
+    },
+    {
+      "input": "O0I1L1AB",
+      "output": "001111AB"
+    },
+    {
+      "input": "ABCD-EFG",
+      "output": null
+    },
+    {
+      "input": "ABCDEFGHJ",
+      "output": null
+    },
+    {
+      "input": "ABCDEFGU",
+      "output": null
+    },
+    {
+      "input": "",
+      "output": null
+    }
+  ]
+}

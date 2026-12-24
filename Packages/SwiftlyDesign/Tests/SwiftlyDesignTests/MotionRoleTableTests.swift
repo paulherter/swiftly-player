@@ -28,7 +28,11 @@ final class MotionRoleTableTests: XCTestCase {
         let fade = Animation.timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.14)
         XCTAssertEqual(SwiftlyMotion.reducedFade, fade)
         for role in SwiftlyMotion.Role.allCases {
-            XCTAssertEqual(SwiftlyMotion.animation(role, reduceMotion: true), fade, "\(role)")
+            // A role whose token names its own reduced length fades that long (motion.tv-focus: 0.1 s); every other one
+            // takes the general fade.
+            let own = SwiftlyMotion.look(for: role).reduced?.response
+            XCTAssertEqual(SwiftlyMotion.animation(role, reduceMotion: true),
+                           own.map { Animation.timingCurve(0.23, 1.0, 0.32, 1.0, duration: $0) } ?? fade, "\(role)")
             XCTAssertEqual(SwiftlyMotion.animation(role, reduceMotion: false), SwiftlyMotion.animation(role), "\(role)")
         }
     }

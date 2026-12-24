@@ -6,7 +6,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,15 +16,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -43,26 +39,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.paulherter.swiftly.BuildConfig
 import de.paulherter.swiftly.SheetRequest
 import de.paulherter.swiftly.SwiftlyApplication
-import de.paulherter.swiftly.ToggleSwitch
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
@@ -76,6 +64,7 @@ import de.paulherter.swiftly.design.parts.SwiftlyLookMetric
 import de.paulherter.swiftly.design.parts.SwiftlyLookGlow
 import de.paulherter.swiftly.design.parts.SwiftlyPlanCard
 import de.paulherter.swiftly.design.parts.SwiftlyPlanMetric
+import androidx.compose.foundation.layout.widthIn
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.parts.SwiftlyLookRow
 import de.paulherter.swiftly.design.parts.SwiftlyLookToggleRow
@@ -83,12 +72,39 @@ import de.paulherter.swiftly.design.parts.swiftlyLookGroup
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.unit.DpSize
+import de.paulherter.swiftly.Jerk
+import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.rememberJerk
+import de.paulherter.swiftly.rustcore.giftClaimMs
+import de.paulherter.swiftly.shared.motionReduced
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import org.json.JSONObject
 
 // MARK: - The looks panel
 
 /** The sheets' side margin (`Theme.sheetInset`). */
-private val SheetInset = 24.dp
+private val SheetInset = Theme.sheetInset
 
 /** Android's handle takes 13 dp at the top of every sheet; iOS lays its grabber over the content. */
 private val HandleSpace = 13.dp
@@ -119,10 +135,10 @@ private fun LooksPanel(app: SwiftlyApplication, tryLook: String?, close: () -> U
     val look = looks.info(shown.optString("look", "original"))
     val wearable = looks.mayWear(shown)
     val owned = looks.owned.value
-    val list = looks.catalog.filter { !it.isGift || it.id in owned || looks.giftAvailable(it.id) }
+    val list = looks.availableLooks()
 
     Box(Modifier.fillMaxWidth()) {
-    Column(Modifier.fillMaxWidth().heightIn(max = 720.dp).verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxWidth().heightIn(max = 720.dp).verticalScroll(rememberScrollState(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling())) {
         Box(Modifier.fillMaxWidth()) {
             Text(translated("Wähl deinen Look"), style = giftFont(22f, FontWeight.Bold).copy(letterSpacing = (-0.44f).sp), color = Theme.font,
                  modifier = Modifier.padding(start = SheetInset, end = SheetInset + 40.dp)
@@ -152,7 +168,7 @@ private fun LooksPanel(app: SwiftlyApplication, tryLook: String?, close: () -> U
                 strip.scrollBy(center - width / 2f)
             }
         }
-        LazyRow(Modifier.fillMaxWidth().padding(top = SwiftlyLookMetric.panelStripTop.dp), state = strip,
+        LazyRow(Modifier.fillMaxWidth().padding(top = SwiftlyLookMetric.panelStripTop.dp), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), state = strip,
                 contentPadding = PaddingValues(start = SheetInset, end = SheetInset, top = SwiftlyLookMetric.stripTop.dp, bottom = SwiftlyLookMetric.stripBottom.dp),
                 horizontalArrangement = Arrangement.spacedBy(SwiftlyLookMetric.stripGap.dp)) {
             items(list, key = { it.id }) { item ->
@@ -170,7 +186,7 @@ private fun LooksPanel(app: SwiftlyApplication, tryLook: String?, close: () -> U
 
         Box(Modifier.padding(horizontal = SheetInset).padding(top = SwiftlyLookMetric.panelButtonTop.dp, bottom = SwiftlyLookMetric.panelBottom.dp)) {
             if (wearable) GiftButton(translated("Verwenden"), primary = true, play = true) { looks.use(context); close() }
-            else GiftButton(translated("Unterstützer werden"), primary = true, play = true) {
+            else GiftButton(app.support.joinTitle, primary = true, play = true) {
                 if (looks.keep()) {
                     looks.supportOpening = true
                     supportSheetShow(app, fromLooks = true)
@@ -194,7 +210,7 @@ private fun Settings(app: SwiftlyApplication, shown: JSONObject, look: Looks.Loo
     Column(Modifier.padding(horizontal = SheetInset).padding(top = SwiftlyLookMetric.panelGroupTop.dp).fillMaxWidth()
             .swiftlyLookGroup(colors, wearable)) {
         if (looks.seasonActive(look)) {
-            SwiftlyLookToggleRow(translated("Fledermäuse und Spinnennetz"), looks.effectsOn.value, { looks.setEffects(it) }, colors, enabled = wearable)
+            SwiftlyLookToggleRow(looks.effectName(look), looks.effectsOn.value, { looks.setEffects(it) }, colors, enabled = wearable)
             SwiftlyLookDivider(colors)
         }
         SwiftlyLookRow(translated("Startseiten-Schein"), colors) {
@@ -218,7 +234,7 @@ private fun Settings(app: SwiftlyApplication, shown: JSONObject, look: Looks.Loo
                     if (wearable) looks.change { if (accent.id == look.accent.id) it.remove("accent") else it.put("accent", accent.id) }
                 }
             } else {
-                SwiftlyLookCard.Pill(translated("Unterstützer werden"), colors, { if (wearable) supportSheetShow(app) }, fill = Theme.area)
+                SwiftlyLookCard.Pill(app.support.joinTitle, colors, { if (wearable) supportSheetShow(app) }, fill = Theme.area)
             }
         }
     }
@@ -234,10 +250,14 @@ private fun LookChoice(looks: Looks, look: Looks.LookInfo, chosen: Boolean, lock
 
 // MARK: - Gift and what's new
 
+/** The gift's headline: a snowflake for the snow look, the pumpkin for the others (`LookGiftSheet.swift`). */
+private fun giftTitle(look: Looks.LookInfo) = if (look.season?.id == "winter") translated("Ein Look für dich ❄️") else translated("Ein Look für dich 🎃")
+
 /** "Ein Look für dich" (`GiftOffer`): the offer in the look's own light; "Hol ihn dir" takes it and opens the panel. */
 fun giftOfferShow(app: SwiftlyApplication, look: Looks.LookInfo) {
     val light = app.looks.paletteFor("""{"look":"${look.id}"}""")
-    app.sheet.value = SheetRequest(translated("Ein Look für dich 🎃"), emptyList(), null, dimmed = false, heading = false,
+    // Dimmed, so the page under it takes no tap (iOS `dimmed: !flow.looksOpen`): only the looks panel that follows has no scrim.
+    app.sheet.value = SheetRequest(giftTitle(look), emptyList(), null, heading = false,
         backdrop = { CardLightBackdrop(light.glowColor, light.glowTint) },
         content = { close -> GiftOffer(app, look, close) }) { }
 }
@@ -247,26 +267,122 @@ private fun GiftOffer(app: SwiftlyApplication, look: Looks.LookInfo, close: () -
     val looks = app.looks
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val calm = motionReduced()
+    val jerk = rememberJerk()
+    var claiming by remember { mutableStateOf(false) }
+    // 0: the offer, 1: the look's icon stands in the middle.
+    val arrive = remember { Animatable(0f) }
+    val landed = remember { booleanArrayOf(false) }
+    val land = {
+        if (!landed[0]) {
+            landed[0] = true
+            close()
+            scope.launch { delay(350); looksPanelShow(app) }
+        }
+    }
+    LaunchedEffect(claiming) {
+        if (!claiming) return@LaunchedEffect
+        launch { arrive.animateTo(1f, SwiftlyMotion.spec(SwiftlyMotion.Role.Standard)) }
+        delay(giftClaimMs().toLong())
+        if (!landed[0]) { land(); jerk(Jerk.Success) }
+    }
     Box(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = SheetInset).padding(bottom = 16.dp)) {
-            LookTileView(looks.tileIcon(look), 76.dp, Modifier.padding(top = 36.dp - HandleSpace))
-            Text(translated("Ein Look für dich 🎃"), style = giftFont(24f, FontWeight.SemiBold), color = Theme.font,
+        // The offer keeps its place and height under the pick-up (iOS `offerHeight`), out of sight and out of reach.
+        Column(Modifier.fillMaxWidth().padding(horizontal = SheetInset).padding(bottom = 16.dp)
+                   .then(if (claiming) Modifier.graphicsLayer { alpha = 1f - arrive.value.coerceIn(0f, 1f) }.clearAndSetSemantics { } else Modifier)) {
+            LookTileView(looks.tileIcon(look), 76.dp, Modifier.padding(top = 36.dp - HandleSpace).alpha(if (claiming) 0f else 1f))
+            Text(giftTitle(look), style = giftFont(24f, FontWeight.SemiBold), color = Theme.font,
                  modifier = Modifier.padding(top = 20.dp).semantics { heading() })
             Text(translated("Danke, dass du Swiftly benutzt. %@ ist ein Geschenk an alle.", look.name),
                  style = giftFont(15f).copy(lineHeight = 21.sp), color = Theme.fontQuiet, modifier = Modifier.padding(top = 8.dp))
-            Text(translated("Bleibt für immer in deiner Sammlung."), style = giftFont(13f), color = Theme.fontVeryQuiet,
+            Text(looks.seasonNotice(look) ?: translated("Bleibt für immer in deiner Sammlung."), style = giftFont(13f), color = Theme.fontVeryQuiet,
                  modifier = Modifier.padding(top = 6.dp))
             Column(Modifier.padding(top = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 GiftButton(translated("Hol ihn dir"), primary = true) {
-                    looks.claim(look.id, context)
-                    close()
-                    scope.launch { delay(350); looksPanelShow(app) }
+                    // A second tap while the icon is on its way must not claim again (LookGiftSheet.swift:216).
+                    if (!claiming && !landed[0]) {
+                        jerk(Jerk.Lightweight)
+                        looks.claim(look.id, context)
+                        if (calm) land() else claiming = true
+                    }
                 }
                 GiftButton(translated("Nicht jetzt"), primary = false, action = close)
             }
         }
         // iOS `closeCorner`: padding xs, trailing sm, top md around a 44 pt hit area holding the 36 pt disc: 4 + 8 + 4 = 16 from the right edge.
-            Box(Modifier.align(Alignment.TopEnd).padding(top = 16.dp - HandleSpace + 4.dp, end = 16.dp)) { LookCloseButton(action = close) }
+        if (!claiming) Box(Modifier.align(Alignment.TopEnd).padding(top = 16.dp - HandleSpace + 4.dp, end = 16.dp)) { LookCloseButton(action = close) }
+        if (claiming) GiftClaiming(app, look, { arrive.value }, land, Modifier.matchParentSize())
+    }
+}
+
+/**
+ * **0.9 s: the icon springs to the middle, a thin ring runs out, and for the Halloween look a bat crosses the light** (iOS
+ * `GiftClaiming`, LookGiftSheet.swift:653). The app under the sheet turns to the look at the same time. A tap goes straight to the end.
+ */
+@Composable
+private fun GiftClaiming(app: SwiftlyApplication, look: Looks.LookInfo, arrive: () -> Float, land: () -> Unit, modifier: Modifier) {
+    val ring = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { ring.animateTo(1f, SwiftlyMotion.easeOut(SwiftlyLookMetric.giftRingSpan)) }
+    // Seconds since the bat set off; null before its first frame and once its flight is over.
+    var flight by remember { mutableStateOf<Float?>(null) }
+    // The bat is Halloween's: a snow look (Winter) shows only the ring.
+    val bat = look.season?.id != "winter"
+    LaunchedEffect(bat) {
+        if (!bat) return@LaunchedEffect
+        val began = withFrameMillis { it }
+        do { flight = (withFrameMillis { it } - began) / 1000f } while ((flight ?: 0f) < BAT_FLIGHT)
+        flight = null
+    }
+    val label = translated("%@ gehört dir.", look.name)
+    BoxWithConstraints(modifier.pointerInput(Unit) { detectTapGestures { land() } }
+            .clearAndSetSemantics { contentDescription = label; role = Role.Button; onClick { land(); true } }, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(SwiftlyLookMetric.giftRing.dp)
+                .graphicsLayer { val s = 0.8f + 1.1f * ring.value; scaleX = s; scaleY = s; alpha = 0.8f * (1f - ring.value).coerceIn(0f, 1f) }
+                .border(SwiftlyLookMetric.giftRingLine.dp, Theme.accent, CircleShape))
+        // From the offer's place and size to the middle (`matchedGeometryEffect`).
+        val icon = SwiftlyLookMetric.giftClaimIcon.dp
+        val from = SwiftlyLookMetric.giftIcon.dp
+        val room = DpSize(maxWidth, maxHeight)
+        LookTileView(app.looks.tileIcon(look), icon, Modifier.graphicsLayer {
+            val away = 1f - arrive()
+            val s = 1f - (1f - from / icon) * away
+            scaleX = s; scaleY = s
+            translationX = (SheetInset + from / 2 - room.width / 2).toPx() * away
+            translationY = (SwiftlyLookMetric.giftIconTop.dp - HandleSpace + from / 2 - room.height / 2).toPx() * away
+        })
+        if (bat) Canvas(Modifier.fillMaxSize()) {
+            val time = flight ?: return@Canvas
+            val progress = time / BAT_FLIGHT
+            if (progress > 1f) return@Canvas
+            batDraw(Offset(-20.dp.toPx() + (size.width + 40.dp.toPx()) * progress, (50f + sin(progress * PI.toFloat() * 2f) * 8f).dp.toPx()),
+                    22f, cos(time / 0.32f * PI.toFloat() * 2f))
+        }
+    }
+}
+
+/** How long the bat of the pick-up takes across the card, in seconds. */
+private const val BAT_FLIGHT = 0.85f
+
+/** The bat (iOS `BatShape`, SeasonDecor.swift:213): a body and two wings whose tips move with [beat] (-1 to 1); [span] in dp. */
+private fun DrawScope.batDraw(at: Offset, span: Float, beat: Float) {
+    val half = span / 2
+    val lift = beat * span * 0.28f
+    val path = Path()
+    // Left wing, then right wing, as one outline with a scalloped trailing edge.
+    for (side in listOf(-1f, 1f)) {
+        path.moveTo(1.5f * side, 0f)
+        path.quadraticTo(half * 0.5f * side, -lift - span * 0.12f, half * side, -lift)
+        path.quadraticTo(half * 0.8f * side, span * 0.05f - lift * 0.6f, half * 0.55f * side, span * 0.08f - lift * 0.4f)
+        path.quadraticTo(half * 0.25f * side, span * 0.02f, 1.5f * side, span * 0.12f)
+        path.close()
+    }
+    path.addOval(Rect(-2.2f, -2.5f, 2.2f, -2.5f + span * 0.32f))
+    translate(at.x, at.y) {
+        scale(density, density, Offset.Zero) {
+            // Light, not black: the page is nearly black, and a dark bat vanished on it.
+            // lint-components: allow illustration colour of the season decoration, not a UI colour
+            drawPath(path, Color(0.84f, 0.84f, 0.84f, 0.92f))
+        }
     }
 }
 
@@ -293,34 +409,40 @@ private fun WhatsNewBody(app: SwiftlyApplication, entry: JSONObject, close: () -
     val gift = if (giftId.isNotEmpty() && looks.giftAvailable(giftId) && giftId !in looks.owned.value) looks.info(giftId) else null
     val items = entry.optJSONArray("items")
     val label = entry.optJSONObject("primary")?.optString("label").orEmpty()
-    Column(Modifier.heightIn(max = 680.dp).verticalScroll(rememberScrollState()).padding(horizontal = SheetInset).padding(top = 36.dp - HandleSpace)) {
-        Text(entry.localized("title"), style = Theme.titleLarge.copy(fontSize = 26.sp), color = Theme.font)
-        Column(Modifier.padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+    Box(Modifier.fillMaxWidth()) {
+    Column(Modifier.heightIn(max = 680.dp).verticalScroll(rememberScrollState(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling())
+               .padding(horizontal = SheetInset).padding(top = (SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm).dp - HandleSpace)) {
+        Text(translated("Neu in Version %@", entry.optString("version")), style = giftFont(13f, FontWeight.SemiBold), color = Theme.fontVeryQuiet)
+        Text(entry.localized("title"), style = giftFont(28f, FontWeight.Bold), color = Theme.font,
+             modifier = Modifier.padding(top = SwiftlyTokens.Spacing.xs.dp).semantics { heading() })
+        Column(Modifier.padding(top = SwiftlyTokens.Spacing.xl.dp), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.page.dp)) {
             for (i in 0 until (items?.length() ?: 0)) {
                 val item = items!!.getJSONObject(i)
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                        Symbol(whatsNewGlyph(item.optString("symbol")), 19.dp, color = Theme.fontQuiet)
+                        Symbol(whatsNewGlyph(item.optString("symbol")), 19.dp, color = Theme.font)
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Column {
                         Text(item.localized("title"), style = Theme.listTitle, color = Theme.font)
                         val detail = item.localized("detail")
-                        if (detail.isNotEmpty()) Text(detail, style = Theme.small.copy(fontSize = 13.sp), color = Theme.fontVeryQuiet)
+                        if (detail.isNotEmpty()) Text(detail, style = Theme.small, color = Theme.fontVeryQuiet)
                     }
                 }
             }
         }
         if (gift != null) {
-            Row(Modifier.fillMaxWidth().padding(top = 24.dp).clip(smoothRoundedShape(Theme.cornerCard)).background(Theme.raised.copy(alpha = 0.6f)).padding(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(top = SwiftlyTokens.Spacing.xl.dp).clip(smoothRoundedShape(Theme.cornerCard)).background(Theme.raised)
+                    .padding(SwiftlyTokens.Spacing.md.dp),
+                horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp), verticalAlignment = Alignment.CenterVertically) {
                 LookTileView(looks.tileIcon(gift), 44.dp)
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column {
                     Text(gift.name, style = Theme.listTitle, color = Theme.font)
-                    Text(translated("Geschenk, bleibt für immer in deiner Sammlung"), style = Theme.small.copy(fontSize = 13.sp), color = Theme.fontVeryQuiet)
+                    Text(looks.seasonNotice(gift) ?: translated("Geschenk, bleibt für immer in deiner Sammlung"), style = Theme.small, color = Theme.fontVeryQuiet)
                 }
             }
         }
-        Column(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxWidth().padding(top = SwiftlyTokens.Spacing.lg.dp, bottom = SwiftlyTokens.Spacing.lg.dp),
+               verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
             val grab = gift != null && label == "grab"
             val text = when {
                 grab -> translated("Hol ihn dir")
@@ -337,6 +459,8 @@ private fun WhatsNewBody(app: SwiftlyApplication, entry: JSONObject, close: () -
             }
             if (gift != null) GiftButton(translated("Nicht jetzt"), primary = false, action = close)
         }
+    }
+    Box(Modifier.align(Alignment.TopEnd).padding(top = 16.dp - HandleSpace + 4.dp, end = 16.dp)) { LookCloseButton(action = close) }
     }
 }
 
@@ -403,36 +527,17 @@ fun LooksWatcher(app: SwiftlyApplication, startBare: Boolean) {
 fun LookHomeGlow(app: SwiftlyApplication, modifier: Modifier = Modifier, image: String? = null, scrolled: () -> Float = { 0f }) {
     val p = app.looks.palette.value
     if (p.glow == "none") return
-    if (p.glowOpacity > 0f) { LookGlowLayer(p.glowColor, p.glowTint, p.glowOpacity, modifier, scrolled); return }
+    if (p.glowOpacity > 0f) { LookGlowLayer(p.glowColor, p.glowTint, p.glowOpacity, modifier, scrolled = scrolled); return }
     val context = LocalContext.current
-    var tones by remember(image) { mutableStateOf(image?.let { ImageTone.remembered(it) }.orEmpty()) }
-    LaunchedEffect(image) { if (image != null && tones.isEmpty()) tones = ImageTone.tones(context, image) }
+    // The hues of the picture before stay until the next picture's are known, then one colour goes over into the other.
+    var tones by remember { mutableStateOf(image?.let { ImageTone.remembered(it) }.orEmpty()) }
+    LaunchedEffect(image) { tones = if (image == null) emptyList() else ImageTone.tones(context, image) }
     val hue = tones.firstOrNull()
     // Hue in degrees at the token's saturation, full brightness; nothing (strength 0) until the picture's tones are known.
     val tone = if (hue == null) Theme.reason
         else Color.hsv(hue.toFloat().mod(360f), de.paulherter.swiftly.design.SwiftlyTokens.Backdrop.glowContentSaturation, 1f)
-    LookGlowLayer(tone, null, if (hue == null) 0f else de.paulherter.swiftly.design.SwiftlyTokens.Glow.content, modifier, scrolled)
+    LookGlowLayer(tone, null, if (hue == null) 0f else de.paulherter.swiftly.design.SwiftlyTokens.Glow.content, modifier, fromPicture = true, scrolled = scrolled)
 }
-
-/**
- * **The television's glow** (unchanged): the look's color, fading down, in the chosen strength;
- * a faint second tone (`glowTint`) from the right for the looks whose mark has two.
- */
-@Composable
-fun HomeGlow(app: SwiftlyApplication, modifier: Modifier = Modifier) {
-    val p = app.looks.palette.value
-    if (p.glowOpacity <= 0f) return
-    Box(modifier.fillMaxWidth().height(360.dp).drawBehind {
-        val w = size.width
-        drawRect(Brush.radialGradient(listOf(p.glowColor.copy(alpha = p.glowOpacity), Color.Transparent),
-                                      center = Offset(w * 0.5f, 0f), radius = w * 1.05f))
-        p.glowTint?.let { tint ->
-            drawRect(Brush.radialGradient(listOf(tint.copy(alpha = p.glowOpacity * 0.55f), Color.Transparent),
-                                          center = Offset(w * 0.95f, 0f), radius = w * 0.7f))
-        }
-    })
-}
-
 
 /**
  * The try-on bar (iOS `LookPreviewBar`): a capsule over the tab bar with the look's icon, its name and "Vorschau",
@@ -442,10 +547,12 @@ fun HomeGlow(app: SwiftlyApplication, modifier: Modifier = Modifier) {
 @Composable
 fun LookPreviewBar(app: SwiftlyApplication, modifier: Modifier = Modifier) {
     val looks = app.looks
+    val context = LocalContext.current
     val look = looks.info(JSONObject(looks.shown.value).optString("look", "original"))
-    val owned = looks.owned.value
+    // A preview ends on its own: this long after the last look that was tried on, the look goes back (LookPreviewBar.swift:70).
+    LaunchedEffect(looks.shown.value) { delay(PREVIEW_SPAN_MS); looks.panelClosed(context) }
     fun move(step: Int) {
-        val list = looks.catalog.filter { !(it.isGift && it.id !in owned) }
+        val list = looks.availableLooks(includeUnclaimed = false)
         val index = list.indexOfFirst { it.id == look.id }
         if (list.size < 2 || index < 0) return
         looks.pick(looks.switching(list[(index + step + list.size) % list.size].id))
@@ -454,14 +561,13 @@ fun LookPreviewBar(app: SwiftlyApplication, modifier: Modifier = Modifier) {
     }
     val shape = RoundedCornerShape(50)
     val drag = remember { floatArrayOf(0f) }
-    Row(modifier.padding(horizontal = 20.dp).fillMaxWidth().height(60.dp).clip(shape)
-            .background(Color(0xFF1E1E1E).copy(alpha = 0.96f)).border(1.dp, Theme.font.copy(alpha = 0.12f), shape)
+    Row(modifier.padding(horizontal = SwiftlyTokens.Spacing.page.dp).widthIn(max = 560.dp).fillMaxWidth().height(60.dp).clip(shape)
+            .background(Theme.area.copy(alpha = 0.96f)).border(1.dp, Theme.font.copy(alpha = 0.12f), shape)
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(onDragStart = { drag[0] = 0f }, onDragEnd = { if (kotlin.math.abs(drag[0]) > 24.dp.toPx()) move(if (drag[0] < 0) 1 else -1) }) { _, d -> drag[0] += d }
             }.padding(start = 4.dp, end = 8.dp), // LookPreviewBar.swift:45-46 (`Spacing.xs`, `Spacing.sm`)
         verticalAlignment = Alignment.CenterVertically) {
         // The way out: the family's compact X; it ends the preview and goes back (LookPreviewBar.swift:20-23, `GiftFlow.close`).
-        val context = LocalContext.current
         LookCloseButton { looks.panelClosed(context) }
         BarChevron(Glyph.AngleLeft, translated("Voriger Look")) { move(-1) }
         LookTileView(looks.tileIcon(look), 40.dp)
@@ -479,6 +585,9 @@ fun LookPreviewBar(app: SwiftlyApplication, modifier: Modifier = Modifier) {
             Modifier.padding(start = 4.dp))
     }
 }
+
+/** How long a preview stays up without a new look being tried (iOS `LookPreviewBar.previewSpan`). */
+private const val PREVIEW_SPAN_MS = 12_000L
 
 @Composable
 private fun BarChevron(glyph: Glyph, label: String, action: () -> Unit) {

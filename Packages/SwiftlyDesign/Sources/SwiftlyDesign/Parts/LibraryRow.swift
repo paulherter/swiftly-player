@@ -48,7 +48,7 @@ public struct SwiftlyLibraryRow<Poster: View>: View {
             .contentShape(Rectangle())
         }
         .accessibilityAddTraits(marked ? .isSelected : [])
-        .buttonStyle(SwiftlyTabRowStyle(fill: Color.white.opacity(SwiftlyTabTheme.hoverFill), focusShown: false, hover: true))
+        .buttonStyle(SwiftlyTabRowStyle(fill: SwiftlyTokens.Colors.surfaceHover.color, focusShown: false, hover: true))
         .help(title)
         .accessibilityLabel(Text(verbatim: title))
         .accessibilityValue(line)

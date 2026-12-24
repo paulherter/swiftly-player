@@ -49,6 +49,23 @@ public actor RemoteControl {
     /// group. A separate path next to the remote commands: those come from the
     /// dashboard, these from the group, and they want different things.
     private var syncPlayNextGift: (@Sendable (SyncPlayPostDirection) -> Void)?
+
+    /// The Rust SyncPlay model parses the original envelope itself.
+    public enum SyncPlayEvent: Sendable, Equatable {
+        case message(String)
+        case connectionLost
+        case connectionAgain
+    }
+    private var syncPlayWire: AsyncStream<SyncPlayEvent>.Continuation?
+
+    /// One consumer per remote session. The stream survives transport retries.
+    public func syncPlayEvents() -> AsyncStream<SyncPlayEvent> {
+        syncPlayWire?.finish()
+        let (events, continuation) = AsyncStream.makeStream(of: SyncPlayEvent.self)
+        syncPlayWire = continuation
+        return events
+    }
+
     /// Who takes over playback right away, see
     /// ``JellyfinClient/handoffHint(an:geraet:)``.
     private var handoffNextGift: (@Sendable (String) -> Void)?
@@ -241,11 +258,15 @@ public actor RemoteControl {
         TrackSupport.sag("[Fernsteuerung] Leitung steht, erste Nachricht da")
         if tornDownReported {
             tornDownReported = false
+            syncPlayWire?.yield(.connectionAgain)
             syncPlayNextGift?(.connectionAgain)
         }
     }
 
     public func finish() {
+        syncPlayWire?.finish()
+        syncPlayWire = nil
+        tornDownReported = false
         standsAlready = false
         nextGift = nil          // blocks the reconnect
         teardowns = 0
@@ -260,13 +281,11 @@ public actor RemoteControl {
             while !Task.isCancelled {
                 guard let self, let task = await self.running else { return }
                 do {
-                    if let text = try await task.receive() {
-                        await self.process(text)
-                    }
+                    let text = try await task.receive()
+                    guard !Task.isCancelled else { return }
                     // Something arrived, the connection is up: the count of drops starts at zero
                     // again next time.
-                    await self.firstResponseReport()
-                    await self.resetCounting()
+                    await self.received(text)
                 } catch is LineNotSupported {
                     // This libcurl cannot do WebSocket: old path, same behavior.
                     guard !Task.isCancelled else { return }
@@ -306,7 +325,13 @@ public actor RemoteControl {
         if let nextGift { start(at: nextGift) }
     }
 
-    private func resetCounting() { teardowns = 0; lineSetupFailures = 0 }
+    /// The first frame can already be a group update. Signal recovery before it.
+    func received(_ text: String?) {
+        firstResponseReport()
+        if let text { process(text) }
+        teardowns = 0
+        lineSetupFailures = 0
+    }
 
     /// Consecutive setup failures of the libcurl line (never opened).
     private var lineSetupFailures = 0
@@ -320,12 +345,13 @@ public actor RemoteControl {
         return lineSetupFailures >= Self.lineSetupLimit
     }
 
-    private func connectionLost() async {
+    func connectionLost() async {
         standsAlready = false
         // SyncPlay learns of it the same way on every platform: the server drops a
         // session without a connection from the group, and the session rejoins after
         // the reconnect.
         tornDownReported = true
+        syncPlayWire?.yield(.connectionLost)
         syncPlayNextGift?(.connectionLost)
         task?.close()
         task = nil
@@ -397,8 +423,10 @@ public actor RemoteControl {
             dispatch(#"{"MessageType":"KeepAlive"}"#)
 
         case "SyncPlayCommand", "SyncPlayGroupUpdate":
+            syncPlayWire?.yield(.message(text))
+            guard let syncPlayNextGift else { return }
             if let postDirection = SyncPlayPostDirection.read(text) {
-                syncPlayNextGift?(postDirection)
+                syncPlayNextGift(postDirection)
             } else {
                 TrackSupport.sag("[SyncPlay] nicht lesbar: \(text.prefix(300))")
             }
@@ -496,7 +524,7 @@ extension JellyfinClient {
 
         let (_, answer) = try await rawSession.data(for: withBody)
         guard let http = answer as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw JellyfinError.transport("Fähigkeiten konnten nicht gemeldet werden.")
+            throw JellyfinError.transport(translated("Fähigkeiten konnten nicht gemeldet werden."))
         }
     }
 

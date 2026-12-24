@@ -33,7 +33,7 @@ class LegacyLibraryParityTest {
         val account = AccountRef(url!!, "u1", "fixture-token", ServerKind.JELLYFIN, "golden-device")
         val new = call(core, account)
         File("/tmp/andscr-new-$name.json").writeText(new)
-        assertNull(name, JsonParity.diff(File(golden!!, "$name.json").readText(), new))
+        assertNull(name, JsonParity.diff(GoldenSince.old(name, File(golden!!, "$name.json").readText(), url!!), new))
     }
 
     @Test fun moviesByName() = same("library-movies-name") { c, a -> c.legacyLibraryPage(a, "en", LegacyLibraryPageRequest("lib-movies", "movies", "name", "alle", 0, 50)) }

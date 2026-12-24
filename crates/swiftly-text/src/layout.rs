@@ -15,7 +15,7 @@ use parley::{
 use swiftly_render::Rect;
 
 use crate::fonts::FontSystem;
-use crate::style::{Align, LineHeight, TextStyle};
+use crate::style::{Align, Family, LineHeight, TextStyle};
 
 /// The ellipsis character appended on truncation, as SwiftUI's tail truncation does.
 pub const ELLIPSIS: char = '\u{2026}';
@@ -75,7 +75,7 @@ impl TextLayout {
         self.size.1
     }
 
-    /// True if the text was cut and ends in the ellipsis.
+    /// True if the text was cut and shows the ellipsis.
     pub fn truncated(&self) -> bool {
         self.truncated
     }
@@ -189,10 +189,19 @@ fn has_cursive(text: &str) -> bool {
     })
 }
 
-fn convert_height(h: LineHeight, size: f32) -> PLineHeight {
+fn convert_height(h: LineHeight, size: f32, family: Family) -> PLineHeight {
     match h {
         LineHeight::MetricsPlus(extra) => {
-            PLineHeight::Absolute(size * crate::style::INTER_LINE_EM + extra)
+            let em = match family {
+                Family::Inter | Family::Mono => crate::style::INTER_LINE_EM,
+                Family::Onest => crate::style::ONEST_LINE_EM,
+            };
+            PLineHeight::Absolute(size * em + extra)
+        }
+        // Onest's own metrics (hhea 970 + 305) give a line 1.275 em tall, but the Catalyst build 61 pictures show its lines
+        // as tall as Inter's (a 20 pt rail heading 24, a 13 pt caption 16): the box is `ONEST_BOX_EM` em, centred on the metrics.
+        LineHeight::Metrics(k) if family == Family::Onest => {
+            PLineHeight::Absolute(size * crate::style::ONEST_BOX_EM * k)
         }
         LineHeight::Metrics(k) => PLineHeight::MetricsRelative(k),
         LineHeight::Size(k) => PLineHeight::FontSizeRelative(k),
@@ -210,22 +219,35 @@ impl FontSystem {
     fn build(&mut self, text: &str, style: &TextStyle, wrap_anywhere: bool) -> Layout<()> {
         // Text with emoji asks the system emoji font right after Inter: the sans-serif fallback of a machine may own
         // monochrome outlines of some pictographs (Noto Sans Symbols 2 has a few) and would win otherwise. Text without
-        // emoji keeps the two-family list, so ordinary text resolves exactly as before.
+        // emoji skips the emoji font, so ordinary text resolves exactly as before. Onest has no key signs or Greek: the
+        // bundled Inter comes next, so they look the same on every machine (Windows drew a box for the enter sign).
+        let face = match style.family {
+            Family::Inter => FontFamilyName::Named(Cow::Owned(self.primary.clone())),
+            Family::Onest => FontFamilyName::Named(Cow::Owned(self.onest.clone())),
+            Family::Mono => FontFamilyName::Generic(GenericFamily::Monospace),
+        };
         let with_emoji = [
-            FontFamilyName::Named(Cow::Owned(self.primary.clone())),
+            face.clone(),
             FontFamilyName::Generic(GenericFamily::Emoji),
+            FontFamilyName::Named(Cow::Owned(self.primary.clone())),
             FontFamilyName::Generic(GenericFamily::SansSerif),
         ];
         let plain = [
+            face,
             FontFamilyName::Named(Cow::Owned(self.primary.clone())),
             FontFamilyName::Generic(GenericFamily::SansSerif),
         ];
         let family: &[FontFamilyName<'_>] = if has_emoji(text) { &with_emoji } else { &plain };
         // Automatic optical size = the point size (as Core Text does); the font clamps it to its axis (14 to 32).
-        let optical = [FontVariation::new(
+        // Only Inter has the axis; Onest ignores it, so it gets none.
+        let optical_all = [FontVariation::new(
             Tag::new(b"opsz"),
             style.optical_size.unwrap_or(style.size),
         )];
+        let optical: &[FontVariation] = match style.family {
+            Family::Inter => &optical_all,
+            Family::Onest | Family::Mono => &[],
+        };
         let mut b = self
             .layout_cx
             .ranged_builder(&mut self.font_cx, text, 1.0, false);
@@ -239,12 +261,13 @@ impl FontSystem {
         b.push_default(StyleProperty::LineHeight(convert_height(
             style.line_height,
             style.size,
+            style.family,
         )));
         if style.tracking != 0.0 && !has_cursive(text) {
             b.push_default(StyleProperty::LetterSpacing(style.tracking));
         }
         b.push_default(StyleProperty::FontVariations(FontVariations::List(
-            Cow::Borrowed(&optical),
+            Cow::Borrowed(optical),
         )));
         if style.tabular {
             b.push_default(StyleProperty::FontFeatures(FontFeatures::Source(
@@ -316,7 +339,9 @@ impl FontSystem {
         }
     }
 
-    /// Finds the longest prefix of the last allowed line that still fits with the ellipsis after it.
+    /// Finds the longest prefix of the text that still fits into the allowed lines with the ellipsis after it, cut after any
+    /// letter as SwiftUI does ("Papierschiffe S…", not "Papierschiffe…"); with
+    /// [`TextStyle::middle`] the last line keeps as much of its start as of the text's end, the ellipsis between them.
     fn truncate(
         &mut self,
         text: &str,
@@ -325,24 +350,31 @@ impl FontSystem {
         n: usize,
         full: &Layout<()>,
     ) -> (String, Layout<()>) {
-        let (start, end) = full.get(n - 1).map_or((0, text.len()), |l| {
-            (l.text_range().start, l.text_range().end)
-        });
-        let end = end.min(text.len());
-        let start = start.min(end);
-        // Candidate cut points: every char boundary of the last line, widest first.
+        let start = full
+            .get(n - 1)
+            .map_or(0, |l| l.text_range().start)
+            .min(text.len());
+        // The last line may take the start of a word that was wrapped away from it.
+        let end = text.len();
+        // Candidate cut points: every char boundary from the last line on.
         let cuts: Vec<usize> = text[start..end]
             .char_indices()
             .map(|(i, _)| start + i)
             .chain(std::iter::once(end))
             .collect();
-        let candidate = |cut: usize| -> String {
-            let mut s = text[..cut].trim_end().to_owned();
+        // `kept` counts the characters of `text[start..end]` that stay.
+        let candidate = |kept: usize| -> String {
+            let head = if style.middle { kept.div_ceil(2) } else { kept };
+            let tail = cuts.len() - 1 - (kept - head);
+            let mut s = text[..cuts[head]].trim_end().to_owned();
             s.push(ELLIPSIS);
+            if style.middle {
+                s.push_str(text[cuts[tail]..].trim_start());
+            }
             s
         };
-        let fits = |this: &mut FontSystem, cut: usize| -> Option<Layout<()>> {
-            let s = candidate(cut);
+        let fits = |this: &mut FontSystem, kept: usize| -> Option<Layout<()>> {
+            let s = candidate(kept);
             let mut l = this.build(&s, style, true);
             l.break_all_lines(Some(width));
             (l.len() <= n).then_some(l)
@@ -352,16 +384,16 @@ impl FontSystem {
         let mut best: Option<(usize, Layout<()>)> = None;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            match fits(self, cuts[mid]) {
+            match fits(self, mid) {
                 Some(l) => {
-                    best = Some((cuts[mid], l));
+                    best = Some((mid, l));
                     lo = mid + 1;
                 }
                 None => hi = mid,
             }
         }
         match best {
-            Some((cut, l)) => (candidate(cut), l),
+            Some((kept, l)) => (candidate(kept), l),
             None => {
                 // Not even one character plus the ellipsis fits: show the ellipsis alone.
                 let s = ELLIPSIS.to_string();

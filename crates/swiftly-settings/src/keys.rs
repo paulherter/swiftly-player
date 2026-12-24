@@ -104,6 +104,8 @@ keys! {
     NEU_GETRENNT: bool = true, "neuGetrennt", Synced, "Sources/Shared/AppModel.swift:699";
     /// Seerr: show the "is here" banner on Home when a request has arrived in the library (and look for arrivals at all). Synced.
     SEERR_ARRIVAL_HINT: bool = true, "seerrArrivalHint", Synced, "Sources/Shared/SeerrSettingsView.swift:1 (new in Rust, no Swift key)";
+    /// The "Anfragen" switch of the profile's "Funktionen" group: off hides the Seerr entry on "Server und Abgleich" (`AppModel.showsSeerrSettings`). On by default. Not synced.
+    ANFRAGEN_AN: bool = true, "anfragenAn", Device, "Sources/Shared/ProfileGroups.swift:17";
     /// Seerr: the "Meine Anfragen" rail as a Start page section. Off until switched on. Synced.
     SEERR_REQUESTS_RAIL: bool = false, "seerrRequestsRail", Synced, "Sources/Shared/AppearanceView.swift:1 (new in Rust, no Swift key)";
     /// Seerr: ids of the arrival banners the user closed (request ids as text, newest last). Synced; the lists of two devices merge as a union (never last-writer-wins), capped at `sync::MAX_DISMISSED`.
@@ -127,6 +129,9 @@ keys! {
     /// Seerr: where it is (address and gateway headers, JSON `SeerrServerConfig`). Set up once by the admin of a server and stored with
     /// that server (`seerrServer|<server>`); every profile of the server only signs in. No session in it. Synced.
     SEERR_SERVER: Option<Vec<u8>> = (), "seerrServer", SyncedPerServer, "Sources/Shared/SeerrSettingsView.swift:1 (new in Rust, no Swift key)";
+    /// Seerr: who finds it and signs in, "auto" or "manual". A profile's own choice, stored with the media server profile (synced per server),
+    /// so every device of the profile opens the Seerr page in the same mode. Never a password or a Seerr token.
+    SEERR_MODUS: String = "auto", "seerrModus", SyncedPerServer, "Sources/Shared/SeerrSettingsView.swift:32";
     /// DroppedNeedle (music requests): where it is (address and gateway headers, JSON `DnServerConfig`). Set up once for a media server and stored with that server
     /// (`droppedneedleServer|<server>`); the session is never in it. Synced like `seerrServer`.
     DROPPEDNEEDLE_SERVER: Option<Vec<u8>> = (), "droppedneedleServer", SyncedPerServer, "Sources/Shared/SeerrSettingsView.swift:1 (new in Rust, no Swift key)";
@@ -260,8 +265,6 @@ keys! {
     SUPPORT_KEY: Option<String> = (), "support.key", Device, "Packages/JellyfinKit/Sources/Direct/KeyKeeper.swift:43";
     /// When the supporter key was last checked (`SupporterKeyKeeper.checkedStorageKey`); stored type not documented.
     SUPPORT_KEY_CHECKED: Option<String> = (), "support.keyChecked", Device, "Packages/JellyfinKit/Sources/Direct/KeyKeeper.swift:44";
-    /// Supporter app icon raw value.
-    SUPPORT_APP_ICON: Option<String> = (), "support.appIcon", Device, "Sources/Shared/SupportModel.swift:643";
     /// The profile intro of the support preview was shown (`SupportFlow.swift:42,139`).
     SUPPORT_PREVIEW_PROFILE_INTRO_SHOWN: bool = false, "support.preview.profileIntroShown", Device, "Sources/Shared/SupportFlow.swift:42";
     /// Debug: simulate purchases.
@@ -353,7 +356,6 @@ pub const KEPT_ON_RESET: &[&str] = &[
     "support.plan",
     "support.key",
     "support.keyChecked",
-    "support.appIcon",
     "support.preview.profileIntroShown",
     "liveLetzterSender",
     "liveOffenerStream",

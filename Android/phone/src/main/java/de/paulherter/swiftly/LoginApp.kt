@@ -26,10 +26,12 @@ import de.paulherter.swiftly.design.parts.SwiftlyLoginLook
 import de.paulherter.swiftly.design.parts.SwiftlyServerMark
 import de.paulherter.swiftly.design.parts.SwiftlyStatusLook
 import de.paulherter.swiftly.design.parts.LocalSwiftlyGlyphSize
+import de.paulherter.swiftly.shared.FieldContent
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
+import de.paulherter.swiftly.shared.autofillAs
 import de.paulherter.swiftly.shared.translated
 
 /**
@@ -120,7 +122,12 @@ fun LoginField(
         text, change, placeholder, modifier, icon = AppLogin.glyph(glyph, 17f), secret = secret,
         eye = AppLogin.glyph(Glyph.EyeOpen, 17f), eyeOff = AppLogin.glyph(Glyph.EyeSlash, 17f),
         showLabel = translated("Passwort zeigen"), hideLabel = translated("Passwort verbergen"),
-        kind = kind, address = address, focusRequest = focus, enabled = enabled, onSubmit = submit,
+        kind = kind, address = address, focusRequest = focus, enabled = enabled, cursor = Theme.accent,
+        entryModifier = Modifier.autofillAs(when (kind) {
+            SwiftlyFieldKind.Username -> FieldContent.Username
+            SwiftlyFieldKind.Password -> FieldContent.Password
+            SwiftlyFieldKind.Plain -> FieldContent.Plain
+        }, change), onSubmit = submit,
     )
 }
 

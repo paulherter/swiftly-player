@@ -1,5 +1,7 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.design.withReducedFadeSeen
+import de.paulherter.swiftly.design.animateAlphaAsState
 import de.paulherter.swiftly.rustcore.host.CoreWords
 import de.paulherter.swiftly.rustcore.legacyEpisodeCardDragged
 import de.paulherter.swiftly.rustcore.legacyEpisodeCardSwipedAway
@@ -73,13 +75,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.motionReduced
+import de.paulherter.swiftly.design.SwiftlyMotion
 import de.paulherter.swiftly.design.SwiftlyPending
 import de.paulherter.swiftly.design.parts.LocalSwiftlyMenuLook
 import de.paulherter.swiftly.design.parts.SwiftlyPlayerNextCard
@@ -87,6 +89,7 @@ import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -117,6 +120,14 @@ data class CardsMetrics(
 ) {
     /** Critically damped from the current state: `spring(dampingRatio = 1, stiffness = ω²)` (`EpisodeCard.spring`). */
     fun <T> spring(omega: Double): FiniteAnimationSpec<T> = spring(dampingRatio = 1f, stiffness = (omega * omega).toFloat())
+
+    /** The words and the veil: the toggle role; the TV keeps its own time. */
+    fun detailsCurve(): FiniteAnimationSpec<Float> =
+        if (tv) tween((detailsOut * 1000).toInt(), easing = EaseOut) else SwiftlyMotion.spec(SwiftlyMotion.Role.Toggle)
+
+    /** The still leaving over the new episode's picture: the standard role; the TV keeps its own time. */
+    fun imageCurve(): FiniteAnimationSpec<Float> =
+        if (tv) tween((imageFade * 1000).toInt(), easing = EaseInOut) else SwiftlyMotion.spec(SwiftlyMotion.Role.Standard)
 
     /** Height of the two lines under the card plus gap (`rows` on Apple). */
     val rows: Float get() = if (tv) spacing + small * 1.3f + 3f + title * 1.25f
@@ -162,9 +173,9 @@ fun EpisodeCard(mediaWork: PlayItem, present: Boolean, card: (width: Float, heig
     LaunchedEffect(present) {
         if (present) {
             if (mediaWork.cardsSwitch == null && !calm) delay((m.appearLag * 1000).toLong())
-            fadeInValue.animateTo(1f, if (calm) Motion.fadeReduced() else m.spring(m.appearOmega))
+            withReducedFadeSeen(calm) { fadeInValue.animateTo(1f, if (calm) Motion.fadeReduced() else m.spring(m.appearOmega)) }
         } else {
-            fadeInValue.animateTo(0f, if (calm) Motion.fadeReduced() else m.spring(m.distanceOmega))
+            withReducedFadeSeen(calm) { fadeInValue.animateTo(0f, if (calm) Motion.fadeReduced() else m.spring(m.distanceOmega)) }
             // Gone is gone: forget the swipe once the card has left.
             drag = Offset.Zero
         }
@@ -174,12 +185,12 @@ fun EpisodeCard(mediaWork: PlayItem, present: Boolean, card: (width: Float, heig
         val w = mediaWork.cardsSwitch ?: return@LaunchedEffect
         if (w.failed) {
             AppLog.writeOut("[Karte] Wechsel gescheitert, zurück")
-            zoom.animateTo(0f, if (calm) Motion.fadeReduced() else m.spring(m.distanceOmega))
+            withReducedFadeSeen(calm) { zoom.animateTo(0f, if (calm) Motion.fadeReduced() else m.spring(m.distanceOmega)) }
             fadeInValue.snapTo(0f); image.snapTo(1f)
             mediaWork.cardCleanUp()
         } else {
             drag = Offset.Zero
-            zoom.animateTo(1f, if (calm) Motion.fadeReduced() else m.spring(m.zoomOmega))
+            withReducedFadeSeen(calm) { zoom.animateTo(1f, if (calm) Motion.fadeReduced() else m.spring(m.zoomOmega)) }
         }
     }
     // The first frame of the new episode is up: the preview fades out, at the earliest from the swap.
@@ -188,17 +199,17 @@ fun EpisodeCard(mediaWork: PlayItem, present: Boolean, card: (width: Float, heig
         val imageSince = w.imageSince ?: return@LaunchedEffect
         val wait = legacyEpisodeCardFadeFrom(imageSince / 1000.0) * 1000 - (android.os.SystemClock.elapsedRealtime() - w.beginning)
         if (wait > 0) delay(wait.toLong())
-        image.animateTo(0f, if (calm) Motion.fadeReduced() else tween((m.imageFade * 1000).toInt(), easing = EaseInOut))
+        withReducedFadeSeen(calm) { image.animateTo(0f, if (calm) Motion.fadeReduced() else m.imageCurve()) }
         AppLog.writeOut("[Karte] Ende nach ${android.os.SystemClock.elapsedRealtime() - w.beginning} ms")
         // Back without motion, like `withTransaction(still)` on Apple; otherwise the card flashed in the corner.
         fadeInValue.snapTo(0f); zoom.snapTo(0f); image.snapTo(1f)
         mediaWork.cardCleanUp()
     }
 
-    val details by animateFloatAsState(if (detailsPresent) 1f else 0f,
-        if (calm) Motion.fadeReduced() else tween((m.detailsOut * 1000).toInt(), easing = EaseOut), label = "angaben")
-    val scrim by animateFloatAsState(if (detailsPresent && present) 1f else 0f,
-        if (calm) Motion.fadeReduced() else tween((m.detailsOut * 1000).toInt(), easing = EaseOut), label = "kartenschleier")
+    val details by animateAlphaAsState(if (detailsPresent) 1f else 0f,
+        if (calm) Motion.fadeReduced() else m.detailsCurve(), calm, "angaben")
+    val scrim by animateAlphaAsState(if (detailsPresent && present) 1f else 0f,
+        if (calm) Motion.fadeReduced() else m.detailsCurve(), calm, "kartenschleier")
     val fillContent = cardsFill(mediaWork, detailsPresent)
 
     /** The end of a swipe: far enough or with momentum, the card is gone; otherwise it springs back. */
@@ -212,7 +223,12 @@ fun EpisodeCard(mediaWork: PlayItem, present: Boolean, card: (width: Float, heig
         } else run.launch {
             val start = drag
             val back = Animatable(1f)
-            back.animateTo(0f, if (calm) Motion.fadeReduced() else m.spring(m.distanceOmega)) { drag = start * value }
+            // The spring carries the finger's release speed, as a share of the way back per second.
+            val way = start.getDistanceSquared()
+            val speed = if (way > 0f && !calm) (momentum.x * start.x + momentum.y * start.y) / way else 0f
+            withReducedFadeSeen(calm) {
+                back.animateTo(0f, if (calm) Motion.fadeReduced() else m.spring(m.distanceOmega), initialVelocity = speed) { drag = start * value }
+            }
         }
     }
 
@@ -294,17 +310,19 @@ fun EpisodeCard(mediaWork: PlayItem, present: Boolean, card: (width: Float, heig
             CardImage(mediaWork, episode, m, r, 1f - z, details, image.value, fillContent, change == null && present, focus, parts)
             if (!parts)
             // Two lines under the card: "S6 · E11 ... in 5 s", below it the title.
-            if (!parts) Column(Modifier.offset { IntOffset(k.left.roundToInt(), (k.bottom + m.spacing * density + (1f - details) * (if (calm) 0f else (if (m.tv) 12f else 6f)) * density).roundToInt()) }
+            if (!parts) Column(Modifier.offset { IntOffset(k.left.roundToInt(), (k.bottom + m.spacing * density + (1f - details) * (if (calm) 0f else 6f) * density).roundToInt()) }
                     .width(with(d) { k.width.toDp() }).graphicsLayer { alpha = details },
-                verticalArrangement = Arrangement.spacedBy(if (m.tv) 6.dp else 3.dp)) {
+                verticalArrangement = Arrangement.spacedBy(if (m.tv) 4.dp else 3.dp)) {
                 val small = TextStyle(fontSize = m.small.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
                 Row(horizontalArrangement = Arrangement.spacedBy(if (m.tv) 24.dp else 12.dp)) {
                     Text(episode.abbreviation, style = small, color = Theme.fontVeryQuiet, maxLines = 1)
                     Spacer(Modifier.weight(1f))
                     Text(translated("in %lld s", mediaWork.countdownRest), style = small, color = Theme.fontVeryQuiet, maxLines = 1)
                 }
-                Text(episode.name, style = TextStyle(fontSize = m.title.sp, fontWeight = FontWeight.SemiBold), color = Theme.font,
-                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val name = TextStyle(fontSize = m.title.sp, fontWeight = FontWeight.SemiBold)
+                // On TV a long title gets smaller before it is cut (tvOS `minimumScaleFactor`).
+                if (m.tv) de.paulherter.swiftly.tv.ShrinkingText(episode.name, name, Theme.font, de.paulherter.swiftly.design.SwiftlyTokens.State.nameMinScaleTv.toFloat())
+                else Text(episode.name, style = name, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             // The round X at the card corner: card gone, countdown off, the credits keep playing.
             if (focus == null && !parts) {
@@ -340,7 +358,7 @@ private fun CardImage(mediaWork: PlayItem, episode: CardsEpisode, m: CardsMetric
     val corner = ((if (parts) SwiftlyPending.playerNextThumbRadius else m.corner) * rest).dp
     Box(Modifier.offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }
             .size(with(d) { r.width.toDp() }, with(d) { r.height.toDp() })
-            .graphicsLayer { scaleX = mass; scaleY = mass; alpha = if (focus == null && pressed) 0.85f else 1f }
+            .graphicsLayer { scaleX = mass; scaleY = mass }
             .then(if (parts) Modifier else Modifier.shadow((17f * rest).dp, smoothRoundedShape(corner), ambientColor = Color.Black, spotColor = Color.Black.copy(alpha = 0.6f * rest)))
             .clip(smoothRoundedShape(corner)).background(Color.Black)
             .then(if (focus != null && operable) Modifier.focusRequester(focus) else Modifier)
@@ -351,7 +369,7 @@ private fun CardImage(mediaWork: PlayItem, episode: CardsEpisode, m: CardsMetric
             }
             .clickable(source, null, enabled = operable) { mediaWork.cardStart() },
         contentAlignment = Alignment.Center) {
-        AsyncImage(model = episode.image, contentDescription = null, contentScale = ContentScale.Crop,
+        ServerPicture(model = episode.image, contentDescription = null, contentScale = ContentScale.Crop,
                    modifier = Modifier.fillMaxSize().graphicsLayer { alpha = image })
         if (!parts) CountdownRing(fillContent, m.ring.dp, Modifier.graphicsLayer { alpha = details })
     }
@@ -392,7 +410,10 @@ fun cardsFill(mediaWork: PlayItem, counts: Boolean): Float {
         value.snapTo(since)
         if (!mediaWork.running && !mediaWork.atFileEnd) return@LaunchedEffect
         val rest = ((1f - since) * mediaWork.countdownLength * 1000).toInt().coerceAtLeast(1)
-        value.animateTo(1f, tween(rest, easing = androidx.compose.animation.core.LinearEasing))
+        // A countdown is time, not decoration: it keeps running under "Remove animations" (`FillClock` reads the clock).
+        withContext(de.paulherter.swiftly.design.FullDuration) {
+            value.animateTo(1f, tween(rest, easing = androidx.compose.animation.core.LinearEasing))
+        }
     }
     // 30 steps per second, not one per display frame (iPhone: the countdown redraws 30 times a second): the
     // caller only recomposes when a step changes.

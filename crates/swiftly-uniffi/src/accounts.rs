@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use swiftly_accounts::{
-    Account, ServerBundles, add_account, load_bundles, save_bundles, sign_out_revoked,
+    Account, ServerBundles, add_account, load_bundles, refresh_bundles, save_bundles,
+    save_or_put_back, sign_out_revoked,
 };
 use swiftly_jellyfin::{
     LoginCode, QuickConnectDeadline, ServerKind, Session, WaitClock, WaitEvent,
@@ -80,6 +81,19 @@ pub struct QuickCode {
     pub confidential: String,
 }
 
+/// What asking for a Quick Connect code came to.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum QuickConnectStart {
+    Code {
+        code: QuickCode,
+    },
+    /// The server has Quick Connect switched off: the page goes straight to name and password. `text` says so where a
+    /// page has no such way.
+    SwitchedOff {
+        text: String,
+    },
+}
+
 /// The result of a sign-in.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SignedIn {
@@ -107,6 +121,28 @@ pub struct SignInHint {
     pub server_url: String,
     /// Its user name.
     pub user_name: String,
+}
+
+/// One server that needs a new sign-in: a row of the accounts page (see `AccountsModel::sign_in_rows`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SignInRowInfo {
+    /// The kind of server.
+    pub kind: ServerKind,
+    /// Where it was signed in; empty when the store cannot say.
+    pub server_url: String,
+    /// The user name of its last account; empty when unknown.
+    pub user_name: String,
+    /// The second line of the row ("Neu anmelden nötig", with the address when the kind has several servers).
+    pub under: String,
+}
+
+/// A server a host keeps signed in outside the core's own store (Android's account list).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SignedInServer {
+    /// The kind of server.
+    pub kind: ServerKind,
+    /// Its address.
+    pub server_url: String,
 }
 
 /// What a revoked account switched to.
@@ -168,14 +204,34 @@ impl WaitClock for TokioClock {
 /// Device-local store name of the answers to "connect to an unencrypted server anyway?".
 const INSECURE_SECRET: &str = "unsichereServer";
 
-struct SecretsAdapter(Arc<dyn SecretStore>);
+/// The host's vault as the account list's store. It remembers a write or a removal that failed until
+/// [`flush`](swiftly_accounts::SecretStore::flush) asks.
+pub(crate) struct SecretsAdapter {
+    host: Arc<dyn SecretStore>,
+    failed: std::sync::atomic::AtomicBool,
+}
+
+impl SecretsAdapter {
+    pub(crate) fn new(host: Arc<dyn SecretStore>) -> Self {
+        Self {
+            host,
+            failed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn note(&self, done: Result<(), crate::stores::SecretError>) {
+        if done.is_err() {
+            self.failed.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
 
 impl swiftly_accounts::SecretStore for SecretsAdapter {
     fn get(&self, name: &str) -> Option<String> {
-        self.0.get(name.to_owned()).ok().flatten()
+        self.host.get(name.to_owned()).ok().flatten()
     }
     fn read(&self, name: &str) -> swiftly_accounts::SecretRead {
-        match self.0.get(name.to_owned()) {
+        match self.host.get(name.to_owned()) {
             Ok(Some(v)) => swiftly_accounts::SecretRead::Value(v),
             Ok(None) => swiftly_accounts::SecretRead::Missing,
             Err(_) => swiftly_accounts::SecretRead::Unreadable,
@@ -183,11 +239,15 @@ impl swiftly_accounts::SecretStore for SecretsAdapter {
     }
     fn set(&self, name: &str, value: &str) {
         // A failed write must not take the sign-in down: the account stays in memory and the old
-        // stored value is untouched (the next successful save writes it).
-        let _ = self.0.set(name.to_owned(), value.to_owned());
+        // stored value is untouched (the next successful save writes it). A sign-out and a change of the
+        // account ask `flush` and say so.
+        self.note(self.host.set(name.to_owned(), value.to_owned()));
     }
     fn remove(&self, name: &str) {
-        self.0.remove(name.to_owned());
+        self.note(self.host.remove(name.to_owned()));
+    }
+    fn flush(&self) -> bool {
+        !self.failed.swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -216,7 +276,7 @@ impl AccountsModel {
         device_id: String,
         locale: &str,
     ) -> Arc<Self> {
-        let secrets = SecretsAdapter(secrets);
+        let secrets = SecretsAdapter::new(secrets);
         let bundles = load_bundles(&secrets);
         Arc::new(Self {
             secrets,
@@ -330,8 +390,24 @@ impl AccountsModel {
         })
     }
 
-    /// Drops the account from the stores and wipes its cache; the active account afterwards.
-    fn remove_local(&self, key: &str) -> Option<AccountRef> {
+    /// Writes the changed `all`. When that fails the store and `all` are what they were, and the error carries `text`, the
+    /// sentence for the user.
+    fn keep(
+        &self,
+        before: ServerBundles,
+        all: &mut ServerBundles,
+        text: String,
+    ) -> Result<(), CoreError> {
+        if save_or_put_back(&self.secrets, &before, all) {
+            return Ok(());
+        }
+        *all = before;
+        Err(CoreError::Failed { message: text })
+    }
+
+    /// Drops the account from the stores and wipes its cache; the active account afterwards. An error when the store could
+    /// not write it: then the account is still there.
+    fn remove_local(&self, key: &str) -> Result<Option<AccountRef>, CoreError> {
         self.with_bundles(|all| {
             if let Some(kind) = all
                 .kinds()
@@ -343,9 +419,11 @@ impl AccountsModel {
                     .bundle(kind)
                     .and_then(|b| b.account(key))
                     .map(|a| account_ref(a, &self.device_id));
+                let before = all.clone();
                 let rest = all.bundle(kind).and_then(|b| b.removed(key));
                 all.set(rest, kind);
-                save_bundles(&self.secrets, all);
+                let text = swiftly_l10n::error_text::account_change_not_saved(&self.translator);
+                self.keep(before, all, text)?;
                 if let Some(cache) = &self.host.cache {
                     cache
                         .entity_cache()
@@ -355,8 +433,9 @@ impl AccountsModel {
                     }
                 }
             }
-            all.active()
-                .map(|b| account_ref(b.active(), &self.device_id))
+            Ok(all
+                .active()
+                .map(|b| account_ref(b.active(), &self.device_id)))
         })
     }
 
@@ -377,12 +456,13 @@ impl AccountsModel {
         make_signed_out_client(&self.transport, &self.host, kind, address, &self.device_id)
     }
 
-    /// The client of a stored session (the login calls that need the token).
+    /// The client of a stored account (the login calls that need the token).
     pub(crate) fn session_client(
         &self,
-        session: &Session,
+        account: &Account,
     ) -> Result<ServerClient<ForeignTransport>, ErrorKind> {
-        swiftly_vm::make_client_from_session(&self.transport, &self.host, session, &self.device_id)
+        let account = account_ref(account, &self.device_id);
+        swiftly_vm::make_client(&self.transport, &self.host, &account)
     }
 
     fn engine_key(address: &str) -> String {
@@ -425,6 +505,10 @@ impl AccountsModel {
     pub(crate) fn adopt_account(&self, account: Account) -> SignedIn {
         let reference = account_ref(&account, &self.device_id);
         let outcome = self.with_bundles(|all| {
+            // The vault may have opened since the accounts could not be read.
+            if all.any_unreadable() {
+                refresh_bundles(&self.secrets, all);
+            }
             let outcome = add_account(all, account);
             save_bundles(&self.secrets, all);
             outcome
@@ -446,6 +530,7 @@ fn account_ref(account: &Account, device_id: &str) -> AccountRef {
         device_id: device_id.to_owned(),
         plex_machine_id: account.plex.as_ref().map(|p| p.machine_identifier.clone()),
         plex_account_token: account.plex.as_ref().map(|p| p.account_token.clone()),
+        plex_is_local: account.plex.as_ref().map(|p| p.is_local),
     }
 }
 
@@ -524,6 +609,56 @@ impl AccountsModel {
         });
     }
 
+    /// Every server that needs a new sign-in, one row each with its own address (F-52). `elsewhere` names the servers
+    /// the host keeps signed in outside this store; hosts whose accounts live here pass an empty list.
+    pub fn sign_in_rows(&self, elsewhere: Vec<SignedInServer>) -> Vec<SignInRowInfo> {
+        let elsewhere: Vec<(ServerKind, String)> = elsewhere
+            .into_iter()
+            .map(|s| (s.kind, s.server_url))
+            .collect();
+        let label = self.needs_sign_in_label();
+        self.with_bundles(|all| {
+            all.sign_in_lines(&label, &elsewhere)
+                .into_iter()
+                .map(|(row, under)| {
+                    let (server_url, user_name) = row
+                        .hint
+                        .map_or_else(Default::default, |h| (h.server_url, h.user_name));
+                    SignInRowInfo {
+                        kind: row.kind,
+                        server_url,
+                        user_name,
+                        under,
+                    }
+                })
+                .collect()
+        })
+    }
+
+    /// The server refused an account the host has signed out itself: the server is listed as needing a new sign-in, also
+    /// while other accounts of its kind stay signed in (`mark_revoked` drops those).
+    pub fn note_refused(&self, kind: ServerKind, server_url: String, user_name: String) {
+        self.with_bundles(|all| {
+            let hint = (!server_url.is_empty()).then_some(swiftly_accounts::SignInHint {
+                server_url,
+                user_name,
+            });
+            all.note_refused(kind, hint);
+            save_bundles(&self.secrets, all);
+        });
+    }
+
+    /// The user signed in through the row of `server_url`: it is done, also when the server has a new address now.
+    pub fn forget_sign_in(&self, kind: ServerKind, server_url: String) {
+        self.with_bundles(|all| {
+            let before = all.sign_in_rows();
+            all.forget_sign_in(kind, &server_url);
+            if all.sign_in_rows() != before {
+                save_bundles(&self.secrets, all);
+            }
+        });
+    }
+
     /// Where a kind that needs a new sign-in was signed in before, so the sign-in form opens with the address filled
     /// in; `None` when unknown (an unreadable entry) or when the kind does not need a sign-in.
     pub fn sign_in_hint(&self, kind: ServerKind) -> Option<SignInHint> {
@@ -542,8 +677,20 @@ impl AccountsModel {
 
     /// Reads the stored accounts again (after another process wrote them).
     pub fn reload(&self) {
-        let fresh = load_bundles(&self.secrets);
-        self.with_bundles(|all| *all = fresh);
+        // Also the moment an account signed in while the vault was locked joins the stored ones.
+        self.with_bundles(|all| refresh_bundles(&self.secrets, all));
+    }
+
+    /// Clears, once per device, the Seerr passwords earlier versions kept under names of nobody signed in here
+    /// (`swiftly_seerr::clear_stray_passwords`); `true` when the device is done. The host only lists and removes names.
+    pub fn clear_stray_seerr_passwords(
+        &self,
+        names: Arc<dyn crate::seerr_stray::SeerrPasswordNames>,
+    ) -> bool {
+        crate::seerr_stray::clear(names, &*self.host.store, || {
+            self.reload();
+            self.with_bundles(|all| swiftly_vm::seerr_password_owners(all))
+        })
     }
 
     /// Every saved account of every server kind; the one in use is marked.
@@ -581,26 +728,31 @@ impl AccountsModel {
         })
     }
 
-    /// Makes the saved account `key` the one in use. `None` when there is no such account.
-    pub fn switch_to(&self, key: String) -> Option<AccountRef> {
+    /// Makes the saved account `key` the one in use. `None` when there is no such account. An error, with the sentence for
+    /// the user, when the store could not write it: then the account before is still the one in use.
+    pub fn switch_to(&self, key: String) -> Result<Option<AccountRef>, CoreError> {
         self.with_bundles(|all| {
-            let kind = all
-                .kinds()
-                .into_iter()
-                .find(|k| all.bundle(*k).is_some_and(|b| b.account(&key).is_some()))?;
-            let mut bundle = all.bundle(kind)?.clone();
+            let Some((kind, mut bundle)) = all.kinds().into_iter().find_map(|k| {
+                let b = all.bundle(k)?;
+                b.account(&key).is_some().then(|| (k, b.clone()))
+            }) else {
+                return Ok(None);
+            };
+            let before = all.clone();
             bundle.switch_to(&key);
             all.set(Some(bundle), kind);
             all.switch_to(kind);
-            save_bundles(&self.secrets, all);
-            all.active()
-                .map(|b| account_ref(b.active(), &self.device_id))
+            let text = swiftly_l10n::error_text::account_change_not_saved(&self.translator);
+            self.keep(before, all, text)?;
+            Ok(all
+                .active()
+                .map(|b| account_ref(b.active(), &self.device_id)))
         })
     }
 
     /// Removes the saved account `key` (a sign-out), locally only. Returns the account in use
-    /// afterwards. Hosts that sign out for real call [`Self::remove_and_sign_off`] instead.
-    pub fn remove(&self, key: String) -> Option<AccountRef> {
+    /// afterwards. Hosts that sign out for real call [`Self::remove_and_sign_off`] instead. Fails like it.
+    pub fn remove(&self, key: String) -> Result<Option<AccountRef>, CoreError> {
         self.remove_local(&key)
     }
 
@@ -610,10 +762,13 @@ impl AccountsModel {
     /// token stops working there. The server call is best effort: when it fails or the server
     /// does not answer within [`SIGN_OFF_WAIT`], the account is gone locally all the same. Never
     /// use it to switch accounts: it withdraws the token. Returns the account in use afterwards.
+    ///
+    /// An error, with the sentence for the user, when the store could not write it: then the account is still signed in,
+    /// here and at the server. Otherwise it would be back after the next start without anyone knowing.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn remove_and_sign_off(&self, key: String) -> Result<Option<AccountRef>, CoreError> {
         let own = self.account_by_key(&key);
-        let active = self.remove_local(&key);
+        let active = self.remove_local(&key)?;
         if let Some(own) = own
             && let Ok(client) = make_client(&self.transport, &self.host, &own)
         {
@@ -626,10 +781,10 @@ impl AccountsModel {
     /// Signs the account `key` out like [`Self::remove_and_sign_off`], but without waiting: the
     /// account is gone locally when this returns, and `POST Sessions/Logout` runs afterwards on
     /// the host's runtime (best effort, [`SIGN_OFF_WAIT`] at most). This is what `AppModel.signOut`
-    /// needs: it drops the account synchronously and moves on to the next one.
-    pub fn remove_and_sign_off_later(&self, key: String) -> Option<AccountRef> {
+    /// needs: it drops the account synchronously and moves on to the next one. Fails like it too, before the server is told.
+    pub fn remove_and_sign_off_later(&self, key: String) -> Result<Option<AccountRef>, CoreError> {
         let own = self.account_by_key(&key);
-        let active = self.remove_local(&key);
+        let active = self.remove_local(&key)?;
         if let Some(own) = own
             && let Ok(client) = make_client(&self.transport, &self.host, &own)
         {
@@ -637,7 +792,7 @@ impl AccountsModel {
                 let _ = tokio::time::timeout(SIGN_OFF_WAIT, client.sign_off()).await;
             }));
         }
-        active
+        Ok(active)
     }
 
     /// What the server says about the account `key` (`accountDefaults`, `GET Users/{id}`): the
@@ -845,6 +1000,34 @@ impl AccountsModel {
         })
     }
 
+    /// [`Self::quick_connect_start`] for a page that also has name and password: a server with Quick Connect switched off
+    /// is an answer, not a failure (F-263).
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn quick_connect_begin(
+        &self,
+        address: String,
+    ) -> Result<QuickConnectStart, CoreError> {
+        let ServerClient::Jellyfin(c) = self.client(&address, ServerKind::Jellyfin)? else {
+            return Err(CoreError::Failed {
+                message: "no quick connect".to_owned(),
+            });
+        };
+        match c.quick_connect_start().await {
+            Ok(code) => Ok(QuickConnectStart::Code {
+                code: QuickCode {
+                    code: code.code,
+                    confidential: code.confidential,
+                },
+            }),
+            Err(e @ ErrorKind::Transport(swiftly_net::TransportReason::QuickConnectDisabled)) => {
+                Ok(QuickConnectStart::SwitchedOff {
+                    text: readable_error(&self.translator, &e),
+                })
+            }
+            Err(e) => Err(self.failed(&e)),
+        }
+    }
+
     /// Waits for the approval of `code`: tells the listener the seconds left once a second, keeps
     /// asking when one question fails (only a 404 ends the wait), signs in when the code is
     /// approved and saves the account. Dropping the call (cancelling the task) stops it.
@@ -943,8 +1126,9 @@ mod tests {
             self.0.lock().unwrap().insert(name, value);
             Ok(())
         }
-        fn remove(&self, name: String) {
+        fn remove(&self, name: String) -> Result<(), crate::stores::SecretError> {
             self.0.lock().unwrap().remove(&name);
+            Ok(())
         }
     }
 
@@ -975,7 +1159,7 @@ mod tests {
     }
 
     fn model_over(
-        secrets: Arc<Secrets>,
+        secrets: Arc<impl SecretStore + 'static>,
         http: Arc<impl HttpClient + 'static>,
     ) -> Arc<AccountsModel> {
         let host = Host {
@@ -989,6 +1173,58 @@ mod tests {
             cache: None,
         };
         AccountsModel::build(secrets, ForeignTransport(http), host, "dev".into(), "en")
+    }
+
+    /// The accounts are read anew from the vault: locked, or without an account, nothing goes; the other account's password
+    /// stays, the stranger's goes.
+    #[tokio::test]
+    async fn stray_seerr_passwords_go_only_when_the_accounts_can_be_read() {
+        use crate::seerr_stray::{SeerrPasswordNames, replica};
+        /// The same vault, locked while the flag is set.
+        #[derive(Default)]
+        struct Lockable(Secrets, std::sync::atomic::AtomicBool);
+        impl SecretStore for Lockable {
+            fn get(&self, name: String) -> Result<Option<String>, crate::stores::SecretError> {
+                if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(crate::stores::SecretError::Unreadable {
+                        detail: "locked".into(),
+                    });
+                }
+                self.0.get(name)
+            }
+            fn set(&self, name: String, value: String) -> Result<(), crate::stores::SecretError> {
+                self.0.set(name, value)
+            }
+            fn remove(&self, name: String) -> Result<(), crate::stores::SecretError> {
+                self.0.remove(name)
+            }
+        }
+        let secrets = Arc::new(Lockable::default());
+        let names = Arc::new(replica::Names::new("paul"));
+        let clear = |m: &AccountsModel| {
+            m.clear_stray_seerr_passwords(Arc::clone(&names) as Arc<dyn SeerrPasswordNames>)
+        };
+        let empty = model_over(Arc::clone(&secrets), Arc::new(Servers));
+        assert!(!clear(&empty), "no account");
+        empty
+            .sign_in(
+                replica::HOME.into(),
+                ServerKind::Jellyfin,
+                "paul".into(),
+                "p".into(),
+            )
+            .await
+            .unwrap();
+        secrets.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        let locked = model_over(Arc::clone(&secrets), Arc::new(Servers));
+        assert!(!clear(&locked), "locked");
+        assert_eq!(names.count(), 2);
+        secrets.1.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(clear(&locked), "read anew");
+        assert_eq!(
+            *names.0.lock().unwrap(),
+            [swiftly_seerr::password_slot(replica::HOME, "paul")]
+        );
     }
 
     /// An Engine answers `/System/Info/Public` as "Jellyfin Server 10.11.3" and `/swiftly/v1/system` as itself.
@@ -1085,6 +1321,7 @@ mod tests {
         assert_eq!(model(Arc::clone(&secrets)).accounts().len(), 2);
         let back = m
             .switch_to(first.account.user_id.clone().replace("id-", ""))
+            .unwrap()
             .is_none();
         assert!(back, "switching needs the account key, not the user name");
         let key = list
@@ -1093,8 +1330,11 @@ mod tests {
             .unwrap()
             .key
             .clone();
-        assert_eq!(m.switch_to(key.clone()).unwrap().user_id, "id-paul");
-        let left = m.remove(key);
+        assert_eq!(
+            m.switch_to(key.clone()).unwrap().unwrap().user_id,
+            "id-paul"
+        );
+        let left = m.remove(key).unwrap();
         assert_eq!(left.unwrap().user_id, "id-anna");
         assert_eq!(m.accounts().len(), 1);
     }
@@ -1169,6 +1409,70 @@ mod tests {
         );
     }
 
+    /// F-52: two servers of one kind are two rows with their own addresses, next to an account that stays signed in.
+    #[tokio::test]
+    async fn every_refused_server_is_a_row_with_its_own_address() {
+        let m = model(Arc::new(Secrets::default()));
+        signed_in_pair(&m).await;
+        let kind = ServerKind::Jellyfin;
+        let note = |url: &str| m.note_refused(kind, url.into(), "paul".into());
+        note("https://three.example");
+        note("https://four.example");
+        note("https://one.example"); // still signed in: no row
+        assert_eq!(m.accounts().len(), 2, "nobody else is signed out");
+        assert!(!m.start_needs_sign_in());
+        let label = m.needs_sign_in_label();
+        let rows = |elsewhere: &[&str]| {
+            let servers = elsewhere.iter().map(|url| SignedInServer {
+                kind,
+                server_url: (*url).to_owned(),
+            });
+            m.sign_in_rows(servers.collect())
+                .into_iter()
+                .map(|r| (r.server_url, r.user_name, r.under))
+                .collect::<Vec<_>>()
+        };
+        let row = |url: &str| {
+            (
+                url.to_owned(),
+                "paul".to_owned(),
+                format!("{label} \u{b7} paul \u{b7} {url}"),
+            )
+        };
+        assert_eq!(
+            rows(&[]),
+            [row("https://three.example"), row("https://four.example")]
+        );
+        assert_eq!(
+            rows(&["https://THREE.example/"]),
+            [row("https://four.example")]
+        );
+        m.forget_sign_in(kind, "https://three.example".into());
+        m.reload();
+        assert_eq!(rows(&[]), [row("https://four.example")]);
+        m.forget_sign_in(kind, "https://four.example".into());
+        assert!(rows(&[]).is_empty());
+    }
+
+    /// Android keeps its accounts outside the core's store: the row names user and address, alone and beside an account.
+    #[test]
+    fn a_host_with_its_own_account_list_gets_the_same_rows() {
+        let m = model(Arc::new(Secrets::default()));
+        let kind = ServerKind::Emby;
+        m.note_refused(kind, "https://emby.example".into(), "ben".into());
+        assert!(m.start_needs_sign_in());
+        let label = m.needs_sign_in_label();
+        let under = format!("{label} \u{b7} ben \u{b7} https://emby.example");
+        assert_eq!(m.sign_in_rows(Vec::new())[0].under, under);
+        let other = SignedInServer {
+            kind,
+            server_url: "https://other.example".into(),
+        };
+        assert_eq!(m.sign_in_rows(vec![other])[0].under, under);
+        m.forget_sign_in(kind, "https://emby.example".into());
+        assert!(!m.start_needs_sign_in());
+    }
+
     /// Answers sign-in like `Servers`, records every other request and answers it with `reply`.
     type Seen = (String, String, Option<String>);
     type Reply = Box<dyn Fn(&str) -> Result<NetResponse, HttpFailure> + Send + Sync>;
@@ -1220,6 +1524,38 @@ mod tests {
 
     fn down() -> Result<NetResponse, HttpFailure> {
         Err(HttpFailure::Network { code: -1003 })
+    }
+
+    /// F-263: a server with Quick Connect switched off (401, older ones 503) is told apart from one that fails.
+    #[tokio::test]
+    async fn quick_connect_begin_tells_switched_off_from_a_failure() {
+        let answers = |status: u16| {
+            let http = Recording::new(move |_| {
+                Ok(NetResponse {
+                    status,
+                    headers: vec![],
+                    body: br#"{"Code":"123456","Secret":"sec"}"#.to_vec(),
+                    url: None,
+                })
+            });
+            model_over(Arc::new(Secrets::default()), http)
+        };
+        let begin = |m: Arc<AccountsModel>| async move {
+            m.quick_connect_begin("https://one.example".into()).await
+        };
+        assert!(matches!(
+            begin(answers(200)).await,
+            Ok(QuickConnectStart::Code { code }) if code.code == "123456"
+        ));
+        for status in [401, 503] {
+            assert!(matches!(
+                begin(answers(status)).await,
+                Ok(QuickConnectStart::SwitchedOff { text }) if !text.is_empty()
+            ));
+        }
+        assert!(begin(answers(500)).await.is_err());
+        let silent = model_over(Arc::new(Secrets::default()), Recording::new(|_| down()));
+        assert!(begin(silent).await.is_err());
     }
 
     async fn signed_in_pair(m: &AccountsModel) -> (String, String) {
@@ -1313,6 +1649,106 @@ mod tests {
                 .all(|s| s.1.starts_with("https://")),
             "an explicit scheme is not retried"
         );
+    }
+
+    /// Android asks whether the token still applies. The stored address is public http and answers as nobody known: the
+    /// token does not go there before the search has said where the server is.
+    ///
+    /// Red with `plex: None` in `LegacyLogin::session_set`:
+    /// `cargo test -p swiftly-uniffi --lib the_session_question_of_a_plex_account_waits_for_its_search`.
+    #[tokio::test]
+    async fn the_session_question_of_a_plex_account_waits_for_its_search() {
+        const RESOURCES: &str = include_str!("../../swiftly-plex/tests/fixtures/resources.json");
+        const IDENTITY: &str = include_str!("../../swiftly-plex/tests/fixtures/identity.json");
+        const STORED: &str = "http://203.0.113.77:32400";
+        let http = Recording::new(|url| {
+            if url.contains("clients.plex.tv") {
+                ok(RESOURCES)
+            } else if !url.starts_with("https://84-1-2-3.") {
+                down()
+            } else if url.contains("/identity") {
+                ok(IDENTITY)
+            } else {
+                ok(r#"{"MediaContainer":{}}"#)
+            }
+        });
+        let m = model_over(Arc::new(Secrets::default()), Arc::clone(&http));
+        let login = m.legacy_login();
+        login.session_set(format!(
+            r#"{{"accessToken":"OLD","userID":"u1","userName":"n","serverURL":"{STORED}","kind":"plex","plex":{{"machineIdentifier":"MACHINE1","serverName":"","accountToken":"ACCOUNT","isLocal":false}}}}"#
+        ));
+        assert!(login.session_applies().await);
+        let asked: Vec<String> = http.seen().into_iter().map(|s| s.1).collect();
+        assert!(
+            asked
+                .iter()
+                .any(|u| u.starts_with("https://84-1-2-3.") && u.contains("/library/sections")),
+            "{asked:?}"
+        );
+        assert!(
+            asked
+                .iter()
+                .all(|u| !u.starts_with(STORED) || u.contains("/identity")),
+            "{asked:?}"
+        );
+    }
+
+    /// An update signs nobody out. The accounts as 1.1.1 stored them (`konten.plex`, the older one without the later keys),
+    /// started where nobody answers, and at home also where something else sits at the address and says 401. (A public
+    /// address that says 401 is the server itself: that signs out, as before.)
+    ///
+    /// Red with `plex: None` in `LegacyLogin::session_set` (the 401 of a stranger then counts):
+    /// `cargo test -p swiftly-uniffi --lib plex_accounts_stored_by_1_1_1_stay_signed_in`.
+    #[tokio::test(start_paused = true)]
+    async fn plex_accounts_stored_by_1_1_1_stay_signed_in() {
+        for (at, strangers, block) in [
+            (
+                "http://192.168.77.5:32400",
+                &[false, true][..],
+                r#"{"machineIdentifier":"MACHINE1","serverName":"Home","accountToken":"ACCOUNT","isLocal":true,"isRelay":false,"homeUserUUID":"uuid-kid","userImage":"https://plex.tv/users/1.png"}"#,
+            ),
+            (
+                "http://203.0.113.78:32400",
+                &[false],
+                r#"{"machineIdentifier":"MACHINE1","accountToken":"ACCOUNT"}"#,
+            ),
+        ] {
+            let session = format!(
+                r#"{{"accessToken":"OLD","userID":"7","userName":"pia","serverURL":"{at}","kind":"plex","plex":{block}}}"#
+            );
+            let bundle = format!(r#"{{"konten":[{session}],"aktiveKennung":"plex:MACHINE1|7"}}"#);
+            for &stranger in strangers {
+                let http = Recording::new(move |url| {
+                    if stranger && url.starts_with(at) {
+                        Ok(NetResponse {
+                            status: 401,
+                            headers: vec![],
+                            body: vec![],
+                            url: None,
+                        })
+                    } else {
+                        down()
+                    }
+                });
+                let secrets = Arc::new(Secrets::default());
+                for (key, value) in [("konten.plex", bundle.as_str()), ("aktiveArt", "plex")] {
+                    secrets.set(key.into(), value.into()).unwrap();
+                }
+                let m = model_over(Arc::clone(&secrets), Arc::clone(&http));
+                let account = m.active().expect("still signed in");
+                assert_eq!(account.base_url, at);
+                assert_eq!(account.plex_machine_id.as_deref(), Some("MACHINE1"));
+                assert_eq!(account.plex_account_token.as_deref(), Some("ACCOUNT"));
+                let login = Arc::clone(&m).legacy_login();
+                login.session_set(session.clone());
+                assert!(login.session_applies().await, "{at} {stranger}");
+                assert_eq!(m.accounts().len(), 1);
+                assert_eq!(
+                    secrets.get("konten.plex".into()).unwrap().as_deref(),
+                    Some(bundle.as_str())
+                );
+            }
+        }
     }
 
     /// A wrong password over the old sign-in calls: the status of the failed call is readable from
@@ -1504,7 +1940,7 @@ mod tests {
         let http = Recording::new(|_| ok(""));
         let m = model_over(Arc::new(Secrets::default()), Arc::clone(&http));
         let (paul, _) = signed_in_pair(&m).await;
-        let left = m.remove_and_sign_off_later(paul);
+        let left = m.remove_and_sign_off_later(paul).unwrap();
         assert_eq!(left.unwrap().user_id, "id-anna");
         assert_eq!(m.accounts().len(), 1, "gone locally before any await");
         for _ in 0..50 {
@@ -1520,6 +1956,84 @@ mod tests {
                 .unwrap()
                 .contains(r#"Token="tok-paul""#)
         );
+    }
+
+    /// A vault that can be read but takes no change while `full`.
+    #[derive(Default)]
+    struct FullVault {
+        inner: Secrets,
+        full: std::sync::atomic::AtomicBool,
+    }
+    impl FullVault {
+        fn fill(&self, full: bool) {
+            self.full.store(full, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn room(&self) -> Result<(), crate::stores::SecretError> {
+            if self.full.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(crate::stores::SecretError::Unwritable {
+                    detail: "full".into(),
+                });
+            }
+            Ok(())
+        }
+    }
+    impl SecretStore for FullVault {
+        fn get(&self, name: String) -> Result<Option<String>, crate::stores::SecretError> {
+            self.inner.get(name)
+        }
+        fn set(&self, name: String, value: String) -> Result<(), crate::stores::SecretError> {
+            self.room()?;
+            self.inner.set(name, value)
+        }
+        fn remove(&self, name: String) -> Result<(), crate::stores::SecretError> {
+            self.room()?;
+            self.inner.remove(name)
+        }
+    }
+
+    fn said<T>(answer: Result<T, CoreError>) -> String {
+        match answer {
+            Err(CoreError::Failed { message }) => message,
+            Err(other) => other.to_string(),
+            Ok(_) => "nothing".into(),
+        }
+    }
+
+    /// F-142, for every shell: a sign-out the vault did not take leaves the account signed in, says so and does not tell the
+    /// server; a change of the account leaves the one before. The next start sees the same. With room again both work.
+    #[tokio::test]
+    async fn a_vault_that_takes_no_change_keeps_the_accounts_and_says_so() {
+        let vault = Arc::new(FullVault::default());
+        let http = Recording::new(|_| ok(""));
+        let m = model_over(Arc::clone(&vault), Arc::clone(&http));
+        let (paul, anna) = signed_in_pair(&m).await;
+        vault.fill(true);
+        let tr = Translator::new(Locale::parse("en"));
+        let not_saved = swiftly_l10n::error_text::account_change_not_saved(&tr);
+        assert_ne!(not_saved, "Das hat nicht geklappt.", "translated");
+        assert_eq!(said(m.remove(anna.clone())), not_saved);
+        assert_eq!(said(m.remove_and_sign_off(anna.clone()).await), not_saved);
+        assert_eq!(said(m.remove_and_sign_off_later(anna.clone())), not_saved);
+        assert_eq!(said(m.switch_to(paul.clone())), not_saved);
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert!(http.seen().is_empty(), "{:?}", http.seen());
+        let next_start = model_over(Arc::clone(&vault), Arc::clone(&http));
+        for m in [&m, &next_start] {
+            assert_eq!(m.accounts().len(), 2);
+            assert_eq!(m.active().unwrap().user_id, "id-anna");
+        }
+
+        vault.fill(false);
+        assert_eq!(m.switch_to(paul).unwrap().unwrap().user_id, "id-paul");
+        assert_eq!(
+            m.remove_and_sign_off(anna).await.unwrap().unwrap().user_id,
+            "id-paul"
+        );
+        assert_eq!(http.seen().len(), 1);
+        let next_start = model_over(vault, http);
+        assert_eq!(next_start.accounts().len(), 1);
     }
 
     #[tokio::test]

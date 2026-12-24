@@ -19,6 +19,19 @@ const KEEP_SHEETS: usize = 3;
 /// How long a failed sheet waits before it is asked for again.
 const RETRY_AFTER: Duration = Duration::from_secs(2);
 
+/// One visible rail, including one neighbouring card on either side. An ultra-wide
+/// display can still scroll a longer list, without reserving one slot per chapter.
+const CHAPTER_SLOTS: usize = 16;
+
+#[derive(Default)]
+struct ChapterRail {
+    cells: [Option<(Tile, ImageSlot)>; CHAPTER_SLOTS],
+    window: Vec<(usize, Tile)>,
+    pending: bool,
+    deadline: f64,
+    poll: f64,
+}
+
 enum Sheet {
     Loading,
     Failed(Instant),
@@ -35,6 +48,7 @@ pub struct TrickPreview {
     retry_after: Duration,
     slot: Option<ImageSlot>,
     shown: Option<Tile>,
+    rail: ChapterRail,
 }
 
 impl TrickPreview {
@@ -48,6 +62,7 @@ impl TrickPreview {
             retry_after: RETRY_AFTER,
             slot: None,
             shown: None,
+            rail: ChapterRail::default(),
         }
     }
 
@@ -68,9 +83,87 @@ impl TrickPreview {
 
     /// The image for `tile` once its sheet has arrived (starts the fetch otherwise).
     pub fn image(&mut self, cx: &Cx, tile: Option<Tile>) -> Option<ImageId> {
-        let tile = tile?;
+        self.draw_tile(cx, tile?, None)
+    }
+
+    /// The still shelf is also reset on a new season. Its previous regions no
+    /// longer belong to us then. A media switch replaces TrickPreview entirely.
+    pub(crate) fn reset_chapters(&mut self) {
+        self.rail = ChapterRail::default();
+    }
+
+    pub(crate) fn chapters_pending(&self) -> bool {
+        self.rail.pending
+    }
+
+    pub(crate) fn chapters(
+        &mut self,
+        cx: &Cx,
+        visible: &[(usize, Tile)],
+        now: f64,
+    ) -> Vec<(usize, ImageId)> {
+        let visible = &visible[..visible.len().min(CHAPTER_SLOTS)];
+        if self.rail.window != visible {
+            self.rail.window = visible.to_vec();
+            self.rail.pending = !visible.is_empty();
+            self.rail.deadline = now + 5.0;
+            self.rail.poll = now;
+        }
+        // Poll the existing sheet cache at most 12.5 times per second while
+        // waiting. A slow or absent preview must not keep a paused player awake.
+        if self.rail.pending && now >= self.rail.poll {
+            self.rail.pending = false;
+            self.rail.poll = now + 0.08;
+            for &(_, tile) in visible {
+                if self.rail.cells.iter().flatten().any(|(t, _)| *t == tile) {
+                    continue;
+                }
+                let Some(slot) = self.rail.cells.iter().position(|c| {
+                    c.is_none() || c.is_some_and(|(t, _)| !visible.iter().any(|&(_, v)| v == t))
+                }) else {
+                    break;
+                };
+                if self.draw_tile(cx, tile, Some(slot)).is_none() && now < self.rail.deadline {
+                    self.rail.pending = true;
+                }
+            }
+        }
+        visible
+            .iter()
+            .filter_map(|&(index, tile)| {
+                self.rail
+                    .cells
+                    .iter()
+                    .flatten()
+                    .find(|(t, _)| *t == tile)
+                    .map(|(_, slot)| (index, slot.id))
+            })
+            .collect()
+    }
+
+    fn draw_tile(&mut self, cx: &Cx, tile: Tile, chapter: Option<usize>) -> Option<ImageId> {
         let ready = {
             let mut sheets = self.sheets.lock().unwrap_or_else(PoisonError::into_inner);
+            if chapter.is_some() {
+                // A fast swipe cannot launch a worker per row. Share in-flight
+                // requests and decoded sheets with the scrubber.
+                if sheets
+                    .values()
+                    .filter(|s| matches!(s, Sheet::Loading))
+                    .count()
+                    >= KEEP_SHEETS
+                    && !matches!(sheets.get(&tile.sheet), Some(Sheet::Ready(..)))
+                {
+                    return None;
+                }
+                // A request may have finished after its card scrolled away.
+                sheets.retain(|n, s| {
+                    *n == tile.sheet
+                        || self.order.contains(n)
+                        || self.rail.window.iter().any(|(_, t)| t.sheet == *n)
+                        || matches!(s, Sheet::Loading)
+                });
+            }
             match sheets.get(&tile.sheet) {
                 None => {
                     sheets.insert(tile.sheet, Sheet::Loading);
@@ -105,17 +198,28 @@ impl TrickPreview {
             u32::try_from(tile.width).ok()?,
             u32::try_from(tile.height).ok()?,
         );
-        if ready && self.shown != Some(tile) {
+        if ready && (chapter.is_some() || self.shown != Some(tile)) {
             let sheets = self.sheets.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(Sheet::Ready(sw, sh, px)) = sheets.get(&tile.sheet) {
-                let mut crop = Vec::with_capacity(w as usize * h as usize * 4);
                 let (x0, y0) = (u32::try_from(tile.x).ok()?, u32::try_from(tile.y).ok()?);
-                if x0 + w <= *sw && y0 + h <= *sh {
+                if w > 0 && h > 0 && x0.checked_add(w)? <= *sw && y0.checked_add(h)? <= *sh {
+                    let mut crop = Vec::with_capacity(w as usize * h as usize * 4);
                     for row in y0..y0 + h {
                         let from = ((row * sw + x0) * 4) as usize;
                         crop.extend_from_slice(&px[from..from + w as usize * 4]);
                     }
                     let mut images = cx.images.borrow_mut();
+                    if let Some(i) = chapter {
+                        let slot = match self.rail.cells[i] {
+                            Some((_, slot)) => slot,
+                            None => images.reserve_still(w, h)?,
+                        };
+                        if images.rewrite(&slot, w, h, &crop) {
+                            self.rail.cells[i] = Some((tile, slot));
+                            return Some(slot.id);
+                        }
+                        return None;
+                    }
                     if self.slot.is_none() {
                         self.slot = images.reserve_preview(w, h);
                         crate::script::trace(&format!(
@@ -138,7 +242,7 @@ impl TrickPreview {
         }
         // The picture of this tile only: while its sheet is on the way the bar shows its placeholder, never the
         // picture of another position (the Mac's `image(at:)` returns nil then).
-        if self.shown == Some(tile) {
+        if chapter.is_none() && self.shown == Some(tile) {
             self.slot.map(|s| s.id)
         } else {
             None
@@ -222,6 +326,55 @@ mod tests {
         p.retry_after = Duration::from_millis(100);
         assert!(wait_for(&mut p, &cx, tile(0)).is_some());
         assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn chapter_cells_share_one_sheet_but_never_overwrite_the_scrub_preview() {
+        let cx = crate::frame_surface::app_cx();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let mut p = TrickPreview::new(
+            offer(),
+            Arc::new(move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Some(png_sheet())
+            }),
+        );
+        let scrub = wait_for(&mut p, &cx, tile(0));
+        let a = Tile {
+            sheet: 0,
+            x: 0,
+            y: 0,
+            width: 32,
+            height: 18,
+        };
+        let window = [(0, a), (1, Tile { x: 32, ..a })];
+        let images = p.chapters(&cx, &window, 0.0);
+        assert_eq!(images.len(), 2);
+        assert_ne!(images[0].1, images[1].1);
+        assert_ne!(Some(images[1].1), scrub);
+        assert_eq!(p.chapters(&cx, &window, 1.0), images);
+        assert!(!p.chapters_pending());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        p.reset_chapters();
+        assert!(p.rail.cells.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn failed_chapter_sheet_stops_polling_and_never_uses_another_tile() {
+        let cx = crate::frame_surface::app_cx();
+        let mut p = TrickPreview::new(offer(), Arc::new(|_| None));
+        let t = Tile {
+            sheet: 1,
+            x: 0,
+            y: 0,
+            width: 32,
+            height: 18,
+        };
+        assert!(p.chapters(&cx, &[(0, t)], 0.0).is_empty());
+        assert!(p.chapters_pending());
+        assert!(p.chapters(&cx, &[(0, t)], 5.1).is_empty());
+        assert!(!p.chapters_pending());
     }
 
     #[test]

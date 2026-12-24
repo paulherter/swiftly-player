@@ -2,21 +2,18 @@ package de.paulherter.swiftly
 
 import de.paulherter.swiftly.rustcore.DownloadOrphans
 import de.paulherter.swiftly.rustcore.downloadLanguageName
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.composed
-import androidx.compose.ui.graphics.graphicsLayer
 import de.paulherter.swiftly.shared.Motion
-import de.paulherter.swiftly.shared.motionReduced
+import de.paulherter.swiftly.design.parts.SwiftlyWashKind
+import de.paulherter.swiftly.design.parts.swiftlyWashFeedback
 import de.paulherter.swiftly.design.smoothRoundRectPath
 import de.paulherter.swiftly.design.smoothRoundedShape
 import kotlinx.coroutines.delay
@@ -34,41 +31,40 @@ import androidx.compose.ui.semantics.semantics
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.*
+import de.paulherter.swiftly.design.SwiftlyMotion
 import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.swiftlyZoomSource
+import de.paulherter.swiftly.design.SwiftlyVisibility
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
+import de.paulherter.swiftly.design.parts.LocalSwiftlySheetLook
+import de.paulherter.swiftly.design.parts.SwiftlyActionListMenu
+import de.paulherter.swiftly.design.parts.SwiftlyDownloadRow
+import de.paulherter.swiftly.design.parts.SwiftlyDownloadTone
+import de.paulherter.swiftly.design.parts.SwiftlyMenuEntry
+import de.paulherter.swiftly.design.parts.SwiftlyPlayerCircle
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
 import org.json.JSONArray
@@ -87,7 +83,7 @@ fun DownloadRing(p: DownloadItem?, mass: Dp = 28.dp,
                  /** The estimated progress between two reports, the same value as the number and bar beside it. */
                  shareNow: Double? = null) {
     val raw = if (p?.state == "laedt") shareNow ?: p.share else p?.share
-    val share by animateFloatAsState((raw ?: 0.0).toFloat().coerceAtLeast(0.02f), tween(400, easing = LinearEasing), label = "ring")
+    val share by animateFloatAsState((raw ?: 0.0).toFloat().coerceAtLeast(0.02f), SwiftlyMotion.glide(), label = "ring")
     Box(Modifier.size(mass), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val thin = 1.5.dp.toPx()
@@ -99,7 +95,7 @@ fun DownloadRing(p: DownloadItem?, mass: Dp = 28.dp,
                     style = Stroke(thick, pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 4.dp.toPx()))))
                 "laedt", "angehalten" -> {
                     // Same track as `ProgressBar`: white 30 %, the length of the whole.
-                    drawCircle(Color.White.copy(alpha = 0.30f), r - thick / 2, style = Stroke(thick))
+                    drawCircle(SwiftlyTokens.Colors.ringTrack.color, r - thick / 2, style = Stroke(thick))
                     drawArc(if (p.state == "laedt") Theme.accent else Theme.fontQuiet, -90f, 360f * share, false,
                             topLeft = Offset(thick / 2, thick / 2), size = Size(size.width - thick, size.height - thick),
                             style = Stroke(thick, cap = StrokeCap.Round))
@@ -133,32 +129,6 @@ private fun RingButton(app: SwiftlyApplication, p: DownloadItem?, mass: Dp = 28.
     val jerk = rememberJerk()
     Box(Modifier.size(44.dp).tapOn { jerk(Jerk.Lightweight); app.downloads.paintTap(p, create) }, contentAlignment = Alignment.Center) {
         DownloadRing(p, mass, shareNow)
-    }
-}
-
-/**
- * Mirrors `DownloadField`: the fifth field of the action row, next to the watchlist (both mean
- * "for later"). Without downloads enabled the row has four fields.
- */
-@Composable
-internal fun RowScope.DownloadField(app: SwiftlyApplication, id: String, title: String) {
-    val p = app.downloads.entries(id)
-    val jerk = rememberJerk()
-    // 48 x 48 like every other field of the action row (it was the only one at 44). The download
-    // choice behind it is unchanged; this is only about the field.
-    // 1.1: like the other fields of the row, no surface; icon 22 (`actionSymbol`) with the word "Laden" under it.
-    Column(Modifier.weight(1f).tapOn { jerk(Jerk.Lightweight); app.downloads.paintTap(p) { app.downloadsCreate(listOf(id), title) } },
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Box(Modifier.fillMaxWidth().height(36.dp), contentAlignment = Alignment.Center) {
-            // A plain arrow without a download, a filled circle when downloaded. The ring (22) is shown
-            // only while it runs, waits or hangs.
-            when (p?.state) {
-                null -> Symbol(Glyph.ArrowDown, Theme.actionSymbol, color = Theme.font, description = translated("Laden"))
-                "fertig" -> Symbol(Glyph.LoadCircleFilled, Theme.actionSymbol, color = Theme.accent, description = translated("Geladen, entfernen"))
-                else -> DownloadRing(p, 22.dp)
-            }
-        }
-        Text(translated("Laden"), style = Theme.small, color = Theme.fontQuiet, maxLines = 1)
     }
 }
 
@@ -277,7 +247,7 @@ private fun LoadContent(app: SwiftlyApplication, original: List<DownloadItem>, i
                 }
                 SheetRow(Glyph.Drive, translated("Danach frei"), size(slot.getLong("freiDanach")))
                 ButtonRail { LoadButton(translated("Laden"), true) { close(); load() } }
-                if (recomputed) SheetHint(translated("Der Server wandelt die Datei beim Laden um. Die Größe ist geschätzt."))
+                if (recomputed) SheetHint(translated("Der Server wandelt die Datei beim Laden um. Die Größe ist geschätzt, Untertitel kommen als eigene Dateien mit."))
                 else if (converted) SheetHint(translated("Der Server legt die Datei beim Laden mit nur einer Tonspur an. Die Größe ist geschätzt, Untertitel kommen als eigene Dateien mit."))
                 else SheetHint(translated("Swiftly lädt die Originaldatei, in derselben Qualität wie beim Streamen."))
             }
@@ -412,9 +382,10 @@ private fun OrphanRow(title: String, explain: String, button: String, onClick: (
     // The page margin of the title and the other rows (it sat at x = 0).
     Row(Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = Theme.titleLarge.copy(fontSize = 16.sp), color = Theme.font)
+            Text(title, style = Theme.listTitle, color = Theme.font)
             Text(explain, style = Theme.small, color = Theme.fontQuiet)
         }
+        Spacer(Modifier.width(SwiftlyTokens.Spacing.md.dp))
         TextButton(onClick = onClick) { Text(button, style = Theme.listTitle, color = Theme.accent) }
     }
 }
@@ -439,28 +410,28 @@ fun DownloadsPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: ((
     fun toggle(ids: List<String>) { selected = if (ids.all { it in selected }) selected - ids.toSet() else selected + ids }
 
     val list = rememberLazyListState()
+    ToTopEffect(list)
     val density = LocalDensity.current
     val offset by remember {
         derivedStateOf { if (list.firstVisibleItemIndex > 0) 100f else list.firstVisibleItemScrollOffset / density.density }
     }
 
-    if (confirmUnknown) {
-        AlertDialog(
-            onDismissRequest = { confirmUnknown = false },
-            title = { Text(translated("%lld Dateien löschen? Das geht nicht rückgängig.", orphans.unknown.size)) },
-            confirmButton = { TextButton(onClick = { confirmUnknown = false; v.removeUnknownFiles() }) { Text(translated("Löschen")) } },
-            dismissButton = { TextButton(onClick = { confirmUnknown = false }) { Text(translated("Abbrechen")) } })
+    // Nothing is deleted without this question (`DownloadOrphanBlock`).
+    CompositionLocalProvider(LocalSwiftlySheetLook provides appSheetLook()) {
+        SwiftlyActionListMenu(confirmUnknown, { confirmUnknown = false }, translated("%lld Dateien löschen? Das geht nicht rückgängig.", orphans.unknown.size),
+            listOf(SwiftlyMenuEntry(translated("Löschen"), destructive = true, action = { v.removeUnknownFiles() })))
     }
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
-    val editTrailing: @Composable () -> Unit = { if (all.isNotEmpty()) EditButton(edit) { edit = it; if (!it) selected = emptySet() } }
+    val editTrailing: @Composable () -> Unit = { if (all.isNotEmpty()) EditButton(edit, glass = back != null) { edit = it; if (!it) selected = emptySet() } }
     // No usage under the title: the same information is at the storage bar.
     val cacheBelow: @Composable (Float) -> Unit = { if (all.isNotEmpty()) Box(Modifier.padding(top = 12.dp)) { CacheBar(all.sumOf { it.bytes }, remember(all) { v.free() }) } }
+    // The page zooms out of the row's picture (iOS `zoomID`).
+    val pick = de.paulherter.swiftly.design.parts.swiftlyZoomPick()
     val body: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { headerDp ->
         // The empty state lives inside the page body, under the header: as a sibling above the whole page it caught the touches meant for the profile picture.
         Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize().areaContent(), state = list,
-                   contentPadding = PaddingValues(top = headerDp, bottom = if (edit) 84.dp else if (back != null) 24.dp else LocalTabRoom.current + 12.dp)) {
-            orphanItems(orphans, offerAgain = { v.offerAgain() }, removeUnknown = { confirmUnknown = true })
+        LazyColumn(Modifier.fillMaxSize().areaContent(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), state = list,
+                   contentPadding = PaddingValues(top = headerDp, bottom = if (edit) maxOf(84.dp + LocalBarRoom.current, LocalTabRoom.current) else if (back != null) 24.dp + LocalHeaderRestRoom.current else LocalTabRoom.current + 12.dp)) {
             if (ongoing.isNotEmpty()) {
                 item(key = "kopf-laufend") {
                     GroupsTitle(translated(if (network) "Lädt gerade" else "Wartet auf Netz"), Modifier.padding(top = 4.dp))
@@ -468,9 +439,10 @@ fun DownloadsPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: ((
                 items(ongoing, key = { "l-" + it.id }, contentType = { "zeile" }) { p ->
                     DownloadRow(app, p, v.imageFile(p.id), p.art == "folge", edit, p.id in selected,
                         perform = if (edit) { { toggle(listOf(p.id)) } } else null,
-                        modifier = Modifier.animateItem())
+                        modifier = rowMoves())
                 }
             }
+            orphanItems(orphans, offerAgain = { v.offerAgain() }, removeUnknown = { confirmUnknown = true })
             if (groups.isNotEmpty()) {
                 // No heading above the downloaded items. It used to say "On the device", but on the downloads
                 // page everything is on the device, so it said nothing. The gap to "Downloading" above stays.
@@ -484,15 +456,24 @@ fun DownloadsPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: ((
                     }
                     if (sid != null && first != null) {
                         // One row in both positions, no swap, so it slides with the others.
-                        DownloadRow(app, first, v.imageFile(sid), false, edit, g.episodes.all { it in selected },
-                            perform = { if (edit) toggle(g.episodes) else open(Destination(sid, g.title, "Downloadserie")) },
+                        // The series' own page (DownloadsView.swift:642). Without network the page of what is on the device, at once.
+                        DownloadRow(app, first, v.imageFile(sid), false, edit, g.episodes.all { it in selected }, zoomId = sid,
+                            perform = { if (edit) toggle(g.episodes) else {
+                                pick?.note(DownloadsZoomRow, sid)
+                                open(Destination(sid, g.title, if (network) "Series" else "Downloadserie"))
+                            } },
                             group = g.title to (translated("%lld Folgen", g.episodes.size) + " · " + size(g.bytes)
                                 + shared.let { if (it.isEmpty()) "" else " · $it" }),
-                            modifier = Modifier.animateItem())
+                            modifier = rowMoves())
                     } else if (first != null) {
-                        DownloadRow(app, first, v.imageFile(first.id), first.art == "folge", edit, first.id in selected,
-                            perform = { if (edit) toggle(listOf(first.id)) else app.play.value = PlayRequest(first.id, first.resumeFrom) },
-                            modifier = Modifier.animateItem())
+                        // The title page (DownloadsView.swift:632). An episode without its series has no page to open and plays.
+                        DownloadRow(app, first, v.imageFile(first.id), first.art == "folge", edit, first.id in selected, zoomId = first.id,
+                            perform = {
+                                if (edit) toggle(listOf(first.id))
+                                else if (first.art == "folge") app.play.value = PlayRequest(first.id, first.resumeFrom)
+                                else { pick?.note(DownloadsZoomRow, first.id); open(Destination(first.id, first.title, "Movie")) }
+                            },
+                            modifier = rowMoves())
                     }
                 }
             }
@@ -501,7 +482,7 @@ fun DownloadsPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: ((
         }
     }
     if (back == null) TabPage(app, translated("Downloads"), { offset }, open, trailing = editTrailing, below = cacheBelow, content = body)
-    else Subpage(PushedTitle(translated("Downloads"), back), { offset }, right = editTrailing, below = cacheBelow, content = body)
+    else Subpage(PushedTitle(translated("Downloads"), back), { offset }, right = editTrailing, below = cacheBelow, rest = list, content = body)
     if (edit) {
         DeleteBar(app, selected, Modifier.align(Alignment.BottomCenter)) {
             v.remove(selected)
@@ -513,15 +494,18 @@ fun DownloadsPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: ((
 }
 
 /**
- * Mirrors `EditButton`: pencil and cross at the top right; the same button on the download
- * list and on the page of a downloaded series. 17 semibold, in edit mode the cross in the accent.
+ * Mirrors `DownloadsEditToggle`: pencil and cross at the top right, on the download list and on the page of a downloaded series.
+ * On a tab the bare header symbol (22, the cross in the accent); [glass] on a pushed page: the round disc like its way back.
  */
 @Composable
-internal fun EditButton(edit: Boolean, setDown: (Boolean) -> Unit) {
-    Box(Modifier.size(44.dp).tapOn { setDown(!edit) }, contentAlignment = Alignment.Center) {
-        Symbol(if (edit) Glyph.Cross else Glyph.Pencil, 17.dp,
-               color = if (edit) Theme.accent else Theme.font, strength = Strength.Semibold, filled = !edit,
-               description = translated("Bearbeiten"))
+internal fun EditButton(edit: Boolean, glass: Boolean, setDown: (Boolean) -> Unit) {
+    val label = translated(if (edit) "Fertig" else "Bearbeiten")
+    if (glass) Box(Modifier.size(SwiftlyTokens.Size.controlHeight.dp), contentAlignment = Alignment.Center) {
+        SwiftlyPlayerCircle(if (edit) "xmark" else "pencil.fill", label, AppIcons, onClick = { setDown(!edit) })
+    }
+    else Box(Modifier.size(SwiftlyTokens.Size.controlHeight.dp).tapOn { setDown(!edit) }, contentAlignment = Alignment.Center) {
+        Symbol(if (edit) Glyph.Cross else Glyph.Pencil, Theme.actionSymbol,
+               color = if (edit) Theme.accent else Theme.font, filled = !edit, description = label)
     }
 }
 
@@ -534,8 +518,10 @@ internal fun DeleteBar(app: SwiftlyApplication, selected: Set<String>, modifier:
     val jerk = rememberJerk()
     val bytes = app.downloads.entries.value.filter { it.id in selected }.sumOf { it.bytes }
     val title = translated("%lld entfernen", selected.size) + " · " + size(bytes)
+    // On a tab the button stands above the tab bar's strip (iOS `stripHeight + 8`), wide and on a pushed page 8 above the edge.
+    val strip = if (LocalWide.current) 0.dp else (LocalBarRoom.current - SwiftlyTokens.Spacing.md.dp).coerceAtLeast(0.dp)
     Box(modifier.fillMaxWidth().background(Theme.reason)
-            .padding(horizontal = Theme.edgeSpacing).padding(top = 8.dp, bottom = 8.dp)) {
+            .padding(horizontal = Theme.edgeSpacing).padding(bottom = strip + SwiftlyTokens.Spacing.sm.dp)) {
         PrimaryButton(title, released = selected.isNotEmpty()) {
             app.sheet.value = SheetRequest(title, listOf(Choice("weg", translated("Entfernen"))), null,
                                           mapOf("weg" to Glyph.Papierkorb), cautionary = setOf("weg")) { jerk(Jerk.Medium); remove() }
@@ -571,12 +557,12 @@ private object DownloadTick {
     fun from() { if (--user == 0) { run?.cancel(); run = null } }
 }
 
-/** Like `Downloadzeile.underColor`: accent while downloading, `error` on error, otherwise very quiet. */
-private fun underColor(p: DownloadItem) = when (p.state) {
-    "laedt" -> Theme.accent
-    "fehler" -> Theme.error
-    else -> Theme.fontVeryQuiet
-}
+/**
+ * The row's image, `null` while its file is not there. The image loader does not ask twice for the same file, so a row drawn before
+ * the image was fetched stayed empty; from nothing to a file is a change it sees. [arrived] counts the images that came in.
+ */
+@Composable
+internal fun rememberRowImage(file: File, arrived: Int): File? = remember(file, arrived) { file.takeIf { it.exists() } }
 
 /**
  * Mirrors `Downloadzeile`: still 116 x 65 (landscape) or poster 64 x 96, spacing 12, title 15
@@ -597,7 +583,8 @@ private fun underColor(p: DownloadItem) = when (p.state) {
 private fun DownloadRow(app: SwiftlyApplication, p: DownloadItem, image: File, landscape: Boolean,
                           edit: Boolean, selected: Boolean, perform: (() -> Unit)?, lengthy: (() -> Unit)? = null,
                           /** Title and sub-line when the row stands for a whole series. */
-                          group: Pair<String, String>? = null, modifier: Modifier = Modifier) {
+                          group: Pair<String, String>? = null, /** The row's picture is where its page zooms out of. */ zoomId: String? = null,
+                          modifier: Modifier = Modifier) {
     val comesWas = group == null && p.state == "laedt" && app.downloads.network.value
     DisposableEffect(p.id, comesWas) {
         if (comesWas) DownloadTick.an() else KernRules.downloadEstimatorHalt(p.id)
@@ -610,70 +597,76 @@ private fun DownloadRow(app: SwiftlyApplication, p: DownloadItem, image: File, l
         else -> p.loaded
     }
     val share = if (p.bytes > 0) (loaded.toDouble() / p.bytes).coerceIn(0.0, 1.0) else p.share
-    val calm = motionReduced()
-
-    Row(modifier.fillMaxWidth().dim(perform, lengthy).padding(horizontal = Theme.edgeSpacing, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        AnimatedVisibility(edit,
-            enter = if (calm) fadeIn(Motion.fadeReduced())
-                    else expandHorizontally(Motion.sheet(), Alignment.Start) + slideInHorizontally(Motion.sheet()) { -it } + fadeIn(Motion.sheet()),
-            exit = if (calm) fadeOut(Motion.fadeReduced())
-                   else shrinkHorizontally(Motion.sheet(), Alignment.Start) + slideOutHorizontally(Motion.sheet()) { -it } + fadeOut(Motion.sheet())) {
+    val running = group == null && (p.state == "laedt" || p.state == "angehalten")
+    SwiftlyDownloadRow(
+        title = group?.first ?: p.title, line = group?.second ?: subline(p, loaded),
+        modifier = modifier.fillMaxWidth().dim(perform, lengthy).padding(horizontal = Theme.edgeSpacing),
+        tone = if (group != null) SwiftlyDownloadTone.Quiet else when (p.state) {
+            "laedt" -> SwiftlyDownloadTone.Loading
+            "fehler" -> SwiftlyDownloadTone.Failed
+            else -> SwiftlyDownloadTone.Quiet
+        },
+        share = if (running) share?.toFloat() else null,
+        thumb = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // 20 semibold: the row heading, and thus the next real size.
-                Symbol(if (selected) Glyph.CheckmarkCircleFilled else Glyph.Ring, 20.dp, color = if (selected) Theme.accent else Theme.fontVeryQuiet,
-                       strength = Strength.Semibold)
-                Spacer(Modifier.width(12.dp))
+                // The part's own mark only fades; here it slides in and pushes the row ahead of it.
+                SwiftlyVisibility(edit,
+                    enter = expandHorizontally(Motion.sheet(), Alignment.Start) + slideInHorizontally(Motion.sheet()) { -it } + fadeIn(Motion.sheet()),
+                    exit = shrinkHorizontally(Motion.sheet(), Alignment.Start) + slideOutHorizontally(Motion.sheet()) { -it } + fadeOut(Motion.sheet())) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Symbol(if (selected) Glyph.CheckmarkCircleFilled else Glyph.Ring, SwiftlyTokens.TypeScale.headingCategory.size.dp,
+                               color = if (selected) Theme.accent else Theme.fontVeryQuiet, strength = Strength.Semibold)
+                        Spacer(Modifier.width(SwiftlyTokens.Spacing.md.dp))
+                    }
+                }
+                // Watched as in the episode list, also offline: the state is stored in the item. Only on a
+                // single row; a series row stands for many episodes.
+                val watched = group == null && p.watched
+                val picture = rememberRowImage(image, app.downloads.imagesArrived.intValue)
+                Box(Modifier.size(if (landscape) Theme.episodeWidth else 64.dp, if (landscape) Theme.episodeHeight else 96.dp)
+                        .then(if (zoomId != null) Modifier.swiftlyZoomSource(zoomId, DownloadsZoomRow) else Modifier)
+                        .clip(smoothRoundedShape(SwiftlyTokens.Radius.thumb.dp)).background(Theme.area), contentAlignment = Alignment.Center) {
+                    if (picture == null) Symbol(if (landscape) Glyph.Tv else Glyph.Film, Theme.actionSymbol, color = Theme.font)
+                    else ServerPicture(model = picture, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    if (watched) WatchedCheckmark()
+                }
             }
-        }
-        // Watched as in the episode list, also offline: the state is stored in the item. Only on a
-        // single row; a series row stands for many episodes.
-        val watched = group == null && p.watched
-        // Watched is only darker, not transparent, as in the episode list (`WATCHED_DIM`).
-        Box(Modifier.size(if (landscape) Theme.episodeWidth else 64.dp, if (landscape) Theme.episodeHeight else 96.dp).clip(smoothRoundedShape(Theme.cornerTile)).background(Theme.area)) {
-            AsyncImage(model = image, contentDescription = null, contentScale = ContentScale.Crop,
-                       colorFilter = if (watched) WATCHED_DIM else null, modifier = Modifier.fillMaxSize())
-            if (watched) WatchedCheckmark()
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(group?.first ?: p.title, style = Theme.listTitle, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(group?.second ?: subline(p, loaded), style = Theme.small.copy(fontFeatureSettings = "tnum"),
-                 color = if (group != null) Theme.fontVeryQuiet else underColor(p), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (group == null && (p.state == "laedt" || p.state == "angehalten")) {
-                share?.let { ProgressBar(it, Modifier.padding(top = 5.dp), round = true) }
-            }
-        }
-        if (group != null) {
-            Spacer(Modifier.width(12.dp))
-            Symbol(Glyph.AngleRight, 13.dp, color = Theme.fontVeryQuiet, strength = Strength.Semibold)
-        } else {
-            AnimatedVisibility(!edit,
-                enter = if (calm) fadeIn(Motion.fadeReduced()) else expandHorizontally(Motion.sheet(), Alignment.End) + fadeIn(Motion.sheet()),
-                exit = if (calm) fadeOut(Motion.fadeReduced()) else shrinkHorizontally(Motion.sheet(), Alignment.End) + fadeOut(Motion.sheet())) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Spacer(Modifier.width(12.dp))
+        },
+        trailing = {
+            if (group != null) Symbol(Glyph.AngleRight, 13.dp, color = Theme.font)
+            else Box {
+                SwiftlyVisibility(!edit,
+                    enter = expandHorizontally(Motion.sheet(), Alignment.End) + fadeIn(Motion.sheet()),
+                    exit = shrinkHorizontally(Motion.sheet(), Alignment.End) + fadeOut(Motion.sheet())) {
                     RingButton(app, p, shareNow = share)
                 }
             }
-        }
-    }
+        })
 }
+
+/** The list's name for the zoom into a page (`swiftlyZoomSource`). */
+private const val DownloadsZoomRow = "downloads"
+
+/** How the rows of the list come, go and close up (iOS `Theme.reveal` on the list). */
+private fun LazyItemScope.rowMoves(): Modifier = Modifier.animateItem(Motion.reveal(), Motion.reveal(), Motion.reveal())
 
 /**
  * Mirrors `SelectionTap` + `Abdunkeln`: no gray surface. Tapping here only selects or plays; the
- * content dims briefly (0.6), which is enough feedback. The press shows immediately, the release
- * fades out over 120 ms. Without an action the row stays still.
+ * content dims briefly (`SwiftlyWashPressStyle(.dim)`), which is enough feedback. Without an action the row stays still.
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun Modifier.dim(perform: (() -> Unit)?, lengthy: (() -> Unit)?): Modifier = composed {
     val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
     val an = perform != null
-    val press = remember { Animatable(0f) }
-    LaunchedEffect(pressed, an) { if (pressed && an) press.snapTo(1f) else press.animateTo(0f, Motion.release()) }
-    graphicsLayer { alpha = 1f - 0.4f * press.value }
+    swiftlyWashFeedback(source, if (an) SwiftlyWashKind.Dim else SwiftlyWashKind.Still)
         .combinedClickable(source, null, enabled = an || lengthy != null, onLongClick = lengthy, onClick = { perform?.invoke() })
+}
+
+/** Downloaded episodes in play order: the core rule (`KernRules.downloadEpisodeOrder`), not a sort of our own. */
+internal fun inPlayOrder(own: List<DownloadItem>): List<DownloadItem> {
+    if (own.size < 2) return own
+    val order = JSONArray(KernRules.downloadEpisodeOrder(DownloadItem.list(own))).let { a -> List(a.length()) { a.getString(it) } }
+    return own.sortedBy { order.indexOf(it.id) }
 }
 
 /**
@@ -693,10 +686,7 @@ private fun Modifier.dim(perform: (() -> Unit)?, lengthy: (() -> Unit)?): Modifi
 fun DownloadSeriesPage(app: SwiftlyApplication, target: Destination, back: () -> Unit) {
     val v = app.downloads
     // Play order is the core rule (`KernRules.downloadEpisodeOrder`), not a sort of our own.
-    val episodes = v.entries.value.filter { it.seriesIdentifier == target.id }.let { own ->
-        val order = JSONArray(KernRules.downloadEpisodeOrder(DownloadItem.list(own))).let { a -> List(a.length()) { a.getString(it) } }
-        own.sortedBy { order.indexOf(it.id) }
-    }
+    val episodes = inPlayOrder(v.entries.value.filter { it.seriesIdentifier == target.id })
     LaunchedEffect(episodes.isEmpty()) { if (episodes.isEmpty()) back() }
     var edit by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(emptySet<String>()) }
@@ -705,6 +695,8 @@ fun DownloadSeriesPage(app: SwiftlyApplication, target: Destination, back: () ->
     // `DownloadRules.nextEpisode`: the first unwatched finished one, otherwise from the start.
     val next = remember(episodes) { JSONObject(KernRules.downloadNextEpisode(DownloadItem.list(episodes))) }
     val nextEpisode = episodes.firstOrNull { it.id == next.fieldText("id") }
+    // Read here, so the header looks again when an image comes in after the page was drawn.
+    v.imagesArrived.intValue
     val headerImage = caughtUp ?: v.headerImage(target.id)
         ?: (nextEpisode ?: episodes.firstOrNull())?.let { p -> v.imageFile(p.id).takeIf { it.exists() } }
         ?: v.imageFile(target.id).takeIf { it.exists() }
@@ -722,7 +714,7 @@ fun DownloadSeriesPage(app: SwiftlyApplication, target: Destination, back: () ->
     val list = rememberLazyListState()
     val density = LocalDensity.current
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
-        LazyColumn(Modifier.fillMaxSize(), state = list,
+        LazyColumn(Modifier.fillMaxSize(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), state = list,
                    contentPadding = PaddingValues(bottom = if (edit) 84.dp else 32.dp)) {
             item(key = "held") {
                 Hero(headerImage?.let { Uri.fromFile(it).toString() }, target.name, detail)
@@ -741,7 +733,7 @@ fun DownloadSeriesPage(app: SwiftlyApplication, target: Destination, back: () ->
                     GroupsTitle(translated("Staffel %lld", number), Modifier.padding(top = 6.dp))   // token-lint: allow six-dp gap above the season title, as before the merge
                 }
                 items(season, key = { it.id }) { p ->
-                    Box(Modifier.animateItem()) {
+                    Box(rowMoves()) {
                         SwipeRow(Glyph.Papierkorb, translated("Entfernen"), color = Theme.error, perform = { remove(listOf(p.id)) }) {
                             DownloadRow(app, p, v.imageFile(p.id), true, edit, p.id in selected,
                                 perform = when {
@@ -763,7 +755,7 @@ fun DownloadSeriesPage(app: SwiftlyApplication, target: Destination, back: () ->
         DetailHeader(target.name, {
             if (list.firstVisibleItemIndex > 0) 1f
             else ((list.firstVisibleItemScrollOffset / density.density - 150f) / 70f).coerceIn(0f, 1f)
-        }, back, right = { EditButton(edit) { edit = it; if (!it) selected = emptySet() } })
+        }, back, right = { EditButton(edit, glass = true) { edit = it; if (!it) selected = emptySet() } })
         if (edit) {
             DeleteBar(app, selected, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) {
                 remove(selected)
@@ -783,11 +775,10 @@ fun DownloadSettingsPage(app: SwiftlyApplication, back: () -> Unit, open: ((Dest
         OfflineGroup(app, open, withSwitch = false)
         // The engine that really plays here (Media3), as on the server page: iOS names its own (AetherEngine) the same way.
         de.paulherter.swiftly.support.VersionLine(app, SwiftlyApplication.VersionRow,
-             Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 26.dp))
+             Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = SwiftlyTokens.Spacing.pageWide.dp))
     }
 
 /** What the profile row "Downloads" shows at its right end: the size of what is stored (iOS `DownloadRules.allocation(entries).bytes`). */
-@Composable
 fun downloadsStoredSize(app: SwiftlyApplication): String = size(app.downloads.entries.value.sumOf { it.bytes })
 
 /**
@@ -800,12 +791,12 @@ fun OfflineGroup(app: SwiftlyApplication, open: ((Destination) -> Unit)? = null,
     val v = app.downloads
     if (!withSwitch && !e.downloadsAn) return
     SettingGroup(translated("Offline")) {
-        if (withSwitch) ChoiceRow(Glyph.LoadCircle, translated("Downloads"), translated("Titel offline schauen"), e.downloadsAn) { an ->
+        if (withSwitch) ChoiceRow(Glyph.LoadCircle, translated("Downloads"), null, e.downloadsAn) { an ->
             val count = v.entries.value.size
             if (!an && count > 0) {
-                app.sheet.value = SheetRequest(translated("%lld Titel bleiben auf dem Gerät", count),
+                app.sheet.value = SheetRequest(translated("%lld Titel bleiben auf dem Gerät", count) + " · " + downloadsStoredSize(app),
                     listOf(Choice("behalten", translated("Behalten")), Choice("weg", translated("Alles entfernen"))), null,
-                    mapOf("behalten" to Glyph.Checkmark, "weg" to Glyph.Papierkorb), cautionary = setOf("weg")) { choice ->
+                    mapOf("behalten" to Glyph.TrayArrowDown, "weg" to Glyph.Papierkorb), cautionary = setOf("weg")) { choice ->
                     if (choice == "weg") v.allRemove()
                     e.downloadsAn = false
                 }
@@ -813,13 +804,13 @@ fun OfflineGroup(app: SwiftlyApplication, open: ((Destination) -> Unit)? = null,
         }
         if (e.downloadsAn) {
             if (withSwitch) SeparatorLine()
-            ChoiceRow(Glyph.Wlan, translated("Nur über WLAN"), translated("Downloads warten auf WLAN"), e.onlyOverWLAN) {
+            ChoiceRow(Glyph.Wlan, translated("Nur über WLAN"), null, e.onlyOverWLAN) {
                 e.onlyOverWLAN = it
                 v.tick()
             }
             SeparatorLine()
             // iOS `naechsteFolgeLaden` -> "play.square.stack" -> icon.queue (IconMap.swift:126).
-            ChoiceRow(Glyph.Queue, translated("Nächste Folge vorab laden"), translated("Lädt die nächste, löscht die gesehene"), e.loadNextEpisode) {
+            ChoiceRow(Glyph.Queue, translated("Nächste Folge vorab laden"), null, e.loadNextEpisode) {
                 e.loadNextEpisode = it
                 v.tick()
             }

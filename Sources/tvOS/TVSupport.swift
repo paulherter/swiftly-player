@@ -14,16 +14,30 @@ import SwiftlyDesign
 
 // MARK: - Settings entries
 
-/// **The first row of the "Swiftly" area**: the heart, the line, "Thank you" for supporters. The settings' own row
+/// **The first row of the "Swiftly" area**: the app icons, the line, "Thank you" for supporters. The settings' own row
 /// (`SwiftlyRow`), like its neighbours: a hand-built row had no font of its own (system type) and grew past the group,
-/// cutting the heart and the arrow off when focused.
+/// cutting the mark and the arrow off when focused.
 struct TVSupportEntry: View {
     let action: () -> Void
 
     var body: some View {
-        SwiftlyRow(.navigation, symbol: "heart.fill", title: Text(SupportCopy.supportSwiftly.localized),
-                   under: Text(SupportCopy.sayThanksFreeForAll.localized),
-                   value: SupportModel.shared.isSupporter ? SupportCopy.thankYou.localized : nil, action: action)
+        SwiftlyRow(.navigation, mark: TVSupportMark(), markWidth: TVSupportMark.width,
+                   title: Text(SupportCopy.supportSwiftly.localized),
+                   under: Text(SupportCopy.sayThanks.localized),
+                   value: SupportModel.shared.isSupporter ? Text(SupportCopy.thankYou.localized) : nil, action: action)
+    }
+}
+
+/// The picture of the support row, the iPhone's: the overlapping app icons, for a supporter the icon of their look.
+struct TVSupportMark: View {
+    static var width: CGFloat { SupportModel.shared.isSupporter ? SwiftlyLookMetric.stackMiddle : SwiftlyLookStack.support.width }
+
+    var body: some View {
+        if SupportModel.shared.isSupporter {
+            SwiftlyLookCard(look: LookStore.shared.palette.look, size: SwiftlyLookMetric.stackMiddle)
+        } else {
+            SwiftlyLookStack.support
+        }
     }
 }
 

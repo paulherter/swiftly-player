@@ -112,11 +112,11 @@ struct MusicMacGenre: View {
     @ViewBuilder private func grid(_ cards: [AlbumCard], end: ListEnd) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: MusicMacMetric.railTile, maximum: 240), spacing: MusicMacMetric.tileGap, alignment: .top)],   // token-lint: allow adaptive album grid
                   alignment: .leading, spacing: 24) {   // token-lint: allow grid row gap
-            ForEach(cards, id: \.id) { card in
+            ForEach(cards, id: \.rowKey) { card in
                 MusicMacAlbumTile(card: card)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .onAppear {
-                        guard end.wantsMore, let at = cards.firstIndex(where: { $0.id == card.id }), at >= cards.count - 6 else { return }   // token-lint: allow paging window
+                        guard end.wantsMore, let at = cards.firstIndex(where: { $0.rowKey == card.rowKey }), at >= cards.count - 6 else { return }   // token-lint: allow paging window
                         model?.loadMore()
                     }
             }

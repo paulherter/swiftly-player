@@ -3,6 +3,7 @@
 
 mod cache;
 mod golden;
+mod held;
 mod loader;
 mod pipeline;
 mod robust;

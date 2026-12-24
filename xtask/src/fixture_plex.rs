@@ -198,9 +198,7 @@ pub fn answer(path: &str, query: &str) -> Option<String> {
             .map(str::to_owned)
     };
     Some(match path {
-        "/identity" => container(
-            r#""size":0,"claimed":false,"machineIdentifier":"plexfx","version":"1.43.0.0""#,
-        ),
+        "/identity" => identity(&machine()),
         "/library/sections" => container(
             r#""size":2,"Directory":[{"key":"1","type":"movie","title":"Filme","uuid":"u1"},{"key":"2","type":"show","title":"Serien","uuid":"u2"}]"#,
         ),
@@ -406,11 +404,66 @@ fn resources(base: &str) -> String {
     )
 }
 
-/// The plex.tv routes the desktop sign-in asks (`SWIFTLY_PLEX_FIXTURE` points every Plex host at this server): the code
+/// Who the server says it is (`GET /identity`). `SWIFTLY_FIXTURE_PLEX_MACHINE=<id>`: another device than the one the account
+/// knows (`plexfx`), as when a router gave the remembered home address away; plex.tv's list keeps naming `plexfx`.
+fn machine() -> String {
+    std::env::var("SWIFTLY_FIXTURE_PLEX_MACHINE").unwrap_or_else(|_| "plexfx".to_owned())
+}
+
+fn identity(machine: &str) -> String {
+    container(&format!(
+        r#""size":0,"claimed":false,"machineIdentifier":"{machine}","version":"1.43.0.0""#
+    ))
+}
+
+/// plex.tv's list for `SWIFTLY_FIXTURE_PLEX_ADDRESSES=https://127.0.0.1:18443,http://127.0.0.1:18443`: one server
+/// (`plexfx`) with these public addresses. `SWIFTLY_FIXTURE_PLEX_HTTPS_ONLY=1`: the server demands https.
+fn resources_at(addresses: &str, https_only: bool) -> String {
+    let connections: Vec<String> = addresses
+        .split(',')
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(|uri| {
+            let protocol = uri.split(':').next().unwrap_or("http");
+            format!(r#"{{"protocol":"{protocol}","uri":"{uri}","local":false,"relay":false}}"#)
+        })
+        .collect();
+    format!(
+        r#"[{{"clientIdentifier":"plexfx","name":"Wohnzimmer","provides":"server","owned":true,"presence":true,"httpsRequired":{https_only},"connections":[{}]}}]"#,
+        connections.join(",")
+    )
+}
+
+/// The short code of the `made`th sign-in of this run (from 1): a new one looks different (F-10).
+fn pin_code(made: usize) -> String {
+    let letter = char::from(b'M' + u8::try_from(made.saturating_sub(1) % 12).unwrap_or(0));
+    format!("K7Q{letter}XXXX")
+}
+
+static PINS_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The address of a server that takes every connection and never answers (one per run, only on this machine).
+fn silent_base() -> &'static str {
+    static BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BASE.get_or_init(|| {
+        let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
+            return "http://127.0.0.1:9".to_owned();
+        };
+        let port = listener.local_addr().map(|a| a.port()).unwrap_or(9);
+        std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().collect();
+            drop(held);
+        });
+        format!("http://127.0.0.1:{port}")
+    })
+}
+
+/// The plex.tv routes the sign-in asks (`SWIFTLY_PLEX_FIXTURE` points every Plex host at this server): the code
 /// (`expiresIn` 900), the confirmation, the Home profiles (Mama has a PIN, "1234"), the profile switch and two servers.
 ///
 /// `SWIFTLY_FIXTURE_PLEX_MODE` (one word) shapes the account for the state runs: `expired` (the code poll answers 404),
-/// `empty` (no servers), `unreachable` (the servers' address refuses connections). A protected profile switch answers
+/// `empty` (no servers), `unreachable` (the servers' address refuses connections), `silent` (the servers' address takes a
+/// connection and never answers), `silent-account` (plex.tv itself takes the question for the servers and never answers). A protected profile switch answers
 /// 401 unless the query carries the right PIN, like plex.tv does.
 pub(crate) fn account(method: &str, path: &str, query: &str) -> Option<Reply> {
     let mode = std::env::var("SWIFTLY_FIXTURE_PLEX_MODE").unwrap_or_default();
@@ -418,7 +471,11 @@ pub(crate) fn account(method: &str, path: &str, query: &str) -> Option<Reply> {
     match (method, path) {
         ("POST", "/api/v2/pins") => {
             *PIN_MADE.lock().ok()? = Some(std::time::Instant::now());
-            json(r#"{"id":7,"code":"K7QMXXXX","expiresIn":900}"#)
+            let made = PINS_MADE.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            json(&format!(
+                r#"{{"id":7,"code":"{}","expiresIn":900}}"#,
+                pin_code(made)
+            ))
         }
         ("GET", "/api/v2/pins/7") if mode == "expired" => Some(Reply(
             404,
@@ -430,11 +487,15 @@ pub(crate) fn account(method: &str, path: &str, query: &str) -> Option<Reply> {
                 .lock()
                 .ok()?
                 .is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(6));
-            json(if ready {
-                r#"{"id":7,"code":"K7QMXXXX","expiresIn":900,"authToken":"acct-token"}"#
+            let code = pin_code(PINS_MADE.load(std::sync::atomic::Ordering::SeqCst));
+            let token = if ready {
+                r#","authToken":"acct-token""#
             } else {
-                r#"{"id":7,"code":"K7QMXXXX","expiresIn":900}"#
-            })
+                ""
+            };
+            json(&format!(
+                r#"{{"id":7,"code":"{code}","expiresIn":900{token}}}"#
+            ))
         }
         ("GET", "/api/v2/user") => {
             json(r#"{"id":1,"uuid":"u1","title":"paul@plex.test","username":"paul"}"#)
@@ -458,7 +519,18 @@ pub(crate) fn account(method: &str, path: &str, query: &str) -> Option<Reply> {
             match mode.as_str() {
                 "empty" => json("[]"),
                 "unreachable" => json(&resources("http://127.0.0.1:9")),
-                _ => json(&resources(&base)),
+                "silent" => json(&resources(silent_base())),
+                "silent-account" => {
+                    std::thread::sleep(std::time::Duration::from_secs(600));
+                    None
+                }
+                _ => match std::env::var("SWIFTLY_FIXTURE_PLEX_ADDRESSES") {
+                    Ok(addresses) => json(&resources_at(
+                        &addresses,
+                        std::env::var("SWIFTLY_FIXTURE_PLEX_HTTPS_ONLY").is_ok_and(|v| v == "1"),
+                    )),
+                    Err(_) => json(&resources(&base)),
+                },
             }
         }
         _ => None,
@@ -475,6 +547,46 @@ mod tests {
         assert_eq!(right.0, 200);
         let open = super::account("POST", "/api/v2/home/users/u1/switch", "").unwrap();
         assert_eq!(open.0, 200);
+    }
+
+    #[test]
+    fn every_new_code_looks_different() {
+        assert_eq!(super::pin_code(1), "K7QMXXXX");
+        assert_eq!(super::pin_code(2), "K7QNXXXX");
+        assert_eq!(super::pin_code(12), "K7QXXXXX");
+        assert_eq!(super::pin_code(13), "K7QMXXXX");
+    }
+
+    #[test]
+    fn a_server_can_name_two_public_addresses_and_be_another_device() {
+        let list = super::resources_at("https://127.0.0.1:18443, http://127.0.0.1:18443", true);
+        assert!(
+            list.contains(r#"{"protocol":"https","uri":"https://127.0.0.1:18443","local":false"#),
+            "{list}"
+        );
+        assert!(
+            list.contains(r#"{"protocol":"http","uri":"http://127.0.0.1:18443","local":false"#),
+            "{list}"
+        );
+        assert!(
+            list.contains(r#""clientIdentifier":"plexfx""#)
+                && list.contains(r#""httpsRequired":true"#),
+            "{list}"
+        );
+        assert!(super::identity("fremd").contains(r#""machineIdentifier":"fremd""#));
+    }
+
+    #[test]
+    fn a_silent_server_takes_the_connection_and_says_nothing() {
+        use std::io::{Read, Write};
+        let address = super::silent_base().trim_start_matches("http://");
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        stream.write_all(b"GET /identity HTTP/1.1\r\n\r\n").unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_millis(400)))
+            .unwrap();
+        assert!(stream.read(&mut [0_u8; 8]).is_err(), "it must not answer");
+        assert_eq!(super::silent_base(), format!("http://{address}"));
     }
 
     #[test]

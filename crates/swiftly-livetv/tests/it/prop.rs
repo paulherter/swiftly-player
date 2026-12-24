@@ -1,10 +1,11 @@
 //! Property tests: cells, channel numbers, day starts.
 use proptest::prelude::*;
-use swiftly_livetv::geometry::cells;
+use swiftly_livetv::geometry::{cell_at, cells};
+use swiftly_livetv::now_next::now_next;
 use swiftly_livetv::time::{
     DAY_MS, FixedOffset, HOUR_MS, MINUTE_MS, ZoneOffset, day_start_in, day_start_local,
 };
-use swiftly_livetv::{CellKind, ChannelNumber, GuideWindow, Program, UtcMs};
+use swiftly_livetv::{CellKind, ChannelId, ChannelNumber, GuideWindow, Program, UtcMs};
 
 const M: i64 = MINUTE_MS;
 
@@ -47,6 +48,31 @@ proptest! {
                     prop_assert!(dur < i64::from(min) * M);
                 }
             }
+        }
+    }
+
+    /// The grid and the channel list show the same program at every moment, until the same time.
+    #[test]
+    fn the_grid_and_the_list_agree(progs in programs(), at in 0i64..60_000) {
+        let w = GuideWindow::at(20 * HOUR_MS, &FixedOffset(0));
+        let t = w.origin + at * 1_000;
+        prop_assume!(t < w.end);
+        let nn = now_next(&ChannelId("c".into()), &progs, t);
+        let c = cells(&progs, &w, 0);
+        let cell = &c[cell_at(&c, t).expect("the cells cover the window")];
+        match (&cell.kind, &nn.now) {
+            (CellKind::Program(id), Some(p)) => {
+                prop_assert_eq!(id, &p.id);
+                // A cell takes in a hole of up to a minute, and the window cuts it.
+                prop_assert!((cell.end - p.end.min(w.end)).abs() < M);
+            }
+            // The hole the cell took in.
+            (CellKind::Program(_), None) => {}
+            (CellKind::Gap, now) => prop_assert!(now.is_none()),
+            (kind, _) => prop_assert!(false, "{:?}", kind),
+        }
+        if let (Some(now), Some(next)) = (&nn.now, &nn.next) {
+            prop_assert!(now.start <= t && t < now.end && next.start >= now.end && next.end > next.start);
         }
     }
 

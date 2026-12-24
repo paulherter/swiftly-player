@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures_util::future::{BoxFuture, Either, FutureExt, Shared, select};
-use swiftly_jellyfin::{ServerKind, Session};
+use swiftly_jellyfin::{HELD_TOKEN, ServerKind, Session};
 use swiftly_library::library_filter::{LibraryFilter, Sorting};
 use swiftly_model::Item;
 use swiftly_net::{ErrorKind, HttpRequest, HttpTransport, Method};
@@ -25,11 +25,12 @@ use swiftly_rules::chapter::Chapter;
 use url::Url;
 
 use crate::bif::PlexBif;
-use crate::connections::{PlexChosenConnection, Sleep};
+use crate::connections::{PlexChosenConnection, PlexConnector, Sleep};
 use crate::identity::{PlexError, PlexIdentity, random_uuid};
 use crate::mapping::PlexMapper;
 use crate::playback::{PlexPlayback, TimelineState};
 use crate::session::{PlexAccountSession, PlexSessionDetails};
+use crate::shared_route::{Check, Drive, Guard, Now, SEARCH_LIMIT, SharedRoute, Way};
 use crate::wire::{PlexHub, PlexListing, PlexMetadata, PlexSection};
 
 /// What `/identity` says about a server. Needs no sign-in, so it also answers "is this the
@@ -99,6 +100,26 @@ pub type Resolver = Arc<
 >;
 
 type Switching = Shared<BoxFuture<'static, Result<PlexResolvedRoute, PlexError>>>;
+
+/// A caller that waits for a search. Dropped before the end (cancelled, or over a limit), it takes the search out of the
+/// state: maybe nobody drives it on, and timers that run out unseen would read as "nothing found" to the next caller.
+/// Others that share the search keep their own hold on it.
+struct Waiting<'a> {
+    state: &'a Mutex<State>,
+    search: Switching,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        let mut s = lock(self.state);
+        if s.switching
+            .as_ref()
+            .is_some_and(|running| running.ptr_eq(&self.search))
+        {
+            s.switching = None;
+        }
+    }
+}
 /// Where the client writes its log lines.
 pub type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 type SessionObserver = Arc<dyn Fn(PlexAccountSession) + Send + Sync>;
@@ -112,9 +133,15 @@ struct Route {
 struct State {
     user: Option<(String, String)>,
     details: Option<PlexSessionDetails>,
+    /// The account was taken off this client ([`PlexClient::forget_account`]): no token comes back to it.
+    forgotten: bool,
     /// Whether the address in use has answered since the client was built (or was just chosen
     /// by a probe). A stored address is not trusted until then.
     route_confirmed: bool,
+    /// A stored public http address was looked up once ([`PlexClient::leave_public_http`]).
+    left_public_http: bool,
+    /// That search took longer than [`PlexClient::PUBLIC_HTTP_LIMIT`]: the next one is waited for to its end.
+    public_http_slow: bool,
     route_observer: Option<SessionObserver>,
     unauthorized_observer: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Set once the observer has been told, so a check that itself gets a `401` does not call it
@@ -152,6 +179,8 @@ pub struct PlexClient<T: HttpTransport> {
     /// Shared by the clients of one account, see [`WatchlistMemory`].
     resolved: Resolved,
     resolver: Option<Resolver>,
+    /// Only for an account stored with a public http address, see [`SharedRoute`].
+    guard: Option<Guard>,
     pub(crate) providers: crate::watchlist::Providers,
     pub(crate) sleep: Option<Sleep>,
     log: Option<LogSink>,
@@ -169,6 +198,11 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
     /// alongside, and the first request moves over if that finds another one.
     pub const SILENCE_LIMIT: Duration = Duration::from_secs(4);
 
+    /// How long the first requests wait for the search that replaces a stored public http address. After it they fail like
+    /// on a server that does not answer; they never go out over http unsearched. The next request searches again and waits
+    /// to the end, so a slow plex.tv delays a server that has only http, but does not shut it out.
+    pub const PUBLIC_HTTP_LIMIT: Duration = Duration::from_secs(5);
+
     /// A client for an address and a token, without an account to fall back on (:99).
     pub fn new(base: Url, token: &str, identity: PlexIdentity, transport: Arc<T>) -> Self {
         Self {
@@ -182,6 +216,7 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
             }),
             state: Mutex::new(State::default()),
             resolver: None,
+            guard: None,
             providers: crate::watchlist::Providers::default(),
             sleep: None,
             log: None,
@@ -231,6 +266,127 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
         self
     }
 
+    /// The client of an account whose stored address may be http: then `shared` decides where the server is asked, for all
+    /// clients of the account at once, and until it is decided nothing with the token goes to the stored address. In the home
+    /// network the address only has to prove that it is the server; outside, a better one is searched. On https nothing
+    /// changes and nothing waits. `details` names the server and the account for the search, `sleep` times its limits (ten
+    /// seconds in all), `drive` runs it to its end, `now` tells how old a proof is.
+    #[must_use]
+    pub fn with_shared_route(
+        mut self,
+        shared: &SharedRoute,
+        details: PlexSessionDetails,
+        resolver: Resolver,
+        sleep: Sleep,
+        drive: Drive,
+        now: Now,
+    ) -> Self {
+        let base = self.base_url();
+        if base.scheme() == "http" {
+            let (net, identity) = (Arc::clone(&self.transport), self.identity.clone());
+            let machine = details.machine_identifier.clone();
+            let check: Check = Arc::new(move |base| {
+                let (net, identity, machine) =
+                    (Arc::clone(&net), identity.clone(), machine.clone());
+                Box::pin(async move {
+                    PlexConnector::identity_matches(
+                        net.as_ref(),
+                        &base,
+                        &identity,
+                        &machine,
+                        SEARCH_LIMIT,
+                    )
+                    .await
+                })
+            });
+            self.guard = Some(Guard {
+                home: details.is_local.then_some(base),
+                shared: shared.clone(),
+                details,
+                resolver,
+                sleep,
+                drive,
+                now,
+                check,
+            });
+        }
+        self
+    }
+
+    /// Takes the route the account's clients found into use. `true`: none is decided yet, the stored address must not get
+    /// the token.
+    fn held(&self) -> bool {
+        let Some(guard) = &self.guard else {
+            return false;
+        };
+        if lock(&self.state).forgotten {
+            return false;
+        }
+        match guard.shared.way(guard) {
+            Way::Held => true,
+            Way::Route(route) => {
+                self.adopt(&route);
+                false
+            }
+            Way::Stored => false,
+        }
+    }
+
+    /// The address and token for a ready address (a video, a subtitle, a socket). `None` while it is not decided where the
+    /// server is asked: build it again after the next answer.
+    pub fn ready_route(&self) -> Option<(Url, String)> {
+        if self.held() {
+            return None;
+        }
+        let r = lock(&self.route);
+        Some((r.base.clone(), r.token.clone()))
+    }
+
+    /// The address and token for a picture address. On http the token is only a stand-in ([`HELD_TOKEN`]), before and after the
+    /// server has proven itself: the address may be fetched much later, in another network. The fetch asks for the real one.
+    pub fn picture_route(&self) -> (Url, String) {
+        let held = self.held();
+        let r = lock(&self.route);
+        match self.route_number() {
+            Some(number) if held || r.base.scheme() == "http" => {
+                (r.base.clone(), format!("{HELD_TOKEN}{number}"))
+            }
+            _ => (r.base.clone(), r.token.clone()),
+        }
+    }
+
+    /// The number of the place that decides for this account, for an address that waits for it. `None`: nothing to wait for.
+    pub fn route_number(&self) -> Option<u64> {
+        self.guard.as_ref().map(|guard| guard.shared.number())
+    }
+
+    /// The address the search found instead of the stored one, with where it is. `None`: the stored one is used.
+    pub fn found_route(&self) -> Option<PlexResolvedRoute> {
+        let guard = self.guard.as_ref()?;
+        match guard.shared.way(guard) {
+            Way::Route(route) => Some(route),
+            Way::Held | Way::Stored => None,
+        }
+    }
+
+    /// Waits until it is decided where the server is asked. Nothing to wait for on https, or once decided; at home the proof
+    /// is asked for again when it is old.
+    ///
+    /// # Errors
+    /// Not decided within [`Self::PUBLIC_HTTP_LIMIT`], or the home address is not the server and there is no other: the server
+    /// counts as not answering.
+    pub async fn settle_route(&self) -> Result<(), PlexError> {
+        match &self.guard {
+            Some(guard) if !lock(&self.state).forgotten => {
+                guard
+                    .shared
+                    .decide(guard, None, Self::PUBLIC_HTTP_LIMIT)
+                    .await
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Where the client writes its log lines (`LogRing`).
     #[must_use]
     pub fn with_log(mut self, log: LogSink) -> Self {
@@ -258,6 +414,7 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
 
     /// The address in use. Changes when the client switches.
     pub fn base_url(&self) -> Url {
+        self.held();
         lock(&self.route).base.clone()
     }
 
@@ -270,14 +427,18 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
             .filter(|t| !t.is_empty())
     }
 
-    /// The token in use.
+    /// The token in use; empty while it is not decided where the server is asked ([`Self::ready_route`]).
     pub fn access_token(&self) -> String {
+        if self.held() {
+            return String::new();
+        }
         lock(&self.route).token.clone()
     }
 
     fn playback(&self) -> PlexPlayback {
+        let held = self.held();
         let r = lock(&self.route);
-        PlexPlayback::new(r.base.clone(), &r.token)
+        PlexPlayback::new(r.base.clone(), if held { "" } else { &r.token })
     }
 
     pub(crate) fn details(&self) -> Option<PlexSessionDetails> {
@@ -336,6 +497,7 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
             let mut s = lock(&self.state);
             s.user = None;
             s.details = None;
+            s.forgotten = true;
         }
         lock(&self.route).token.clear();
     }
@@ -384,7 +546,11 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
                 task
             }
         };
-        let result = shared.await;
+        let mut waiting = Waiting {
+            state: &self.state,
+            search: shared,
+        };
+        let result = (&mut waiting.search).await;
         lock(&self.state).switching = None;
         self.adopt(&result?);
         Ok(())
@@ -459,6 +625,10 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
         &self,
         build: impl Fn() -> Result<HttpRequest, PlexError>,
     ) -> Result<Vec<u8>, PlexError> {
+        if self.guard.is_some() {
+            return self.fetch_shared(&build).await;
+        }
+        self.leave_public_http().await?;
         let used = self.base_url();
         let (has_details, unconfirmed) = {
             let s = lock(&self.state);
@@ -479,6 +649,65 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
             }
             other => other,
         }
+    }
+
+    /// [`Self::fetch`] on the shared route. A found address that does not get through is searched anew, for all clients
+    /// (another network); it never goes back to the stored one.
+    async fn fetch_shared(
+        &self,
+        build: &impl Fn() -> Result<HttpRequest, PlexError>,
+    ) -> Result<Vec<u8>, PlexError> {
+        self.settle_route().await?;
+        let used = self.base_url();
+        let first = self.fetch_once(build()?).await;
+        let (Err(error), Some(guard)) = (&first, &self.guard) else {
+            return first;
+        };
+        if !Self::is_route_problem(error) || lock(&self.state).forgotten {
+            return first;
+        }
+        let searched = guard
+            .shared
+            .decide(guard, Some(&used), Self::PUBLIC_HTTP_LIMIT)
+            .await;
+        if searched.is_err() || self.base_url() == used {
+            return first;
+        }
+        self.fetch_once(build()?).await
+    }
+
+    /// Before the first request on a stored http address outside the home network: chooses the address anew, once, so a
+    /// server that has https is not asked over http with the token. Nothing found, or no plex.tv: the stored one stays.
+    /// `Err`: not decided within [`Self::PUBLIC_HTTP_LIMIT`]; the request must not go out (needs [`Self::with_sleep`]).
+    async fn leave_public_http(&self) -> Result<(), PlexError> {
+        let base = self.base_url();
+        let (due, slow) = {
+            let s = lock(&self.state);
+            let due = !s.route_confirmed
+                && !s.left_public_http
+                && self.resolver.is_some()
+                && s.details
+                    .as_ref()
+                    .is_some_and(|d| d.on_public_http(base.as_str()));
+            (due, s.public_http_slow)
+        };
+        if !due {
+            return Ok(());
+        }
+        let search = self.move_to_best_connection(Some(&base)).boxed();
+        match self.sleep.clone().filter(|_| !slow) {
+            None => {
+                let _ = search.await;
+            }
+            Some(sleep) => {
+                if let Either::Right(_) = select(search, sleep(Self::PUBLIC_HTTP_LIMIT)).await {
+                    lock(&self.state).public_http_slow = true;
+                    return Err(ErrorKind::Network { code: -1001 }.into());
+                }
+            }
+        }
+        lock(&self.state).left_public_http = true;
+        Ok(())
     }
 
     /// The first request on a stored address nobody has proven yet: if it stays silent for
@@ -1009,7 +1238,8 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
         max_height: Option<i64>,
         max_width: Option<i64>,
     ) -> Option<Url> {
-        self.playback().image_url(path, max_height, max_width)
+        let (base, token) = self.picture_route();
+        PlexPlayback::new(base, &token).image_url(path, max_height, max_width)
     }
 
     /// The picture of a title for a purpose.

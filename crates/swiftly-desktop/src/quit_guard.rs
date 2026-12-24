@@ -120,6 +120,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         };
         assert_eq!(status.code(), Some(0), "a wanted quit is a clean exit");
+        // A name that matches no test ends at once and well, too.
+        assert!(
+            t.elapsed() >= Duration::from_millis(300),
+            "the child ended before its grace was over"
+        );
     }
 
     #[test]

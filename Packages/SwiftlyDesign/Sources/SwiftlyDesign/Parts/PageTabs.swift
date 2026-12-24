@@ -135,9 +135,9 @@ public struct SwiftlyTVTabStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .padding(.horizontal, SwiftlyTokens.Spacing.md)
-                .background(Capsule().fill(Color.white.opacity(focused ? SwiftlyPartsTheme.tvButtonRest * 2 : 0)))
+                .background(Capsule().fill(SwiftlyTokens.Colors.baseWhite.color.opacity(focused ? SwiftlyPartsTheme.tvButtonRest * 2 : 0)))
                 .scaleEffect(focused ? SwiftlyPartsTheme.tvButtonFocusScale : 1)
-                .animation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: reduceMotion), value: focused)
+                .animation(SwiftlyMotion.animation(.focus, reduceMotion: reduceMotion), value: focused)
         }
     }
 }

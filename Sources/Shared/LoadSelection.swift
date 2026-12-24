@@ -502,6 +502,8 @@ struct QualityPicker: View {
             } label: {
                 badge(expandable: true)
             }
+            // Without a style of its own the Mac draws its grey button box behind the badge.
+            .buttonStyle(Theme.PressButton())
             .accessibilityLabel(Text("Qualität"))
             .accessibilityValue(Text(verbatim: choice.badge()))
         } else {
@@ -548,32 +550,20 @@ struct AudioPicker: View {
                 Button {
                     withAnimation(Theme.toggle) { choice = option.choice }
                 } label: {
+                    if option.choice == choice {
+                        Label(option.label, icon: "checkmark")
+                    } else {
+                        Text(verbatim: option.label)
+                    }
+                }
+            }
+        } label: {
             SwiftlyBadge(.tinted, current, icon: Image(icon: "speaker.wave.2"), trailing: Image(icon: "chevron.up.chevron.down", size: 10),
                          tint: Theme.accent, touchHeight: SwiftlyChipTheme.badgeTouch)
                 .appParts()
         }
-            }
-        } label: {
-            HStack(spacing: SwiftlyTokens.Spacing.xs) {
-                Image(icon: "speaker.wave.2")
-                    .font(Theme.group)
-                    .accessibilityHidden(true)
-                Text(verbatim: current)
-                    .font(Theme.small)
-                    .lineLimit(1)
-                    .contentTransition(.numericText())
-                Image(icon: "chevron.up.chevron.down", size: 10)
-                    .font(.swiftlyFixed(SwiftlyTokens.TypeScale.labelMicroTitle))
-                    .accessibilityHidden(true)
-            }
-            .foregroundStyle(Theme.accent)
-            .padding(.horizontal, SwiftlyTokens.Spacing.sm)
-            .padding(.vertical, SwiftlyTokens.Spacing.xs)
-            .background(Theme.accent.opacity(0.15),
-                        in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
+        // Without a style of its own the Mac draws its grey button box behind the badge.
+        .buttonStyle(Theme.PressButton())
         .accessibilityLabel(Text("Ton"))
         .accessibilityValue(Text(verbatim: current))
     }

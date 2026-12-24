@@ -17,9 +17,13 @@ fn profile(w: f32) -> SettingsScreen {
     s
 }
 
+/// The desktop window cannot be narrower than this (`window_rules::MIN_SIZE`); the page was once checked at 800 and 480 points,
+/// widths below it, where the list rows (356 points at least) do not fit their column any more.
+const NARROWEST: f32 = swiftly_desktop::window_rules::MIN_SIZE.0 as f32;
+
 #[test]
-fn a_page_800_points_wide_keeps_two_columns() {
-    let s = profile(800.0);
+fn a_page_at_the_narrowest_window_keeps_two_columns() {
+    let s = profile(NARROWEST);
     let left = s.frame_of("trow:wiedergabe").unwrap();
     let right = s.frame_of("go:signout").unwrap();
     assert!(
@@ -28,17 +32,15 @@ fn a_page_800_points_wide_keeps_two_columns() {
     );
 }
 
+/// Changed with the Catalyst pass: the profile is a place with its list column beside the page (`PadProfile`, list at least 340);
+/// it never stacks the page under the list, so a narrow window keeps them side by side (the page column is only narrower).
 #[test]
-fn a_really_narrow_page_stacks_the_columns_with_a_gap() {
-    let s = profile(480.0);
+fn a_page_at_the_narrowest_window_keeps_the_list_beside_the_page() {
+    let s = profile(NARROWEST);
     let left = s.frame_of("trow:wiedergabe").unwrap();
     let right = s.frame_of("go:signout").unwrap();
     assert!(
-        (left[0] - right[0]).abs() < 1.0,
-        "one column: {left:?} {right:?}"
-    );
-    assert!(
-        right[1] - (left[1] + left[3]) >= 18.0,
-        "the cards are 18 points apart at least: {left:?} {right:?}"
+        right[0] >= left[0] + left[2],
+        "the page stands beside the list: {left:?} {right:?}"
     );
 }

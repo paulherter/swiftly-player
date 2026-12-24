@@ -24,11 +24,21 @@ object Texts {
     var language: String = "en"
         private set
 
-    fun load(context: Context, language: String = Locale.getDefault().language) {
+    private var locale: Locale = Locale.ENGLISH
+
+    fun load(context: Context, language: String? = null) {
         val available = context.assets.list("texts").orEmpty().toList()
-        val file = if ("$language.json" in available) language else "en"
+        val device = context.resources.configuration.locales
+        val preferred = if (language == null) {
+            (0 until device.size()).asSequence().mapNotNull { device[it] }
+        } else {
+            sequenceOf(Locale.forLanguageTag(language.replace('_', '-')))
+        }
+        val selected = preferred.firstOrNull { "${it.language}.json" in available } ?: Locale.ENGLISH
+        val file = selected.language
         this.language = file
-        plurals = PluralRules.forLocale(Locale.forLanguageTag(file))
+        locale = selected
+        plurals = PluralRules.forLocale(selected)
         install(readTables(context, available, "en"), if (file == "en") emptyMap() else readTables(context, available, file))
     }
 
@@ -72,7 +82,7 @@ object Texts {
         // If the entry is missing, the key itself is the template, and it carries Swift placeholders.
         // Java does not know `%lld` and threw while drawing a tile, which crashed the series page.
         // Same rewrite as in the generator.
-        return runCatching { String.format(javaFormat(format), *arguments) }.getOrDefault(format)
+        return runCatching { String.format(locale, javaFormat(format), *arguments) }.getOrDefault(format)
     }
 
     private fun javaFormat(text: String): String = text

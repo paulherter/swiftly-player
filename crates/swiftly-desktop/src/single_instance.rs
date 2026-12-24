@@ -13,8 +13,12 @@ const INBOX_NAME: &str = "swiftly-desktop.inbox";
 /// Separates the arguments of one launch in an inbox line (the ASCII unit separator cannot be typed in a path).
 const SEP: char = '\u{1f}';
 
-/// The directory of the two files: per-user and writable (`%LOCALAPPDATA%\Swiftly`, `$XDG_RUNTIME_DIR`, the temp dir).
+/// The directory of the two files: per-user and writable (`%LOCALAPPDATA%\Swiftly`, `$XDG_RUNTIME_DIR`, the temp dir). A
+/// check run keeps them in its own folder: beside the app of the person it would hand its arguments over to that one.
 pub fn default_dir() -> PathBuf {
+    if crate::own_dir::is_required() {
+        return crate::store::config_dir();
+    }
     let base = std::env::var_os("LOCALAPPDATA")
         .or_else(|| std::env::var_os("XDG_RUNTIME_DIR"))
         .map_or_else(std::env::temp_dir, PathBuf::from);

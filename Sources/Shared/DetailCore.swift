@@ -25,13 +25,29 @@ final class DetailCore {
 
     /// `nil` when the core cannot serve this session (no account).
     init?(app: AppModel, item: Item) {
-        guard let model = try? app.core.detail(session: app.session, tile: SwiftlyCore.Tile(standIn: item)) else {
+        guard let model = try? app.core.detail(session: app.session, tile: Self.tile(for: item, app: app)) else {
             return nil
         }
         self.model = model
         self.listItem = item
         // The options (viewers row, download field) are known before frame 1, so the rows they decide are in place at once.
         send(options: app)
+    }
+
+    /// The tile the page opens from. A download knows where the viewer stopped but not whether the title is on the watchlist
+    /// (`isFavorite` is nil), and the core takes a tile with a state but without the mark as "not on it" (F-443). What the core
+    /// stored of the title says so; nothing is asked for that.
+    private static func tile(for item: Item, app: AppModel) -> SwiftlyCore.Tile {
+        var tile = SwiftlyCore.Tile(standIn: item)
+        guard let data = item.userData, data.isFavorite == nil else { return tile }
+        var bare = tile
+        bare.progress = nil
+        bare.badges = []
+        bare.facts.positionTicks = nil
+        let stored = (try? app.core.detail(session: app.session, tile: bare))?.itemJSON()
+            .flatMap { try? JSONDecoder().decode(Item.self, from: Data($0.utf8)) }
+        if stored?.userData?.isFavorite == true { tile.badges.append(.favorite) }
+        return tile
     }
 
     // MARK: The title
@@ -158,6 +174,9 @@ extension Trouble {
             ("Server ist abgetaucht", "\(server) antwortet nicht. Läuft er noch, oder hängt das WLAN?")
         case .denied:
             ("Anmeldung abgelehnt", "\(server) hat die Anmeldung abgelehnt. Wechsel den Server oder melde dich neu an.")
+        case .forbidden(let sentence):
+            // The core's sentence, already in the language of the app; without one a short neutral line.
+            ("Nicht verfügbar", sentence.map { LocalizedStringKey("\($0)") } ?? "Das hat nicht geklappt.")
         case .unreadable:
             ("Antwort unlesbar", "\(server) hat etwas geschickt, das die App nicht lesen kann. Versuch es gleich nochmal.")
         }
@@ -216,6 +235,7 @@ extension PersonController {
     /// Details and filmography of the own server, then Seerr's (if connected); `titleVisible` loads more.
     func run(app: AppModel) async {
         try? await load()
+        await app.seerr.start.wait()
         try? await loadSeerr(app.seerr.connected ? app.seerr.coreClient : nil)
     }
 }
@@ -250,7 +270,7 @@ extension Watcher {
             userID: tile.userId, name: tile.name, imageTag: nil, playCount: Int(tile.playCount), lastWatched: date,
             progressPercent: tile.ring < 1 && tile.ring > 0 ? tile.ring * 100 : nil,
             watchedCount: tile.watchedCount.map(Int.init), totalCount: tile.totalCount.map(Int.init),
-            imageURL: tile.image.flatMap { URL(string: $0.address) })
+            imageURL: tile.image.flatMap { URL(string: $0.address) }, progressText: tile.progressText)
     }
 }
 
@@ -272,6 +292,8 @@ extension View {
                 Toggle(isOn: Binding(get: { version.isDefault }, set: { _ in pick(version) })) {
                     Text(verbatim: version.label).lineLimit(1).truncationMode(.middle)
                 }
+                // On Apple TV VoiceOver found these rows without a name: say it on the row itself.
+                .accessibilityLabel(Text(verbatim: version.label))
             }
         }
     }
@@ -304,9 +326,10 @@ struct PlayMenu<Label: View>: View {
     var body: some View {
         SwiftlySystemMenu {
             ForEach(versions, id: \.id) { version in
-                // A check mark on the default; every row runs the pick.
-                Button { pick(version) } label: {
-                    if version.isDefault { SwiftUI.Label { Text(verbatim: version.label).lineLimit(1).truncationMode(.middle) } icon: { Image(icon: "checkmark") } } else { Text(verbatim: version.label).lineLimit(1).truncationMode(.middle) }
+                // A toggle shows the system check mark for the default and keeps its room free on every row (an icon of our own
+                // indented the chosen row alone, F-226); every row runs the pick.
+                Toggle(isOn: Binding(get: { version.isDefault }, set: { _ in pick(version) })) {
+                    Text(verbatim: version.label).lineLimit(1).truncationMode(.middle)
                 }
             }
         } label: {

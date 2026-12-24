@@ -280,8 +280,20 @@ impl Seerr {
         Some(text)
     }
 
-    /// The address and, when the user typed no scheme, the other scheme as a second try.
+    /// The addresses a sign-in tries. In the home network an address typed without a scheme starts on http and has
+    /// https as a second try. Any other address stays on https: a password never changes to http unasked, whatever
+    /// https answered. A typed scheme is taken as meant.
     pub fn addresses(typed: &str) -> Vec<String> {
+        let mut all = Self::both_schemes(typed);
+        if all.first().is_some_and(|a| a.starts_with("https://")) {
+            all.truncate(1);
+        }
+        all
+    }
+
+    /// The address and, when the user typed no scheme, the other scheme as a second try, for any address. Only for
+    /// asking whether a server is there (the desktop's Emby address check).
+    pub fn both_schemes(typed: &str) -> Vec<String> {
         let Some(first) = Self::address(typed) else {
             return Vec::new();
         };

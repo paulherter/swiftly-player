@@ -19,14 +19,17 @@ pub mod env;
 pub mod feel;
 pub mod field;
 pub mod focus;
+mod glide;
 pub mod harness;
 mod icon_data_kinds;
 mod icon_data_lucide;
 pub mod icons;
 pub mod interact;
+pub mod kept;
 pub mod nav;
 pub mod popover;
 pub mod probe;
+mod recolour;
 pub mod reorder;
 pub mod scrollbar;
 pub mod shortcuts;
@@ -37,14 +40,17 @@ pub mod view;
 
 pub use anim::{Animated, Ease, Motion};
 pub use cx::{
-    Cx, GpuVideo, ImageId, ImageSlot, ImageStore, SharedFrame, TextSystem, VIDEO_MAX, VideoFrame,
-    VideoHandoff,
+    Cx, GpuVideo, ImageId, ImageSlot, ImageStore, PREVIEW_MAX, SharedFrame, TextSystem, VIDEO_MAX,
+    VideoFrame, VideoHandoff,
 };
 pub use drive::{DrawDrive, Driven, Fade};
 pub use env::{Env, Idiom, InputMode, Insets, SizeClass, classes};
 pub use focus::{
     BackOutcome, Dir, Focus, FocusId, FocusMap, NavKey, Outcome, ScopeKind, ScopeSpec,
 };
-pub use interact::{Cursor, Interact, PressStyle, Ring, Surface};
+pub use interact::{Cursor, Interact, PressStyle, Ring, Surface, Tones};
+pub use recolour::{recolour, recolour_share, recolours};
 pub use ui::{NodeValues, Phase, Ui, UiEvent, bump_theme, set_precise_wheel, theme_epoch};
-pub use view::{Action, Edge, FocusLook, Gestures, Key, Node, Paint, ScrollSpec};
+pub use view::{
+    Action, Edge, FadeRole, FocusLook, Gestures, Key, Node, Paint, ScrollFade, ScrollSpec,
+};

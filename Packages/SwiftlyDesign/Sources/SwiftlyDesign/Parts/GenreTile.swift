@@ -55,7 +55,7 @@ public struct SwiftlyGenreTile<Content: View>: View {
         if card { cardBody } else { lowBody }
     }
 
-    /// **The card** (Music, the small cover at the edge was „ganz merkwürdig … verwirrend“): the genre's cover
+    /// **The card** (Music: a small cover at the edge read as confusing): the genre's cover
     /// fills the tile, the name bottom left on a dark fade, like Apple Music's browse categories.
     private var cardBody: some View {
         let token = SwiftlyTokens.TypeScale.labelRowTitle
@@ -65,7 +65,7 @@ public struct SwiftlyGenreTile<Content: View>: View {
                 ZStack {
                     SwiftlyTokens.Colors.surfaceControl.color
                     cover
-                    LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.6)],
+                    LinearGradient(colors: [SwiftlyTokens.Colors.baseBlack.color.opacity(0), SwiftlyTokens.Colors.baseBlack.color.opacity(SwiftlyTokens.State.genreCardFadeEnd)],
                                    startPoint: .center, endPoint: .bottom)
                 }
             }
@@ -97,8 +97,8 @@ public struct SwiftlyGenreTile<Content: View>: View {
             .multilineTextAlignment(.leading)
             .padding(.leading, SwiftlyTokens.Spacing.md)
             .padding(.trailing, cover == nil ? SwiftlyTokens.Spacing.md : Self.coverSide + SwiftlyTokens.Spacing.sm + SwiftlyTokens.Spacing.md)
-            .padding(.bottom, 10)
-            .padding(.top, 10)   // token-lint: allow keeps two lines off the tile's top edge
+            .padding(.bottom, SwiftlyTokens.Size.genreTilePadV)
+            .padding(.top, SwiftlyTokens.Size.genreTilePadV)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             .frame(minHeight: Self.height, alignment: .bottomLeading)
             .background {
@@ -112,7 +112,7 @@ public struct SwiftlyGenreTile<Content: View>: View {
                             .blur(radius: SwiftlyTokens.Blur.genreImage.radius)
                             .saturation(SwiftlyTokens.Blur.genreImage.saturate)
                     }
-                    LinearGradient(colors: [Color.black.opacity(0.55), Color.black.opacity(0.22)],
+                    LinearGradient(colors: [SwiftlyTokens.Colors.baseBlack.color.opacity(SwiftlyTokens.State.genreVeilStart), SwiftlyTokens.Colors.baseBlack.color.opacity(SwiftlyTokens.State.genreVeilEnd)],
                                    startPoint: .leading, endPoint: .trailing)
                 }
             }

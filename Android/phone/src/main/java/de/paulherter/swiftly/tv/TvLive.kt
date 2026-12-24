@@ -1,5 +1,6 @@
 package de.paulherter.swiftly.tv
 
+import de.paulherter.swiftly.shared.motionReduced
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
@@ -36,21 +37,43 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import coil3.compose.AsyncImage
+import de.paulherter.swiftly.ServerPicture
+import de.paulherter.swiftly.LiveViewport
+import de.paulherter.swiftly.RowKeys
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.clockText
+import de.paulherter.swiftly.uniqueRowKeys
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import de.paulherter.swiftly.CaptionLayer
+import de.paulherter.swiftly.Choice
+import de.paulherter.swiftly.ControlsTop
+import de.paulherter.swiftly.LoadField
+import de.paulherter.swiftly.LiveMenuState
+import de.paulherter.swiftly.followLiveMenuState
+import de.paulherter.swiftly.liveCarriesOut
+import de.paulherter.swiftly.liveMultichannel
+import de.paulherter.swiftly.livePlayerPrefs
+import de.paulherter.swiftly.SheetRequest
+import de.paulherter.swiftly.SystemCaptions
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.measureControlsTop
+import de.paulherter.swiftly.remainingTextOf
+import de.paulherter.swiftly.SubtitleClearanceEffect
 import de.paulherter.swiftly.rustcore.*
 import de.paulherter.swiftly.shared.DesignTokens
+import de.paulherter.swiftly.shared.Texts
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import java.util.UUID
 
 /**
@@ -61,7 +84,7 @@ import java.util.UUID
  */
 class TvLiveModel private constructor(
     private val app: SwiftlyApplication, private val scope: CoroutineScope, val engine: TvLiveEngine,
-    private val live: LiveTv, val vm: LiveTvVm, private val suffix: String,
+    private val live: LiveTv, val vm: LiveTvVm, private val suffix: String, private val storeKey: String,
 ) {
     /** The account this model was built for (its rights, channels and favourites belong to that profile). */
     val accountKey: String get() = suffix
@@ -69,6 +92,7 @@ class TvLiveModel private constructor(
     private val channels = vm.channels()
     private val guide = vm.guide()
     private val prefs = app.getSharedPreferences("live-tv", 0)
+    private val hiddenChannels = de.paulherter.swiftly.HiddenChannels(app, prefs, "hidden$storeKey")
 
     var guideState by mutableStateOf<LiveGuideState>(LiveGuideState.Idle); private set
     var body by mutableStateOf<LiveGuideBody>(LiveGuideBody.Grid); private set
@@ -85,6 +109,8 @@ class TvLiveModel private constructor(
     var channelRows by mutableStateOf<List<LiveChannelRow>>(emptyList()); private set
     var guideRows by mutableStateOf<List<LiveGuideRow>>(emptyList()); private set
     var phase by mutableStateOf<LivePhase>(LivePhase.Idle); private set
+    /** The row of the session's channel, also when the chosen group does not list it: what the player shows (F-444). */
+    var playerRow by mutableStateOf<LiveChannelRow?>(null); private set
     var waitingForPicture by mutableStateOf(false); private set
     var entry by mutableStateOf(LiveEntryPart("", null)); private set
     var busy by mutableStateOf<LiveBusy?>(null); private set
@@ -92,10 +118,22 @@ class TvLiveModel private constructor(
     var onNow by mutableStateOf<List<LiveOnNowCard>>(emptyList()); private set
     var lastChannel by mutableStateOf<LiveChannelCard?>(null); private set
     var hits by mutableStateOf(LiveSearchHits(emptyList(), emptyList(), emptyList())); private set
+    /** The channels a search finds in every group, best first (not only the group the guide shows). */
+    var searchRows by mutableStateOf<List<LiveChannelRow>>(emptyList()); private set
     var searchText by mutableStateOf(""); private set
     /** Whether the server offers Live TV at all (the settings switch is greyed without it). */
     var available by mutableStateOf(false); private set
     var hintSeen by mutableStateOf(prefs.getBoolean("hintSeen", false)); private set
+    /** Every channel "Sender bearbeiten" lists, by number, and which of them are hidden; read only while that page is open. */
+    var editChannels by mutableStateOf<List<LiveChannelCard>>(emptyList()); private set
+    /** The core's page state of the channel list, read while "Sender bearbeiten" is open: why its list is empty. */
+    var editPage by mutableStateOf<LivePageState?>(null); private set
+    var hiddenIds by mutableStateOf<Set<String>>(emptySet()); private set
+    @Volatile private var editing = false
+    /** Whether favourites live on the server or only on this device (Plex): decides the edit page's line. */
+    val favouritesOnServer: Boolean get() = channels.favouritesOnServer()
+    /** What the player's menus are built from; an open menu redraws when it changes. */
+    internal var menuState by mutableStateOf<LiveMenuState?>(null); private set
     private val jobs = mutableListOf<Job>()
 
     fun startObserving() {
@@ -106,6 +144,7 @@ class TvLiveModel private constructor(
         jobs += scope.launch { follow(sc) { c.changed(it) } }
         jobs += scope.launch { follow(ss) { v.sessionChanged(it) } }
         jobs += scope.launch { follow(sf) { v.changed(it) } }
+        jobs += scope.launch { followLiveMenuState(v.player()) { menuState = it } }
         // The typing pause of the number entry is the core's; the host only moves its clock.
         jobs += scope.launch { while (isActive) { delay(250); c.tick(); persist(c.takeEffects()) } }
     }
@@ -121,48 +160,82 @@ class TvLiveModel private constructor(
         }
     }
 
-    fun refresh() {
-        guideState = guide.state().state
-        body = guide.body()
-        window = guide.window()
-        ruler = guide.ruler()
-        days = guide.days()
-        daySheetTitle = guide.daySheetTitle()
-        daySheetFootnote = guide.daySheetFootnote()
-        nowLabel = runCatching { guide.nowLabel() }.getOrDefault("")
-        groups = channels.groups()
-        activeGroup = channels.activeGroup()
-        val count = window?.channels ?: 0u
-        channelRows = channels.rows(0u, count)
-        guideRows = guide.rows(0u, count)
-        tabs = vm.state().tabs
-        busy = vm.state().busy
-        val s = vm.session()
-        phase = s.phase
-        waitingForPicture = s.waitingForPicture
-        entry = channels.entry()
-        onNow = channels.onNow()
-        lastChannel = channels.lastChannel()
-        hits = channels.search()
+    /** Everything the pages show, as the core stands at one moment. */
+    private class Snapshot(
+        val guideState: LiveGuideState, val body: LiveGuideBody, val window: LiveGuideWindowPart, val ruler: List<LiveRulerTick>, val days: List<LiveDayChip>,
+        val daySheetTitle: String, val daySheetFootnote: String, val nowLabel: String, val groups: List<LiveChannelGroup>, val activeGroup: String,
+        val channelRows: List<LiveChannelRow>, val guideRows: List<LiveGuideRow>, val tabs: LiveTabs, val busy: LiveBusy?, val phase: LivePhase,
+        val waitingForPicture: Boolean, val entry: LiveEntryPart, val onNow: List<LiveOnNowCard>, val lastChannel: LiveChannelCard?, val hits: LiveSearchHits, val searchRows: List<LiveChannelRow>,
+        val editChannels: List<LiveChannelCard>, val hiddenIds: Set<String>, val editPage: LivePageState?, val playerRow: LiveChannelRow?,
+    )
+
+    /** The guide rows that are read with their programmes: the ones on screen and some around them. */
+    @Volatile private var near = LiveViewport(0, 40).widened(Int.MAX_VALUE)
+    private var told = false
+    private val asks = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    // Read off the main thread, one read at a time; asks that come meanwhile become one more. A long list read on the main thread at every
+    // step held the remote's keys until the system called the app not responding.
+    private val reader = scope.launch {
+        for (ask in asks) {
+            val now = try { withContext(Dispatchers.Default) { read() } } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { de.paulherter.swiftly.AppLog.writeOut("[LiveTV] read failed: $e"); continue }
+            apply(now)
+        }
+    }
+
+    fun refresh() { asks.trySend(Unit) }
+
+    private fun read(): Snapshot {
+        val window = guide.window()
+        val state = vm.state()
+        val session = vm.session()
+        val channelRows = channels.rows(0u, channels.rowCount())
+        val hidden = if (editing) channels.hiddenChannels() else emptyList()
+        // tvOS `allForEdit`: the visible channels and the hidden ones in one list, so a channel keeps its row when it is hidden.
+        val all = if (editing) (channels.miniList("all") + hidden).sortedWith { a, b -> channelNumberOrder.compare(a.number, b.number) } else emptyList()
+        return Snapshot(guide.state().state, guide.body(), window, guide.ruler(), guide.days(), guide.daySheetTitle(), guide.daySheetFootnote(),
+            runCatching { guide.nowLabel() }.getOrDefault(""), channels.groups(), channels.activeGroup(), channelRows,
+            guideRowsNear(near, window.channels.toInt(), channelRows.map { it.channel.id }) { first, count -> guide.rows(first.toUInt(), count.toUInt()) },
+            state.tabs, state.busy, session.phase, session.waitingForPicture, channels.entry(), channels.onNow(), channels.lastChannel(), channels.search(), channels.searchRows(),
+            all, hidden.mapTo(HashSet()) { it.id }, if (editing) runCatching { vm.page() }.getOrNull() else null,
+            de.paulherter.swiftly.livePlayerRow(session.phase, channels))
+    }
+
+    private fun apply(n: Snapshot) {
+        guideState = n.guideState; body = n.body; window = n.window; ruler = n.ruler; days = n.days
+        daySheetTitle = n.daySheetTitle; daySheetFootnote = n.daySheetFootnote; nowLabel = n.nowLabel
+        groups = n.groups; activeGroup = n.activeGroup; channelRows = n.channelRows; guideRows = n.guideRows
+        tabs = n.tabs; busy = n.busy; phase = n.phase; waitingForPicture = n.waitingForPicture
+        entry = n.entry; onNow = n.onNow; lastChannel = n.lastChannel; hits = n.hits; searchRows = n.searchRows
+        editChannels = n.editChannels; hiddenIds = n.hiddenIds; editPage = n.editPage; playerRow = n.playerRow
         persist(channels.takeEffects())
     }
 
     /** The settings the core hands back (`liveFavoritenLokal`, `liveVersteckt`, `liveSortierung`), kept per account. */
     private fun persist(effects: List<LiveChannelsEffect>) {
         for (e in effects) when (e) {
-            is LiveChannelsEffect.SaveLocalFavourites -> prefs.edit().putString("fav$suffix", e.channelIds.joinToString("\n")).apply()
-            is LiveChannelsEffect.SaveHidden -> prefs.edit().putString("hidden$suffix", e.channelIds.joinToString("\n")).apply()
-            is LiveChannelsEffect.SaveSort -> prefs.edit().putString("sort$suffix", e.key).apply()
+            is LiveChannelsEffect.SaveLocalFavourites -> prefs.edit().putString("fav$storeKey", e.channelIds.joinToString("\n")).apply()
+            is LiveChannelsEffect.SaveHidden -> hiddenChannels.save(e.channelIds)
+            is LiveChannelsEffect.SaveSort -> prefs.edit().putString("sort$storeKey", e.key).apply()
             is LiveChannelsEffect.Tune -> select(e.channelId)
-            else -> {}
+            // The server refused the favourite: the strip every refused action uses, the words are the core's.
+            is LiveChannelsEffect.FavouriteRolledBack -> app.message.value = e.message
+            // No `else`: a new effect of the core has to be answered here.
+            is LiveChannelsEffect.NoSuchChannel -> {}
         }
     }
 
-    private fun send(i: LiveChannelsIntent) = persist(channels.send(i))
+    /** The hidden channels came from another device. */
+    fun hiddenTaken() { persist(hiddenChannels.taken(channels)); refresh() }
+
+    /** The one way to the channel list: what the core asks to store for the intent is stored at once. */
+    private fun send(i: LiveChannelsIntent) { channels.send(i); persist(channels.takeEffects()) }
     fun open() {
         send(LiveChannelsIntent.Open); guide.send(LiveGuideIntent.Open)
         send(LiveChannelsIntent.Visible(true)); guide.send(LiveGuideIntent.Visible(true)); refresh()
     }
+    /** The edit page is on screen ([on]) or gone; it reads the same channels as the guide. */
+    fun edit(on: Boolean) { editing = on; if (on) { startObserving(); open() } else { close(); stopObserving() } }
     fun close() { send(LiveChannelsIntent.Visible(false)); guide.send(LiveGuideIntent.Visible(false)) }
     fun group(id: String) { send(LiveChannelsIntent.Group(id)); guide.send(LiveGuideIntent.Group(id)) }
     fun day(d: LiveDayChip) = guide.send(LiveGuideIntent.Day(d.dayStartUtcMs))
@@ -171,6 +244,23 @@ class TvLiveModel private constructor(
     fun setEnabled(on: Boolean) { runCatching { vm.sendTabs(AppTabsIntent.LiveEnabled(on)) }; refresh() }
     fun jumpToNow() = guide.send(LiveGuideIntent.JumpToNow)
     fun refreshGuide() { guide.send(LiveGuideIntent.Refresh); send(LiveChannelsIntent.Refresh) }
+    /** The channel list shows these rows: the core keeps their programmes fresh while one scrolls (tvOS `visibleChannelRows`). */
+    fun visibleChannelRows(ids: List<String>) {
+        val port = LiveViewport.of(ids, channelRows.map { it.channel.id }) ?: return
+        send(LiveChannelsIntent.Window(port.first.toUInt(), port.count.toUInt()))
+    }
+    /** The guide shows these rows: the core fetches programmes only for the rows it is told. */
+    fun visibleGuideRows(first: Int, count: Int) {
+        val shown = LiveViewport(first, count)
+        guide.send(LiveGuideIntent.ScrollTo(first.toUInt(), count.toUInt()))
+        if (near.holds(shown) && told) return
+        near = shown.widened(Int.MAX_VALUE); told = true
+        // The time left in the running cell comes from the channel list's own programme: it needs the same rows.
+        send(LiveChannelsIntent.Window(near.first.toUInt(), near.count.toUInt()))
+        refresh()
+    }
+    /** The channel row with this id. */
+    fun row(channelId: String): LiveChannelRow? = channelRows.firstOrNull { it.channel.id == channelId }
     fun focused(row: UInt) = guide.send(LiveGuideIntent.Focused(row))
     fun select(id: String) { de.paulherter.swiftly.AppLog.writeOut("[LiveTV] select"); vm.select(id) }
     fun zapUp() { de.paulherter.swiftly.AppLog.writeOut("[LiveTV] zap up"); vm.sendSession(LiveSessionIntent.ZapUp) }
@@ -182,8 +272,15 @@ class TvLiveModel private constructor(
     fun previous() = send(LiveChannelsIntent.PreviousChannel)
     /** The channel watched before the one now on (the core's), for the list's "Zurück zu …" row. */
     fun previousChannel(): LiveChannelCard? = channels.previousChannel()
-    fun toggleFavourite(id: String) = send(LiveChannelsIntent.ToggleFavourite(id))
-    fun hide(id: String) = send(LiveChannelsIntent.Hide(id, true))
+    /** The entries of a channel's menu, from the core. The programme is the focused cell's, so there always is one to tell about. */
+    fun channelMenu(channel: LiveChannelCard): List<LiveChannelMenuEntry> =
+        channels.channelMenu(channel.name, channel.favourite, true, PlayerMenuSystem.ANDROID_TV)
+    fun toggleFavourite(id: String) { send(LiveChannelsIntent.ToggleFavourite(id)); refresh() }
+    fun hide(id: String, hidden: Boolean) {
+        // Another profile is in front: this page is the last one's, and nothing of it is theirs.
+        if (!hiddenChannels.ownerInFront) return
+        send(LiveChannelsIntent.Hide(id, hidden)); refresh()
+    }
     fun failureText(f: LiveTuneFailure): LiveTuneFailureText = vm.tuneFailureText(f)
     fun menuChannels(group: String): List<LiveChannelCard> = channels.miniList(group)
     fun tracks(): PlayerTracks = vm.player().tracks()
@@ -193,10 +290,14 @@ class TvLiveModel private constructor(
     fun neighbour(row: UInt, cell: UInt, dir: LiveDir) = guide.neighbour(row, cell, dir)
     fun cellAt(row: UInt, at: Long) = guide.cellAt(row, at)
     fun initialFocus() = guide.initialFocus()
+    /** Where the focus belongs after the rows changed (a row's programmes arrive after the row itself). */
+    fun refocus(f: LiveFocus) = guide.refocus(f.row, f.cell)
+    /** The person's focus goes to what a row shows at an instant; the core keeps that time from then on. */
+    fun focusAt(row: UInt, at: Long) = guide.focusAt(row, at)
     fun activate(row: UInt, cell: UInt) = guide.activate(row, cell)
     fun detail(row: UInt, cell: UInt) = guide.cellDetail(row, cell)
 
-    fun release() { stopObserving(); engine.release() }
+    fun release() { stopObserving(); reader.cancel(); engine.release() }
 
     companion object {
         /** The key of the account `make` would build for (`null` account: empty). */
@@ -211,23 +312,26 @@ class TvLiveModel private constructor(
                 override fun offsetMinutes(utcMs: Long): Int =
                     java.time.ZoneId.systemDefault().rules.getOffset(java.time.Instant.ofEpochMilli(utcMs)).totalSeconds / 60
             })
-            val language = if (java.util.Locale.getDefault().language == "de") "de" else "en"
+            val language = Texts.language
             val suffix = account.hashCode().toString()
+            // The saved names must outlive the process, a new token and a new address; `suffix` does not (an enum's hash differs per process).
+            val storeKey = "${account.serverKind.name}|${account.plexMachineId.orEmpty()}|${account.userId}"
             val sp = app.getSharedPreferences("live-tv", 0)
-            fun saved(key: String) = sp.getString(key + suffix, "").orEmpty().split("\n").filter { it.isNotEmpty() }
+            fun saved(key: String) = sp.getString(key + storeKey, "").orEmpty().split("\n").filter { it.isNotEmpty() }
             return try {
-                val engine = TvLiveEngine(app)
+                val engine = TvLiveEngine(app) { liveMultichannel(app.settings) }
                 val live = core.liveTv(account, language, 1_000_000_000L)
                 val vm = live.liveTvVm(
-                    engine, PlayerPrefs(10, 10, false, false, false, false, 0, false), UUID.randomUUID().toString(),
-                    AppTabInputs(false, app.store.rememberValue("liveAktiv") != "0", true, true, false, emptyList(), 0u), saved("fav"), saved("hidden"))
+                    engine, livePlayerPrefs(app.settings), UUID.randomUUID().toString(),
+                    AppTabInputs(false, app.store.rememberValue("liveAktiv") != "0", true, true, false, emptyList(), 0u), saved("fav"),
+                    de.paulherter.swiftly.HiddenChannels(app, sp, "hidden$storeKey").read())
                 // The engine's events reach the live player's core model (first frame, load failure); strong reference on purpose.
                 val player = vm.player()
                 engine.events = { e ->
                     player.engineEvent(e)
                     if (e is PlayerEngineEvent.FirstFrame) vm.sendSession(LiveSessionIntent.FirstFrame)
                 }
-                TvLiveModel(app, scope, engine, live, vm, suffix).also { m ->
+                TvLiveModel(app, scope, engine, live, vm, suffix, storeKey).also { m ->
                     scope.launch {
                         val on = runCatching { live.availability().enabled }.getOrDefault(false)
                         vm.sendTabs(AppTabsIntent.LiveAvailability(on))
@@ -238,6 +342,17 @@ class TvLiveModel private constructor(
             } catch (e: Exception) { null }
         }
     }
+}
+
+/**
+ * The guide's rows for [ids], [count] of them: the ones in [near] with their programmes from the core, the others as empty rows that keep
+ * their place. Reading the whole day of every channel for a page that shows seven rows took seconds on a long list.
+ */
+internal fun guideRowsNear(near: LiveViewport, count: Int, ids: List<String>, rows: (Int, Int) -> List<LiveGuideRow>): List<LiveGuideRow> {
+    if (count <= 0) return emptyList()
+    val from = near.first.coerceIn(0, count)
+    val read = rows(from, minOf(near.count, count - from))
+    return (0 until count).map { i -> read.getOrNull(i - from) ?: LiveGuideRow(ids.getOrElse(i) { "" }, i.toUInt(), emptyList(), false) }
 }
 
 // ---- the page: header with the focused programme, chips, ruler, grid ----------------------------------------
@@ -251,58 +366,78 @@ private val rulerHeight = tvDp(DesignTokens.Tv.SIZE_GUIDE_RULER)
 private val logoHeight = tvDp(kotlin.math.round(DesignTokens.Tv.SIZE_GUIDE_ROW / 2))
 private val logoWidth = tvDp(kotlin.math.round(kotlin.math.round(DesignTokens.Tv.SIZE_GUIDE_ROW / 2) * 4 / 3))
 
-/** Minutes that fit next to the channel column (tvOS points). */
-private const val guideViewportMinutes = (1920 - 2 * 160 - 360) / 4
-
 /** The narrowest cell, so the focus block of a very short programme never vanishes (`guideCellMinTv`). */
 private val cellMinWidth = tvDp(48f)
 
-/** The cell's second line (tvOS `meta`): remaining time of what airs, start time of a later programme. */
-private fun cellMeta(live: TvLiveModel, cell: LiveGuideCell, channelId: String): String? = when (cell.kind) {
+/** The focused programme grows a little, a wide one less than a tile, so its edge never runs over its neighbours (tvOS `cellView`). */
+@Composable
+private fun cellGrowth(on: Boolean, width: Float): androidx.compose.runtime.State<Float> {
+    val most = 1f + (TvTheme.focusMagnifierWide - 1f) * minOf(1f, tvDp(DesignTokens.Tv.SIZE_GUIDE_TILE_WIDTH).value / maxOf(width, 1f))
+    return androidx.compose.animation.core.animateFloatAsState(if (on && !motionReduced()) most else 1f, tvTween(TvSpec.focusMs), label = "cellGrowth")
+}
+
+/** The cell's second line (tvOS `meta`): the time left from a row that shows this very programme (`LiveGuideCell.remainingTextOf`), else the start time. */
+internal fun cellMeta(cell: LiveGuideCell, channel: LiveChannelRow?): String? = when (cell.kind) {
     is LiveCellKind.Gap -> null
     is LiveCellKind.Block -> cell.startText
-    else -> if (cell.airing) live.channelRows.firstOrNull { it.channel.id == channelId }?.remainingText else cell.startText
+    else -> cell.remainingTextOf(channel) ?: cell.startText
 }
 
 @Composable
 fun TvLivePage(live: TvLiveModel, onTune: () -> Unit) {
     var focus by remember { mutableStateOf<LiveFocus?>(null) }
     var scrollMin by remember { mutableIntStateOf(0) }
-    var detail by remember { mutableStateOf<LiveCellDetail?>(null) }
+    /** Where the view was put at once, without the glide (the way back to now). */
+    var snapMin by remember { mutableStateOf<Int?>(null) }
     var searching by remember { mutableStateOf(false) }
     val gridFocus = remember { FocusRequester() }
     val chipFocus = remember { FocusRequester() }
+    // The loading rows leave with the focus: the guide that takes their place gets it.
+    var loadingHeld by remember { mutableStateOf(false) }
+    FocusFromLoading(live.guideState.let { it is LiveGuideState.Idle || it is LiveGuideState.Loading }, { loadingHeld }) { TvFocus.soon(gridFocus) }
     var dayOpen by remember { mutableStateOf(false) }
     val dayButton = remember { FocusRequester() }
     var dayAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     val currentDay = live.days.lastOrNull { it.dayStartUtcMs <= (live.window?.window?.origin ?: 0L) } ?: live.days.firstOrNull()
     val manager = LocalFocusManager.current
     DisposableEffect(live) { live.startObserving(); live.open(); onDispose { live.close(); live.stopObserving() } }
-    val viewport = guideViewportMinutes
+    val viewport = LiveGuideMath.viewport
     val now = live.window?.let { ((it.window.now - it.window.origin) / 60_000).toInt() } ?: 0
     // The bar's Down goes straight to the grid cell (the chips are reached with Up from the first row): see `TvMain`.
     DisposableEffect(gridFocus) { TvLiveHolder.grid = gridFocus; onDispose { if (TvLiveHolder.grid === gridFocus) TvLiveHolder.grid = null } }
     fun cellOf(f: LiveFocus): LiveGuideCell? = live.guideRows.getOrNull(f.row.toInt())?.cells?.getOrNull(f.cell.toInt())
-    fun visible(c: LiveGuideCell) = c.endMin.toInt() > scrollMin && c.startMin.toInt() < scrollMin + viewport
+    fun visible(c: LiveGuideCell) = LiveGuideMath.visible(c.startMin.toInt(), c.endMin.toInt(), scrollMin, viewport)
     // tvOS `revealFocus`: a programme already partly in view stays where it is (its title is drawn at the left edge); only one
     // wholly left of the view brings its start back. Before, every cell that began left of the view pulled the view back to
     // its start: a row without guide data (one cell for the whole window) jumped the guide to 00:00.
     fun reveal(f: LiveFocus) {
         val cell = cellOf(f) ?: return
-        var t = scrollMin
-        while (cell.endMin.toInt() <= t) t -= 30
-        while (cell.startMin.toInt() >= t + viewport) t += 30
-        scrollMin = maxOf(0, t)
+        val target = LiveGuideMath.reveal(cell.startMin.toInt(), cell.endMin.toInt(), scrollMin, viewport)
+        if (target != scrollMin) { snapMin = null; scrollMin = target }
     }
     /** One screen of time (less one step, so a bit of the last stretch stays in sight). */
     fun page(sign: Int) {
-        val step = maxOf(30, (viewport / 30 - 1) * 30)
-        scrollMin = maxOf(0, scrollMin + sign * step)
+        val target = maxOf(0, scrollMin + sign * LiveGuideMath.pageStep(viewport))
+        // Turning the page is a move too: the focus stays with the stretch now on screen when the programmes arrive.
+        val at = focus
+        val cell = at?.let { cellOf(it) }
+        if (at != null && cell != null) {
+            val minute = maxOf(cell.startMin.toInt(), target)
+            focus = live.focusAt(at.row, cell.start + (minute - cell.startMin.toInt()).toLong() * 60_000) ?: at
+        }
+        snapMin = null; scrollMin = target
     }
+    val laterScope = rememberCoroutineScope()
     LaunchedEffect(live.window?.version, live.guideRows.size) {
-        // The first focus is the core's (`initialFocus`); the time window follows it, so the focused cell is on screen.
-        if (focus == null && live.guideRows.isNotEmpty()) focus = live.initialFocus()?.also { f -> reveal(f) }
+        // The first focus is the core's (`initialFocus`); the time window follows it, so the focused cell is on screen. The rows are
+        // there before their programmes: a cell index taken then points at another programme once they arrive (`refocus`).
+        if (live.guideRows.isNotEmpty()) {
+            val next = focus?.takeIf { it.row.toInt() < live.guideRows.size }?.let { live.refocus(it) } ?: live.initialFocus()
+            if (next != focus) { focus = next; live.focused(next.row); reveal(next) }
+        }
     }
+    // A row far from the last one shown gets its programmes a moment later: the time window follows its cell then.
+    LaunchedEffect(focus?.row, focus?.let { cellOf(it) } != null) { focus?.let { reveal(it) } }
     DisposableEffect(Unit) { onDispose { TvLiveHolder.pageHasFocus = false } }
     // Back from the player: the focus stands on the channel just watched, airing now (the core's start rule, tvOS `onChange(of: playing)`).
     val wasPlaying = remember { booleanArrayOf(false) }
@@ -310,25 +445,53 @@ fun TvLivePage(live: TvLiveModel, onTune: () -> Unit) {
         if (TvLiveHolder.playing) { wasPlaying[0] = true; return@LaunchedEffect }
         if (!wasPlaying[0]) return@LaunchedEffect
         wasPlaying[0] = false
-        if (live.guideRows.isNotEmpty()) live.initialFocus()?.let { f -> focus = f; reveal(f) }
+        if (live.guideRows.isNotEmpty()) live.initialFocus().let { f -> focus = f; live.focused(f.row); reveal(f) }
         TvFocus.soon(gridFocus)
     }
+    // Whatever covered the grid (the programme's page, the search) hands the focus back to it once it is gone.
+    val covered = TvLiveHolder.detail != null || searching
+    val wasCovered = remember { booleanArrayOf(false) }
+    LaunchedEffect(covered) {
+        if (covered) wasCovered[0] = true
+        else if (wasCovered[0]) { wasCovered[0] = false; if (!TvLiveHolder.playing) TvFocus.soon(gridFocus) }
+    }
+    DisposableEffect(Unit) { onDispose { TvLiveHolder.detail = null } }
     val glowApp = LocalContext.current.applicationContext as SwiftlyApplication
+    /** The held press on a channel (tvOS `menu`): tune, favourite, the programme's page, the channel's row at now, hide. */
+    fun channelMenu() {
+        val at = focus ?: return
+        val channel = live.guideRows.getOrNull(at.row.toInt())?.let { live.row(it.channelId) }?.channel ?: return
+        FocusRemember.lastOne = gridFocus
+        val menu = live.channelMenu(channel)
+        glowApp.sheet.value = SheetRequest("", menu.map { Choice(it.action.name, it.label) }, selected = null,
+            cautionary = setOf(LiveChannelAction.HIDE.name)) { picked ->
+            when (menu.firstOrNull { it.action.name == picked }?.action) {
+                // The player takes the focus: nothing to hand back to the grid under it.
+                LiveChannelAction.TUNE -> { FocusRemember.lastOne = null; live.select(channel.id); onTune() }
+                LiveChannelAction.FAVOURITE -> live.toggleFavourite(channel.id)
+                LiveChannelAction.INFO -> live.detail(at.row, at.cell)?.let { FocusRemember.lastOne = null; TvLiveHolder.detail = it }
+                LiveChannelAction.PROGRAMME -> { val next = live.focusAt(at.row, live.window?.window?.now ?: 0L) ?: LiveFocus(at.row, 0u); focus = next; reveal(next) }
+                LiveChannelAction.HIDE -> live.hide(channel.id, true)
+                // "Sender bearbeiten" is not offered here: it stands in the settings.
+                LiveChannelAction.EDIT, null -> {}
+            }
+        }
+    }
     Box(Modifier.fillMaxSize()) {
     // The glow every page carries: Live TV has no picture of its own, so the start page's, as on Search and Merkliste.
     TvGlow(glowApp, image = tvStartGlowImage(glowApp))
     // No programme header above the grid (tvOS `TVLiveGuideView`): the chips sit right under the tab bar and the grid takes
     // the rest of the screen, running to its right and bottom edges so later programmes and the next channels peek in.
     Column(Modifier.fillMaxSize().onFocusChanged { TvLiveHolder.pageHasFocus = it.hasFocus }
-            .padding(start = TvTheme.edgePage).padding(top = TvTheme.edgeTop + TvTheme.stripHeight)) {
+            .padding(start = TvTheme.edgePage).padding(top = TvTheme.guideSafeTop + TvTheme.edgeTop + TvTheme.stripHeight)) {
         // The chips scroll in the room left of the day button, which stands at the right end of the row.
         Row(Modifier.fillMaxWidth().padding(end = TvTheme.edgePage).height(TvTheme.chipHeight + 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
           Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
               verticalAlignment = Alignment.CenterVertically) {
-            TvChip(translated("Suchen"), searching, modifier = if (live.groups.none { live.activeGroup == it.id }) Modifier.focusRequester(chipFocus) else Modifier) { searching = true }
-            live.groups.forEach { g -> TvChip(g.title, live.activeGroup == g.id, modifier = if (live.activeGroup == g.id) Modifier.focusRequester(chipFocus) else Modifier) { live.group(g.id) } }
-            if (now < scrollMin || now > scrollMin + viewport) TvChip(translated("‹ Jetzt"), false) { live.jumpToNow(); scrollMin = maxOf(0, now - 10) }
+            TvChip(translated("Suchen"), searching, modifier = Modifier.focusRequester(chipFocus)) { searching = true }
+            live.groups.forEach { g -> TvChip(g.title, live.activeGroup == g.id) { live.group(g.id) } }
+            if (!LiveGuideMath.nowInView(now, scrollMin, viewport)) TvChip(translated("‹ Jetzt"), false) { live.jumpToNow(); maxOf(0, now - 10).let { snapMin = it; scrollMin = it } }
           }
             // **The single day button** (tvOS `dayMenu`): the day on screen, and under it the box of the days.
             TvChip(currentDay?.title ?: translated("Heute"), dayOpen, leading = de.paulherter.swiftly.shared.Glyph.Calendar,
@@ -338,26 +501,36 @@ fun TvLivePage(live: TvLiveModel, onTune: () -> Unit) {
         if (searching) {
             TvLiveSearch(live, onTune = { id -> live.select(id); searching = false; live.search(""); onTune() },
                 onLater = { hit ->
-                    val row = live.channelRows.indexOfFirst { it.channel.id == hit.channelId }
-                    if (row >= 0) live.cellAt(row.toUInt(), hit.start)?.let { c -> detail = live.detail(row.toUInt(), c) }
+                    // The search looks through every channel: one outside the chosen group has its row only in "Alle Sender",
+                    // and the rows of that group are read a moment later.
+                    fun rowOf() = live.guideRows.indexOfFirst { it.channelId == hit.channelId }
+                    if (rowOf() < 0) live.group("all")
                     searching = false; live.search("")
+                    laterScope.launch {
+                        val row = withTimeoutOrNull(3_000) { snapshotFlow { rowOf() }.first { it >= 0 } } ?: return@launch
+                        live.focusAt(row.toUInt(), hit.start)?.let { f ->
+                            TvLiveHolder.detail = live.detail(f.row, f.cell); focus = f; live.focused(f.row); reveal(f)
+                        }
+                    }
                 }, close = { searching = false; live.search("") })
         } else when (val s = live.guideState) {
-            is LiveGuideState.Idle, is LiveGuideState.Loading -> Notice(translated("Lädt …"))
+            is LiveGuideState.Idle, is LiveGuideState.Loading -> LoadingRows(gridFocus) { loadingHeld = it }
             is LiveGuideState.Empty -> Notice(translated("Keine Programmdaten"))
             is LiveGuideState.NoLiveTv -> Notice(translated("Auf diesem Server gibts kein Live TV."))
             else -> when (val b = live.body) {
-                is LiveGuideBody.EmptyGroup -> Column { Notice(b.text); TvButton(translated("Alle Sender zeigen")) { live.group("all") } }
+                is LiveGuideBody.EmptyGroup -> Notice(b.text, action = translated("Alle Sender zeigen") to { live.group("all") }, focus = gridFocus)
                 is LiveGuideBody.Grid -> {
-                    val fetched = when (s) { is LiveGuideState.Stale -> s.fetched; is LiveGuideState.Offline -> s.fetched; is LiveGuideState.Cached -> s.fetched; else -> null }
-                    if (s is LiveGuideState.Stale || s is LiveGuideState.Offline) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        if (fetched != null && fetched > 0) {
-                            val lang = if (java.util.Locale.getDefault().language == "de") "de" else "en"
-                            Text(liveUpdatedText(lang, System.currentTimeMillis(), fetched), style = TvTheme.small, color = Theme.fontQuiet)
-                        }
-                        TvButton(translated("Aktualisieren"), height = TvTheme.chipHeight) { live.refreshGuide() }
+                    when {
+                        s is LiveGuideState.Cached && s.refreshing -> Text(translated("Wird aktualisiert"), style = TvTheme.small, color = Theme.fontQuiet)
+                        s is LiveGuideState.Stale -> TvChip(translated("Aktualisieren"), false) { live.refreshGuide() }
+                        s is LiveGuideState.Offline -> Text(translated("Kein Netz"), style = TvTheme.small, color = Theme.fontQuiet)
                     }
-                    Grid(live, focus, scrollMin, now, gridFocus, onMove = move@{ dir ->
+                    Grid(live, focus, scrollMin, snapMin == scrollMin, now, gridFocus, onMenu = { channelMenu() }, onMove = move@{ dir, held ->
+                        // **Held Up or Down runs faster** (tvOS `move`): after the third repeat each press moves three channels.
+                        if (held >= 3 && (dir == LiveDir.UP || dir == LiveDir.DOWN)) repeat(2) {
+                            val f = focus ?: return@repeat
+                            (live.neighbour(f.row, f.cell, dir) as? LiveNeighbour.Cell)?.let { focus = it.focus }
+                        }
                         val cur = focus ?: return@move
                         val here = cellOf(cur)
                         // **A programme longer than the screen pages the view, not the programme** (tvOS `move`): Right on a cell
@@ -374,20 +547,20 @@ fun TvLivePage(live: TvLiveModel, onTune: () -> Unit) {
                                 val target = cellOf(next)
                                 if ((dir == LiveDir.UP || dir == LiveDir.DOWN) && here != null && target != null && !visible(target)) {
                                     val origin = here.start - here.startMin.toLong() * 60_000
-                                    live.cellAt(next.row, origin + scrollMin.toLong() * 60_000)?.let { next = LiveFocus(next.row, it) }
+                                    live.focusAt(next.row, origin + scrollMin.toLong() * 60_000)?.let { next = it }
                                 }
                                 focus = next; if (dir == LiveDir.UP || dir == LiveDir.DOWN) live.focused(next.row); reveal(next)
                             }
-                            is LiveNeighbour.Paged -> live.cellAt(n.row, n.at)?.let { c -> focus = LiveFocus(n.row, c); reveal(focus!!) }
+                            is LiveNeighbour.Paged -> live.focusAt(n.row, n.at)?.let { focus = it; reveal(it) }
                             is LiveNeighbour.Edge -> if (dir == LiveDir.UP) { if (runCatching { chipFocus.requestFocus() }.isFailure) manager.moveFocus(FocusDirection.Up) }
                         }
                     }, onOk = {
                         val cur = focus
                         if (cur != null) when (val a = live.activate(cur.row, cur.cell)) {
                             is LiveActivation.Tune -> { live.select(a.channelId); onTune() }
-                            is LiveActivation.Detail -> detail = a.detail
+                            is LiveActivation.Detail -> TvLiveHolder.detail = a.detail
                             // A channel without guide data still plays: Select tunes it at once (tvOS `activate`).
-                            else -> live.channelRows.getOrNull(cur.row.toInt())?.let { live.select(it.channel.id); onTune() }
+                            else -> live.guideRows.getOrNull(cur.row.toInt())?.channelId?.takeIf { it.isNotEmpty() }?.let { live.select(it); onTune() }
                         }
                     })
                 }
@@ -395,26 +568,17 @@ fun TvLivePage(live: TvLiveModel, onTune: () -> Unit) {
         }
     }
     }
-    BackHandler(enabled = detail != null) { detail = null }
     // Back in the day box closes it and hands the focus back to the day button.
-    BackHandler(enabled = dayOpen && detail == null) { dayOpen = false; TvFocus.soon(dayButton) }
+    BackHandler(enabled = dayOpen) { dayOpen = false; TvFocus.soon(dayButton) }
     if (dayOpen) DayBox(live, currentDay, dayAnchor, choose = { d -> live.day(d); dayOpen = false; TvFocus.soon(gridFocus) })
-    BackHandler(enabled = searching && detail == null) { searching = false; live.search("") }
-    detail?.let { d ->
-        Panel(onBack = { detail = null }) {
-            Text(d.title, style = TvTheme.titleLarge, color = Theme.font)
-            Text((if (d.airing) listOfNotNull(d.timeRange, d.remainingInline, d.genre) else listOfNotNull(d.timeText, d.genre)).joinToString(" · "), style = TvTheme.small, color = Theme.fontQuiet)
-            d.overview?.let { Text(it, style = TvTheme.body, color = Theme.fontQuiet, modifier = Modifier.padding(top = 12.dp)) }
-            if (d.airing) Box(Modifier.padding(top = 20.dp)) { TvButton(translated("Einschalten")) { live.select(d.channelId); detail = null; onTune() } }
-        }
-    }
+    BackHandler(enabled = searching) { searching = false; live.search("") }
 }
 
 /** Asks a focus target until the frame that makes it reachable again has passed. */
 private object TvFocus {
     fun soon(target: FocusRequester) {
         @OptIn(DelicateCoroutinesApi::class)
-        GlobalScope.launch(Dispatchers.Main) { repeat(5) { delay(if (it == 0) 16 else 60); if (runCatching { target.requestFocus() }.isSuccess) return@launch } }
+        GlobalScope.launch(Dispatchers.Main) { repeat(5) { delay(if (it == 0) 16 else 60); if (runCatching { target.requestFocus() }.getOrDefault(false)) return@launch } }
     }
 }
 
@@ -450,7 +614,7 @@ private fun DayBox(live: TvLiveModel, current: LiveDayChip?, anchor: androidx.co
                                 .background(if (focus) TvTheme.focusWhite else Color.Transparent).padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Text(d.title, style = TvTheme.button,
-                                 color = if (focus) Color.Black else if (chosen) Theme.font else Theme.fontQuiet, maxLines = 1, modifier = Modifier.weight(1f))
+                                 color = if (focus) Color.Black else if (chosen) Theme.fontText else Theme.fontQuiet, maxLines = 1, modifier = Modifier.weight(1f))
                             if (chosen) Symbol(Glyph.Checkmark, 12.dp, color = if (focus) Color.Black else Theme.font, strength = Strength.Semibold)
                         }
                     }
@@ -462,20 +626,64 @@ private fun DayBox(live: TvLiveModel, current: LiveDayChip?, anchor: androidx.co
     }
 }
 
+/** A full-page state (tvOS `TVLiveNotice`): the symbol on its disc, the sentence, and the way out when there is one. */
 @Composable
-private fun Notice(text: String) = Box(Modifier.fillMaxWidth().padding(top = 40.dp)) { Text(text, style = TvTheme.body, color = Theme.fontQuiet) }
+private fun Notice(text: String, symbol: Glyph = Glyph.Tv, action: Pair<String, () -> Unit>? = null, focus: FocusRequester? = null,
+                   modifier: Modifier = Modifier.fillMaxSize()) {
+    Column(modifier.padding(end = TvTheme.edgePage), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        TvStatusDisc(symbol)
+        Text(text, style = TvTheme.rail, color = Theme.fontText, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 20.dp))
+        action?.let { (title, perform) ->
+            TvButton(title, modifier = Modifier.padding(top = 16.dp).then(if (focus != null) Modifier.focusRequester(focus) else Modifier), perform = perform)
+        }
+    }
+}
+
+/**
+ * Hands the focus on when the loading rows make room. [held] is read while the new state is composed, before the rows are taken away: a
+ * node that leaves reports the loss of its focus first, so in its `onDispose` nothing held the focus any more and it fell back to the
+ * first tab ("Start").
+ */
+@Composable
+internal fun FocusFromLoading(loading: Boolean, held: () -> Boolean, hand: () -> Unit) {
+    val had = remember(loading) { !loading && held() }
+    LaunchedEffect(loading) { if (had) hand() }
+}
+
+/** The guide on its way: four resting rows where the channels will stand. They hold the focus, so the bar's Down has a place to go. */
+@Composable
+private fun LoadingRows(focus: FocusRequester, held: (Boolean) -> Unit) {
+    val words = translated("Wird aktualisiert")
+    Column(Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { held(it.isFocused) }.focusable()
+            .semantics { contentDescription = words }, verticalArrangement = Arrangement.spacedBy(cellGap)) {
+        repeat(4) { LoadField(Modifier.fillMaxWidth().height(cellHeight), TvTheme.corner) }
+    }
+}
 
 @Composable
-private fun Grid(live: TvLiveModel, focus: LiveFocus?, scrollMin: Int, now: Int, requester: FocusRequester, onMove: (LiveDir) -> Unit, onOk: () -> Unit) {
+private fun Grid(live: TvLiveModel, focus: LiveFocus?, scrollMin: Int, snap: Boolean, now: Int, requester: FocusRequester,
+                 onMove: (LiveDir, Int) -> Unit, onMenu: () -> Unit, onOk: () -> Unit) {
+    val press = remember { LivePress() }
     var hasFocus by remember { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize().focusRequester(requester).onFocusChanged { hasFocus = it.hasFocus }.focusable().onPreviewKeyEvent { e ->
-        if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent e.key in setOf(Key.DirectionCenter, Key.Enter, Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
+        val native = e.nativeKeyEvent
+        if (e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter) {
+            if (e.type == KeyEventType.KeyUp) { if (press.up()) onOk() }
+            else if (press.down(native.repeatCount, native.eventTime - native.downTime, native.isLongPress)) { KeysLock.afterLongPress(); onMenu() }
+            return@onPreviewKeyEvent true
+        }
+        // The remote's menu key opens the same menu.
+        if (e.key == Key.Menu) {
+            if (e.type == KeyEventType.KeyDown && native.repeatCount == 0) { KeysLock.afterLongPress(); onMenu() }
+            return@onPreviewKeyEvent true
+        }
+        if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent e.key in setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
+        val held = native.repeatCount
         when (e.key) {
-            Key.DirectionUp -> { onMove(LiveDir.UP); true }
-            Key.DirectionDown -> { onMove(LiveDir.DOWN); true }
-            Key.DirectionLeft -> { onMove(LiveDir.LEFT); true }
-            Key.DirectionRight -> { onMove(LiveDir.RIGHT); true }
-            Key.DirectionCenter, Key.Enter -> { onOk(); true }
+            Key.DirectionUp -> { onMove(LiveDir.UP, held); true }
+            Key.DirectionDown -> { onMove(LiveDir.DOWN, held); true }
+            Key.DirectionLeft -> { onMove(LiveDir.LEFT, held); true }
+            Key.DirectionRight -> { onMove(LiveDir.RIGHT, held); true }
             else -> false
         }
     }) {
@@ -484,16 +692,24 @@ private fun Grid(live: TvLiveModel, focus: LiveFocus?, scrollMin: Int, now: Int,
         val focusRow = focus?.row?.toInt() ?: 0
         // At the end the last channel stands whole, above the edge (the peek row is not a place to rest).
         val first = maxOf(0, minOf(focusRow - 2, maxOf(0, live.guideRows.size - maxOf(1, fit - 1))))
+        // The rows from here on, again on every move and group: without it the guide stays empty below the first pages.
+        LaunchedEffect(live, first, fit, live.activeGroup, live.guideRows.size) { if (live.guideRows.isNotEmpty()) live.visibleGuideRows(first, fit + LiveViewport.AHEAD) }
         // Focus rule 6: a row change glides with the system's scroll curve; the focused cell itself switches at once.
         val glide by androidx.compose.animation.core.animateFloatAsState(first.toFloat(),
-            tvTween(TvSpec.focusMs * 2, androidx.compose.animation.core.FastOutSlowInEasing), label = "guideRows")
+            tvTween(TvSpec.focusMs), label = "guideRows")
+        // Turning the page glides too; the way back to now stands there at once.
+        val shift = remember { androidx.compose.animation.core.Animatable(scrollMin.toFloat()) }
+        val shiftSpec = tvTween<Float>(TvSpec.focusMs)
+        LaunchedEffect(scrollMin, snap) { if (snap) shift.snapTo(scrollMin.toFloat()) else shift.animateTo(scrollMin.toFloat(), shiftSpec) }
+        val left = shift.value
         val drawFrom = maxOf(0, kotlin.math.floor(glide).toInt())
         val last = minOf(live.guideRows.size, kotlin.math.ceil(glide).toInt() + fit)
-        val nowShown = now >= scrollMin && now <= scrollMin + guideViewportMinutes
-        val nowX = channelColumn.value + (now - scrollMin) * perMinute.value
+        val screenWidth = maxWidth.value
+        val nowShown = LiveGuideMath.nowInView(now, scrollMin, LiveGuideMath.viewport)
+        val nowX = channelColumn.value + (now - left) * perMinute.value
         Box(Modifier.fillMaxWidth().height(rulerHeight).clip(androidx.compose.ui.graphics.RectangleShape)) {
             live.ruler.forEach { t ->
-                val x = (t.minute.toInt() - scrollMin) * perMinute.value
+                val x = (t.minute.toInt() - left) * perMinute.value
                 // The now tag (centred on the line) wins over a tick label it would cover.
                 val covered = nowShown && live.nowLabel.isNotEmpty() && channelColumn.value + x < nowX + 35f && channelColumn.value + x + 40f > nowX - 35f
                 if (x >= 0 && !covered) Text(t.label, style = TvTheme.small, color = Theme.fontQuiet, modifier = Modifier.offset(x = channelColumn + x.dp))
@@ -508,9 +724,11 @@ private fun Grid(live: TvLiveModel, focus: LiveFocus?, scrollMin: Int, now: Int,
                     .padding(horizontal = 4.dp).wrapContentHeight(Alignment.CenterVertically))
         }
         Box(Modifier.padding(top = rulerHeight).fillMaxSize().clip(androidx.compose.ui.graphics.RectangleShape)) {
+            val channelsById = remember(live.channelRows) { live.channelRows.associateBy { it.channel.id } }
             for (index in drawFrom until last) {
-                val row = live.guideRows[index]
-                val channel = live.channelRows.getOrNull(index)
+                val row = live.guideRows.getOrNull(index) ?: continue
+                // By its id: the guide and the channel list may differ in length, a name never stands beside another channel's row.
+                val channel = channelsById[row.channelId]
                 Row(Modifier.offset(y = (cellHeight + cellGap) * (index - glide)).height(cellHeight)) {
                     // The channel column: logo (half a row high, 4:3), then number over name, on the page without a plate.
                     Row(Modifier.width(channelColumn).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically,
@@ -519,31 +737,33 @@ private fun Grid(live: TvLiveModel, focus: LiveFocus?, scrollMin: Int, now: Int,
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
                             Text(channel?.channel?.number.orEmpty(), style = TvTheme.small.copy(fontFeatureSettings = "tnum"), color = Theme.fontQuiet, maxLines = 1)
                             // tvOS `minimumScaleFactor(0.7)`: a long name gets smaller before it is cut.
-                            ShrinkingText(channel?.channel?.name.orEmpty(), TvTheme.tile, Theme.font, minScale = 0.7f)
+                            ShrinkingText(channel?.channel?.name.orEmpty(), TvTheme.tile, Theme.fontText, minScale = 0.7f)
                         }
                     }
                     Box(Modifier.fillMaxWidth().clip(androidx.compose.ui.graphics.RectangleShape)) {
                         row.cells.forEachIndexed { ci, cell ->
                             val on = hasFocus && focus?.row?.toInt() == index && focus.cell.toInt() == ci
                             val gap = cell.kind is LiveCellKind.Gap
-                            val rawX = (cell.startMin.toInt() - scrollMin) * perMinute.value
+                            val rawX = (cell.startMin.toInt() - left) * perMinute.value
                             val rawW = (cell.endMin - cell.startMin).toInt() * perMinute.value - cellGap.value
                             // A programme that began left of the edge keeps only its visible part, its title at the edge (tvOS
                             // `cellView`). Drawn at its true start it was wider than the row: `width` is capped at the row's
                             // width, so after paging a long programme its box ended left of the edge and the focused cell vanished.
-                            if (rawX + rawW <= 0f) return@forEachIndexed
+                            // What starts right of the screen is not built either: a row holds the whole day.
+                            if (rawX + rawW <= 0f || rawX > screenWidth) return@forEachIndexed
                             val x = maxOf(rawX, 0f)
                             val w = maxOf(cellMinWidth.value, rawW - (x - rawX))
                             // A cell too narrow for its text keeps its block but hides the words (tvOS `showsText`).
                             val showsText = w >= 16f + cellMinWidth.value
-                            Column(Modifier.offset(x = x.dp).width(w.dp).height(cellHeight).clip(smoothRoundedShape(TvTheme.corner))
+                            val grown = cellGrowth(on, w)
+                            Column(Modifier.offset(x = x.dp).width(w.dp).height(cellHeight).graphicsLayer { scaleX = grown.value; scaleY = grown.value }.clip(smoothRoundedShape(TvTheme.corner))
                                     .background(if (on) Theme.font else Theme.area).padding(horizontal = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
                                 if (showsText) Text(if (gap) translated("Keine Programmdaten") else cell.title, style = TvTheme.tile,
-                                    color = if (on) Theme.reason else if (gap) Theme.fontVeryQuiet else Theme.font, maxLines = 1,
+                                    color = if (on) Theme.reason else if (gap) Theme.fontVeryQuiet else Theme.fontText, maxLines = 1,
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                 // The second line: remaining time of what airs, start time of a later programme.
-                                cellMeta(live, cell, row.channelId)?.takeIf { showsText }?.let { m ->
+                                cellMeta(cell, channel)?.takeIf { showsText }?.let { m ->
                                     Text(m, style = TvTheme.small.copy(fontFeatureSettings = "tnum"), maxLines = 1,
                                          color = if (on) Theme.reason.copy(alpha = 0.7f) else Theme.fontQuiet)
                                 }
@@ -552,24 +772,32 @@ private fun Grid(live: TvLiveModel, focus: LiveFocus?, scrollMin: Int, now: Int,
                     }
                 }
             }
-            val nx = (now - scrollMin) * perMinute.value
+            val nx = (now - left) * perMinute.value
             if (nx >= 0) Box(Modifier.offset(x = channelColumn + nx.dp).width(1.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.28f)))
         }
     }
 }
 
+/**
+ * **A programme's page** (tvOS `TVLiveDetailPage`): title, episode, time and length, the description, and the button that tunes the
+ * channel. It covers the whole screen; Back closes it and the focus goes back to the guide.
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-private fun Panel(onBack: () -> Unit, first: FocusRequester? = null, content: @Composable ColumnScope.() -> Unit) {
-    val r = remember { FocusRequester() }
-    // The focus lands on a row (the running channel), not on the dark backdrop, so OK and Down work at once.
-    LaunchedEffect(Unit) {
-        delay(TvTheme.focusDeadline)
-        if (first == null || runCatching { first.requestFocus() }.isFailure) runCatching { r.requestFocus() }
-    }
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)).focusRequester(r).focusable()
-        .onPreviewKeyEvent { if (it.key == Key.Back && it.type == KeyEventType.KeyUp) { onBack(); true } else false },
-        contentAlignment = Alignment.Center) {
-        Column(Modifier.width(560.dp).clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.reason).padding(32.dp), content = content)
+private fun TvLiveDetailPage(d: LiveCellDetail, close: () -> Unit, tune: () -> Unit) {
+    val button = remember { FocusRequester() }
+    BackHandler(onBack = close)
+    LaunchedEffect(Unit) { delay(TvTheme.focusDeadline); TvFocus.soon(button) }
+    Column(Modifier.fillMaxSize().background(Theme.reason).padding(TvTheme.edgePage)
+            .focusProperties { exit = { FocusRequester.Cancel } }.focusGroup(),
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
+        val ends = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+        Text(d.title, style = TvTheme.titleLarge, color = Theme.fontText, maxLines = 2, overflow = ends)
+        d.episodeTitle?.let { Text(it, style = TvTheme.body, color = Theme.fontQuiet, maxLines = 2, overflow = ends) }
+        // While it airs the meta line already ends with the time left; the time in front would say it twice.
+        Text((if (d.airing) listOf(d.metaText) else listOf(d.timeText, d.metaText)).filter { it.isNotEmpty() }.joinToString(" · "), style = TvTheme.small, color = Theme.fontVeryQuiet)
+        d.overview?.let { Text(it, style = TvTheme.body, color = Theme.fontQuiet, maxLines = 6, overflow = ends, modifier = Modifier.widthIn(max = TvSpec.messageWidth)) }
+        TvButton(d.tuneLabel, modifier = Modifier.padding(top = TvTheme.spacingAboveButtons).focusRequester(button), perform = tune)
     }
 }
 
@@ -613,37 +841,49 @@ fun TvLivePlayer(live: TvLiveModel, onClose: () -> Unit) {
     // player leaves (which ends the stream).
     BackHandler { when { controlsShown -> hide(); else -> { live.stop(); onClose() } } }
     val playingId = (phase as? LivePhase.Playing)?.channelId
-    val row = live.channelRows.firstOrNull { it.channel.id == playingId }
-    // The pills exist only once the channel plays: the focus goes to them as soon as they are there, to the picture when they go.
-    LaunchedEffect(controlsShown, row != null) {
-        if (controlsShown && row != null) TvFocus.soon(focusTarget) else if (!controlsShown && !sheetOpen) TvFocus.soon(picture)
+    val row = live.playerRow?.takeIf { it.channel.id == playingId }
+    // The controls are there before the channel plays: the focus goes to the pills at once, to the picture when they go.
+    LaunchedEffect(controlsShown, failed) {
+        if (controlsShown) TvFocus.soon(focusTarget) else if (!sheetOpen && !failed) TvFocus.soon(picture)
     }
+    val controlsTop = remember { ControlsTop() }
+    var captions by remember { mutableStateOf<CaptionLayer?>(null) }
+    // The subtitles stand above the live row while the controls show, with the film player's move.
+    captions?.let { layer -> SubtitleClearanceEffect(layer, controlsShown, controlsTop, layer = false, tv = true) { layer.clearanceSet(it) } }
+    val look = app.settings.subtitleLook
+    LaunchedEffect(captions, look, SystemCaptions.version) { captions?.apply(runCatching { SystemCaptions.facts(look, true) }.getOrNull()) }
+    DisposableEffect(live) { onDispose { live.engine.captionsDrop() } }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(factory = { live.engine.surface.also { (it.parent as? android.view.ViewGroup)?.removeView(it) } }, modifier = Modifier.fillMaxSize())
-        val scrim by androidx.compose.animation.core.animateFloatAsState(if (controlsShown || sheetOpen) 1f else 0f, tween(200), label = "liveScrim")
-        if (scrim > 0.01f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = scrim }.background(PlayerScrim))
+        AndroidView(factory = { live.engine.frame.also { (it.parent as? android.view.ViewGroup)?.removeView(it) } }, modifier = Modifier.fillMaxSize())
+        val scrim by androidx.compose.animation.core.animateFloatAsState(if (controlsShown || sheetOpen) 1f else 0f, tween(controlsFadeMs), label = "liveScrim")
+        val controlsAlpha by androidx.compose.animation.core.animateFloatAsState(if (controlsShown) 1f else 0f, tween(controlsFadeMs), label = "liveControls")
+        if (scrim > 0.01f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = de.paulherter.swiftly.design.parts.SwiftlyVeilCurve.veil(scrim) }.background(PlayerScrim))
+        // Above the scrim (full brightness), below the controls.
+        AndroidView(factory = { live.engine.captionsMake(it).also { captions = live.engine.captions } }, modifier = Modifier.fillMaxSize())
         // The picture holds the focus while the controls are away: Up/Down zap, a click or a side step fetches them.
-        Box(Modifier.fillMaxSize().focusRequester(picture).focusProperties { canFocus = !controlsShown && !sheetOpen }.focusable()
+        Box(Modifier.fillMaxSize().focusRequester(picture).focusProperties { canFocus = !controlsShown && !sheetOpen && !failed }.focusable()
             .onPreviewKeyEvent { e -> liveKeys(live, e, failed) { show() } })
-        if (row != null) Column(Modifier.fillMaxSize().graphicsLayer { alpha = if (controlsShown) 1f else 0f }
+        Column(Modifier.fillMaxSize().graphicsLayer { alpha = controlsAlpha }
                 .padding(start = TvTheme.edgePage, end = TvTheme.edgePage, top = TvTheme.edgeTop, bottom = TvPlayerPillMetric.bottom)) {
             // The film player's head: the channel where the title stands, the programme where the meta line stands.
-            Text("${row.channel.number}  ${row.channel.name}", style = TvTheme.titleLarge, color = Theme.font, maxLines = 1)
-            Text(row.now?.title ?: row.remainingText.orEmpty(), style = TvTheme.small, color = Theme.fontQuiet, maxLines = 1,
-                 modifier = Modifier.padding(top = 4.dp))
+            Text(row?.let { "${it.channel.number}  ${it.channel.name}" }.orEmpty(), style = TvTheme.titleLarge.copy(letterSpacing = (-0.6).sp), color = Theme.font, maxLines = 1)
+            Text(row?.let { it.now?.title ?: it.remainingText }.orEmpty(), style = TvTheme.small, color = Theme.fontQuiet, maxLines = 1,
+                 modifier = Modifier.padding(top = 5.dp))
             Spacer(Modifier.weight(1f))
             // The programme's range, how far it is and when it ends (the shared live row, `.live` mode on the TV).
-            row.now?.let { now ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(clockText(now.start), style = TvTheme.small.copy(fontFeatureSettings = "tnum"), color = Theme.font)
-                    Box(Modifier.weight(1f).height(4.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color.White.copy(alpha = 0.25f))) {
-                        Box(Modifier.fillMaxHeight().fillMaxWidth((row.progress ?: 0f).coerceIn(0f, 1f)).background(Theme.font))
-                    }
-                    Text(translated("Endet um %s", clockText(now.end)), style = TvTheme.small.copy(fontFeatureSettings = "tnum"), color = Theme.font)
+            row?.now?.let { now ->
+                row.afterText?.let { Text(it, style = TvTheme.tile.copy(fontWeight = FontWeight.Normal), color = SwiftlyTokens.Colors.textSecondary.color, maxLines = 1,
+                    modifier = Modifier.padding(bottom = 8.dp)) }
+                val times = TvTheme.tile.copy(fontWeight = FontWeight.Normal, fontFeatureSettings = "tnum")
+                Row(Modifier.measureControlsTop(controlsTop), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(clockText(now.start), style = times, color = Theme.font)
+                    // The shared progress line: accent on the quiet track, as every progress outside the film's own bar.
+                    de.paulherter.swiftly.design.parts.SwiftlyProgress(row.progress ?: 0f, Modifier.weight(1f))
+                    Text(translated("Endet um %s", clockText(now.end)), style = times, color = Theme.font)
                 }
             }
             // The film player's pill row: Sender in Folgen's place, then Untertitel & Ton and Einstellungen.
-            TvPlayerPills(listOf(
+            CompositionLocalProvider(de.paulherter.swiftly.design.LocalFocusHold provides !controlsShown) { TvPlayerPills(listOf(
                     TvPill(Glyph.Pile, de.paulherter.swiftly.rustcore.playerListLabel(true, false), pillChannels) { opener = pillChannels; listOpen = true },
                     TvPill(Glyph.Subtitle, translated("Untertitel & Ton"), pillTracks) { openMenu(de.paulherter.swiftly.MenuKind.Tracks, pillTracks) },
                     TvPill(Glyph.SliderControl, translated("Einstellungen"), pillSettings) { openMenu(de.paulherter.swiftly.MenuKind.Settings, pillSettings) }),
@@ -657,7 +897,7 @@ fun TvLivePlayer(live: TvLiveModel, onClose: () -> Unit) {
                             KeyEvent.KEYCODE_CHANNEL_DOWN -> { if (e.type == KeyEventType.KeyDown) live.zapDown(); true }
                             else -> false
                         }
-                    })
+                    }) }
         }
         when (phase) {
             is LivePhase.Failed -> FailureCard(live, phase.failure)
@@ -669,10 +909,13 @@ fun TvLivePlayer(live: TvLiveModel, onClose: () -> Unit) {
                 .clip(smoothRoundedShape(TvTheme.corner)).background(Theme.reason.copy(alpha = 0.8f)).padding(horizontal = 20.dp, vertical = 10.dp))
         // Untertitel & Ton and Einstellungen: the film player's full-screen sheets, built by the core from the live session.
         TvPlayerMenuLayer(menu, { liveMenus(app, live) }, press = { a -> livePress(app, live, a) },
-            snapshot = { de.paulherter.swiftly.surfaceSnapshot(live.engine.surface, it) })
+            playing = { true }, copy = { first -> de.paulherter.swiftly.surfacePicture(live.engine.surface, first) })
         if (listOpen) TvLiveChannelSheet(live, playingId, close = { listOpen = false }) { id -> if (id != playingId) live.select(id); listOpen = false }
     }
 }
+
+/** Scrim, texts and pills of the live player come and go together. */
+private const val controlsFadeMs = 120
 
 /** The picture's keys: Up/Down and the channel keys zap, digits pick a channel, a click or a side step fetches the controls. */
 private fun liveKeys(live: TvLiveModel, e: androidx.compose.ui.input.key.KeyEvent, failed: Boolean, show: () -> Unit): Boolean {
@@ -695,7 +938,7 @@ private fun liveKeys(live: TvLiveModel, e: androidx.compose.ui.input.key.KeyEven
 
 /** One line that shrinks down to [minScale] of its size to fit its width (SwiftUI `minimumScaleFactor`), then ends with "…". */
 @Composable
-private fun ShrinkingText(text: String, style: androidx.compose.ui.text.TextStyle, color: Color, minScale: Float) {
+internal fun ShrinkingText(text: String, style: androidx.compose.ui.text.TextStyle, color: Color, minScale: Float) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val measurer = androidx.compose.ui.text.rememberTextMeasurer()
         val room = constraints.maxWidth
@@ -709,17 +952,18 @@ private fun ShrinkingText(text: String, style: androidx.compose.ui.text.TextStyl
 }
 
 @Composable
-private fun TvLiveLoader() = androidx.compose.material3.CircularProgressIndicator(color = Theme.font, strokeWidth = 3.dp, modifier = Modifier.size(48.dp))
+private fun TvLiveLoader() = de.paulherter.swiftly.Spinner(43.dp, Theme.font)
 
 /** Every menu of the live player, built by the core from the open session (the phone's `liveMenus`). */
 private fun liveMenus(app: SwiftlyApplication, live: TvLiveModel): de.paulherter.swiftly.rustcore.PlayerMenus =
-    live.vm.player().menus(de.paulherter.swiftly.rustcore.PlayerMenusInputs(
+    live.menuState.let { live.vm.player() }.menus(de.paulherter.swiftly.rustcore.PlayerMenusInputs(
         language = de.paulherter.swiftly.shared.Texts.language, techBadge = app.settings.techBadge, group = null,
         look = de.paulherter.swiftly.lookInfo(app), seasons = emptyList(), shownSeason = null,
-        handoff = live.vm.handoffMenuInput(emptyList()), airplay = false))
+        handoff = live.vm.handoffMenuInput(emptyList()), system = de.paulherter.swiftly.rustcore.PlayerMenuSystem.ANDROID_TV))
 
 /** A press of the live menus: the core runs the player's intents, what comes back is the shell's (the phone's `livePress`). */
 private fun livePress(app: SwiftlyApplication, live: TvLiveModel, action: de.paulherter.swiftly.rustcore.PlayerMenuAction) {
+    if (!liveCarriesOut(action)) return
     when (val rest = live.vm.player().pressMenu(action)) {
         is de.paulherter.swiftly.rustcore.PlayerMenuAction.TechBadge -> app.settings.techBadge = rest.on
         is de.paulherter.swiftly.rustcore.PlayerMenuAction.Look -> app.settings.subtitleLook = String(de.paulherter.swiftly.rustcore.subtitleLookWrite(rest.look))
@@ -737,11 +981,18 @@ private fun livePress(app: SwiftlyApplication, live: TvLiveModel, action: de.pau
 private fun TvLiveChannelSheet(live: TvLiveModel, playing: String?, close: () -> Unit, pick: (String) -> Unit) {
     BackHandler(onBack = close)
     val channels = live.menuChannels(live.activeGroup)
+    val keys = remember(channels) { RowKeys(channels.map { it.id }) }
+    val keysNow by rememberUpdatedState(keys)
     val rows = live.channelRows
     val at = channels.indexOfFirst { it.id == playing }.coerceAtLeast(0)
     val current = remember { FocusRequester() }
     val list = androidx.compose.foundation.lazy.rememberLazyListState(maxOf(0, at - 2))
+    de.paulherter.swiftly.TopWithEveryGroup(list, live.activeGroup)
     LaunchedEffect(Unit) { TvFocus.soon(current) }
+    LaunchedEffect(live.activeGroup) {
+        androidx.compose.runtime.snapshotFlow { list.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String } }
+            .collect { shown -> live.visibleChannelRows(shown.mapNotNull { keysNow.channel(it) }) }
+    }
     fun detail(c: LiveChannelCard, now: Boolean): String {
         val index = rows.indexOfFirst { it.channel.id == c.id }
         val r = rows.getOrNull(index)
@@ -753,26 +1004,25 @@ private fun TvLiveChannelSheet(live: TvLiveModel, playing: String?, close: () ->
     }
     // The channel watched before: "Zurück zu …" as the first row (tvOS `backRow`), not when it is the one on now.
     val previous = remember(playing) { live.previousChannel()?.takeIf { it.id != playing } }
-    // The sheets' full-screen glass over a still copy of the picture (tvOS `SwiftlyPlayerFullMenu` around the pane).
-    var picture by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-    LaunchedEffect(Unit) { de.paulherter.swiftly.surfaceSnapshot(live.engine.surface) { b -> picture = b?.asImageBitmap() } }
+    // The sheets' full-screen glass over the running copy of the picture (tvOS `SwiftlyPlayerFullMenu` around the pane).
+    val picture = remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    de.paulherter.swiftly.design.parts.RunPlayerBackdrop(true, picture, playing = { true }) { first -> de.paulherter.swiftly.surfacePicture(live.engine.surface, first) }
     Box(Modifier.fillMaxSize().focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()) {
-        picture?.let { de.paulherter.swiftly.design.parts.SwiftlyPlayerGlassBackdrop(it, wide = true) }
-            ?: Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.82f)))
-        // The head of the other player sheets: the small title on the title-safe margin; the pane below, 860 pt wide (halved).
+        de.paulherter.swiftly.design.parts.SwiftlyPlayerGlassBackdrop(picture, wide = true, dark = 0.82f)
+        // The head of the other player sheets: the title on the title-safe margin; the pane below, 860 pt wide (halved).
         Column(Modifier.padding(start = 40.dp, top = 30.dp).width(430.dp).fillMaxHeight()) {
             Box(Modifier.height(40.dp), contentAlignment = Alignment.CenterStart) {
                 Text(de.paulherter.swiftly.rustcore.playerListLabel(true, false),
-                     style = de.paulherter.swiftly.design.parts.partFont(de.paulherter.swiftly.design.SwiftlyPending.playerSheetTitle),
+                     style = TvTheme.titleLarge,
                      color = Theme.font, maxLines = 1)
             }
             Spacer(Modifier.height(16.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     live.groups.forEach { g -> TvChip(g.title, live.activeGroup == g.id) { live.group(g.id) } }
                 }
                 LazyColumn(Modifier.weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(4.dp),
-                           contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 4.dp, bottom = 34.dp)) {
+                           contentPadding = PaddingValues(top = 4.dp, bottom = 34.dp)) {
                     previous?.let { p ->
                         item(key = "__previous__") {
                             FocusArea(Modifier, magnifier = 1f, perform = { pick(p.id) }) { focus ->
@@ -792,7 +1042,7 @@ private fun TvLiveChannelSheet(live: TvLiveModel, playing: String?, close: () ->
                             }
                         }
                     }
-                    itemsIndexed(channels, key = { _, c -> c.id }) { i, c ->
+                    itemsIndexed(channels, key = { i, _ -> keys[i] }) { i, c ->
                         val now = c.id == playing
                         FocusArea(if (i == at) Modifier.focusRequester(current) else Modifier, magnifier = 1f, perform = { pick(c.id) }) { focus ->
                             Row(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.corner)).background(if (focus) TvTheme.focusWhite else Color.Transparent)
@@ -800,8 +1050,8 @@ private fun TvLiveChannelSheet(live: TvLiveModel, playing: String?, close: () ->
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(Modifier.size(60.dp, 34.dp).clip(smoothRoundedShape(TvTheme.cornerSmall))
                                         .background(Color.hsv(c.hue.toFloat(), 0.35f, 0.35f)), contentAlignment = Alignment.Center) {
-                                    c.logo?.let { AsyncImage(it.url, null, Modifier.fillMaxSize().padding(4.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit) }
-                                        ?: Text(c.initials, style = TvTheme.small, color = Theme.fontQuiet, maxLines = 1)
+                                    c.logo?.let { ServerPicture(it.url, null, Modifier.fillMaxSize().padding(4.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit) }
+                                        ?: LogoName(c.name)
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("${c.number} · ${c.name}", style = TvTheme.tile.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
@@ -818,11 +1068,18 @@ private fun TvLiveChannelSheet(live: TvLiveModel, playing: String?, close: () ->
     }
 }
 
+/** The channel's name where a logo is missing (tvOS `TVLiveChannelPane`): two centred lines that shrink a little before they are cut. */
 @Composable
-private fun TvRow(text: String, on: Boolean, modifier: Modifier = Modifier, perform: () -> Unit) {
-    FocusArea(modifier.fillMaxWidth(), magnifier = 1f, perform = perform) { focus ->
-        Text((if (on) "✓  " else "") + text, style = TvTheme.tile, color = if (focus) Theme.reason else Theme.font, maxLines = 1,
-            modifier = Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.corner)).background(if (focus) Theme.font else Color.Transparent).padding(14.dp))
+private fun LogoName(name: String) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp), contentAlignment = Alignment.Center) {
+        val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+        val base = de.paulherter.swiftly.design.parts.partFont(de.paulherter.swiftly.design.SwiftlyPending.tvChannelName).copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        val room = constraints
+        val style = remember(name, room) {
+            val steps = listOf(1f, 0.9f, 0.8f).map { base.copy(fontSize = base.fontSize * it, lineHeight = base.lineHeight * it) }
+            steps.firstOrNull { !measurer.measure(name, it, maxLines = 2, constraints = androidx.compose.ui.unit.Constraints(maxWidth = room.maxWidth)).hasVisualOverflow } ?: steps.last()
+        }
+        Text(name, style = style, color = Theme.fontQuiet, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
 
@@ -831,11 +1088,13 @@ private fun BoxScope.FailureCard(live: TvLiveModel, failure: LiveTuneFailure) {
     val text = live.failureText(failure)
     val r = remember { FocusRequester() }
     LaunchedEffect(failure) { delay(TvTheme.focusDeadline); runCatching { r.requestFocus() } }
-    Column(Modifier.align(Alignment.Center).clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.reason.copy(alpha = 0.85f)).padding(40.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    // Up, Down and the digits still change the channel: a broken one must not be a dead end.
+    Column(Modifier.align(Alignment.Center).onPreviewKeyEvent { liveKeys(live, it, true) {} }
+            .clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.reason.copy(alpha = 0.85f)).padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.sm))) {
         Text(text.text, style = TvTheme.titleLarge, color = Theme.font)
         text.detail?.let { Text(it, style = TvTheme.body, color = Theme.fontQuiet) }
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.sm))) {
             TvButton(translated("Erneut versuchen"), modifier = Modifier.focusRequester(r)) { live.retry() }
             val other = live.busy?.candidates?.firstOrNull()
             if (failure is LiveTuneFailure.TunerBusy && failure.canEnd && other != null)
@@ -850,6 +1109,8 @@ private fun BoxScope.FailureCard(live: TvLiveModel, failure: LiveTuneFailure) {
 object TvLiveHolder {
     var model by mutableStateOf<TvLiveModel?>(null)
     var playing by mutableStateOf(false)
+    /** The programme whose page covers the guide. */
+    var detail by mutableStateOf<LiveCellDetail?>(null)
     /** The guide grid's focus target while the page is on screen; the top bar hands Down to it. */
     var grid: FocusRequester? = null
     /** Whether the focus is inside the Live TV page (grid, chips, search); then Back sends it up to the tab (`TvMain`). */
@@ -869,6 +1130,7 @@ fun TvLiveSetup(app: SwiftlyApplication) {
         val old = TvLiveHolder.model
         if (old != null && old.accountKey == wanted) return@LaunchedEffect
         TvLiveHolder.playing = false
+        TvLiveHolder.detail = null
         TvLiveHolder.model = null
         old?.release()
         TvLiveHolder.model = withContext(Dispatchers.IO) { TvLiveModel.make(app, scope) }
@@ -884,7 +1146,12 @@ fun TvLiveHost() {
 @Composable
 fun TvLiveOverlay() {
     val m = TvLiveHolder.model ?: return
-    if (TvLiveHolder.playing) TvLivePlayer(m) { TvLiveHolder.playing = false }
+    TvLiveHolder.detail?.let { d ->
+        TvLiveDetailPage(d, close = { TvLiveHolder.detail = null }) { m.select(d.channelId); TvLiveHolder.detail = null; TvLiveHolder.playing = true }
+    }
+    if (TvLiveHolder.playing) androidx.compose.runtime.CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlyOverVideo provides true) {
+        TvLivePlayer(m) { TvLiveHolder.playing = false }
+    }
 }
 
 // ---- search in the guide: the TV keyboard on the left, channels and programmes as rows on the right -------------
@@ -894,28 +1161,27 @@ private fun TvLiveSearch(live: TvLiveModel, onTune: (String) -> Unit, onLater: (
     val focus = remember { SearchFocus(de.paulherter.swiftly.SearchState()) }
     LaunchedEffect(Unit) { delay(TvTheme.focusDeadline); focus.toKeys() }
     val term = live.searchText
-    fun name(id: String) = live.channelRows.firstOrNull { it.channel.id == id }?.channel?.name.orEmpty()
-    fun left(id: String) = live.channelRows.firstOrNull { it.channel.id == id }?.remainingText?.let { translated("läuft · %s", it) }
-    fun clock(ms: Long) = clockText(ms)
-    Row(Modifier.fillMaxSize().padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
+    Row(Modifier.fillMaxSize().padding(top = tvDp(SwiftlyTokens.TV.Spacing.sm)), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
         TvSearchKeyboard(term, { live.search(it) }, focus, speaking = false, speak = null, modifier = Modifier.fitHeight())
-        LazyColumn(Modifier.fillMaxHeight().weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyColumn(Modifier.fillMaxHeight().weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (term.isNotEmpty()) {
                 val h = live.hits
-                if (h.channels.isEmpty() && h.airing.isEmpty() && h.later.isEmpty()) {
-                    item { Text(translated("Nichts gefunden für „%s“.", term), style = TvTheme.titleLarge, color = Theme.font) }
-                    item { TvButton(translated("Suche löschen")) { live.search("") } }
+                val found = live.searchRows
+                if (found.isEmpty() && h.airing.isEmpty() && h.later.isEmpty()) {
+                    // While the channels still load the column stays empty; the hits follow by themselves.
+                    if (!h.waiting) item { Notice(translated("Nichts gefunden für „%s“.", term), Glyph.Magnifier, translated("Suche löschen") to close, modifier = Modifier.fillMaxWidth()) }
                 } else {
-                    items(h.channels, key = { "c$it" }) { index ->
-                        live.channelRows.getOrNull(index.toInt())?.let { r ->
-                            TvResultRow("${r.channel.number}  ${r.channel.name}", r.remainingText?.let { translated("läuft · %s", it) } ?: r.now?.title) { onTune(r.channel.id) }
-                        }
+                    val channelKeys = uniqueRowKeys(found.map { "c${it.channel.id}" })
+                    itemsIndexed(found, key = { n, _ -> channelKeys[n] }) { _, r ->
+                        TvResultRow("", "${r.channel.number}  ${r.channel.name}", r.now?.title) { onTune(r.channel.id) }
                     }
-                    items(h.airing, key = { "a${it.channelId}${it.start}" }) { hit ->
-                        TvResultRow(hit.title, "${name(hit.channelId)} · " + (left(hit.channelId) ?: translated("läuft"))) { onTune(hit.channelId) }
+                    val airingKeys = uniqueRowKeys(h.airing.map { "a${it.channelId}${it.start}" })
+                    itemsIndexed(h.airing, key = { n, _ -> airingKeys[n] }) { _, hit ->
+                        TvResultRow(hit.startText, hit.title, hit.metaText, airing = true) { onTune(hit.channelId) }
                     }
-                    items(h.later, key = { "l${it.channelId}${it.start}" }) { hit ->
-                        TvResultRow(hit.title, "${name(hit.channelId)} · " + clock(hit.start)) { onLater(hit) }
+                    val laterKeys = uniqueRowKeys(h.later.map { "l${it.channelId}${it.start}" })
+                    itemsIndexed(h.later, key = { n, _ -> laterKeys[n] }) { _, hit ->
+                        TvResultRow(hit.startText, hit.title, hit.dayMetaText) { onLater(hit) }
                     }
                 }
             }
@@ -923,12 +1189,15 @@ private fun TvLiveSearch(live: TvLiveModel, onTune: (String) -> Unit, onLater: (
     }
 }
 
+/** One hit (tvOS `resultRow`): the start time in its own column, the title, and at the end where and when it runs. */
 @Composable
-private fun TvResultRow(title: String, meta: String?, perform: () -> Unit) {
+private fun TvResultRow(time: String, title: String, meta: String?, airing: Boolean = false, perform: () -> Unit) {
     FocusArea(Modifier.fillMaxWidth(), magnifier = 1f, perform = perform) { focus ->
-        Column(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.corner)).background(if (focus) Theme.font else Color.Transparent).padding(14.dp)) {
-            Text(title, style = TvTheme.tile, color = if (focus) Theme.reason else Theme.font, maxLines = 1)
-            if (meta != null) Text(meta, style = TvTheme.small, color = if (focus) Theme.reason else Theme.fontQuiet, maxLines = 1)
+        Row(Modifier.fillMaxWidth().height(42.dp).clip(smoothRoundedShape(TvTheme.corner)).background(tvRowSurface(focus)).padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(time, style = TvTheme.small.copy(fontFeatureSettings = "tnum"), color = tvRowInk(focus).copy(alpha = 0.6f), maxLines = 1, modifier = Modifier.width(75.dp))
+            Text(title, style = TvTheme.tile, color = tvRowInk(focus), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            meta?.let { Text(it, style = TvTheme.small, color = if (focus) tvRowQuiet(true) else if (airing) Theme.accent else Theme.fontVeryQuiet, maxLines = 1) }
         }
     }
 }
@@ -945,15 +1214,34 @@ fun TvLiveOnNowRail() {
     Column {
         TvRailsTitle(translated("Läuft gerade"))
         LazyRow(contentPadding = PaddingValues(horizontal = TvTheme.edgePage, vertical = TvTheme.railsPadding),
-                horizontalArrangement = Arrangement.spacedBy(TvTheme.tileSpacing)) {
+                horizontalArrangement = Arrangement.spacedBy(TvTheme.gridColumn)) {
             if (last != null) item(key = "last") {
-                TvTile(last.logo?.url, translated("Weiter auf %s", last.name), last.number, true) { live.select(last.id); TvLiveHolder.playing = true }
+                TvOnNowCard(last.logo?.url, translated("Weiter auf %s", last.name), last.number) { live.select(last.id); TvLiveHolder.playing = true }
             }
-            items(live.onNow, key = { it.channel.id }) { c ->
-                TvTile(c.channel.logo?.url, c.program.title, "${c.channel.number}  ${c.channel.name}", true, c.progress.toDouble()) {
+            val onNow = live.onNow
+            val keys = uniqueRowKeys(onNow.map { it.channel.id })
+            itemsIndexed(onNow, key = { n, _ -> keys[n] }) { _, c ->
+                TvOnNowCard(c.channel.logo?.url, c.program.title, "${c.channel.number}  ${c.channel.name}") {
                     live.select(c.channel.id); TvLiveHolder.playing = true
                 }
             }
+        }
+    }
+}
+
+/**
+ * What airs on one channel (tvOS `TVLiveOnNowRail.card`): the channel's logo whole at the top, the programme in up to two lines and
+ * the channel below. A logo is not a picture, so it is never cropped to the tile's shape; the surface is a list row's, white in focus.
+ */
+@Composable
+private fun TvOnNowCard(logo: String?, title: String, meta: String, perform: () -> Unit) {
+    FocusArea(Modifier.semantics { contentDescription = "$title, $meta" }, magnifier = 1f, perform = perform) { focus ->
+        Column(Modifier.size(TvTheme.landscapeWidth, TvTheme.landscapeHeight).clip(smoothRoundedShape(TvTheme.corner)).background(tvRowSurface(focus))
+                .padding(tvDp(SwiftlyTokens.TV.Spacing.sm)), verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.xs))) {
+            logo?.let { ServerPicture(it, null, Modifier.height(28.dp), alignment = Alignment.CenterStart, contentScale = androidx.compose.ui.layout.ContentScale.Fit) }
+            Spacer(Modifier.weight(1f))
+            Text(title, style = TvTheme.tileCaption, color = tvRowInk(focus, Theme.fontText), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text(meta, style = TvTheme.small, color = tvRowInk(focus, Theme.fontText).copy(alpha = 0.7f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
     }
 }

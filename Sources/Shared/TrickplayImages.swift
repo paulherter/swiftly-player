@@ -19,13 +19,8 @@ final class TrickplayImages {
     private var title: String?
     private var source: String?
 
-    /// Decoded sheets, by number. A sheet of 10x10 tiles at 320x180 is 3200x1800 pixels,
-    /// 3200 * 1800 * 4 = about 23 MB once decoded (the file is far smaller); six of them
-    /// were 138 MB for the length of a film. Someone scrubbing stays on one or two.
-    @ObservationIgnored private var leaves: [Int: CGImage] = [:]
-    @ObservationIgnored private var railsEpisode: [Int] = []
+    @ObservationIgnored private var shelf = TrickplayShelf()
     @ObservationIgnored private var onTheGo: Set<Int> = []
-    private static let atMost = 3
     /// Counts arriving sheets so the view redraws.
     private(set) var state = 0
 
@@ -35,9 +30,7 @@ final class TrickplayImages {
         title = item.id
         source = plan.mediaSourceID
         detail = nil
-        leaves = [:]
-        lastCrop = nil
-        railsEpisode = []
+        shelf = TrickplayShelf()
         onTheGo = []
         let found = await model.trickplay(for: item.id, source: plan.mediaSourceID)
         // If the next title came in the meantime, this no longer belongs here.
@@ -47,37 +40,25 @@ final class TrickplayImages {
             + (found.map { "\($0.width)px, \($0.count) Bilder, alle \($0.interval) ms" } ?? "keins"))
     }
 
-    /// The image for the position, or `nil` while its sheet is still on the way. If
+    /// The image for the position; while its sheet is still on the way the picture shown last (or `nil` if none was shown yet). If
     /// it is missing, it is requested.
     /// With `core` (the core plays the title) the tile is the core's; without, ``Trickplay`` computes it.
     func image(at seconds: Double, model: AppModel, core: PlayerPreview??) -> CGImage? {
         _ = state
         guard let detail, let title else { return nil }
-        let tile: (sheet: Int, x: Int, y: Int, width: Int, height: Int)
+        let tile: TrickplayShelf.Tile
         if let core {
             guard let found = core else { return nil }
-            tile = (Int(found.sheet), Int(found.x), Int(found.y), Int(found.width), Int(found.height))
+            tile = .init(sheet: Int(found.sheet), x: Int(found.x), y: Int(found.y),
+                         width: Int(found.width), height: Int(found.height))
         } else {
             guard let found = detail.tile(seconds: seconds) else { return nil }
-            tile = (found.sheet, found.x, found.y, found.width, found.height)
+            tile = .init(sheet: found.sheet, x: found.x, y: found.y, width: found.width, height: found.height)
         }
-        guard let sheet = leaves[tile.sheet] else {
-            demand(tile.sheet, detail: detail, title: title, model: model)
-            return nil
-        }
-        // The same tile on the next touch event: reuse the crop instead of cutting a new CGImage.
-        if let last = lastCrop, last.sheet == tile.sheet, last.x == tile.x, last.y == tile.y,
-           last.width == tile.width, last.height == tile.height, last.source === sheet as AnyObject {
-            return last.image
-        }
-        let cut = sheet.cropping(to: CGRect(x: tile.x, y: tile.y,
-                                            width: tile.width, height: tile.height))
-        lastCrop = cut.map { (tile.sheet, tile.x, tile.y, tile.width, tile.height, sheet as AnyObject, $0) }
-        return cut
+        let found = shelf.picture(for: tile)
+        if found.missing { demand(tile.sheet, detail: detail, title: title, model: model) }
+        return found.image
     }
-
-    @ObservationIgnored private var lastCrop: (sheet: Int, x: Int, y: Int, width: Int, height: Int,
-                                               source: AnyObject, image: CGImage)?
 
     private func demand(_ number: Int, detail: Trickplay, title: String, model: AppModel) {
         guard !onTheGo.contains(number) else { return }
@@ -92,12 +73,7 @@ final class TrickplayImages {
             guard self.title == title else { return }
             onTheGo.remove(number)
             guard let image else { return }
-            leaves[number] = image
-            railsEpisode.append(number)
-            if railsEpisode.count > Self.atMost {
-                leaves[railsEpisode.removeFirst()] = nil
-                lastCrop = nil
-            }
+            shelf.put(image, as: number)
             state += 1
         }
     }
@@ -109,6 +85,55 @@ final class TrickplayImages {
                   source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
         else { return nil }
         return SheetBox(image: image)
+    }
+}
+
+/// **The decoded sheets and the picture shown last.** Once a picture was shown there is always one: while the sheet of the
+/// new position is on the way, the last picture stays, also when its own sheet has to go.
+struct TrickplayShelf {
+    /// A sheet of 10x10 tiles at 320x180 is 3200x1800 pixels, about 23 MB once decoded (the file is far smaller); six of
+    /// them were 138 MB for the length of a film. Someone scrubbing stays on one or two.
+    static let atMost = 3
+    /// The cut of one picture: the sheet and the section within it, in pixels.
+    struct Tile: Equatable { let sheet, x, y, width, height: Int }
+    private(set) var sheets: [Int: CGImage] = [:]
+    /// The sheet of the position asked for last: it never makes room for another one.
+    private var wanted: Int?
+    /// `source`: the sheet the picture is cut from (`nil` once that sheet is gone and the picture stands on its own).
+    private var last: (tile: Tile, source: CGImage?, image: CGImage)?
+
+    /// The picture for the tile, or the last one and `missing` while its sheet is not here.
+    mutating func picture(for tile: Tile) -> (image: CGImage?, missing: Bool) {
+        wanted = tile.sheet
+        guard let sheet = sheets[tile.sheet] else { return (last?.image, true) }
+        // The same tile on the next touch event: reuse the crop instead of cutting a new CGImage.
+        if let last, last.tile == tile, last.source === sheet { return (last.image, false) }
+        guard let cut = sheet.cropping(to: CGRect(x: tile.x, y: tile.y, width: tile.width, height: tile.height))
+        else { return (last?.image, false) }
+        last = (tile, sheet, cut)
+        return (cut, false)
+    }
+
+    /// Takes in a sheet. When there are too many, the one furthest from the wanted position goes: sheets arrive in any
+    /// order, and going by age threw out the very sheet on screen when older requests came in after it.
+    mutating func put(_ image: CGImage, as number: Int) {
+        sheets[number] = image
+        guard sheets.count > Self.atMost else { return }
+        let here = wanted ?? number
+        guard let far = sheets.keys.max(by: { abs($0 - here) < abs($1 - here) }) else { return }
+        if let shown = last, shown.source === sheets[far] {
+            // A crop holds on to its whole sheet; its own copy lets the 23 MB go.
+            last = (shown.tile, nil, Self.copy(shown.image) ?? shown.image)
+        }
+        sheets[far] = nil
+    }
+
+    private static func copy(_ image: CGImage) -> CGImage? {
+        let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        context?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return context?.makeImage()
     }
 }
 

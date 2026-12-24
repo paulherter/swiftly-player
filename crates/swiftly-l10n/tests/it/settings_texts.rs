@@ -21,14 +21,7 @@ const KEYS: &[(&str, bool)] = &[
     ("Sprungweite", false),
     ("Im Player", false),
     ("Intro und Abspann überspringen", false),
-    ("Auch Werbung, wenn der Server sie kennt", false),
     ("Nächste-Folge-Knopf ausblenden", false),
-    (
-        "Automatisch weiter bleibt, wie du es eingestellt hast",
-        false,
-    ),
-    ("Zeigt Format und Bitrate", false),
-    ("Zeigt, wann der Titel endet", false),
     ("Reihe hinzufügen", false),
     ("Nichts mehr zum Hinzufügen", false),
     ("Genres zeigen als", false),
@@ -46,8 +39,6 @@ const KEYS: &[(&str, bool)] = &[
     ("Anzeige", false),
     ("Abgleich", false),
     ("Ziehen zum Sortieren. Alt und Pfeil verschiebt.", false),
-    ("Wer es auf deinem Server schon gesehen hat", false),
-    ("Zeigt auf Start, wenn ein angefragter Titel da ist.", false),
     ("Netzwerk", false),
     ("Schlecht", false),
     ("Auf allen Geräten gleich", false),
@@ -165,4 +156,25 @@ fn settings_keys_are_unique() {
     let before = keys.len();
     keys.dedup();
     assert_eq!(before, keys.len());
+}
+
+/// F-256: the settings name a Home row and a player button by the words these carry themselves ("Next Up" and "Next
+/// episode" stood on one page for the same row).
+#[test]
+fn a_setting_calls_a_row_by_the_name_the_row_has() {
+    for language in ["de", "en", "ru"] {
+        let t = Translator::new(Locale::parse(language));
+        let one_row = t
+            .t("Weiterschauen und Nächste Folge in einer Reihe")
+            .to_lowercase();
+        for name in ["Weiterschauen", "Nächste Folge"] {
+            let name = t.t(name).to_lowercase();
+            assert!(one_row.contains(&name), "{language}: {name} in {one_row}");
+        }
+        if language != "de" {
+            let button = t.t("Nächste-Folge-Knopf ausblenden").to_lowercase();
+            let name = t.t("Nächste Folge").to_lowercase();
+            assert!(button.contains(&name), "{language}: {name} in {button}");
+        }
+    }
 }

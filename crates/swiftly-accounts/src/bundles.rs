@@ -1,5 +1,6 @@
 use swiftly_jellyfin::ServerKind;
 
+use crate::account::identity_of_address;
 use crate::bundle::AccountBundle;
 use crate::store::kind_name;
 
@@ -25,11 +26,17 @@ pub struct ServerBundles {
     bundles: [Option<AccountBundle>; 3],
     active_kind: ServerKind,
     held: [Option<Held>; 3],
-    /// Where a revoked kind was signed in (address and user name), so the sign-in form opens prefilled.
-    hints: [Option<SignInHint>; 3],
+    /// The servers of each kind whose last account was refused (address and user name, the latest last): every one of
+    /// them keeps its own way back, also while another server of the same kind is signed in (F-52).
+    hints: [Vec<SignInHint>; 3],
     /// The kind the stored pointer named when that kind could not be read at load: this run uses
     /// another one, but the pointer stays on it until the user picks a kind himself.
     wished: Option<ServerKind>,
+    /// The waiting entries of each kind (`<key>.neu`, `<key>.neu.2`, ...) this run may replace: the ones it read, and the free one
+    /// it writes to. One an earlier run left behind and nobody can read is not among them.
+    waiting: [Vec<u8>; 3],
+    /// A waiting entry was there but could not be read or decoded: its accounts are missing here.
+    waiting_unread: bool,
 }
 
 /// Where a kind that needs a new sign-in was signed in before: the address and user name of its last account
@@ -40,6 +47,24 @@ pub struct SignInHint {
     pub server_url: String,
     /// The user name of the last account (may be empty when unknown).
     pub user_name: String,
+}
+
+/// One server that needs a new sign-in, for a list with one row per server ([`ServerBundles::sign_in_rows`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInRow {
+    /// The kind of server.
+    pub kind: ServerKind,
+    /// Where it was signed in; `None` when the store cannot say (an unreadable or damaged entry, an old marker).
+    pub hint: Option<SignInHint>,
+}
+
+impl SignInRow {
+    /// What a list tells this row from the others by. There is one row per server, so the kind and the address are enough,
+    /// and the key stays with its server when another row goes.
+    pub fn row_key(&self) -> String {
+        let address = self.hint.as_ref().map_or("", |h| h.server_url.as_str());
+        format!("{:?}|{address}", self.kind)
+    }
 }
 
 /// What the start of an app finds in the store: the one decision every shell routes by (u7-5 round 2).
@@ -93,8 +118,10 @@ impl ServerBundles {
             bundles,
             active_kind: active,
             held: [None; 3],
-            hints: [None, None, None],
+            hints: Default::default(),
             wished: None,
+            waiting: Default::default(),
+            waiting_unread: false,
         };
         if s.bundle(active).is_none()
             && let Some(first) = s.first_kind()
@@ -105,11 +132,31 @@ impl ServerBundles {
     }
 
     pub(crate) fn hold(&mut self, kind: ServerKind, why: Held) {
+        // A refused token says nothing about the accounts the vault still keeps to itself: as "revoked" the next save
+        // would delete them.
+        if why == Held::Revoked && self.held(kind) == Some(Held::Unreadable) {
+            return;
+        }
         self.held[slot(kind)] = Some(why);
     }
 
     pub(crate) fn held(&self, kind: ServerKind) -> Option<Held> {
         self.held[slot(kind)]
+    }
+
+    /// The waiting entries of this kind this run may replace; it writes to the first one. Empty: none.
+    pub(crate) fn set_waiting(&mut self, kind: ServerKind, mut entries: Vec<u8>) {
+        let mut seen = Vec::new();
+        entries.retain(|n| {
+            let new = !seen.contains(n);
+            seen.push(*n);
+            new
+        });
+        self.waiting[slot(kind)] = entries;
+    }
+
+    pub(crate) fn waiting(&self, kind: ServerKind) -> &[u8] {
+        &self.waiting[slot(kind)]
     }
 
     /// True when this kind lost its last account because the server refused the token.
@@ -154,18 +201,122 @@ impl ServerBundles {
     pub fn mark_revoked(&mut self, kind: ServerKind, hint: Option<SignInHint>) {
         self.set(None, kind);
         self.hold(kind, Held::Revoked);
-        self.set_hint(kind, hint);
+        match hint {
+            Some(h) => self.add_hint(kind, h),
+            None => self.hints[slot(kind)].clear(),
+        }
     }
 
-    pub(crate) fn set_hint(&mut self, kind: ServerKind, hint: Option<SignInHint>) {
-        self.hints[slot(kind)] = hint;
+    /// Remembers a refused server. One that is signed in with another account needs no way back; one that is already
+    /// listed moves to the end. plex.tv signs in without an address, so Plex keeps only the latest.
+    pub(crate) fn add_hint(&mut self, kind: ServerKind, hint: SignInHint) {
+        if self.signed_in_at(kind, &hint.server_url) {
+            return;
+        }
+        let list = &mut self.hints[slot(kind)];
+        if kind == ServerKind::Plex {
+            list.clear();
+        }
+        let id = identity_of_address(&hint.server_url);
+        list.retain(|h| identity_of_address(&h.server_url) != id);
+        list.push(hint);
+    }
+
+    /// The refused servers of a kind, the latest last.
+    pub(crate) fn hints(&self, kind: ServerKind) -> &[SignInHint] {
+        &self.hints[slot(kind)]
+    }
+
+    fn signed_in_at(&self, kind: ServerKind, address: &str) -> bool {
+        let id = identity_of_address(address);
+        self.bundle(kind).is_some_and(|b| {
+            b.accounts()
+                .iter()
+                .any(|a| identity_of_address(&a.session.server_url) == id)
+        })
+    }
+
+    /// Every server that needs a new sign-in, one row each, in the fixed kind order.
+    pub fn sign_in_rows(&self) -> Vec<SignInRow> {
+        let unknown = self.needs_sign_in();
+        ALL_KINDS
+            .into_iter()
+            .flat_map(|kind| {
+                let mut rows: Vec<SignInRow> = self
+                    .hints(kind)
+                    .iter()
+                    .map(|h| SignInRow {
+                        kind,
+                        hint: Some(h.clone()),
+                    })
+                    .collect();
+                if rows.is_empty() && unknown.contains(&kind) {
+                    rows.push(SignInRow { kind, hint: None });
+                }
+                rows
+            })
+            .collect()
+    }
+
+    /// The rows as a list shows them, each with its second line: `label`, then who was signed in and where, as far as it is
+    /// known (F-263: the row said only "Jellyfin", nobody could tell whose sign-in was gone). `elsewhere` names the servers
+    /// a host keeps signed in outside this store (Android's own list); a row of one of them is done.
+    pub fn sign_in_lines(
+        &self,
+        label: &str,
+        elsewhere: &[(ServerKind, String)],
+    ) -> Vec<(SignInRow, String)> {
+        let mut rows = self.sign_in_rows();
+        rows.retain(|r| {
+            let Some(hint) = &r.hint else { return true };
+            let id = identity_of_address(&hint.server_url);
+            !elsewhere
+                .iter()
+                .any(|(k, url)| slot(*k) == slot(r.kind) && identity_of_address(url) == id)
+        });
+        rows.into_iter()
+            .map(|r| {
+                let (user, url) = r
+                    .hint
+                    .as_ref()
+                    .map_or(("", ""), |h| (h.user_name.trim(), h.server_url.trim()));
+                let under = [label, user, url]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" \u{b7} ");
+                (r, under)
+            })
+            .collect()
+    }
+
+    /// The server refused an account a host has already signed out itself. Unlike [`Self::mark_revoked`] the other
+    /// accounts of the kind stay: only the refused server is listed.
+    pub fn note_refused(&mut self, kind: ServerKind, hint: Option<SignInHint>) {
+        if self.bundle(kind).is_none() {
+            self.hold(kind, Held::Revoked);
+        }
+        if let Some(h) = hint {
+            self.add_hint(kind, h);
+        }
+    }
+
+    /// The user signed in through the row of `address`, perhaps at the server's new address: that row is done. Plex has
+    /// one row and signs in without an address, so any Plex sign-in ends it.
+    pub fn forget_sign_in(&mut self, kind: ServerKind, address: &str) {
+        let id = identity_of_address(address);
+        self.hints[slot(kind)]
+            .retain(|h| kind != ServerKind::Plex && identity_of_address(&h.server_url) != id);
+        if self.hints(kind).is_empty() && self.held(kind) == Some(Held::Revoked) {
+            self.held[slot(kind)] = None;
+        }
     }
 
     /// Where a kind that needs a new sign-in was signed in before; `None` when unknown (an unreadable or damaged
     /// entry cannot be read) or when the kind does not need a sign-in.
     pub fn sign_in_hint(&self, kind: ServerKind) -> Option<&SignInHint> {
         if self.held(kind).is_some() && self.bundle(kind).is_none() {
-            self.hints[slot(kind)].as_ref()
+            self.hints[slot(kind)].last()
         } else {
             None
         }
@@ -174,6 +325,21 @@ impl ServerBundles {
     /// True when the kind the user was using could not be read, so this run shows another one.
     pub fn active_was_unreadable(&self) -> bool {
         self.wished().is_some_and(|k| k != self.active_kind)
+    }
+
+    /// True while the vault keeps the stored accounts of some kind to itself (see [`refresh_bundles`](crate::refresh_bundles)).
+    pub fn any_unreadable(&self) -> bool {
+        self.held.contains(&Some(Held::Unreadable))
+    }
+
+    pub(crate) fn miss_waiting(&mut self) {
+        self.waiting_unread = true;
+    }
+
+    /// True when every stored account is here: no kind is held back, and no entry with waiting accounts was passed over. For
+    /// whoever removes what belongs to none of them.
+    pub fn is_complete(&self) -> bool {
+        !self.any_held() && !self.waiting_unread
     }
 
     pub(crate) fn any_held(&self) -> bool {
@@ -220,10 +386,27 @@ impl ServerBundles {
         if bundle.is_some() && self.held(kind) == Some(Held::Revoked) {
             self.held[slot(kind)] = None;
         }
-        if bundle.is_some() {
-            self.hints[slot(kind)] = None;
+        let count = |b: Option<&AccountBundle>| b.map_or(0, |b| b.accounts().len());
+        let added = count(bundle.as_ref()) > count(self.bundle(kind));
+        // Accounts next to a bundle nobody can read need a waiting entry; without a known free one it is the first.
+        if bundle.is_some()
+            && self.held(kind) == Some(Held::Unreadable)
+            && self.waiting(kind).is_empty()
+        {
+            self.waiting[slot(kind)].push(1);
         }
         self.bundles[slot(kind)] = bundle;
+        // A server with an account again needs no way back; the other refused ones of its kind keep theirs.
+        let mut hints = std::mem::take(&mut self.hints[slot(kind)]);
+        hints.retain(|h| !self.signed_in_at(kind, &h.server_url));
+        if kind == ServerKind::Plex && added {
+            hints.clear();
+        }
+        // The kind's last account was signed out while another of its servers still waits for a sign-in.
+        if self.bundle(kind).is_none() && !hints.is_empty() && self.held(kind).is_none() {
+            self.held[slot(kind)] = Some(Held::Revoked);
+        }
+        self.hints[slot(kind)] = hints;
         if self.bundle(self.active_kind).is_none()
             && let Some(other) = self.first_kind()
         {

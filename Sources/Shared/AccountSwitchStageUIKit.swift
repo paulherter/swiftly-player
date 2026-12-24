@@ -1,6 +1,7 @@
 import OSLog
 import QuartzCore
 import SwiftUI
+import SwiftlyDesign
 import UIKit
 
 // MARK: - The account-switch stage in UIKit: iPhone, iPad, TV
@@ -32,7 +33,7 @@ enum AccountSwitchStage {
         /// The still fades out briefly, image and ring go immediately; the real image is in their place.
         func cancel() {
             if let stillImage {
-                UIView.animate(withDuration: 0.15, delay: 0, options: [.beginFromCurrentState],
+                UIView.animate(withDuration: SwiftlyTokens.Motion.toggle.response, delay: 0, options: [.beginFromCurrentState],
                                animations: { stillImage.alpha = 0 },
                                completion: { _ in stillImage.removeFromSuperview() })
             }

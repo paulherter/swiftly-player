@@ -21,6 +21,12 @@ fi
 
 FRAMEWORK=Packages/SwiftlyCore/SwiftlyCoreFFI.xcframework
 if [ "${1:-}" = "--rebuild" ] || [ ! -d "$FRAMEWORK" ]; then
-  cargo run -q -p xtask -- apple
+  # One shared target folder for every worktree's framework build (18.12.: each worktree kept its own ~15 GB), without
+  # incremental caches (1.3 GB per Apple target in release, useless for a full framework build). The lock keeps two
+  # trees from overwriting each other's slices between cargo and the xcframework step. SWIFTLY_CORE_TARGET overrides it.
+  core_target="${SWIFTLY_CORE_TARGET:-$HOME/Library/Caches/swiftly-dd/core-target}"
+  mkdir -p "$core_target"
+  CARGO_TARGET_DIR="$core_target" CARGO_INCREMENTAL=0 \
+    lockf -k "$core_target.lock" cargo run -q -p xtask -- apple
 fi
 [ "${1:-}" = "--framework" ] || xcodegen generate

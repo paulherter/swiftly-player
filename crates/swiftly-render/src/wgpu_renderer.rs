@@ -12,6 +12,7 @@
 use crate::atlas::{Atlas, AtlasFormat};
 use crate::draw_list::{DrawList, DrawQuad, QuadKind};
 use crate::geometry::{Color, Rect};
+use crate::gpu_blur::{BlurKit, BlurOp};
 use crate::image::RgbaImage;
 use crate::software::{SoftwareRenderer, Sources};
 use std::fmt;
@@ -184,9 +185,12 @@ impl GpuContext {
         }) {
             config.format = f;
         }
-        // Lists with frosted glass are uploaded as a finished software picture.
-        if caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
-            config.usage |= wgpu::TextureUsages::COPY_DST;
+        // Frosted glass copies its region out of the frame (`COPY_SRC`); without that the frame is drawn into a texture
+        // of the renderer's own and copied in (`COPY_DST`).
+        for usage in [wgpu::TextureUsages::COPY_SRC, wgpu::TextureUsages::COPY_DST] {
+            if caps.usages.contains(usage) {
+                config.usage |= usage;
+            }
         }
         Some(config)
     }
@@ -246,6 +250,8 @@ pub struct WgpuRenderer {
     globals: wgpu::Buffer,
     /// Corner radius of the window outline in pixels (0 = square), see [`WgpuRenderer::set_window_corner`].
     window_corner: f32,
+    /// Pixels at the top the video does not use (see [`WgpuRenderer::set_video_top`]).
+    video_top: u32,
     glyph_page: Option<PageTexture>,
     color_page: Option<PageTexture>,
     image_page: Option<PageTexture>,
@@ -255,6 +261,12 @@ pub struct WgpuRenderer {
     instances: Option<(wgpu::Buffer, u64)>,
     bytes: Vec<u8>,
     video: Option<crate::video_layer::VideoLayer>,
+    /// Pipelines and textures of the GPU frosted glass, made with the first list that has glass.
+    blur: Option<BlurKit>,
+    /// Frame texture for glass when the target cannot be copied from (a surface without `COPY_SRC`).
+    scene: Option<wgpu::Texture>,
+    /// Glass by the software renderer (the whole list drawn on the CPU and uploaded) instead of the GPU passes.
+    software_blur: bool,
 }
 
 static UPLOAD_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -386,6 +398,7 @@ impl WgpuRenderer {
             sampler,
             globals,
             window_corner: 0.0,
+            video_top: 0,
             glyph_page: None,
             color_page: None,
             image_page: None,
@@ -400,12 +413,15 @@ impl WgpuRenderer {
             instances: None,
             bytes: Vec::new(),
             video: None,
+            blur: None,
+            scene: None,
+            software_blur: std::env::var("SWIFTLY_SOFTWARE_BLUR").is_ok_and(|v| v == "1"),
         })
     }
 
     /// Uploads the newest video frame (`w x h` RGBA) into the bottom layer; every later draw shows it under the UI
-    /// until [`WgpuRenderer::clear_video`]. The UI must leave the video area transparent. A list with backdrop blur
-    /// takes the software path and does not show the layer.
+    /// until [`WgpuRenderer::clear_video`]. The UI must leave the video area transparent. Frosted glass blurs it like
+    /// the rest of the frame.
     pub fn upload_video(&mut self, w: u32, h: u32, rgba: &[u8], fit: crate::video_layer::VideoFit) {
         let (ctx, format) = (&self.ctx, self.format);
         let layer = self
@@ -428,6 +444,19 @@ impl WgpuRenderer {
             .get_or_insert_with(|| crate::video_layer::VideoLayer::new(ctx, format));
         layer.fit = fit;
         layer.set_external(ctx, texture);
+    }
+
+    /// Keeps the top `px` pixels of the window free of video (the host draws a caption strip there): the picture is fitted
+    /// into the rest.
+    pub fn set_video_top(&mut self, px: u32) {
+        self.video_top = px;
+    }
+
+    /// Draws the video at `scale` of its size, about its middle (1 as it fits); the ground shows around it.
+    pub fn set_video_scale(&mut self, scale: f32) {
+        if let Some(layer) = &mut self.video {
+            layer.scale = scale;
+        }
     }
 
     /// Removes the video layer.
@@ -513,11 +542,26 @@ impl WgpuRenderer {
     }
 
     /// Records and submits one draw of `list` into `target` (a view of `size` pixels, cleared to `clear`) without
-    /// waiting for the GPU.
+    /// waiting for the GPU. A view alone cannot be copied from, so frosted glass shows its tint only here; the
+    /// texture entry points ([`WgpuRenderer::render_to_image`], [`WgpuRenderer::render_to_surface`]) blur.
     pub fn draw(
         &mut self,
         list: &DrawList,
         target: &wgpu::TextureView,
+        size: (u32, u32),
+        clear: Color,
+        src: &Sources,
+    ) {
+        self.draw_with_glass(list, target, None, size, clear, src);
+    }
+
+    /// [`WgpuRenderer::draw`]; with `frame` (the texture behind `target`, with `COPY_SRC`) every backdrop blur quad
+    /// blurs what was drawn before it (`gpu_blur`), between the passes of the quads.
+    fn draw_with_glass(
+        &mut self,
+        list: &DrawList,
+        target: &wgpu::TextureView,
+        frame: Option<&wgpu::Texture>,
         size: (u32, u32),
         clear: Color,
         src: &Sources,
@@ -617,9 +661,27 @@ impl WgpuRenderer {
                 },
             ],
         });
+        let ops: Vec<BlurOp> = match frame {
+            Some(_) => list
+                .quads()
+                .iter()
+                .enumerate()
+                .filter(|(_, q)| q.kind == QuadKind::BackdropBlur)
+                .filter_map(|(i, q)| BlurOp::plan(i, q, list.scale(), size, self.window_corner))
+                .collect(),
+            None => Vec::new(),
+        };
+        if !ops.is_empty() {
+            let (ctx, format) = (&self.ctx, self.format);
+            self.blur
+                .get_or_insert_with(|| BlurKit::new(ctx, format))
+                .prepare(ctx, &ops);
+        }
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("swiftly-render"),
         });
+        let count = list.quads().len();
+        let first_end = ops.first().map_or(count, |o| o.index);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("swiftly-render pass"),
@@ -659,13 +721,46 @@ impl WgpuRenderer {
                 pass.draw(0..6, 0..1);
             }
             if let Some(v) = &self.video {
-                v.draw(&self.ctx, &mut pass, size, self.window_corner);
+                v.draw(
+                    &self.ctx,
+                    &mut pass,
+                    size,
+                    self.window_corner,
+                    self.video_top,
+                );
             }
-            if let (false, Some((buffer, _))) = (list.quads().is_empty(), &self.instances) {
+            if let (true, Some((buffer, _))) = (first_end > 0, &self.instances) {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &bind_group, &[]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..6, first..first + list.quads().len() as u32);
+                pass.draw(0..6, first..first + first_end as u32);
+            }
+        }
+        // Each glass quad: blur what lies under it, then its own tint and the quads up to the next glass.
+        if let (Some(kit), Some(frame)) = (&self.blur, frame) {
+            for (k, op) in ops.iter().enumerate() {
+                kit.encode(&mut encoder, k, op, frame, target);
+                let end = ops.get(k + 1).map_or(count, |o| o.index);
+                let Some((buffer, _)) = &self.instances else {
+                    continue;
+                };
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("swiftly-render pass after glass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..6, first + op.index as u32..first + end as u32);
             }
         }
         queue.submit(Some(encoder.finish()));
@@ -685,9 +780,40 @@ impl WgpuRenderer {
             .any(|q| q.kind == QuadKind::BackdropBlur)
     }
 
-    /// Draws `list` into `texture`. A list with backdrop blur is rendered by the software renderer and uploaded, so the
-    /// blur is bit-identical to the software path on every GPU (a GPU box blur would need a render-to-texture detour
-    /// per glass quad; decided against it, see NOTES.md). `texture` needs `COPY_DST` for that case.
+    /// Glass by the software renderer (`true`: the whole list is drawn on the CPU and uploaded, the reference) or by the
+    /// GPU passes (`false`, the default; `SWIFTLY_SOFTWARE_BLUR=1` starts with `true`).
+    pub fn set_software_blur(&mut self, on: bool) {
+        self.software_blur = on;
+    }
+
+    /// A frame texture of `size` for glass when the target cannot be copied from.
+    fn scene_texture(&mut self, size: (u32, u32)) -> wgpu::Texture {
+        if let Some(t) = &self.scene
+            && (t.width(), t.height()) == size
+        {
+            return t.clone();
+        }
+        let t = self.ctx.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("swiftly-render glass frame"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        self.scene = Some(t.clone());
+        t
+    }
+
+    /// Draws `list` into `texture`. Backdrop blur runs on the GPU (`gpu_blur`, the box passes of the software renderer
+    /// over the quad's region only); it needs `COPY_SRC` on `texture`, or `COPY_DST` to receive a frame drawn into a
+    /// texture of the renderer's own. With [`WgpuRenderer::set_software_blur`] the software renderer draws the list.
     fn draw_to_texture(
         &mut self,
         list: &DrawList,
@@ -700,7 +826,40 @@ impl WgpuRenderer {
         // A film that lives only on the GPU cannot be blurred by the software path: that list is drawn by the GPU
         // (the glass shows its tint only) so the film stays visible.
         let video_on_gpu_only = self.video.as_ref().is_some_and(|v| v.is_external());
-        if Self::has_blur(list) && can_upload && list.pixel_size() == size && !video_on_gpu_only {
+        let blur = Self::has_blur(list);
+        if blur && !self.software_blur {
+            let usage = texture.usage();
+            if usage
+                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC)
+            {
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                self.draw_with_glass(list, &view, Some(texture), size, clear, src);
+                return;
+            }
+            if can_upload {
+                let scene = self.scene_texture(size);
+                let view = scene.create_view(&wgpu::TextureViewDescriptor::default());
+                self.draw_with_glass(list, &view, Some(&scene), size, clear, src);
+                let mut encoder =
+                    self.ctx
+                        .device()
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("swiftly-render glass frame copy"),
+                        });
+                encoder.copy_texture_to_texture(
+                    scene.as_image_copy(),
+                    texture.as_image_copy(),
+                    wgpu::Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                self.ctx.queue().submit(Some(encoder.finish()));
+                return;
+            }
+        }
+        if blur && can_upload && list.pixel_size() == size && !video_on_gpu_only {
             // Behind a video the ground is black, and the frame is part of what the glass blurs.
             let (clear, base) = match &self.video {
                 Some(v) => (Color::new(0.0, 0.0, 0.0, 1.0), v.software_base(size)),
@@ -730,6 +889,18 @@ impl WgpuRenderer {
         }
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.draw(list, &view, size, clear, src);
+    }
+
+    /// Draws `list` into `texture` (of the list's pixel size) without presenting or reading back, glass included: the
+    /// frame of [`WgpuRenderer::render_to_surface`] on a texture of the caller's (benchmarks).
+    pub fn draw_to(
+        &mut self,
+        list: &DrawList,
+        texture: &wgpu::Texture,
+        clear: Color,
+        src: &Sources,
+    ) {
+        self.draw_to_texture(list, texture, clear, src);
     }
 
     /// Blocks until everything submitted so far has finished.

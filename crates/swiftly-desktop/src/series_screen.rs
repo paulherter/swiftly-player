@@ -3,48 +3,62 @@
 //! for `touch`, `desktop` and `tv`. Differences from the Swift `SeriesView` are noted in the code.
 
 use crate::detail_screen::{
-    Art, HERO_DESKTOP, Head, Kit, MoodFade, Pushed, UiState, VERSION_MENU_WIDTH, body_touch,
-    capped, cast_rail, fill_frame, ground, hero, hero_buttons, ins, look, menu_key, mood_strips,
-    poster_tile, resume_info, rgba, sheet, status_card, tile_rail, top_bar, txt, txt_center,
-    version_entries, weight, wide,
+    Art, HERO_DESKTOP, Head, Kit, Pushed, UiState, VERSION_MENU_WIDTH, body_touch, cast_grid,
+    cast_grid_slot, cast_rail, disturb_hint, extras_row, fill_frame, hero, hero_buttons,
+    holds_tone, ins, look, menu_key, mood_strips, mood_strips_fine, resume_info, rgba, sheet,
+    sized_tile, status_card, tile_rail, title_ground, txt, txt_onest, version_entries, weight,
+    wide,
 };
 use crate::home::Form;
 use crate::home_data::Scenario;
+use crate::live_downloads::Device;
+use crate::live_shuffle::ShuffleRead;
 use crate::net::AppTransport;
 use crate::title_data;
 use std::rc::Rc;
 use std::sync::Arc;
 use swiftly_design::tokens::{touch, tv};
 use swiftly_design::tokens_generated::color;
+use swiftly_design::tokens_generated::desktop::{SPACE_MD, SPACE_SM, SPACE_XL, SPACE_XS};
 use swiftly_layout::{Align, Alignment, Axis};
 use swiftly_render::{Color, DrawList, RgbaImage};
 use swiftly_ui::components::{color, focus_id};
 use swiftly_ui::icons::Icons;
 use swiftly_ui::popover::{self, Anchor, MenuItem};
-use swiftly_ui::{Action, Cx, Env, FocusLook, Node, Paint};
+use swiftly_ui::{Action, Cx, Env, FocusLook, Motion, Node, Paint, feel};
 use swiftly_vm::{
-    DetailVm, EpisodeRow, EpisodesPart, EpisodesStatus, MorePart, PlayAction, SeasonsPart,
-    SeriesButtonPart, SeriesIntent, SeriesVm,
+    EpisodeRow, EpisodesPart, EpisodesStatus, MorePart, PlayAction, SeasonsPart,
+    SeerrSeasonRowInfo, SeerrSheetInfo, SeriesButtonPart, SeriesIntent, SeriesVm, SheetPhase,
 };
 
 #[derive(Clone, PartialEq)]
 struct Data {
     head: Head,
+    /// The seasons Seerr knows (`SeerrTitleFlow.picker`) while "Staffel wählen" is open; empty without Seerr.
+    picker: Vec<SeerrSeasonRowInfo>,
+    /// The open request sheet of a season that is not on the server.
+    request: Option<SeerrSheetInfo>,
+    /// Similar titles only Seerr knows, after the library's own (`SeriesView.similarSection`).
+    missing: Arc<Vec<swiftly_vm::SeerrTileCard>>,
     seasons: Arc<SeasonsPart>,
     episodes: Arc<EpisodesPart>,
+    /// Which pick of a season the episodes belong to: the list of a picked season cross-fades, the first one is simply there.
+    season_pick: u32,
     more: Arc<MorePart>,
+    /// Which episodes lie on this device, and whether only those play now.
+    device: Arc<Device>,
+    /// The episodes on this device while the server gives none: they stand under the hint and play.
+    here: Vec<EpisodeRow>,
     /// The texts of the More menu (the core's `more_menu`; the sheet of touch lists them).
     menu: Vec<String>,
     /// Whether the hero picture's hues are known: the mood backdrop is built from them, and the page must be rebuilt when
     /// they arrive after the page (the view alone never learns about them).
     tones: bool,
-    /// `ImageMood.reveal`: the tone arriving after the first build fades in place (1 when it was there); the held
-    /// tone (still sliding in) is not drawn yet.
-    mood_fading: bool,
-    /// How far that fade has come, read at draw time (the page is not built again for a step of it).
-    mood_fade: swiftly_ui::Fade,
+    /// The tone waits for the push to settle and is not drawn yet (`holds_tone`).
     hold_mood: bool,
 }
+
+impl crate::detail_screen::Headed for Data {}
 
 /// A tile for an episode row, so the tile menu knows what it is (the Mac builds the menu from the episode's `Item`).
 fn episode_tile(e: &EpisodeRow, series: &str) -> swiftly_vm::Tile {
@@ -71,9 +85,15 @@ fn episode_tile(e: &EpisodeRow, series: &str) -> swiftly_vm::Tile {
     }
 }
 
-fn head_of(b: &SeriesButtonPart, directors: Vec<String>) -> Head {
+/// Whether the page offers "Laden" at all (`AppModel.downloadButtonShow`): the field of the row goes by it.
+fn load_offered() -> bool {
+    crate::live::current().is_none_or(|w| w.download_button())
+}
+
+fn head_of(b: &SeriesButtonPart, directors: Vec<String>, load: bool) -> Head {
     Head {
         id: b.id.clone(),
+        logo: b.logo.clone(),
         image: b.image.clone(),
         stand: crate::detail_screen::Stand {
             pictures: b.tile_images.clone(),
@@ -92,7 +112,10 @@ fn head_of(b: &SeriesButtonPart, directors: Vec<String>) -> Head {
         watched: b.watched,
         favorite: b.favorite,
         fav_caption: b.favorite_caption.clone(),
-        download: None,
+        // `titleActionRow(downloadShown: model.downloadButtonShow, downloadEntries: nil)`: always the resting arrow, a press
+        // opens the episode selection.
+        download: load.then_some(swiftly_vm::DownloadState::Nothing),
+        download_share: None,
         // The line under the title: Direct Play, rating, age (`DetailView.swift:578`).
         proof: if b.proof.visible
             || matches!(b.proof.phase, swiftly_vm::ProofPhase::Waiting)
@@ -110,22 +133,25 @@ fn head_of(b: &SeriesButtonPart, directors: Vec<String>) -> Head {
         },
         // Like the Mac (`proof.phase != .settled`): the playback chip's slot is held from frame 1, whatever else is known.
         proof_pending: !b.proof.visible && matches!(b.proof.phase, swiftly_vm::ProofPhase::Waiting),
+        proof_quiet: !b.proof.visible && matches!(b.proof.phase, swiftly_vm::ProofPhase::Settled),
+        more_open: false,
         message: b.message.clone(),
         trailer: false,
         versions: false,
+        share: None,
     }
 }
 
 fn episode_size(form: Form) -> (f32, f32) {
     match form {
         Form::Touch => (touch::EPISODE_WIDTH, touch::EPISODE_HEIGHT),
-        Form::Desktop => (160.0, 90.0),
+        Form::Desktop => CAT_STILL,
         Form::Tv => (320.0, 180.0),
     }
 }
 
 /// One episode: still with progress bar or watched check, "N. Name" and the quiet line (`EpisodeRow` of the Swift list).
-fn episode_node(k: &Kit, e: &EpisodeRow, key: &str) -> Node {
+fn episode_node(k: &Kit, device: &Device, e: &EpisodeRow, key: &str) -> Node {
     let lk = &k.lk;
     let (w, h) = episode_size(lk.form);
     let mut img = k
@@ -160,20 +186,12 @@ fn episode_node(k: &Kit, e: &EpisodeRow, key: &str) -> Node {
             .padding(ins(0.0, 0.0, 6.0, 6.0));
         img = img.overlay(check, Alignment::BOTTOM_TRAILING);
     }
-    let name = match e.number {
-        Some(n) => format!("{n}. {}", e.title),
-        None => e.title.clone(),
-    };
+    let (name, second) = episode_words(e);
     let tcolor = if e.watched {
         color::TEXT_SECONDARY
     } else {
         color::TEXT_PRIMARY
     };
-    let second = e
-        .remaining
-        .clone()
-        .or_else(|| e.runtime.clone())
-        .unwrap_or_default();
     let text_w = (k.env.size.w - 2.0 * lk.edge - w - 14.0).max(120.0);
     if lk.form == Form::Tv {
         let mut n = Node::vstack(
@@ -195,74 +213,7 @@ fn episode_node(k: &Kit, e: &EpisodeRow, key: &str) -> Node {
         return n;
     }
     if lk.form == Form::Desktop {
-        // Download and More appear under the pointer (`SeriesView.swift:817`: "a pointer cannot swipe"). They are
-        // always in the layout and only faded, so the text does not reflow on hover: 18 wide, 14 apart, 12 from the
-        // text, 2 down.
-        let quiet = color(color::TEXT_SECONDARY);
-        let hidden = Color::new(quiet.r, quiet.g, quiet.b, 0.0);
-        let mut icons = Vec::new();
-        if crate::live::current().is_none_or(|w| w.download_button()) {
-            icons.push(
-                crate::detail_screen::focus_tint(
-                    k.icons.node("arrow-circle-down", 18.0, true, quiet),
-                    hidden,
-                    quiet,
-                )
-                .key(format!("epload:{}", e.id).as_str())
-                .on_tap(Action::from("download"))
-                .tooltip(swiftly_l10n::tr("Laden")),
-            );
-        }
-        icons.push(
-            crate::detail_screen::focus_tint(
-                k.icons.node("dots-three", 18.0, true, quiet),
-                hidden,
-                quiet,
-            )
-            .key(format!("epmore:{}", e.id).as_str())
-            .on_tap(Action::from(format!("epmenu:{}", e.id).as_str()))
-            .tooltip(swiftly_l10n::tr("Mehr")),
-        );
-        let icon_w = 18.0 * icons.len() as f32 + 14.0 * (icons.len() as f32 - 1.0) + 12.0;
-        let icons = Node::hstack(Align::Start, Some(14.0), icons).padding(ins(2.0, 12.0, 0.0, 0.0));
-        let still = k.art.node_blur(
-            e.image.as_ref(),
-            e.image_blur_hash.as_deref(),
-            true,
-            &e.id,
-            w,
-            h,
-            10.0,
-        );
-        let shown = if e.watched {
-            Some(1.0)
-        } else {
-            e.progress.filter(|p| *p > 0.0)
-        };
-        let still = match shown {
-            Some(p) => {
-                // The still is drawn with a corner of 10: the bar follows the same mask.
-                let bar = crate::home::progress_bar(w, 10.0, p);
-                still.overlay(bar, Alignment::BOTTOM_LEADING)
-            }
-            None => still,
-        };
-        // Hover fills the whole row with `groupsArea` (`timeFloat`); a right click opens the menu.
-        return mac_episode_row(
-            k,
-            still,
-            &name,
-            &second,
-            e.watched,
-            e.overview.as_deref(),
-            Some((icons, icon_w)),
-        )
-        .key(key)
-        .on_tap(Action::from(format!("episode:{}", e.id).as_str()))
-        .on_secondary(Action::from(format!("tilemenu:{}", e.id).as_str()))
-        .hover_surface(color(color::SURFACE_GROUP), 12.0)
-        .hoverable()
-        .press_style(swiftly_ui::interact::PressStyle::Row);
+        return catalyst_episode_row(k, device, e, key, RowOf::Server);
     }
     let text = Node::vstack(
         Align::Start,
@@ -286,121 +237,310 @@ fn episode_node(k: &Kit, e: &EpisodeRow, key: &str) -> Node {
         .on_tap(Action::from(format!("episode:{}", e.id).as_str()))
 }
 
-/// The Mac's episode list column (`maxWidth` 820) and the width it gets on this page: never wider than the page between
-/// its margins, so a narrow window does not push the rows past the right edge.
-const EPISODE_ROW_MAX: f32 = 820.0;
-
-fn episode_row_width(k: &Kit) -> f32 {
-    capped(EPISODE_ROW_MAX, k.env.size.w, k.lk.edge)
+/// The name of a row with its number, and the quiet line under it.
+fn episode_words(e: &EpisodeRow) -> (String, String) {
+    let name = match e.number {
+        Some(n) => format!("{n}. {}", e.title),
+        None => e.title.clone(),
+    };
+    let second = e.remaining.clone().or_else(|| e.runtime.clone());
+    (name, second.unwrap_or_default())
 }
 
-/// The body of the Mac `EpisodeRow`, shared by the library series page and the Seerr title page, so both list episodes
-/// the same way: the still (160 x 90, the caller adds its bars and marks), 16 apart, 10 around (the row is 110 high,
-/// 820 wide, radius 12); the title 15 semibold with the runtime (12 very quiet) and, when watched,
-/// `check-circle.fill` 14; the overview 13 quiet, three lines, 5 below. `tools` is the pointer-only icon column and its
-/// width (the library page's Download and More); the caller adds key, taps and hover.
-pub(crate) fn mac_episode_row(
-    k: &Kit,
-    still: Node,
-    name: &str,
-    second: &str,
-    watched: bool,
-    overview: Option<&str>,
-    tools: Option<(Node, f32)>,
-) -> Node {
-    let lk = &k.lk;
-    let (w, _) = episode_size(Form::Desktop);
-    let mut head = vec![txt(
-        k.cx,
-        name,
-        weight(lk.body, 15.0, 600),
-        color::TEXT_PRIMARY,
-        Some(2),
-    )];
-    if !second.is_empty() {
-        head.push(txt(
+/// The Catalyst episode list is the iPad's: `readColumn` (700 + the rows' own margin 28 on both sides) with the rows in two
+/// columns (`SeriesView.episodeRows`: `Grid`, `horizontalSpacing: cardGap - 2 * margin` = -24).
+pub(crate) const CAT_EPISODE_COLUMN: f32 = 700.0 + 2.0 * 28.0;
+/// The still of a row (`Theme.episodeWidth` x `episodeHeight`) and the gap to its text (`Spacing.md`).
+pub(crate) const CAT_STILL: (f32, f32) = (148.0, 83.0);
+/// The width of one cell of the grid on a page `page_w` wide: both columns together are the read column, 24 overlap.
+fn cat_cell_width(page_w: f32) -> f32 {
+    (CAT_EPISODE_COLUMN.min(page_w) + 24.0) / 2.0
+}
+
+/// The detail line of an episode (`EpisodesRow.secondaryText`): the runtime, two spaces on a star of 10 and the rating.
+fn episode_detail(k: &Kit, second: &str, rating: Option<&str>) -> Node {
+    let word = |s: &str| {
+        crate::home::tabular_text(
             k.cx,
-            second,
-            weight(lk.small, 12.0, 400),
+            s,
+            weight(k.lk.small, 12.0, 400),
             color::TEXT_TERTIARY,
             Some(1),
-        ));
+            swiftly_text::Align::Start,
+        )
+    };
+    let Some(rating) = rating else {
+        return word(second);
+    };
+    let star = k
+        .icons
+        .node("star.fill", 10.0, false, color(color::TEXT_TERTIARY));
+    let shown = Node::hstack(Align::Center, Some(3.0), vec![star, word(rating)]);
+    if second.is_empty() {
+        return shown;
     }
-    if watched {
-        head.push(k.icons.node(
-            "check-circle.fill",
-            14.0,
-            false,
-            color(color::TEXT_TERTIARY),
-        ));
+    Node::hstack(Align::Center, Some(6.0), vec![word(second), shown])
+}
+
+/// Where a row of the Catalyst list comes from.
+#[derive(Clone, Copy, PartialEq)]
+enum RowOf {
+    /// The server's list: with its picture and the menu.
+    Server,
+    /// A download of this device while the server gives no list, with the picture saved beside it: it only plays
+    /// (`SeriesView.episodesHere`), everything else would ask the server.
+    Device(Option<swiftly_ui::ImageId>),
+}
+
+/// One row of the Catalyst list (`EpisodesRowsLayout`): the still 148 x 83, 12 apart the text (title 15 semibold two lines,
+/// the detail line and the description 12 very quiet), 14 above and below, the page margin 28 on both sides; the cell is
+/// `cat_cell_width` wide. The row carries no buttons, as on the Mac: everything beside playing is in the menu of a right click
+/// or of the menu key.
+fn catalyst_episode_row(k: &Kit, device: &Device, e: &EpisodeRow, key: &str, of: RowOf) -> Node {
+    let lk = &k.lk;
+    let (name, second) = episode_words(e);
+    let (name, second) = (name.as_str(), second.as_str());
+    let (w, h) = CAT_STILL;
+    let corner = 16.0;
+    let mut still = match of {
+        RowOf::Device(Some(saved)) => Node::image(saved, w, h, corner),
+        _ => k.art.node_blur(
+            e.image.as_ref(),
+            e.image_blur_hash.as_deref(),
+            true,
+            &e.id,
+            w,
+            h,
+            corner,
+        ),
+    };
+    if let Some(p) = e.progress.filter(|p| *p > 0.0 && !e.watched) {
+        still = still.overlay(
+            crate::home::progress_bar(w, corner, p),
+            Alignment::BOTTOM_LEADING,
+        );
     }
-    let mut lines = vec![Node::hstack(Align::Center, Some(8.0), head)];
-    if let Some(o) = overview.filter(|o| !o.is_empty()) {
-        lines.push(txt(
+    if e.watched {
+        // `watchedCheckmark`: the check alone says it, the picture keeps its full colour.
+        still = still.overlay(
+            k.icons
+                .node("check", 11.0, true, color(color::TEXT_PRIMARY))
+                .frame(Some(18.0), Some(18.0), Alignment::CENTER)
+                .background(
+                    Node::rect(rgba(color::SURFACE_BASE, 0.78), 9.0),
+                    Alignment::CENTER,
+                )
+                .padding(ins(5.0, 0.0, 0.0, 5.0)),
+            Alignment::TOP_TRAILING,
+        );
+    }
+    if device.done.contains(&e.id) {
+        // Downloaded: a small round arrow in the picture's corner, so the list shows which episodes are on the device.
+        still = still.overlay(
+            k.icons
+                .node("arrow-circle-down.fill", 16.0, false, Color::WHITE)
+                .padding(ins(0.0, 0.0, 6.0, 6.0)),
+            Alignment::BOTTOM_TRAILING,
+        );
+    }
+    // Without a file on the server, or offline without one on this device: nothing to play, so no click and no menu.
+    let away = device.out_of_reach(&e.id);
+    let rests = e.missing || away;
+    let bare = rests || of != RowOf::Server;
+    let cell = cat_cell_width(k.env.size.w);
+    let text_w = (cell - 2.0 * lk.edge - w - 12.0).max(60.0);
+    let mut lines = vec![
+        txt_onest(
             k.cx,
-            o,
-            weight(lk.small, 13.0, 400),
-            color::TEXT_SECONDARY,
-            Some(3),
+            name,
+            weight(lk.body, 15.0, 600),
+            if e.watched {
+                color::TEXT_SECONDARY
+            } else {
+                color::TEXT_PRIMARY
+            },
+            Some(2),
+        )
+        .frame(Some(text_w), None, Alignment::LEADING),
+    ];
+    if !second.is_empty() || e.rating.is_some() {
+        lines.push(episode_detail(k, second, e.rating.as_deref()).frame(
+            Some(text_w),
+            None,
+            Alignment::LEADING,
         ));
     }
-    let tools_w = tools.as_ref().map_or(0.0, |t| t.1);
-    let row_w = episode_row_width(k);
-    let text = Node::vstack(Align::Start, Some(5.0), lines).frame(
-        Some((row_w - 20.0 - w - 16.0 - tools_w).max(0.0)),
-        None,
-        Alignment::TOP_LEADING,
-    );
-    let mut kids = vec![still, text];
-    kids.extend(tools.map(|t| t.0));
-    Node::hstack(Align::Start, Some(16.0), kids)
-        .padding(ins(10.0, 10.0, 10.0, 10.0))
-        .frame(Some(row_w), Some(110.0), Alignment::TOP_LEADING)
+    if let Some(o) = e.overview.as_deref().filter(|o| !o.is_empty()) {
+        lines.push(
+            txt_onest(
+                k.cx,
+                o,
+                weight(lk.small, 12.0, 400),
+                color::TEXT_TERTIARY,
+                Some(2),
+            )
+            .frame(Some(text_w), None, Alignment::LEADING),
+        );
+    }
+    let text = Node::vstack(Align::Start, Some(SPACE_XS), lines);
+    let row = Node::hstack(Align::Start, Some(12.0), vec![still, text])
+        .padding(ins(14.0, lk.edge, 14.0, lk.edge))
+        .frame(Some(cell), None, Alignment::TOP_LEADING)
+        .key(key);
+    if rests {
+        // A placeholder the server knows without a file is dimmed to 0.55, one out of reach offline to 0.45.
+        let missing = if e.missing { 0.55 } else { 1.0 };
+        let share = if away { 0.45 * missing } else { missing };
+        return row.opacity(share, swiftly_ui::Motion::Instant);
+    }
+    let row = row.on_tap(Action::from(format!("episode:{}", e.id).as_str()));
+    let row = if bare {
+        row
+    } else {
+        row.on_secondary(Action::from(format!("tilemenu:{}", e.id).as_str()))
+    };
+    let row = match episode_value(device, e) {
+        Some(v) => row.a11y(
+            swiftly_ui::a11y::A11yNode::new("", swiftly_ui::a11y::Role::Button, "")
+                .merged()
+                .with_value(v),
+        ),
+        None => row,
+    };
+    crate::forms::row_wash(row)
+        .hoverable()
+        .press_style(swiftly_ui::interact::PressStyle::Row)
+        .focusable(focus_id(key), Some(FocusLook::tile(12.0)))
+}
+
+/// What a screen reader says after an episode's words (the row's `accessibilityValue` in `EpisodesRow`): watched or how far, and
+/// "geladen" for one on this device. The marks on the picture carry no words of their own.
+fn episode_value(device: &Device, e: &EpisodeRow) -> Option<String> {
+    let seen = if e.watched {
+        Some(swiftly_l10n::t("Gesehen"))
+    } else {
+        // Only from one percent: "zero percent watched" tells nothing.
+        e.progress
+            .map(|p| (p * 100.0) as i64)
+            .filter(|n| *n >= 1)
+            .map(|n| swiftly_l10n::t_args("%lld Prozent gesehen", &[swiftly_l10n::Arg::Int(n)]))
+    };
+    let here = device
+        .done
+        .contains(&e.id)
+        .then(|| swiftly_l10n::t("geladen"));
+    let said: Vec<String> = seen.into_iter().chain(here).collect();
+    (!said.is_empty()).then(|| said.join(", "))
+}
+
+/// `DisturbHint` under the tabs: 40 below them (`statusInlineTop`), centred on `width` points.
+fn tab_hint(k: &Kit, retry: &str, width: f32) -> Node {
+    disturb_hint(k, retry, width).padding(ins(40.0, 0.0, 0.0, 0.0))
+}
+
+/// The hint, and under it the episodes that lie on this device: a downloaded one always plays, also when the server is away.
+fn hint_and_here(k: &Kit, d: &Data, retry: &str, width: f32) -> Node {
+    let hint = tab_hint(k, retry, width);
+    if d.here.is_empty() {
+        return hint;
+    }
+    k.cx.kept.borrow_mut().begin_build();
+    let px = |v: f32| (v * k.env.scale).round().max(1.0) as u32;
+    let space = (px(CAT_STILL.0), px(CAT_STILL.1));
+    let rows = d.here.iter().enumerate().map(|(i, e)| {
+        let of = RowOf::Device(d.device.picture(k.cx, &e.id, space));
+        catalyst_episode_row(k, &d.device, e, &format!("here:{i}"), of)
+    });
+    let mut kids = vec![hint];
+    kids.extend(row_pairs(k, rows.collect(), "here-pair"));
+    Node::vstack(Align::Start, Some(0.0), kids)
+}
+
+/// Catalyst: two columns of rows (`Grid`, the second column starts 24 before the first one ends), no gap between the rows
+/// (each carries its own 14 above and below).
+fn row_pairs(k: &Kit, rows: Vec<Node>, name: &str) -> Vec<Node> {
+    let cell = cat_cell_width(k.env.size.w);
+    let mut it = rows.into_iter();
+    let mut pairs = Vec::new();
+    while let Some(first) = it.next() {
+        let mut pair = vec![first.frame(Some(cell - 24.0), None, Alignment::TOP_LEADING)];
+        pair.extend(it.next());
+        // The rows the link brings fade in, and the link glides under them (`withAnimation(Theme.reveal)`).
+        let at = pairs.len();
+        pairs.push(
+            Node::hstack(Align::Start, Some(0.0), pair).listed(format!("{name}:{at}").as_str()),
+        );
+    }
+    pairs
+}
+
+/// The rows of the finished downloads of `series`, of the season `season` when one is picked.
+fn rows_here(device: &Device, series: &str, season: Option<i64>) -> Vec<EpisodeRow> {
+    swiftly_downloads::DownloadRules::episodes_here(&device.loaded, series, season)
+        .into_iter()
+        .map(|e| EpisodeRow {
+            id: e.id.clone(),
+            number: e.episode,
+            title: e.title.clone(),
+            code: None,
+            overview: None,
+            rating: None,
+            runtime: e.runtime_ticks.filter(|t| *t >= 600_000_000).map(|t| {
+                swiftly_vm::minutes_text(swiftly_l10n::current_locale(), t as f64 / 10_000_000.0)
+            }),
+            remaining: None,
+            progress: e
+                .point_ticks
+                .zip(e.runtime_ticks)
+                .filter(|(at, all)| *at > 0 && *all > 0)
+                .map(|(at, all)| (at as f32 / all as f32).min(1.0)),
+            watched: e.watched,
+            image: None,
+            image_blur_hash: None,
+            missing: false,
+        })
+        .collect()
+}
+
+/// A row of the list while the season loads (`EpisodesPlaceholder`): the still and the bars of a title and a detail line, each
+/// `Spacing.xs` thinner above and below than the line it stands for.
+fn episode_placeholder(k: &Kit) -> Node {
+    let bar = |s: &str, size: f32, bold: u16| {
+        let style = swiftly_text::TextStyle::from(weight(k.lk.body, size, bold)).onest();
+        let line =
+            k.cx.measure_text(s, &style, Some(1), swiftly_layout::Proposal::NIL);
+        crate::home::load_field(line.w, line.h - 2.0 * SPACE_XS, 3.0).frame(
+            Some(line.w),
+            Some(line.h),
+            Alignment::CENTER,
+        )
+    };
+    let bars = vec![bar("10. Folgentitel", 15.0, 600), bar("45 min", 12.0, 400)];
+    Node::hstack(
+        Align::Start,
+        Some(SPACE_MD),
+        vec![
+            crate::home::load_field(CAT_STILL.0, CAT_STILL.1, k.lk.corner),
+            Node::vstack(Align::Start, Some(SPACE_XS), bars),
+        ],
+    )
+    .padding(ins(14.0, k.lk.edge, 14.0, k.lk.edge))
 }
 
 fn episodes_section(k: &Kit, d: &Data) -> Node {
     let lk = &k.lk;
-    let row_w = episode_row_width(k);
     let (w, h) = episode_size(lk.form);
     let ep = &d.episodes;
+    // What stands in place of the rows is centred on their column.
+    let column = CAT_EPISODE_COLUMN.min(k.env.size.w);
+    // The seasons failed and there are no rows: the hint retries the whole load.
+    if lk.form == Form::Desktop && d.seasons.disturbed && d.seasons.seasons.is_empty() {
+        return hint_and_here(k, d, "retry-seasons", column);
+    }
     match ep.status {
         EpisodesStatus::Loading if lk.form == Form::Desktop => {
-            // Three placeholder rows: still 160 x 90 and bars 220 x 14 and 90 x 11 (`SeriesView.swift:397`).
-            let rows: Vec<Node> = (0..3)
-                .map(|_| {
-                    let bars = Node::vstack(
-                        Align::Start,
-                        Some(8.0),
-                        vec![
-                            Node::rect(color(color::SURFACE_CONTROL), 3.0).frame(
-                                Some(220.0),
-                                Some(14.0),
-                                Alignment::CENTER,
-                            ),
-                            Node::rect(color(color::SURFACE_CONTROL), 3.0).frame(
-                                Some(90.0),
-                                Some(11.0),
-                                Alignment::CENTER,
-                            ),
-                        ],
-                    );
-                    Node::hstack(
-                        Align::Start,
-                        Some(16.0),
-                        vec![
-                            Node::rect(color(color::SURFACE_CONTROL), 10.0).frame(
-                                Some(w),
-                                Some(h),
-                                Alignment::CENTER,
-                            ),
-                            bars,
-                        ],
-                    )
-                    .padding(ins(10.0, 10.0, 10.0, 10.0))
-                    .frame(Some(row_w), Some(110.0), Alignment::TOP_LEADING)
-                })
-                .collect();
-            Node::vstack(Align::Start, Some(6.0), rows).padding(ins(0.0, lk.edge - 10.0, 0.0, 0.0))
+            let rows = (0..4).map(|_| episode_placeholder(k)).collect();
+            Node::vstack(Align::Start, Some(0.0), rows)
         }
         EpisodesStatus::Loading => {
             let rows: Vec<Node> = (0..4)
@@ -412,20 +552,16 @@ fn episodes_section(k: &Kit, d: &Data) -> Node {
                 .collect();
             Node::vstack(Align::Start, Some(0.0), rows)
         }
-        EpisodesStatus::Empty if lk.form == Form::Desktop => txt_center(
+        EpisodesStatus::Empty if lk.form == Form::Desktop => crate::home::status_line(
             k.cx,
-            // `SeriesView.swift:344`: without seasons "Keine Folgen", with them the season is empty.
+            // Without seasons "Keine Folgen", with them the season is empty.
             if d.seasons.seasons.is_empty() {
                 swiftly_l10n::tr("Keine Folgen")
             } else {
                 swiftly_l10n::tr("Keine Folgen in dieser Staffel")
             },
-            weight(lk.body, 15.0, 400),
-            color::TEXT_TERTIARY,
-            1,
-        )
-        .frame(Some(row_w), Some(200.0), Alignment::TOP)
-        .padding(ins(40.0, lk.edge, 0.0, 0.0)),
+            column,
+        ),
         EpisodesStatus::Empty => txt(
             k.cx,
             swiftly_l10n::tr("Keine Folgen in dieser Staffel"),
@@ -435,44 +571,7 @@ fn episodes_section(k: &Kit, d: &Data) -> Node {
         )
         .padding(ins(24.0, lk.edge, 24.0, lk.edge)),
         EpisodesStatus::Disturbed if lk.form == Form::Desktop => {
-            // `DisturbHint` (`MacComponents.swift`): the symbol, the 20 semibold title, the sentence in very quiet 15 (262
-            // wide) and the accent retry 44 high, centred over the page, 40 below the tabs' gap.
-            let trouble = crate::net::page_trouble(swiftly_l10n::tr(
-                "%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?",
-            ));
-            let col = Node::vstack(
-                Align::Center,
-                Some(0.0),
-                vec![
-                    k.icons
-                        .node("hard-drive-x", 30.0, true, color(color::TEXT_SECONDARY))
-                        .padding(ins(0.0, 0.0, 14.0, 0.0)),
-                    txt_center(k.cx, &trouble.0, lk.rail, color::TEXT_PRIMARY, 1)
-                        .padding(ins(0.0, 0.0, 6.0, 0.0)),
-                    txt_center(k.cx, &trouble.1, lk.body, color::TEXT_TERTIARY, 3).frame(
-                        Some(262.0),
-                        None,
-                        Alignment::CENTER,
-                    ),
-                    txt_center(
-                        k.cx,
-                        swiftly_l10n::tr("Erneut versuchen"),
-                        weight(lk.body, 15.0, 500),
-                        crate::look_glow::accent(),
-                        1,
-                    )
-                    .frame(None, Some(44.0), Alignment::CENTER)
-                    .padding(ins(6.0, 0.0, 0.0, 0.0))
-                    .key("retry")
-                    .on_tap(Action::from("retry-episodes")),
-                ],
-            );
-            col.frame(
-                Some((k.env.size.w - 2.0 * lk.edge).max(262.0)),
-                None,
-                Alignment::TOP,
-            )
-            .padding(ins(40.0, lk.edge, 0.0, 0.0))
+            hint_and_here(k, d, "retry-episodes", column)
         }
         EpisodesStatus::Disturbed => {
             let (title, text) =
@@ -493,7 +592,7 @@ fn episodes_section(k: &Kit, d: &Data) -> Node {
                     .rows
                     .iter()
                     .enumerate()
-                    .map(|(i, e)| episode_node(k, e, &format!("ep:{i}")))
+                    .map(|(i, e)| episode_node(k, &d.device, e, &format!("ep:{i}")))
                     .collect();
                 let strip = Node::hstack(Align::Start, Some(lk.tile_gap), kids).padding(ins(
                     swiftly_ui::tuning::FOCUS_HEADROOM_PT,
@@ -513,32 +612,46 @@ fn episodes_section(k: &Kit, d: &Data) -> Node {
                     .rows
                     .iter()
                     .enumerate()
-                    .map(|(i, e)| episode_node(k, e, &format!("ep:{i}")))
+                    .map(|(i, e)| episode_node(k, &d.device, e, &format!("ep:{i}")))
                     .collect();
                 if lk.form == Form::Desktop {
-                    // The list is shifted by -10 so the stills meet the page edge; rows are 6 apart; "Mehr Folgen"
-                    // (14 semibold, accent, 12 above and below) follows while the core has more to show.
-                    let list = Node::vstack(Align::Start, Some(6.0), rows).padding(ins(
-                        0.0,
-                        lk.edge - 10.0,
-                        0.0,
-                        0.0,
-                    ));
-                    if !ep.more_available {
-                        return list;
+                    let mut pairs = Vec::new();
+                    if d.device.offline {
+                        let words = txt_onest(
+                            k.cx,
+                            swiftly_l10n::tr(
+                                "Du bist offline. Abspielen geht nur mit geladenen Folgen.",
+                            ),
+                            weight(lk.small, 13.0, 400),
+                            color::TEXT_SECONDARY,
+                            None,
+                        );
+                        pairs.push(
+                            Node::vstack(Align::Start, Some(0.0), vec![words])
+                                .padding(ins(0.0, lk.edge, SPACE_SM, lk.edge))
+                                .listed("episodes-offline"),
+                        );
                     }
-                    let more = txt(
-                        k.cx,
-                        swiftly_l10n::tr("Mehr Folgen"),
-                        weight(lk.body, 14.0, 600),
-                        crate::look_glow::accent(),
-                        Some(1),
-                    )
-                    .padding(ins(12.0, lk.edge, 12.0, 0.0))
-                    .key("more-episodes")
-                    .on_tap(Action::from("more-episodes"))
-                    .press_style(swiftly_ui::interact::PressStyle::Button);
-                    return Node::vstack(Align::Start, Some(0.0), vec![list, more]);
+                    pairs.extend(row_pairs(k, rows, "episode-pair"));
+                    if ep.more_available {
+                        let more = txt_onest(
+                            k.cx,
+                            swiftly_l10n::tr("Weitere Folgen anzeigen"),
+                            weight(lk.body, 15.0, 600),
+                            crate::look_glow::accent(),
+                            Some(1),
+                        )
+                        // `MoreEpisodesLink`: the word in the middle of the column, 56 high.
+                        .frame(Some(column), Some(56.0), Alignment::CENTER)
+                        .key("more-episodes")
+                        .on_tap(Action::from("more-episodes"))
+                        .press_style(swiftly_ui::interact::PressStyle::Button);
+                        pairs.push(
+                            Node::vstack(Align::Start, Some(0.0), vec![more])
+                                .listed("episodes-more"),
+                        );
+                    }
+                    return Node::vstack(Align::Start, Some(0.0), pairs).key("episode-pairs");
                 }
                 Node::vstack(Align::Start, Some(0.0), rows)
             }
@@ -549,13 +662,22 @@ fn episodes_section(k: &Kit, d: &Data) -> Node {
 /// The page tabs (`PageTab`): the first is the season name with a chevron, then Besetzung, Ähnliches, Extras.
 /// Design name: PageTab
 fn tabs(k: &Kit, d: &Data, sx: &UiState) -> Node {
-    let lk = &k.lk;
     let mut labels: Vec<(String, bool)> = vec![(
         d.seasons
             .seasons
             .iter()
             .find(|s| Some(&s.id) == d.seasons.selected.as_ref())
-            .map_or_else(|| swiftly_l10n::tr("Folgen").to_owned(), |s| s.name.clone()),
+            .map_or_else(
+                // `SeriesView.swift:168`: with seasons but none chosen yet the tab reads "Staffel", without seasons "Folgen".
+                || {
+                    if d.seasons.seasons.is_empty() {
+                        swiftly_l10n::tr("Folgen").to_owned()
+                    } else {
+                        swiftly_l10n::tr("Staffel").to_owned()
+                    }
+                },
+                |s| s.name.clone(),
+            ),
         // The core's rule (`chevron`): decided from facts that are there in frame 1, the same on every platform.
         d.seasons.chevron,
     )];
@@ -565,6 +687,19 @@ fn tabs(k: &Kit, d: &Data, sx: &UiState) -> Node {
     // row never changes when they arrive (the word lights up in place).
     let extras = !d.more.extras.is_empty();
     labels.push((swiftly_l10n::tr("Extras").into(), false));
+    tab_row(k, &labels, !extras, sx, sx.menu.boxed().is_some())
+}
+
+/// The row itself, shared with the Seerr title page (`SwiftlyPageTabs`): the words with their chevron, the last one invisible
+/// while `last_hidden`; `open` turns the chevron up.
+pub(crate) fn tab_row(
+    k: &Kit,
+    labels: &[(String, bool)],
+    last_hidden: bool,
+    sx: &UiState,
+    open: bool,
+) -> Node {
+    let lk = &k.lk;
     let mac = lk.form == Form::Desktop;
     let size = if lk.form == Form::Tv {
         34.0
@@ -573,15 +708,14 @@ fn tabs(k: &Kit, d: &Data, sx: &UiState) -> Node {
     } else {
         17.0
     };
+    let mut tabs = Vec::new();
     let kids: Vec<Node> = labels
         .iter()
         .enumerate()
-        .map(|(i, (s, chevron))| {
+        .filter_map(|(i, (s, chevron))| {
             let on = usize::from(sx.tab) == i;
-            let hidden = i == 3 && !extras;
-            // `TabButton`: the word turns bright under the pointer as well.
-            let lit = on || (mac && sx.hover_tab == Some(i as u8));
-            let c = if lit {
+            let hidden = last_hidden && i + 1 == labels.len();
+            let c = if on {
                 color::TEXT_PRIMARY
             } else {
                 color::TEXT_SECONDARY
@@ -589,16 +723,29 @@ fn tabs(k: &Kit, d: &Data, sx: &UiState) -> Node {
             // The tab is as wide as its word, the chevron and the gap: a long season name ("Staffel 13") must never be
             // squeezed into what the row proposes for the half of the pair (`fixedSize`).
             // A season name longer than 320 pt (a custom name) is cut with an ellipsis, so the row of tabs never runs out of the window.
-            let style = weight(lk.rail, size, 600);
+            // `Theme.listTitle` is `Font.app(15, semibold)`: Inter without tracking (the rail's -0.4 is the heading's, not the tab's).
+            // Reference is now Catalyst build 61: `SwiftlyPageTabs` sets `labelButton` through the `.app` typeface (Onest on
+            // Catalyst, no tracking): "Staffel 2" read 3 pt short in Inter.
+            // `labelButton` carries tracking 0.14 (`Tokens.generated.swift`): "Ähnliches" starts 1.5 pt and "Extras" 3 pt
+            // further right on Catalyst build 61 than with none.
+            let style = swiftly_design::TextStyle {
+                tracking: if mac { 0.14 } else { lk.rail.tracking },
+                ..weight(lk.rail, size, 600)
+            };
+            let family = |st: swiftly_text::TextStyle| if mac { st.onest() } else { st };
             let natural =
                 k.cx.measure_text(
                     s,
-                    &swiftly_text::TextStyle::from(style),
+                    &family(swiftly_text::TextStyle::from(style)),
                     Some(1),
                     swiftly_layout::Proposal::NIL,
                 )
                 .w;
-            let word = txt(k.cx, s, style, c, Some(1));
+            let word = if mac {
+                crate::detail_screen::txt_onest(k.cx, s, style, c, Some(1))
+            } else {
+                txt(k.cx, s, style, c, Some(1))
+            };
             let word = if natural > 320.0 {
                 word.frame(Some(320.0), None, Alignment::LEADING)
             } else {
@@ -609,56 +756,47 @@ fn tabs(k: &Kit, d: &Data, sx: &UiState) -> Node {
                 // Mac: the chevron points up while the season list is open (`chevronOpen`).
                 let name = if !mac {
                     "caret-right"
-                } else if sx.menu.is_open() {
+                } else if open {
                     "caret-up"
                 } else {
                     "caret-down"
                 };
                 row.push(
                     k.icons
-                        .node(name, if mac { 11.0 } else { size * 0.7 }, true, color(c)),
+                        .node(name, if mac { 12.0 } else { size * 0.7 }, true, color(c)),
                 );
             }
             let key = format!("tab:{i}");
-            let mut n = Node::hstack(Align::Center, Some(5.0), row).frame(
+            // `tabChevronGap` 5 plus the glyph's own side room: the tab stood 5 px short of the reference (Staffel 2 underline 134 vs 139).
+            let mut n = Node::hstack(Align::Center, Some(if mac { 6.8 } else { 4.0 }), row).frame(
                 None,
-                Some(if mac { 26.0 } else { 44.0 }),
+                Some(if mac { 18.0 } else { 44.0 }),
                 Alignment::CENTER,
             );
             if mac {
-                // 11 below the word, the open tab carries a 2 pt white line (`TabButton`).
-                let line = Node::rect(
-                    if on {
-                        color(color::TEXT_PRIMARY)
-                    } else {
-                        Color::CLEAR
-                    },
-                    0.0,
-                )
-                .frame(None, Some(2.0), Alignment::CENTER);
-                n = n
-                    .padding(ins(0.0, 0.0, 11.0, 0.0))
-                    .overlay(wide(line, Alignment::BOTTOM), Alignment::BOTTOM);
+                tabs.push(crate::forms::Tab {
+                    key,
+                    label: s.clone(),
+                    // The word's own line (18) over 12 of air then the line, as the Mac's `Text` + `.padding(.bottom, md)`; the
+                    // 6 above keep the word where the 26 high row held it (measured against the Mac picture).
+                    face: n.padding(ins(6.0, 0.0, 12.0, 0.0)),
+                    w: natural.min(320.0) + if *chevron { 6.8 + 12.0 } else { 0.0 },
+                    shown: !hidden,
+                });
+                return None;
             }
             if hidden {
-                return n.opacity(0.0, swiftly_ui::Motion::Instant);
+                return Some(n.opacity(0.0, swiftly_ui::Motion::Instant));
             }
             n = n.key(key.as_str()).on_tap(Action::from(key.as_str()));
-            if mac {
-                n = n.on_hover(Action::from(format!("tab-hover:{i}").as_str()));
-            }
             if lk.form == Form::Tv {
                 n = n.focusable(focus_id(key.as_str()), Some(FocusLook::tile(12.0)));
             }
-            n
+            Some(n)
         })
         .collect();
-    let row = Node::hstack(
-        Align::Center,
-        Some(if lk.form == Form::Tv { 48.0 } else { 28.0 }),
-        kids,
-    );
     if mac {
+        let row = crate::forms::tab_line(tabs, Some(usize::from(sx.tab)));
         // The hairline runs under the whole tab row, 820 wide from the 36 margin.
         let line = Node::rect(color(color::BORDER_HAIRLINE), 0.0).frame(
             None,
@@ -670,11 +808,35 @@ fn tabs(k: &Kit, d: &Data, sx: &UiState) -> Node {
             Some(0.0),
             vec![row, wide(line, Alignment::CENTER)],
         )
-        .frame(Some(episode_row_width(k)), None, Alignment::TOP_LEADING)
+        // Catalyst `SwiftlyPageTabs`: the hairline runs under the whole row, margin to margin.
+        .frame(
+            Some((k.env.size.w - 2.0 * lk.edge).max(0.0)),
+            None,
+            Alignment::TOP_LEADING,
+        )
         .padding(ins(0.0, lk.edge, 0.0, 0.0));
     }
-    row.padding(ins(0.0, lk.edge, 0.0, lk.edge))
+    Node::hstack(
+        Align::Center,
+        Some(if lk.form == Form::Tv { 48.0 } else { 28.0 }),
+        kids,
+    )
+    .padding(ins(0.0, lk.edge, 0.0, lk.edge))
 }
+
+/// What stands in one place in turn, under `key`: the old one fades out while the new one fades in with `motion`. What is
+/// there from the start does not fade.
+pub(crate) fn in_turn(content: Node, key: &str, motion: Motion) -> Node {
+    Node::vstack(Align::Start, Some(0.0), vec![content])
+        .appear_from(1.0, 0.0)
+        .exit_to(1.0, 0.0)
+        .opacity(1.0, motion)
+        .with_parent()
+        .key(key)
+}
+
+/// What a tab shows starts `Spacing.page` under the line of the tabs (the episodes bring their own room).
+const TAB_TOP: f32 = 20.0;
 
 fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) -> Node {
     let k = Kit {
@@ -683,10 +845,14 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
         lk: look(env),
         art,
         icons,
-        mood: (d.hold_mood, d.mood_fading.then(|| d.mood_fade.clone())),
+        hold_mood: d.hold_mood,
     };
     let lk = &k.lk;
-    let h = &d.head;
+    let head = Head {
+        more_open: sx.more_active(),
+        ..d.head.clone()
+    };
+    let h = &head;
     let bottom_pad = match lk.form {
         Form::Touch => 32.0 + env.safe.bottom,
         Form::Desktop => 40.0,
@@ -701,88 +867,86 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
         Form::Tv => vec![hero(&k, h, hero_buttons(&k, h, false))],
     };
     let section = match sx.tab {
-        0 => episodes_section(&k, d),
+        // A picked season (`SeriesView.selectSeason`: `withAnimation(Theme.reveal)`).
+        0 => in_turn(
+            episodes_section(&k, d),
+            &format!("season-pick:{}", d.season_pick),
+            feel::reveal(),
+        ),
         1 => {
-            if d.more.cast.is_empty() {
-                if lk.form == Form::Desktop && d.more.similar_loads {
-                    // `SeriesView.swift:281`: while the lists still load the area waits empty, 200 high.
-                    Node::fixed(0.0, 200.0)
-                } else if lk.form == Form::Desktop {
-                    txt(
-                        cx,
-                        swiftly_l10n::tr("Keine Besetzung hinterlegt."),
-                        weight(lk.body, 15.0, 400),
-                        color::TEXT_TERTIARY,
-                        Some(1),
-                    )
-                    .padding(ins(0.0, lk.edge, 0.0, 0.0))
-                    .frame(None, Some(200.0), Alignment::TOP_LEADING)
+            if !d.more.cast.is_empty() {
+                if lk.form == Form::Desktop {
+                    cast_grid(&k, &d.more.cast).padding(ins(TAB_TOP, 0.0, 0.0, 0.0))
                 } else {
-                    Node::fixed(0.0, 0.0)
+                    cast_rail(&k, &d.more.cast)
                 }
+            } else if lk.form != Form::Desktop {
+                Node::fixed(0.0, 0.0)
+            } else if d.more.similar_loads {
+                cast_grid_slot(&k).padding(ins(TAB_TOP, 0.0, 0.0, 0.0))
             } else {
-                cast_rail(&k, &d.more.cast)
+                crate::home::status_line(
+                    cx,
+                    swiftly_l10n::tr("Keine Besetzung hinterlegt."),
+                    env.size.w,
+                )
             }
         }
-        // `TitleRail(play: true)`: the extras are posters like the other rails.
+        3 if !d.more.extras.is_empty() && lk.form == Form::Desktop => {
+            // The row brings 12 of the 20 over its pictures along (its room for the hover).
+            extras_row(&k, &d.more.extras).padding(ins(TAB_TOP - 12.0, 0.0, 0.0, 0.0))
+        }
         3 if !d.more.extras.is_empty() => tile_rail(
             &k,
             "extras",
             swiftly_l10n::tr("Extras"),
             &d.more.extras,
-            lk.form != Form::Desktop,
+            true,
         ),
-        _ if lk.form == Form::Desktop && !d.more.similar.is_empty() => {
-            // `LazyVGrid`: tiles 150 wide, 16 apart, rows 20 apart.
-            let per = (((env.size.w - 2.0 * lk.edge + 16.0) / (lk.poster.w + 16.0)).floor()
-                as usize)
-                .max(1);
-            let rows: Vec<Node> = d
-                .more
-                .similar
-                .chunks(per)
-                .enumerate()
-                .map(|(r, c)| {
-                    Node::hstack(
-                        Align::Start,
-                        Some(16.0),
-                        c.iter()
-                            .enumerate()
-                            .map(|(i, t)| {
-                                poster_tile(&k, t, &format!("similar:{}", r * per + i), false)
-                            })
-                            .collect(),
+        _ if lk.form == Form::Desktop && !(d.more.similar.is_empty() && d.missing.is_empty()) => {
+            // The library's grid (`Theme.columns`): flexible tiles 12 apart, the rows 32.
+            let (m, g) = crate::pages_screen::page_grid(&k);
+            // Own titles first, then the ones Seerr could fetch.
+            let own = d.more.similar.iter().enumerate();
+            let missing = d.missing.iter().enumerate();
+            let size = swiftly_layout::Size::new(g.w, g.h);
+            let mut tiles = own
+                .map(|(i, t)| sized_tile(&k, t, &format!("similar:{i}"), false, size))
+                .chain(missing.map(|(i, t)| {
+                    crate::pages_screen::seerr_views::seerr_tile_card_w(
+                        &k,
+                        t,
+                        &format!("missing:{i}"),
+                        g.w,
                     )
-                })
-                .collect();
-            Node::vstack(Align::Start, Some(20.0), rows).padding(ins(0.0, lk.edge, 0.0, 0.0))
+                }));
+            let mut rows: Vec<Node> = Vec::new();
+            loop {
+                let row: Vec<Node> = tiles.by_ref().take(g.columns).collect();
+                if row.is_empty() {
+                    break;
+                }
+                rows.push(Node::hstack(Align::Start, Some(g.gap), row));
+            }
+            Node::vstack(Align::Start, Some(m.row_gap), rows)
+                .padding(ins(TAB_TOP, lk.edge, 0.0, 0.0))
+        }
+        _ if lk.form == Form::Desktop => {
+            if d.more.similar_failed {
+                tab_hint(&k, "retry-similar", env.size.w)
+            } else if d.more.similar_loads {
+                let (m, g) = crate::pages_screen::page_grid(&k);
+                crate::browse::grid_placeholder(&m, &g, 1).padding(ins(TAB_TOP, lk.edge, 0.0, 0.0))
+            } else {
+                crate::home::status_line(
+                    cx,
+                    swiftly_l10n::tr("Nichts Ähnliches gefunden."),
+                    env.size.w,
+                )
+            }
         }
         _ => {
-            if d.more.similar.is_empty() && lk.form == Form::Desktop && d.more.similar_loads {
-                Node::fixed(0.0, 200.0)
-            } else if d.more.similar.is_empty() && lk.form == Form::Desktop && d.more.similar_failed
-            {
-                // `DisturbHint(retry: refresh)`.
-                status_card(
-                    &k,
-                    "hard-drive-x",
-                    "Das ging schief.",
-                    swiftly_l10n::tr("Der Server antwortet nicht."),
-                    swiftly_l10n::tr("Erneut versuchen"),
-                    "retry-similar",
-                )
-                .frame(None, Some(200.0), Alignment::CENTER)
-            } else if d.more.similar.is_empty() && lk.form == Form::Desktop {
-                txt(
-                    cx,
-                    swiftly_l10n::tr("Nichts Ähnliches gefunden"),
-                    weight(lk.body, 15.0, 400),
-                    color::TEXT_TERTIARY,
-                    Some(1),
-                )
-                .padding(ins(0.0, lk.edge, 0.0, 0.0))
-                .frame(None, Some(200.0), Alignment::TOP_LEADING)
-            } else if d.more.similar.is_empty() {
+            if d.more.similar.is_empty() {
                 let s = if d.more.similar_failed {
                     swiftly_l10n::tr("Das ging schief. Der Server antwortet nicht.")
                 } else {
@@ -794,34 +958,60 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
                 tile_rail(
                     &k,
                     "similar",
-                    if lk.form == Form::Desktop {
-                        swiftly_l10n::tr("Ähnliches")
-                    } else {
-                        swiftly_l10n::tr("Ähnliche Titel")
-                    },
+                    swiftly_l10n::tr("Ähnliche Titel"),
                     &d.more.similar,
                     false,
                 )
             }
         }
     };
+    // The content of the tabs (`.animation(Theme.sectionSwitch, value: tab)`).
+    let section = in_turn(section, &format!("tab-content:{}", sx.tab), feel::section());
     let mut kids = head;
-    let (gap, top) = if lk.form == Form::Desktop {
-        (14.0, 34.0)
+    if lk.form == Form::Desktop {
+        // Catalyst `SeriesPageFrame`: the head block (8 under the action row, `xl` 24 over the tab row), the tabs, the content
+        // right under the tab line, then the watchers' strip as the frame's foot (`sm` above it).
+        // The foot glides to its new place when what stands over it changes: with the tab (`Theme.sectionSwitch`), with a
+        // season and with more episodes (`Theme.reveal`). The section and the empty node behind it say that it changed.
+        let picked = sx.watcher.as_deref();
+        let motion = if sx.tab_turned {
+            feel::section()
+        } else {
+            feel::reveal()
+        };
+        let list = format!("section-list:{}:{}", d.season_pick, d.episodes.rows.len());
+        let mut block = vec![
+            tabs(&k, d, sx),
+            section.glides(motion),
+            Node::fixed(0.0, 0.0).glides(motion).key(list.as_str()),
+        ];
+        if !d.more.watchers.is_empty() {
+            block.push(
+                crate::detail_screen::watchers_rail(&k, &d.more.watchers, picked)
+                    .padding(ins(SPACE_SM, 0.0, 0.0, 0.0))
+                    .glides(motion)
+                    .key("section-foot"),
+            );
+        }
+        kids.push(Node::vstack(Align::Start, Some(0.0), block).padding(ins(
+            SPACE_SM + SPACE_XL - 4.5,
+            0.0,
+            0.0,
+            0.0,
+        )));
     } else {
-        (12.0, 22.0)
-    };
-    kids.push(
-        Node::vstack(Align::Start, Some(gap), vec![tabs(&k, d, sx), section])
-            .padding(ins(top, 0.0, 0.0, 0.0)),
-    );
-    if lk.form != Form::Touch && !d.more.watchers.is_empty() {
-        // `WatchersRow`: after the tab content, so its late answer moves nothing above it (it sat between the head and the
-        // tabs and pushed the picker and the episodes down when it arrived).
+        let (gap, top) = (12.0, 22.0);
         kids.push(
-            crate::detail_screen::watchers_rail(&k, &d.more.watchers)
-                .padding(ins(34.0, 0.0, 0.0, 0.0)),
+            Node::vstack(Align::Start, Some(gap), vec![tabs(&k, d, sx), section])
+                .padding(ins(top, 0.0, 0.0, 0.0)),
         );
+        if lk.form != Form::Touch && !d.more.watchers.is_empty() {
+            // `WatchersRow`: after the tab content, so its late answer moves nothing above it.
+            kids.push(
+                crate::detail_screen::watchers_rail(&k, &d.more.watchers, None)
+                    .padding(ins(34.0, 0.0, 0.0, 0.0)),
+            );
+        }
     }
     let mut column = wide(
         Node::vstack(Align::Start, Some(0.0), kids).padding(ins(0.0, 0.0, bottom_pad, 0.0)),
@@ -837,29 +1027,55 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
         let since = if lk.pad { 420.0 } else { 350.0 };
         let total = since + swiftly_images::mood::RUN_OUT as f32;
         column = column.background(
-            mood_strips(&tones, since, (0.0, total), 0.0, env.size.w, |_| 1.0)
-                .driven_by(std::rc::Rc::new(d.mood_fade.clone())),
+            mood_strips(&tones, since, (0.0, total), 0.0, env.size.w, |_| 1.0),
             Alignment::TOP_LEADING,
         );
     }
     if lk.form == Form::Desktop && !tones.is_empty() {
         let total = HERO_DESKTOP + swiftly_images::mood::RUN_OUT as f32;
         column = column.background(
-            mood_strips(&tones, HERO_DESKTOP, (0.0, total), 0.0, env.size.w, |_| 1.0)
-                .driven_by(std::rc::Rc::new(d.mood_fade.clone())),
+            mood_strips_fine(&tones, HERO_DESKTOP, (0.0, total), 0.0, env.size.w, |_| 1.0),
             Alignment::TOP_LEADING,
         );
     }
     let scroll = Node::scroll(Axis::Vertical, None, column).key("series-scroll");
     let mut page = fill_frame(scroll, Alignment::TOP_LEADING)
-        .overlay(top_bar(&k, &h.title, sx.header), Alignment::TOP);
-    if let Some(menu) = sx.menu.overlay(cx, env) {
-        page = page.overlay(menu, Alignment::TOP_LEADING);
+        .driven_by(Rc::new(sx.title_content.clone()))
+        .overlay(
+            crate::detail_screen::title_top_bar(&k, h, d.hold_mood, sx),
+            Alignment::TOP,
+        );
+    let menu = match sx.menu.boxed() {
+        // "Staffel wählen" (the other box is "Mehr"): with Seerr its rows say how a season stands.
+        Some(menu) => Some(crate::load_panel::menu_sheet_faced(
+            cx,
+            env,
+            &menu,
+            &|action| {
+                d.picker
+                    .iter()
+                    .find(|r| action == Action::from(format!("seerr:{}", r.number).as_str()))
+                    .map(|r| crate::pages_screen::seerr_views::season_face(&k, r))
+            },
+        )),
+        None => crate::desk::menu_over(&sx.menu, cx, env),
+    };
+    if lk.form == Form::Desktop {
+        page = page.overlay(crate::detail_screen::message_toast(cx, h), Alignment::TOP);
     }
-    match sx.sheet {
+    page = crate::desk::over(page, menu, Alignment::TOP_LEADING);
+    let request = d.request.as_ref().map(|s| {
+        let place = crate::pages_screen::seerr_views::SheetPlace {
+            at: sx.sheet_at,
+            pick: sx.sheet_pick,
+        };
+        crate::pages_screen::seerr_views::request_sheet(&k, s, place)
+    });
+    page = crate::desk::over(page, request, Alignment::TOP_LEADING);
+    let sheet = match sx.sheet {
         1 => {
             let rows: Vec<(String, bool)> = d.menu.iter().map(|s| (s.clone(), false)).collect();
-            page = page.overlay(sheet(&k, &h.title, &rows, "menu"), Alignment::CENTER);
+            Some(sheet(&k, &h.title, &rows, "menu"))
         }
         3 => {
             let rows: Vec<(String, bool)> = d
@@ -868,15 +1084,45 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
                 .iter()
                 .map(|s| (s.name.clone(), Some(&s.id) == d.seasons.selected.as_ref()))
                 .collect();
-            page = page.overlay(
-                sheet(&k, swiftly_l10n::tr("Staffel wählen"), &rows, "season"),
-                Alignment::CENTER,
-            );
+            Some(sheet(
+                &k,
+                swiftly_l10n::tr("Staffel wählen"),
+                &rows,
+                "season",
+            ))
         }
-        _ => {}
+        _ => None,
+    };
+    page = crate::desk::over(page, sheet, Alignment::CENTER);
+    let _ = (resume_info, tv::BUTTON_HEIGHT);
+    title_ground(page, sx)
+}
+
+/// The same series at Seerr (`SeerrTitleFlow`): its seasons for "Staffel wählen" and the request sheet.
+struct SeerrSide {
+    desk: crate::seerr_desk::Desk,
+    title: Arc<crate::seerr_desk::Title>,
+    /// The seasons of the library, as last told.
+    numbers: Vec<i64>,
+    /// The request sheet was opened and has not closed yet.
+    asking: bool,
+    /// The count of answers the sheet last drew.
+    seen: u64,
+    /// Seerr's similar titles that are not on the server, and the count of answers they were read at.
+    missing: Arc<Vec<swiftly_vm::SeerrTileCard>>,
+    listed: Option<u64>,
+}
+
+impl SeerrSide {
+    /// The open sheet still waits for an answer, or has not drawn the last one.
+    fn waits(&self) -> bool {
+        self.asking && (self.desk.busy() || self.desk.changed() != self.seen)
     }
-    let _ = (rgba, txt_center, resume_info, wide, tv::BUTTON_HEIGHT);
-    ground(page)
+
+    /// Seerr's similar titles are still on their way, or came and are not read yet.
+    fn fills(&self) -> bool {
+        self.desk.busy() || self.listed != Some(self.desk.changed())
+    }
 }
 
 /// The Series screen: a UI over a `SeriesVm`, pushed from a poster of a list.
@@ -890,6 +1136,8 @@ pub struct SeriesScreen {
     person_req: Option<crate::pages_screen::PersonTap>,
     /// The similar tile that was tapped (the Mac's `navigator.openIt(.title)`), once.
     tile_req: Option<swiftly_vm::Tile>,
+    /// The similar title only Seerr knows that was tapped, once.
+    seerr_req: Option<swiftly_seerr::models::SeerrHit>,
     message_since: Option<f64>,
     /// Trailer links the core wants opened in the browser, taken by the app.
     web_req: Vec<String>,
@@ -897,26 +1145,36 @@ pub struct SeriesScreen {
     versions: Vec<swiftly_vm::VersionOption>,
     /// The More menu as the core lists it.
     menu: Vec<swiftly_vm::MenuEntry>,
+    /// The series at Seerr, once its TMDB id is known and Seerr is connected.
+    seerr: Option<SeerrSide>,
+    /// Which title Seerr was asked about, and with which connection.
+    seerr_asked: crate::seerr_desk::Asked,
+    /// Seerr's seasons as the open list shows them.
+    picker: Vec<SeerrSeasonRowInfo>,
+    /// What of the series lies on this device, and the count of the downloads it was read at.
+    device: Arc<Device>,
+    device_seen: Option<u64>,
     /// The options last sent to the core.
     sent_options: Option<swiftly_vm::SeriesOptions>,
     /// The tile whose menu is open (a similar or extra tile, or an episode).
     tile_id: Option<String>,
     /// "Abspielen auf \u{2026}" and "Gemeinsam schauen" of the tile menu, for the host (`take_requests`).
     requests: Vec<swiftly_vm::TileRequest>,
-    /// View models of tile-menu writes, kept until the request has gone out.
-    writers: Vec<DetailVm<AppTransport>>,
     /// The list changes already reloaded for (`desk::list_changes`, the Mac's `pagesRefresh`).
     seen_changes: u64,
+    /// Asks a silent server again (F-433).
+    wait: crate::library_screen::TitleWait,
     /// The season the episode really belongs to, waiting for the seasons to be loaded; `true` once the reader
     /// picked a season themselves (then the fresh one never overrides it).
     fresh_season: Option<(Option<String>, Option<i64>)>,
     picked_season: bool,
+    /// Counts the other seasons the reader picked (`Data::season_pick`).
+    season_pick: u32,
+    /// "Zufällig abspielen": the episodes on their way.
+    shuffle: Option<ShuffleRead>,
     art: Rc<Art>,
-    /// What was there at the first refresh (the tone), the fade of a later one, and whether the push has settled once.
+    /// Whether the tone was there at the first refresh, and whether the push has settled once.
     first_tone: Option<bool>,
-    mood: MoodFade,
-    /// The tone's fade, read at draw time.
-    fade: swiftly_ui::Fade,
     settled_once: bool,
 }
 
@@ -958,7 +1216,8 @@ impl SeriesScreen {
             Rc::clone(&art),
             bare,
             move |d, sx, env, cx| page(d, sx, env, cx, &art2, &icons),
-        );
+        )
+        .for_title(bare);
         drop(t);
         let mut s = SeriesScreen {
             host,
@@ -968,21 +1227,27 @@ impl SeriesScreen {
             download_req: None,
             person_req: None,
             tile_req: None,
+            seerr_req: None,
             message_since: None,
             web_req: Vec::new(),
             versions: Vec::new(),
             menu: Vec::new(),
+            seerr: None,
+            seerr_asked: crate::seerr_desk::Asked::default(),
+            picker: Vec::new(),
+            device: Arc::default(),
+            device_seen: None,
             sent_options: crate::live::current().map(|w| title_data::live_series_options(&w)),
             tile_id: None,
             requests: Vec::new(),
-            writers: Vec::new(),
             seen_changes: crate::desk::list_changes(),
+            wait: crate::library_screen::TitleWait::new(crate::net::server_returns()),
             fresh_season: None,
             picked_season: false,
+            season_pick: 0,
+            shuffle: None,
             art: art3,
             first_tone: None,
-            mood: MoodFade::default(),
-            fade: swiftly_ui::Fade::default(),
             settled_once: false,
         };
         let t = crate::stats::span("series: first refresh");
@@ -994,10 +1259,14 @@ impl SeriesScreen {
     fn data(vm: &SeriesVm<AppTransport>, menu: &[swiftly_vm::MenuEntry], art: &Art) -> Data {
         let _all = crate::stats::span("series: Self::data");
         let t = crate::stats::span("data: button+directors+head");
-        let mut head = head_of(&vm.button(), vm.directors());
+        let mut head = head_of(&vm.button(), vm.directors(), load_offered());
         drop(t);
         let t = crate::stats::span("data: versions_next");
         head.versions = vm.versions_next().len() >= 2;
+        head.share = vm
+            .item_json(None)
+            .as_deref()
+            .and_then(crate::detail_screen::share_link);
         drop(t);
         let t = crate::stats::span("data: tones_for_head");
         let tones = !art.tones_for_head(&head).is_empty();
@@ -1013,44 +1282,183 @@ impl SeriesScreen {
         drop(t);
         Data {
             head,
+            picker: Vec::new(),
+            request: None,
+            missing: Arc::default(),
             seasons,
             episodes,
+            season_pick: 0,
             more,
+            device: Arc::default(),
+            here: Vec::new(),
             menu: menu.iter().map(|e| e.text.clone()).collect(),
             tones,
-            mood_fading: false,
-            mood_fade: swiftly_ui::Fade::default(),
             hold_mood: false,
         }
     }
 
     fn refresh(&mut self) {
+        self.update_data();
+        self.host.sync();
+    }
+
+    /// Reads the view model into the page's data; the next sync builds the page from it (in a frame `frame_list` does, once).
+    fn update_data(&mut self) {
         let _all = crate::stats::span("series: refresh");
+        // First what lies on this device: the main button may name an episode of it.
+        if let Some(w) = crate::live::current() {
+            let seen = crate::live_downloads::device_version(&w.account.key());
+            if self.device_seen != Some(seen) {
+                self.set_device(crate::live_downloads::device(
+                    &w.core,
+                    &w.account,
+                    w.download_button(),
+                ));
+                // Read again: the engine may have been opened just now.
+                self.device_seen = Some(crate::live_downloads::device_version(&w.account.key()));
+            }
+        }
         let t = crate::stats::span("refresh: more_menu");
         self.menu = self.vm.more_menu();
         drop(t);
         let mut d = Self::data(&self.vm, &self.menu, &self.art);
-        // `InTravel`: the tone that lands while the page still slides in waits for the push to settle, then fades in
-        // place (`ImageMood.reveal`); it never changes the size of the backdrop.
+        d.picker.clone_from(&self.picker);
+        d.season_pick = self.season_pick;
+        d.device = Arc::clone(&self.device);
+        if d.seasons.disturbed || d.episodes.status == EpisodesStatus::Disturbed {
+            let season = d
+                .seasons
+                .seasons
+                .iter()
+                .find(|s| Some(&s.id) == d.seasons.selected.as_ref())
+                .and_then(|s| s.number);
+            d.here = rows_here(&self.device, &self.vm.button().id, season);
+        }
+        if let Some(side) = self.seerr.as_mut() {
+            let answers = side.desk.changed();
+            if side.listed != Some(answers) {
+                side.listed = Some(answers);
+                let cards = side.title.info().similar;
+                side.missing = Arc::new(crate::seerr_desk::missing_titles(
+                    &cards,
+                    self.seerr_asked.tmdb(),
+                ));
+            }
+            d.missing = Arc::clone(&side.missing);
+        }
+        if let Some(side) = self.seerr.as_mut().filter(|s| s.asking) {
+            side.seen = side.desk.changed();
+            let sheet = side.title.info().sheet;
+            side.asking = sheet.phase != SheetPhase::Closed;
+            d.request = side.asking.then_some(sheet);
+        }
+        // `InTravel`: the tone that lands while the page still slides in waits for the push to settle, then stands.
         if self.host.depth() > 1 && self.host.covers() {
             self.settled_once = true;
         }
         let travelling = self.host.depth() > 1 && !self.host.covers() && !self.settled_once;
         let first = *self.first_tone.get_or_insert(d.tones);
-        let reduce = self.host.ui().env().reduce_motion;
-        let (hold, alpha) = self
-            .mood
-            .step(d.tones, first, travelling, self.host.now, reduce);
-        d.hold_mood = hold;
-        d.mood_fading = alpha < 1.0;
-        d.mood_fade = self.fade.clone();
-        self.fade.set(alpha);
+        d.hold_mood = holds_tone(first, travelling);
         // The Extras tab goes away with the extras: back to the episodes (`SeriesView.swift:251`).
         if self.host.sx.tab == 3 && d.more.extras.is_empty() {
             self.host.sx.tab = 0;
         }
         self.host.set_data(d);
-        self.host.sync();
+    }
+
+    /// Asks Seerr about the series as soon as its TMDB id is known, and tells it which seasons the library has
+    /// (`SeriesView.startSeerr`).
+    fn pump_seerr(&mut self, w: &crate::live::Wiring) {
+        let Some(tmdb) = self.vm.tmdb_id() else {
+            return;
+        };
+        let signed_in = self.seerr.as_ref().is_some_and(|s| s.desk.signed_in());
+        if self
+            .seerr_asked
+            .due(tmdb, signed_in, || w.core.seerr_stored())
+        {
+            let access = self.seerr_asked.access();
+            self.seerr = access.map(|access| {
+                let desk = crate::seerr_desk::Desk::over(&w.core, access);
+                let title = desk.title("tv", tmdb);
+                let t = Arc::clone(&title);
+                desk.run(async move {
+                    let _ = t.load().await;
+                });
+                SeerrSide {
+                    desk,
+                    title,
+                    numbers: Vec::new(),
+                    asking: false,
+                    seen: 0,
+                    missing: Arc::default(),
+                    listed: None,
+                }
+            });
+        }
+        let Some(side) = self.seerr.as_mut() else {
+            return;
+        };
+        let numbers: Vec<i64> = self
+            .vm
+            .seasons()
+            .seasons
+            .iter()
+            .filter_map(|s| s.number)
+            .collect();
+        if numbers != side.numbers {
+            side.title.set_library_seasons(numbers.clone());
+            side.numbers = numbers;
+        }
+    }
+
+    /// "Ähnliches" is open and Seerr's part of it is not there yet: the page keeps asking for frames.
+    fn similar_fills(&self) -> bool {
+        self.host.sx.tab == 2 && self.seerr.as_ref().is_some_and(SeerrSide::fills)
+    }
+
+    /// Closes the request sheet (Escape, Back): a choice over it first. Returns whether there was one.
+    fn close_request(&mut self) -> bool {
+        let Some(side) = self.seerr.as_ref().filter(|s| s.asking) else {
+            return false;
+        };
+        if self.host.sx.sheet_pick.take().is_none() {
+            let _ = side.title.close_sheet();
+        }
+        self.refresh();
+        true
+    }
+
+    /// Whether someone looks at the page: a page that lies under another one, under the player or in a window behind others asks nothing.
+    pub(crate) fn set_front(&mut self, front: bool) {
+        self.wait.set_front(front);
+    }
+
+    /// How often the page asked a silent server by itself.
+    pub fn auto_retries(&self) -> u32 {
+        self.wait.tries()
+    }
+
+    /// Asks a silent server for the whole page again (F-433), never one that refused.
+    fn ask_again(&mut self, now: f64) {
+        let answer = self.answer();
+        if self.wait.due(crate::net::server_returns(), answer, now) {
+            self.vm.send(SeriesIntent::Load);
+        }
+    }
+
+    /// What the server said to this page, for [`Self::ask_again`]: the core speaks for all its parts at once and never
+    /// calls a refusal silence.
+    fn answer(&self) -> crate::library_screen::Answer {
+        use crate::library_screen::Answer;
+        let part = self.vm.more();
+        if part.waits_for_server {
+            Answer::Offline
+        } else if part.similar_loads {
+            Answer::Pending
+        } else {
+            Answer::Settled
+        }
     }
 
     /// What the core tells the host to do (the Mac's `drainSeries`): play, trailer, browser link, the state notes.
@@ -1058,10 +1466,13 @@ impl SeriesScreen {
         use swiftly_vm::{MenuKind, SeriesEffect as E};
         self.pump_fresh_season();
         if let Some(w) = crate::live::current() {
+            self.pump_seerr(&w);
             let options = title_data::live_series_options(&w);
             if self.sent_options.as_ref() != Some(&options) {
                 self.sent_options = Some(options.clone());
                 self.vm.send(SeriesIntent::Options(options));
+                // The "Laden" field comes and goes with them.
+                self.refresh();
             }
             // The Mac's `pagesRefresh`: after the player, a state change or a watchlist change the page loads again.
             let n = crate::desk::list_changes();
@@ -1069,6 +1480,10 @@ impl SeriesScreen {
                 self.seen_changes = n;
                 self.vm.send(SeriesIntent::Refresh);
             }
+        }
+        if let Some(first) = self.shuffle.as_ref().and_then(ShuffleRead::poll) {
+            self.shuffle = None;
+            self.start_shuffled(first);
         }
         for effect in self.vm.take_effects() {
             match effect {
@@ -1095,7 +1510,10 @@ impl SeriesScreen {
                     self.requests.push(swiftly_vm::TileRequest::Together { id });
                 }
                 E::Menu(MenuKind::Shuffle) => {
-                    self.log.push("host menu entry not available here".into());
+                    let id = self.vm.button().id.clone();
+                    if let Some(w) = crate::live::current() {
+                        self.shuffle = ShuffleRead::start(&w.core, &w.account, &id);
+                    }
                 }
                 E::Menu(_) => {}
                 E::StateChanged | E::WatchlistChanged => crate::desk::note_list_change(),
@@ -1137,7 +1555,7 @@ impl SeriesScreen {
         if versions.len() < 2 || self.host.sx.menu.is_open() || self.host.sx.sheet != 0 {
             return false;
         }
-        self.host.sx.menu.open(
+        self.host.sx.menu_for(false).open(
             version_entries(&versions),
             anchor,
             VERSION_MENU_WIDTH,
@@ -1242,6 +1660,23 @@ impl SeriesScreen {
         }
     }
 
+    /// The first episode of a shuffled run plays from its start (`SeriesView`, `.shuffle`); without one the page says so.
+    fn start_shuffled(&mut self, first: Option<String>) {
+        match first {
+            Some(item_id) => {
+                self.log.push(format!("play shuffled {item_id}"));
+                self.play_req = Some(crate::live_play::PlayRequest {
+                    item_id,
+                    since: 0.0,
+                    source_id: None,
+                });
+            }
+            None => {
+                crate::desk::post_hint(swiftly_l10n::t("Die Folge konnte nicht geladen werden."))
+            }
+        }
+    }
+
     /// Trailer links of the core for the browser, once.
     pub fn take_web(&mut self) -> Vec<String> {
         std::mem::take(&mut self.web_req)
@@ -1279,6 +1714,9 @@ impl SeriesScreen {
 
     /// Back (Esc): closes the open panel or sheet first (the Mac closes only the popover), then pops the page.
     pub fn back(&mut self, now: f64) -> bool {
+        if self.close_request() {
+            return true;
+        }
         if self.host.sx.menu.is_open() || self.host.sx.sheet != 0 {
             let _ = self.nav_key(swiftly_ui::NavKey::Escape, true, now);
             return true;
@@ -1330,6 +1768,11 @@ impl SeriesScreen {
         self.tile_req.take()
     }
 
+    /// The similar title only Seerr knows that was tapped, once: its Seerr page opens next.
+    pub fn take_seerr(&mut self) -> Option<swiftly_seerr::models::SeerrHit> {
+        self.seerr_req.take()
+    }
+
     fn title_now(&self) -> Option<String> {
         let t = self.vm.button().title.clone();
         Some(t).filter(|t| !t.is_empty())
@@ -1337,141 +1780,100 @@ impl SeriesScreen {
 
     /// The play request of the last press, once.
     pub fn take_play(&mut self) -> Option<crate::live_play::PlayRequest> {
-        self.play_req.take()
+        let asked = self.play_req.take();
+        if asked.is_some() {
+            // Something plays now: a shuffled run still on its way must not start when that player closes.
+            self.shuffle = None;
+        }
+        asked
     }
 
     fn drain(&mut self, now: f64) {
+        self.handle_events(now);
+        self.refresh();
+    }
+
+    fn handle_events(&mut self, now: f64) {
         for a in self.host.drain(now) {
             let is = |s: &str| a == Action::from(s);
+            if let Some(side) = self.seerr.as_ref().filter(|s| s.asking) {
+                let sheet = side.title.info().sheet;
+                let click = self.host.pointer;
+                if crate::pages_screen::seerr_views::request_sheet_tap(
+                    &side.desk,
+                    &side.title,
+                    &sheet,
+                    &mut self.host.sx,
+                    click,
+                    &a,
+                ) {
+                    continue;
+                }
+            }
+            // A season that is not on the server: the list closes and the request sheet opens where it was picked.
+            let asked = self
+                .picker
+                .iter()
+                .find(|r| r.selectable && is(&format!("seerr:{}", r.number)))
+                .map(|r| r.number);
+            if let (Some(number), Some(side)) = (asked, self.seerr.as_mut()) {
+                self.host.sx.menu.close();
+                self.host.sx.sheet_at = Some(self.host.pointer);
+                self.host.sx.sheet_pick = None;
+                crate::pages_screen::seerr_views::open_request(
+                    &side.desk,
+                    &side.title,
+                    Some(number),
+                );
+                side.asking = true;
+                continue;
+            }
             let desktop = self.host.ui().env().idiom == swiftly_ui::Idiom::Desktop;
             let pressed = {
-                let more = self.vm.more();
                 let rows = self.vm.episodes();
-                more.similar
-                    .iter()
-                    .chain(more.extras.iter())
-                    .map(|t| t.id.as_str())
-                    .chain(rows.rows.iter().map(|e| e.id.as_str()))
-                    .find(|id| is(&format!("tilemenu:{id}")))
+                let mut ids = rows.rows.iter().map(|e| e.id.as_str());
+                ids.find(|id| is(&format!("tilemenu:{id}")))
                     .map(str::to_owned)
             };
-            // The short menu of an episode row (the Mac's `Menu { Abspielen, Als gesehen markieren }`) and its entries.
-            let episodes: Vec<(String, bool)> = self
-                .vm
-                .episodes()
-                .rows
-                .iter()
-                .map(|e| (e.id.clone(), e.watched))
-                .collect();
-            let row_menu = episodes
-                .iter()
-                .find(|(id, _)| is(&format!("epmenu:{id}")))
-                .cloned();
-            let row_play = episodes
-                .iter()
-                .find(|(id, _)| is(&format!("epplay:{id}")))
-                .cloned();
-            let row_seen = episodes
-                .iter()
-                .find(|(id, _)| is(&format!("epseen:{id}")))
-                .cloned();
-            let row_load = episodes
-                .iter()
-                .find(|(id, _)| is(&format!("epload:{id}")))
-                .cloned();
             if a == popover::DISMISS {
                 self.host.sx.menu.close();
-            } else if let Some((id, watched)) = row_menu {
-                let rect = self
-                    .host
-                    .ui()
-                    .frame_of(format!("epmore:{id}").as_str())
-                    .map_or(swiftly_layout::Rect::new(0.0, 0.0, 18.0, 18.0), |f| {
-                        swiftly_layout::Rect::new(f[0], f[1], f[2], f[3])
-                    });
-                // "Laden" for an episode that can be downloaded (signed in, the download button offered, no copy yet).
-                let load = crate::live::current()
-                    .is_some_and(|w| w.download_button() && !w.on_device(&id));
-                self.host.sx.menu.open(
-                    short_episode_menu(&id, watched, load),
-                    Anchor::Button(rect),
-                    260.0,
-                    false,
-                );
-            } else if let Some((id, _)) = row_play {
-                self.host.sx.menu.close();
-                let play = self.episode_action(&id);
-                self.launch(play, None);
-            } else if let Some((id, _)) = row_load {
-                self.host.sx.menu.close();
-                crate::desk::request_download(&id);
-            } else if let Some((id, watched)) = row_seen {
-                self.host.sx.menu.close();
-                self.vm
-                    .send(SeriesIntent::SetEpisodeWatched { id, on: !watched });
-                crate::desk::note_list_change();
+            } else if self.host.sx.watcher_tap(&self.vm.more().watchers, &a) {
+                // Their words stand under the row now, or are gone.
             } else if desktop && let Some(id) = pressed {
-                // Right click on a tile or an episode: the Mac's tile menu (`TileMenuMac`) at the pointer.
+                // Right click on an episode: the Mac's tile menu (`TileMenuMac`) at the pointer.
                 self.tile_id = Some(id.clone());
                 let tile = self.tile_by_id(&id);
                 let cx = crate::tile_menu::context_for(tile.as_ref());
                 let items = crate::tile_menu::pop_items(Form::Desktop, &cx, tile.as_ref());
                 if !items.is_empty() {
                     let p = self.host.pointer;
-                    self.host.sx.menu.open(
+                    self.host.sx.menu_for(false).open(
                         items,
                         Anchor::Pointer(swiftly_layout::Point::new(p.0, p.1)),
                         swiftly_ui::feel::DROPDOWN_WIDTH,
                         false,
                     );
                 }
+            } else if is("share") {
+                // The desktop has no share sheet: the link of the title goes to the clipboard and the hint strip says so.
+                if let Some(link) = self
+                    .vm
+                    .item_json(None)
+                    .as_deref()
+                    .and_then(crate::detail_screen::share_link)
+                {
+                    let _ = crate::signin_flows::copy_text(&link);
+                    crate::desk::post_hint(swiftly_l10n::tr("Kopiert").to_string());
+                }
             } else if desktop && is("more") {
-                let rect = self
-                    .host
-                    .ui()
-                    .frame_of("more")
-                    .map_or(swiftly_layout::Rect::new(0.0, 0.0, 48.0, 56.0), |f| {
-                        swiftly_layout::Rect::new(f[0], f[1], f[2], f[3])
-                    });
-                // The entries are the core's (`page.model.moreMenu()`), then "Laden" (the episode selection).
-                let mut items: Vec<popover::MenuEntry> = self
-                    .menu
-                    .iter()
-                    .enumerate()
-                    .map(|(i, e)| {
-                        popover::MenuEntry::Item(
-                            MenuItem::new(
-                                Action::from(format!("menu:{i}").as_str()),
-                                e.text.clone(),
-                            )
-                            .icon(crate::tile_menu::more_icon(&e.kind)),
-                        )
-                    })
-                    .collect();
-                items.push(popover::MenuEntry::Item(
-                    MenuItem::new(Action::from("download"), swiftly_l10n::tr("Laden"))
-                        .icon("arrow-circle-down"),
-                ));
-                if crate::desk::report_offered() {
-                    items.push(popover::MenuEntry::Item(
-                        MenuItem::new(Action::from("report"), swiftly_l10n::t("Problem melden"))
-                            .icon("warning"),
-                    ));
-                }
-                if crate::desk::delete_offered() {
-                    items.push(popover::MenuEntry::Item(
-                        MenuItem::new(
-                            Action::from("delete"),
-                            swiftly_l10n::t("Vom Server löschen"),
-                        )
-                        .icon("trash")
-                        .destructive(),
-                    ));
-                }
-                self.host
-                    .sx
-                    .menu
-                    .open(items, Anchor::Button(rect), 260.0, false);
+                let items = crate::tile_menu::more_rows(&self.menu);
+                let title = self.more_title();
+                let (x, y) = self.host.pointer;
+                self.host.sx.menu_for(true).open_boxed(
+                    items,
+                    title,
+                    swiftly_layout::Point::new(x, y),
+                );
             } else if is(crate::detail_screen::PLAY_MENU) {
                 // Right click on Play: the versions of the main button's episode at the pointer (nothing with one).
                 let p = self.host.pointer;
@@ -1517,6 +1919,12 @@ impl SeriesScreen {
             {
                 self.log.push(format!("open {}", tile.id));
                 self.tile_req = Some(tile);
+            } else if let Some(card) = self.seerr.as_ref().and_then(|side| {
+                let mut all = side.missing.iter().enumerate();
+                all.find(|(n, _)| is(&format!("missing:{n}")))
+                    .map(|(_, c)| c)
+            }) {
+                self.seerr_req = Some(crate::pages_screen::seerr_views::hit_of(card));
             } else if let Some(c) = self
                 .vm
                 .more()
@@ -1534,10 +1942,11 @@ impl SeriesScreen {
                     tmdb: None,
                 });
             } else if is("favorite") {
-                self.vm.send(SeriesIntent::SetWatchlist {
-                    on: !self.vm.button().favorite,
-                });
-                crate::desk::note_list_change();
+                if let Some(on) = crate::detail_screen::watchlist_press(self.vm.button().watchlist)
+                {
+                    self.vm.send(SeriesIntent::SetWatchlist { on });
+                    crate::desk::note_list_change();
+                }
             } else if is("watched") {
                 self.vm.send(SeriesIntent::SetWatched {
                     on: !self.vm.button().watched,
@@ -1549,24 +1958,29 @@ impl SeriesScreen {
                 self.host.sx.overview_open = !self.host.sx.overview_open;
             } else if is("close-sheet") {
                 self.host.sx.sheet = 0;
-            } else if is("dismiss") {
-                self.vm.send(SeriesIntent::DismissMessage);
             } else if is("retry-similar") {
-                // The Mac's `page?.model.refresh()`.
-                self.vm.send(SeriesIntent::Refresh);
+                // Everything that failed comes back, not this part alone (F-433).
+                self.vm.send(SeriesIntent::Load);
+            } else if is("retry-seasons") {
+                self.vm.send(SeriesIntent::Load);
             } else if is("retry-episodes") || is("retry") {
                 self.vm.send(SeriesIntent::RetryEpisodes);
             } else if is("more-episodes") {
+                self.host.sx.tab_turned = false;
                 self.vm.send(SeriesIntent::MoreEpisodes);
             } else if is("download") {
-                // The season sheet grows out of the button that opened the menu.
+                // The season sheet grows out of the "Laden" field.
                 let at = self
                     .host
                     .ui()
-                    .frame_of("more")
+                    .frame_of("download")
                     .map(|f| swiftly_layout::Rect::new(f[0], f[1], f[2], f[3]));
                 self.host.sx.menu.close();
                 self.download_req = Some(at);
+            } else if is("trailer") {
+                self.host.sx.menu.close();
+                self.vm
+                    .send(SeriesIntent::Menu(swiftly_vm::MenuKind::Trailer));
             } else if is("report") {
                 self.host.sx.menu.close();
                 crate::desk::request_report(&self.vm.button().id, None);
@@ -1585,51 +1999,22 @@ impl SeriesScreen {
                         let several = self.vm.seasons().chevron;
                         if i == 0 && self.host.sx.tab == 0 && several {
                             if desktop {
-                                // Mac: the first tab toggles the season list under it (220 wide, `leap`).
-                                if self.host.sx.menu.is_open() {
-                                    self.host.sx.menu.close();
-                                } else {
-                                    let seasons = self.vm.seasons();
-                                    let items = seasons
-                                        .seasons
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(n, s)| {
-                                            popover::MenuEntry::Item(
-                                                MenuItem::new(
-                                                    Action::from(format!("season:{n}").as_str()),
-                                                    s.name.clone(),
-                                                )
-                                                .checked(Some(&s.id) == seasons.selected.as_ref()),
-                                            )
-                                        })
-                                        .collect();
-                                    let rect = self.host.ui().frame_of("tab:0").map_or(
-                                        swiftly_layout::Rect::new(36.0, 0.0, 120.0, 26.0),
-                                        |f| swiftly_layout::Rect::new(f[0], f[1], f[2], f[3]),
-                                    );
-                                    self.host.sx.menu.open(
-                                        items,
-                                        Anchor::Button(rect),
-                                        220.0,
-                                        false,
-                                    );
-                                    // `listBackground`: the page's own tone under the rows (`ImageTone.color(tones,
-                                    // (0.2, 0.55))`), so the list is not a foreign grey.
-                                    let head = head_of(&self.vm.button(), self.vm.directors());
-                                    let tones = self.art.tones_for_head(&head);
-                                    if !tones.is_empty() {
-                                        let total = crate::detail_screen::HERO_DESKTOP
-                                            + swiftly_images::mood::RUN_OUT as f32;
-                                        let at = crate::detail_screen::mood_sampler(
-                                            &tones,
-                                            crate::detail_screen::HERO_DESKTOP,
-                                        )(
-                                            0.2, 0.55 * total
-                                        );
-                                        self.host.sx.menu.set_tint(Some(at));
-                                    }
-                                }
+                                // The seasons come as the sheet of the app at the click (`SeasonPickerHost`).
+                                self.picker = self
+                                    .seerr
+                                    .as_ref()
+                                    .map(|s| s.title.season_picker())
+                                    .unwrap_or_default();
+                                let items = season_entries(&self.vm.seasons(), &self.picker);
+                                let at = swiftly_layout::Point::new(
+                                    self.host.pointer.0,
+                                    self.host.pointer.1,
+                                );
+                                self.host.sx.menu_for(false).open_boxed(
+                                    items,
+                                    swiftly_l10n::tr("Staffel wählen"),
+                                    at,
+                                );
                             } else {
                                 self.host.sx.sheet = 3;
                             }
@@ -1637,6 +2022,7 @@ impl SeriesScreen {
                             self.host.sx.menu.close();
                         }
                         self.host.sx.tab = i;
+                        self.host.sx.tab_turned = true;
                     }
                 }
                 for i in 0..self.menu.len() {
@@ -1651,22 +2037,74 @@ impl SeriesScreen {
                 for (i, s) in seasons.seasons.iter().enumerate() {
                     if is(&format!("season:{i}")) {
                         self.picked_season = true;
+                        self.host.sx.tab_turned = false;
+                        if seasons.selected.as_ref() != Some(&s.id) {
+                            self.season_pick += 1;
+                        }
                         self.host.sx.sheet = 0;
                         self.host.sx.menu.close();
                         self.vm
                             .send(SeriesIntent::SelectSeason { id: s.id.clone() });
                     }
                 }
-                for e in &self.vm.episodes().rows {
+                let listed = self.vm.episodes();
+                for e in &listed.rows {
                     if is(&format!("episode:{}", e.id)) {
                         self.host.sx.menu.close();
                         let a = self.episode_action(&e.id);
                         self.launch(a, None);
                     }
                 }
+                if !listed.rows.iter().any(|e| is(&format!("episode:{}", e.id))) {
+                    self.play_here(&a);
+                }
             }
         }
-        self.refresh();
+    }
+
+    /// Takes what lies on this device; the core names the episode the main button plays from it while the server has none.
+    fn set_device(&mut self, device: Device) {
+        self.vm.set_downloads(&device.loaded);
+        self.device = Arc::new(device);
+    }
+
+    /// A press on a row the server did not list: the file on this device plays, from the place it was left at.
+    fn play_here(&mut self, a: &Action) {
+        let file = self
+            .device
+            .loaded
+            .iter()
+            .find(|e| *a == Action::from(format!("episode:{}", e.id).as_str()));
+        if let Some(e) = file {
+            self.play_req = Some(crate::live_play::PlayRequest {
+                item_id: e.id.clone(),
+                since: -1.0,
+                source_id: None,
+            });
+            self.log.push("play file".into());
+        }
+    }
+
+    /// The title of the "Mehr" box: the series and, once it is known, the episode behind the button
+    /// (`SeriesView.sheetTitle`: "Serie · S1 · F3").
+    fn more_title(&self) -> String {
+        let button = self.vm.button();
+        let episodes = self.vm.episodes();
+        let tag = button
+            .next_episode
+            .as_ref()
+            .and_then(|id| {
+                let row = episodes.rows.iter().find(|e| e.id == *id);
+                // The next episode may lie in another season than the open one.
+                row.and_then(|e| e.code.clone())
+                    .or_else(|| code_of(&self.vm.item_json(Some(id))?))
+            })
+            .unwrap_or_default();
+        match (button.title.is_empty(), tag.is_empty()) {
+            (_, true) => button.title.clone(),
+            (true, false) => tag,
+            (false, false) => format!("{} · {tag}", button.title),
+        }
     }
 
     /// A pick of the tile menu (`tmenu:{i}`) for the tile it was opened on.
@@ -1704,20 +2142,9 @@ impl SeriesScreen {
                     continue;
                 }
                 crate::tile_menu::Entry::PlayOn => {
-                    let items = cx
-                        .host
-                        .play_on
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (_, name))| {
-                            popover::MenuEntry::Item(MenuItem::new(
-                                Action::from(format!("tdev:{i}").as_str()),
-                                name.clone(),
-                            ))
-                        })
-                        .collect();
+                    let items = crate::desk::device_menu(&cx.host.play_on, "tdev:");
                     let p = self.host.pointer;
-                    self.host.sx.menu.open(
+                    self.host.sx.menu_for(false).open(
                         items,
                         Anchor::Pointer(swiftly_layout::Point::new(p.0, p.1)),
                         swiftly_ui::feel::DROPDOWN_WIDTH,
@@ -1727,7 +2154,18 @@ impl SeriesScreen {
                 }
                 _ => {}
             }
-            match crate::tile_menu::run(&e, &t, &cx, &mut self.writers) {
+            // An episode of the list is marked by the page itself: it reads its list again once the server has the mark.
+            if let crate::tile_menu::Entry::Watched | crate::tile_menu::Entry::Unwatched = e
+                && self.vm.episodes().rows.iter().any(|r| r.id == id)
+            {
+                self.log.push(format!("menu {e:?} {id}"));
+                self.vm.send(SeriesIntent::SetEpisodeWatched {
+                    id: id.clone(),
+                    on: e == crate::tile_menu::Entry::Watched,
+                });
+                continue;
+            }
+            match crate::tile_menu::run(&e, &t, &cx) {
                 crate::tile_menu::Outcome::Play(req) => {
                     self.log.push(format!("play {}", t.id));
                     self.play_req = Some(req);
@@ -1749,6 +2187,12 @@ impl SeriesScreen {
         down: bool,
         now: f64,
     ) -> swiftly_ui::Outcome {
+        if self.seerr.as_ref().is_some_and(|s| s.asking) {
+            if down && key == swiftly_ui::NavKey::Escape {
+                self.close_request();
+            }
+            return swiftly_ui::Outcome::None;
+        }
         if self.host.sx.menu.is_open() {
             if down && let Some(k) = menu_key(key) {
                 if let popover::MenuOutcome::Activate(a) = self.host.sx.menu.key(k, now) {
@@ -1773,6 +2217,8 @@ impl SeriesScreen {
 
     /// A finger goes down.
     pub fn touch_down(&mut self, x: f32, y: f32, now: f64) {
+        // The season list opens where the click was.
+        self.host.pointer = (x, y);
         self.host.ui().touch_down(x, y, now);
         self.drain(now);
     }
@@ -1798,10 +2244,10 @@ impl SeriesScreen {
     /// One frame at `now` ms.
     pub fn frame(&mut self, now: f64) -> (DrawList, bool) {
         self.host.now = now;
-        self.refresh();
-        if self.vm.button().message.is_some() {
+        self.update_data();
+        if let Some(text) = &self.vm.button().message {
             let since = *self.message_since.get_or_insert(now);
-            if now - since >= 3000.0 {
+            if now - since >= swiftly_ui::components::toast_ms(text) {
                 self.message_since = None;
                 self.vm.send(SeriesIntent::DismissMessage);
             }
@@ -1809,8 +2255,16 @@ impl SeriesScreen {
             self.message_since = None;
         }
         let mut r = self.host.frame_list(now);
-        r.1 |= self.mood.is_busy();
-        self.drain(now);
+        // The sheet fills in when Seerr answers.
+        r.1 |= self.seerr.as_ref().is_some_and(SeerrSide::waits) || self.similar_fills();
+        self.handle_events(now);
+        // Only when something came: a build after the frame was drawn is not seen, and the first frame of a page paid for the
+        // whole page a second time.
+        // The frame in which the page came to rest also counts: what waited for that (`settled_once`) starts from this moment.
+        if self.host.had_events || (self.host.covers() && !self.settled_once) {
+            self.refresh();
+        }
+        self.ask_again(now);
         self.pump_effects();
         r
     }
@@ -1837,6 +2291,20 @@ impl SeriesScreen {
         took
     }
 
+    /// The menu key and Shift+F10: the menu of the episode that has the keyboard focus, its first row highlighted.
+    /// False when nothing opened.
+    pub fn open_menu_at_focus(&mut self, now: f64) -> bool {
+        if self.menu_open() || self.host.sx.sheet != 0 || !self.host.ui().secondary_at_focus(now) {
+            return false;
+        }
+        self.drain(now);
+        if !self.host.sx.menu.is_open() {
+            return false;
+        }
+        let _ = self.host.sx.menu.key(popover::MenuKey::Down, now);
+        true
+    }
+
     /// A mouse wheel step scrolls the page under the pointer.
     pub fn wheel_scroll(&mut self, x: f32, y: f32, dx: f32, dy: f32, now: f64) -> bool {
         self.host.ui().wheel_scroll(x, y, dx, dy, now)
@@ -1857,9 +2325,9 @@ impl SeriesScreen {
         self.host.sx.menu.close();
     }
 
-    /// An anchored panel (More, season list, episode menu) is open.
+    /// A panel or box (More, season list, episode menu, request sheet) is open.
     pub fn menu_open(&mut self) -> bool {
-        self.host.sx.menu.is_open()
+        self.host.sx.menu.is_open() || self.seerr.as_ref().is_some_and(|s| s.asking)
     }
 
     /// Shows the real pictures of the server through `hub` (without it the demo art stays).
@@ -1868,22 +2336,44 @@ impl SeriesScreen {
         crate::hub::HubSlotExt::attach(&self.host.hub, hub);
         // What was "there at the first build" is what the real pictures say, not the demo art the constructor saw.
         self.first_tone = None;
-        self.mood = MoodFade::default();
         self
     }
 
     /// Waits for every picture and applies it (headless goldens).
     pub fn settle_images(&mut self, now: f64) {
         crate::hub::HubSlotExt::settle(&self.host.hub, now);
-        // The hues that came with the pictures are read at the moment they arrived, so the mood fade starts then and a
-        // later frame finds it running, not just beginning.
+        // The hues that came with the pictures are read at the moment they arrived.
         self.host.now = now;
         self.refresh();
     }
 
+    /// Whether the page still slides in or out. Not [`Self::wants_frame`]: that also waits for every picture that loads
+    /// anywhere in the window, and a page that has left would stay in front, unseen, and take the clicks.
+    pub fn slides(&self) -> bool {
+        self.host.slides()
+    }
+
     /// An animation or a glide needs another frame.
     pub fn wants_frame(&self) -> bool {
-        self.host.wants_frame() || self.mood.is_busy()
+        self.host.wants_frame()
+            || self.seerr.as_ref().is_some_and(SeerrSide::waits)
+            || self.similar_fills()
+            || self.shuffle.is_some()
+            || self.play_asked()
+            || self.device_moved()
+    }
+
+    /// A title is asked to play and the app has not taken it yet: the next frame does (only a signed-in app takes them).
+    fn play_asked(&self) -> bool {
+        self.play_req.is_some() && crate::live::current().is_some()
+    }
+
+    /// A download finished or the network came or went since the page was built.
+    fn device_moved(&self) -> bool {
+        crate::live::current().is_some_and(|w| {
+            self.device_seen
+                .is_some_and(|n| n != crate::live_downloads::device_version(&w.account.key()))
+        })
     }
 
     /// A new window size or scale.
@@ -1924,29 +2414,46 @@ impl SeriesScreen {
     }
 }
 
-/// The short menu of an episode row: play it, mark it (the Mac's `Menu` in `EpisodesRow`).
-fn short_episode_menu(id: &str, watched: bool, load: bool) -> Vec<popover::MenuEntry> {
-    let mut rows = vec![
-        popover::MenuEntry::Item(MenuItem::new(
-            Action::from(format!("epplay:{id}").as_str()),
-            swiftly_l10n::tr("Abspielen"),
-        )),
-        popover::MenuEntry::Item(MenuItem::new(
-            Action::from(format!("epseen:{id}").as_str()),
-            if watched {
-                swiftly_l10n::tr("Als ungesehen markieren")
-            } else {
-                swiftly_l10n::tr("Als gesehen markieren")
-            },
-        )),
-    ];
-    if load {
-        rows.push(popover::MenuEntry::Item(MenuItem::new(
-            Action::from(format!("epload:{id}").as_str()),
-            swiftly_l10n::tr("Laden"),
-        )));
+/// The rows of "Staffel wählen" (`SeasonPickerHost`): the library's seasons (`season:{i}`), the open one with its check. With
+/// Seerr's rows (`picker`) the list follows those: a season the library has is its own row, any other one `seerr:{number}`,
+/// which can be pressed only while it can be asked for.
+fn season_entries(seasons: &SeasonsPart, picker: &[SeerrSeasonRowInfo]) -> Vec<popover::MenuEntry> {
+    let own = |n: usize| {
+        let s = &seasons.seasons[n];
+        MenuItem::new(Action::from(format!("season:{n}").as_str()), s.name.clone())
+            .checked(Some(&s.id) == seasons.selected.as_ref())
+    };
+    if picker.is_empty() {
+        return (0..seasons.seasons.len())
+            .map(|n| popover::MenuEntry::Item(own(n)))
+            .collect();
     }
-    rows
+    picker
+        .iter()
+        .map(|r| {
+            let here = seasons
+                .seasons
+                .iter()
+                .position(|s| r.on_server && s.number == Some(r.number));
+            popover::MenuEntry::Item(match here {
+                Some(n) => own(n),
+                None => {
+                    let mut item = MenuItem::new(
+                        Action::from(format!("seerr:{}", r.number).as_str()),
+                        r.title.clone(),
+                    );
+                    item.enabled = r.selectable;
+                    item
+                }
+            })
+        })
+        .collect()
+}
+
+/// "S1 · F3" of an episode as the server's JSON.
+fn code_of(json: &str) -> Option<String> {
+    let episode: swiftly_model::Item = serde_json::from_str(json).ok()?;
+    swiftly_vm::episode_code(swiftly_l10n::current_locale(), &episode)
 }
 
 #[cfg(test)]
@@ -1991,6 +2498,42 @@ mod round2_tests {
         );
     }
 
+    /// The row carries "Laden" like the Mac's (`titleActionRow`), between "Gesehen" and "Mehr"; a press asks for the season
+    /// sheet, which grows out of the field.
+    #[test]
+    fn the_row_has_a_laden_field_that_asks_for_the_season_sheet() {
+        let mut s = demo();
+        s.open(0.0);
+        let mut now = 0.0;
+        for _ in 0..80 {
+            now += 16.0;
+            let _ = s.frame(now);
+        }
+        let watched = s.frame_of("watched").expect("Gesehen");
+        let load = s.frame_of("download").expect("Laden");
+        let more = s.frame_of("more").expect("Mehr");
+        assert!(watched[0] < load[0] && load[0] < more[0]);
+        assert!((load[1] - more[1]).abs() < 0.5, "one row");
+        assert!((load[2] - more[2]).abs() < 0.5, "equal shares");
+        let (x, y) = (load[0] + load[2] / 2.0, load[1] + load[3] / 2.0);
+        s.touch_down(x, y, now);
+        s.touch_up(x, y, now + 40.0);
+        let _ = s.frame(now + 60.0);
+        assert!(!s.menu_open(), "the field opens no menu");
+        let at = s
+            .take_download()
+            .flatten()
+            .expect("the request with a rect");
+        assert!((at.x - load[0]).abs() < 0.5, "it grows out of the field");
+        assert_eq!(s.take_download(), None, "once");
+        // Without the right or with downloads off there is no field.
+        assert!(
+            head_of(&s.vm().button(), Vec::new(), false)
+                .download
+                .is_none()
+        );
+    }
+
     /// Opened by the keyboard, the version menu of the main button starts on the checked default and Enter starts it.
     #[test]
     fn a_keyboard_opened_version_menu_starts_on_the_default_and_enter_starts_it() {
@@ -2022,6 +2565,142 @@ mod round2_tests {
         );
     }
 
+    /// The server is away and the series was never opened: the episodes on this device stand under the hint, and a press on
+    /// one plays its file.
+    #[test]
+    fn without_the_server_the_downloaded_episodes_stand_under_the_hint_and_play() {
+        let mut s = demo();
+        let series = s.vm().button().id.clone();
+        let mut entry = swiftly_downloads::DownloadItem::new(
+            "here1",
+            "u1",
+            swiftly_downloads::Art::Episode,
+            "Am Meer",
+            900_000_000,
+            20.0,
+        );
+        entry.series_identifier = Some(series.clone());
+        entry.season = Some(1);
+        entry.episode = Some(4);
+        entry.state = swiftly_downloads::DownloadState::Done;
+        let device = Device {
+            offline: true,
+            done: std::collections::HashSet::from(["here1".to_owned()]),
+            loaded: vec![entry],
+            covers: std::path::PathBuf::new(),
+        };
+        let rows = rows_here(&device, &series, None);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].id.as_str(), rows[0].number), ("here1", Some(4)));
+        assert!(rows_here(&device, "another-series", None).is_empty());
+        assert!(rows_here(&device, &series, Some(2)).is_empty());
+
+        s.device = Arc::new(device);
+        s.play_here(&Action::from("episode:here1"));
+        let asked = s.play_req.take().expect("the file is asked for");
+        assert_eq!((asked.item_id.as_str(), asked.since), ("here1", -1.0));
+    }
+
+    /// The marks on an episode's picture are said too: watched or how far, and that it is on this device.
+    #[test]
+    fn an_episode_row_says_that_it_is_watched_and_on_this_device() {
+        // Tall enough that the first row of the list stands on the page.
+        let env = Env::new(
+            swiftly_layout::Size::new(1280.0, 1600.0),
+            1.0,
+            swiftly_ui::Idiom::Desktop,
+        );
+        let mut s = SeriesScreen::new(env, Cx::deterministic(), Scenario::Ready);
+        let _ = s.frame(0.0);
+        let rows = s.vm().episodes();
+        let mut e = rows.rows.first().expect("an episode").clone();
+        e.missing = false;
+        let device = Device {
+            offline: false,
+            done: std::collections::HashSet::from([e.id.clone()]),
+            loaded: Vec::new(),
+            covers: std::path::PathBuf::new(),
+        };
+        let nothing = Device::default();
+        (e.watched, e.progress) = (false, Some(0.25));
+        assert_eq!(
+            episode_value(&device, &e).as_deref(),
+            Some("25 Prozent gesehen, geladen")
+        );
+        e.progress = Some(0.004);
+        assert_eq!(episode_value(&nothing, &e), None);
+        assert_eq!(episode_value(&device, &e).as_deref(), Some("geladen"));
+        e.watched = true;
+        assert_eq!(episode_value(&nothing, &e).as_deref(), Some("Gesehen"));
+
+        // On the page: the row keeps its words as the name and carries the state as its value.
+        s.device = Arc::new(device);
+        s.refresh();
+        s.open(0.0);
+        for i in 1..90 {
+            let _ = s.frame(f64::from(i) * 16.0);
+        }
+        let row = s
+            .a11y_nodes()
+            .into_iter()
+            .find(|n| n.value.as_deref().is_some_and(|v| v.ends_with("geladen")))
+            .expect("the downloaded episode says so");
+        assert!(row.label.contains(&e.title), "{}", row.label);
+    }
+
+    /// "Mehr" has no "Laden": it is a field of the row, as on the Mac.
+    #[test]
+    fn the_more_box_has_the_trailer_first_and_no_laden() {
+        let mut s = demo();
+        s.open(0.0);
+        let mut now = 0.0;
+        for _ in 0..80 {
+            now += 16.0;
+            let _ = s.frame(now);
+        }
+        let more = s.frame_of("more").expect("Mehr");
+        let (x, y) = (more[0] + more[2] / 2.0, more[1] + more[3] / 2.0);
+        s.touch_down(x, y, now);
+        s.touch_up(x, y, now + 40.0);
+        let menu = s.host.sx.menu.boxed().expect("the box is open");
+        let labels: Vec<&str> = menu
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                popover::MenuEntry::Item(i) => Some(i.label.as_str()),
+                popover::MenuEntry::Separator => None,
+            })
+            .collect();
+        assert_eq!(labels.first(), Some(&"Trailer"));
+        assert!(labels.contains(&"Zufällig abspielen"), "{labels:?}");
+        assert!(!labels.contains(&"Laden"), "{labels:?}");
+    }
+
+    /// The first episode of a shuffled run starts at zero; without an answer the page says so.
+    #[test]
+    fn a_shuffled_run_starts_with_its_first_episode() {
+        let mut s = demo();
+        s.start_shuffled(Some("e7".into()));
+        let asked = s.play_req.take().expect("the first episode starts");
+        assert_eq!((asked.item_id.as_str(), asked.since), ("e7", 0.0));
+        assert_eq!(s.log().last().map(String::as_str), Some("play shuffled e7"));
+        s.start_shuffled(None);
+        assert!(s.play_req.is_none());
+        assert_eq!(
+            crate::desk::take_hints(),
+            ["Die Folge konnte nicht geladen werden."]
+        );
+    }
+
+    /// The title of the "Mehr" box names the next episode also when another season is open.
+    #[test]
+    fn the_tag_of_an_episode_is_read_from_the_servers_item() {
+        let json =
+            r#"{"Id":"e9","Name":"Neun","Type":"Episode","ParentIndexNumber":2,"IndexNumber":9}"#;
+        assert_eq!(code_of(json).as_deref(), Some("S2 · F9"));
+        assert_eq!(code_of(r#"{"Id":"e9","Name":"Neun"}"#), None);
+    }
+
     #[test]
     fn a_season_the_reader_picked_stays_when_the_fresh_one_arrives() {
         let mut s = demo();
@@ -2040,25 +2719,190 @@ mod round2_tests {
         assert_eq!(s.vm().seasons().selected, before);
     }
 
+    /// With Seerr the list shows every season it knows, in its order: the library's open, the others are asked for or, when they
+    /// are on their way, only shown.
     #[test]
-    fn the_short_episode_menu_has_two_rows_and_names_the_watched_switch_by_state() {
-        let unseen = short_episode_menu("e1", false, false);
-        let seen = short_episode_menu("e1", true, false);
-        assert_eq!(unseen.len(), 2);
-        let texts = |m: &[popover::MenuEntry]| -> Vec<String> {
-            m.iter()
-                .filter_map(|e| match e {
-                    popover::MenuEntry::Item(i) => Some(i.label.clone()),
-                    _ => None,
-                })
-                .collect()
+    fn seerrs_seasons_join_the_list_and_only_the_missing_ones_can_be_asked_for() {
+        let s = demo();
+        let seasons = s.vm().seasons();
+        let own = seasons.seasons.first().expect("a season").clone();
+        let number = own.number.expect("a numbered season");
+        let row = |n: i64, on_server: bool, selectable: bool| SeerrSeasonRowInfo {
+            number: n,
+            title: format!("Staffel {n}"),
+            episodes: None,
+            badge: swiftly_vm::SeerrBadge {
+                kind: swiftly_vm::BadgeKind::Waits,
+                word: "wartet".into(),
+                line: String::new(),
+                progress: None,
+                symbol: "clock".into(),
+            },
+            on_server,
+            missing: !on_server,
+            selectable,
+            selected: false,
+            waiting_request: None,
+            episode_list: Vec::new(),
         };
-        assert_eq!(texts(&unseen), ["Abspielen", "Als gesehen markieren"]);
-        assert_eq!(texts(&seen), ["Abspielen", "Als ungesehen markieren"]);
-        // Signed in with the download button offered, an episode without a copy also has "Laden".
+        let picker = [
+            row(number, true, false),
+            row(90, false, true),
+            row(91, false, false),
+        ];
+        let got: Vec<(Action, bool)> = season_entries(&seasons, &picker)
+            .into_iter()
+            .filter_map(|e| match e {
+                popover::MenuEntry::Item(i) => Some((i.action, i.enabled)),
+                _ => None,
+            })
+            .collect();
         assert_eq!(
-            texts(&short_episode_menu("e1", false, true)),
-            ["Abspielen", "Als gesehen markieren", "Laden"]
+            got,
+            [
+                (Action::from("season:0"), true),
+                (Action::from("seerr:90"), true),
+                (Action::from("seerr:91"), false)
+            ]
+        );
+        assert_eq!(season_entries(&seasons, &[]).len(), seasons.seasons.len());
+    }
+
+    /// "Staffel wählen" is the app's sheet at the click: the page under it keeps its place, a season picked there opens.
+    #[test]
+    fn the_season_list_is_a_box_at_the_click_and_moves_nothing() {
+        let mut s = demo();
+        s.open(0.0);
+        let mut now = 0.0;
+        for _ in 0..60 {
+            now += 16.0;
+            let _ = s.frame(now);
+        }
+        let tab = s.frame_of("tab:0").expect("the season tab");
+        let (x, y) = (tab[0] + 10.0, tab[1] + tab[3] / 2.0);
+        let row = "ep:0";
+        let before = s.frame_of(row).expect("the first episode");
+        s.touch_down(x, y, now);
+        s.touch_up(x, y, now + 40.0);
+        for _ in 0..40 {
+            now += 16.0;
+            let _ = s.frame(now);
+        }
+        let menu = s.host.sx.menu.boxed().expect("the box is open");
+        assert_eq!((menu.at.x, menu.at.y), (x, y), "at the click");
+        assert_eq!(menu.title, swiftly_l10n::tr("Staffel wählen"));
+        assert_eq!(
+            s.frame_of(row),
+            Some(before),
+            "the episodes stay where they are"
+        );
+        let seasons = s.vm().seasons();
+        let other = seasons
+            .seasons
+            .iter()
+            .position(|r| Some(&r.id) != seasons.selected.as_ref())
+            .expect("a second season");
+        let [x, y, w, h] = s.frame_of(&format!("season:{other}")).expect("its row");
+        s.touch_down(x + w / 2.0, y + h / 2.0, now);
+        s.touch_up(x + w / 2.0, y + h / 2.0, now + 40.0);
+        assert!(!s.menu_open(), "the choice closes the box");
+        assert_eq!(
+            s.vm().seasons().selected.as_deref(),
+            Some(seasons.seasons[other].id.as_str())
+        );
+    }
+
+    /// A page tall enough that the first rows of the list stand on it.
+    fn tall() -> (SeriesScreen, String, String, f64) {
+        let env = Env::new(
+            swiftly_layout::Size::new(1280.0, 1600.0),
+            1.0,
+            swiftly_ui::Idiom::Desktop,
+        );
+        let mut s = SeriesScreen::new(env, Cx::deterministic(), Scenario::Ready);
+        s.open(0.0);
+        let mut now = 0.0;
+        for _ in 0..80 {
+            now += 16.0;
+            let _ = s.frame(now);
+        }
+        let rows = s.vm().episodes();
+        let i = rows.rows.iter().position(|e| !e.missing);
+        let i = i.expect("an episode");
+        (s, rows.rows[i].id.clone(), format!("ep:{i}"), now)
+    }
+
+    #[test]
+    fn a_press_on_merken_before_the_server_has_answered_does_nothing() {
+        use swiftly_vm::WatchlistState;
+        let env = Env::new(
+            swiftly_layout::Size::new(1280.0, 800.0),
+            1.0,
+            swiftly_ui::Idiom::Desktop,
+        );
+        let mut s = SeriesScreen::new(env, Cx::deterministic(), Scenario::Loading);
+        s.open(0.0);
+        for i in 0..=60 {
+            let _ = s.frame(f64::from(i) * 16.0);
+        }
+        assert_eq!(s.vm().button().watchlist, WatchlistState::Loading);
+        let [x, y, w, h] = s.frame_of("favorite").expect("the field");
+        s.touch_down(x + w / 2.0, y + h / 2.0, 1_010.0);
+        s.touch_up(x + w / 2.0, y + h / 2.0, 1_040.0);
+        let _ = s.frame(1_060.0);
+        assert_eq!(s.vm().button().watchlist, WatchlistState::Loading);
+    }
+
+    /// The Mac's row has no buttons: nothing shows under the pointer, and the words have the whole width beside the still.
+    #[test]
+    fn an_episode_row_carries_no_buttons_and_its_words_fill_it() {
+        let (mut s, id, key, now) = tall();
+        let row = s.frame_of(&key).expect("its row");
+        let (x, y) = (row[0] + row[2] / 2.0, row[1] + row[3] / 2.0);
+        s.pointer_move(x, y, now);
+        let _ = s.frame(now + 400.0);
+        for key in ["epload", "epmore"] {
+            assert_eq!(s.frame_of(&format!("{key}:{id}")), None, "{key}");
+        }
+        assert!(s.secondary_click(x, y, now + 420.0));
+        assert!(s.menu_open(), "a right click opens the menu");
+    }
+
+    /// Every way the row's buttons had is in its menu, in the Mac's order, by right click and by the menu key.
+    #[test]
+    fn the_menu_key_opens_the_menu_of_the_focused_episode_on_its_first_row() {
+        let (mut s, id, key, mut now) = tall();
+        assert!(!s.open_menu_at_focus(now), "nothing has the focus yet");
+        for _ in 0..80 {
+            let _ = s.nav_key(swiftly_ui::NavKey::Tab, true, now);
+            let _ = s.nav_key(swiftly_ui::NavKey::Tab, false, now + 8.0);
+            now += 16.0;
+            let _ = s.frame(now);
+            if s.host.ui().focused() == Some(focus_id(key.as_str())) {
+                break;
+            }
+        }
+        assert_eq!(s.host.ui().focused(), Some(focus_id(key.as_str())));
+        assert!(s.open_menu_at_focus(now), "the menu key opens it");
+        assert_eq!(s.host.sx.menu.highlighted(), Some(0));
+        assert_eq!(s.tile_id.as_deref(), Some(id.as_str()));
+        let tile = s.tile_by_id(&id);
+        let cx = crate::tile_menu::context_for(tile.as_ref());
+        let entries = crate::tile_menu::entries(Form::Desktop, &cx, tile.as_ref());
+        use crate::tile_menu::Entry;
+        assert_eq!(entries.first(), Some(&Entry::Play));
+        assert!(entries.contains(&Entry::Load), "Laden: {entries:?}");
+        assert!(
+            entries.contains(&Entry::Watched) || entries.contains(&Entry::Unwatched),
+            "{entries:?}"
+        );
+        assert!(!s.open_menu_at_focus(now), "one menu at a time");
+        let _ = s.nav_key(swiftly_ui::NavKey::Enter, true, now + 16.0);
+        assert!(!s.menu_open(), "Enter chooses the first row");
+        assert!(
+            s.play_req.as_ref().is_some_and(|r| r.item_id == id),
+            "it plays the episode: {:?}",
+            s.log
         );
     }
 }

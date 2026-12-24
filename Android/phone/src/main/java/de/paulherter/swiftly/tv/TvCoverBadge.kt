@@ -5,20 +5,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.SeerrBadgeMark
 import de.paulherter.swiftly.design.SwiftlyTokens
-import de.paulherter.swiftly.design.TypeToken
 import de.paulherter.swiftly.design.parts.SwiftlyTileBadgePlate
+import de.paulherter.swiftly.design.parts.SwiftlyTileBadgeWord
 import de.paulherter.swiftly.design.parts.SwiftlyTileCaptionRules
 import de.paulherter.swiftly.design.parts.SwiftlyTileTheme
 import de.paulherter.swiftly.design.parts.TileCheckmark
-import de.paulherter.swiftly.design.parts.partText
 import de.paulherter.swiftly.rustcore.SeerrBadge
 import de.paulherter.swiftly.rustcore.SeerrTileCard
 import de.paulherter.swiftly.shared.Strength
@@ -70,25 +66,20 @@ fun TvCoverBadge(mark: TvCoverMark, modifier: Modifier = Modifier) {
         when (mark) {
             // The package's bold drawn check, as tvOS `SwiftlyTileBadgeView` (SF checkmark, bold): the icon set's outline check read thin.
             TvCoverMark.Tick -> TileCheckmark(token.size, ink)
-            is TvCoverMark.Opened -> BadgeWord(translated("%lld offen", mark.count), token, ink)
-            is TvCoverMark.Seasons -> BadgeWord(if (mark.count == 1) translated("1 Staffel") else translated("%lld Staffeln", mark.count), token, ink)
+            is TvCoverMark.Opened -> SwiftlyTileBadgeWord(translated("%lld offen", mark.count), factor)
+            is TvCoverMark.Seasons -> SwiftlyTileBadgeWord(if (mark.count == 1) translated("1 Staffel") else translated("%lld Staffeln", mark.count), factor)
             is TvCoverMark.Seerr -> {
                 val b = mark.badge
                 // A short word takes a dot in the state colour; without one (or for "+") the state's own symbol stands (tvOS `SeerrBadgeCapsule`).
                 if (b.word.isNotEmpty() && b.word != "+") {
                     Box(Modifier.size(((SwiftlyTokens.Spacing.xs + 2) * factor).dp).background(SeerrBadgeMark.color(b.kind), CircleShape))
-                    BadgeWord(b.word, token, ink)
+                    SwiftlyTileBadgeWord(b.word, factor)
                 } else {
                     Symbol(SeerrBadgeMark.glyph(b.kind), (13f * factor).dp, color = SeerrBadgeMark.color(b.kind), strength = Strength.Bold)
                 }
             }
         }
     }
-}
-
-@Composable
-private fun BadgeWord(text: String, token: TypeToken, ink: Color) {
-    Text(text, style = partText(token).copy(color = ink), maxLines = 1, overflow = TextOverflow.Clip)
 }
 
 /**

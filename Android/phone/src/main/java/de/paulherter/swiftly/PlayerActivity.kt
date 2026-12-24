@@ -1,5 +1,18 @@
 package de.paulherter.swiftly
 
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
+import de.paulherter.swiftly.design.animateAlphaAsState
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.LocalReduceMotion
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Composable
+import androidx.activity.addCallback
+import de.paulherter.swiftly.design.parts.SwiftlyPlayerPresentation
+import de.paulherter.swiftly.design.parts.LocalSwiftlyMenuLook
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
@@ -53,6 +66,12 @@ class PlayerActivity : ComponentActivity() {
     private val wish = mutableStateOf<PlayRequest?>(null)
     /** Set when the screen shows the live session (a channel tuned) instead of a title. */
     private val liveStore = mutableStateOf<LiveStore?>(null)
+    /** The window turns as it opens: black lies over the player until it stands sideways (iOS `PlayerFrame.cover`). */
+    private val cover = mutableStateOf(false)
+    /** The system's opening transition is over. */
+    private val entered = mutableStateOf(false)
+    /** The close has begun: the window turns upright first, then it fades out. */
+    private var leaving = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,11 +81,19 @@ class PlayerActivity : ComponentActivity() {
         )
         if (android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         val app = application as SwiftlyApplication
+        // A sheet left open on the page would lie over the player, which hosts the sheets from here on (F-377).
+        if (savedInstanceState == null) app.sheet.value = null
         // The player cross-fades instead of sliding (mirrors iOS `PlayerFrame`: `.crossDissolve`, 0.3 s).
         // Sliding came from the bottom in landscape and from the side in portrait; a fade has no
-        // direction. The app below does not move. Same fade on TV.
+        // direction. The app below does not move. Same fade on TV. **With a turn coming there is no fade**: black is up at
+        // once, the window turns behind it and the black leaves.
+        val opening = PlayerOpening.now(app)
+        if (opening == PlayerOpening.Turn && savedInstanceState == null) {
+            cover.value = true
+            turnsWithoutMotion(true)
+        }
         if (android.os.Build.VERSION.SDK_INT >= 34) {
-            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, if (Handoff.arrival != null) R.anim.hold else R.anim.player_enter, R.anim.hold)
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, opening.enter, opening.exit)
             overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, R.anim.hold, R.anim.player_exit)
         }
         if (!app.isTv) {
@@ -77,7 +104,7 @@ class PlayerActivity : ComponentActivity() {
             // rotation lock off may also use portrait. A tablet follows the device in every position, its
             // player too (iOS `Orientation.allowed`: roomy -> all); held landscape it would stand letterboxed in
             // a portrait window.
-            val tablet = resources.configuration.smallestScreenWidthDp >= 600
+            val tablet = resources.configuration.smallestScreenWidthDp >= TABLET_WIDTH
             if (!app.settings.landscapeFixed || tablet) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
             // No system bars while this activity lives (the screen is kept on only while the core says "playing": `ScreenKeep`). Nothing is restored on close:
             // the window goes with it, and showing the bars again would only flash.
@@ -101,21 +128,27 @@ class PlayerActivity : ComponentActivity() {
             runCatching { setPictureInPictureParams(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).setAutoEnterEnabled(true).build()) }
         }
         setInterContent {
-            // The tile menu needs its own holder here: the player runs in its own activity, so
-            // `LocalTileMenu` from `MainScreen` does not reach over. Without it
-            // `LocalTileMenu.current` would be `null` and a long press on an episode in the player
-            // episode list would do nothing.
-            var tileMenu by remember { mutableStateOf<TileMenuRequest?>(null) }
-            // TV: the tile menu hangs on `app.sheet` (`tileMenuPanel`), which `TvPanel` below already
-            // draws. Phone: own holder, drawn by `TileMenuStatus`.
-            fun tileMenuOpen(w: TileMenuRequest) {
-                if (app.isTv) tileMenuPanel(app, w) {} else tileMenu = w
-            }
-            CompositionLocalProvider(LocalTileMenu provides ::tileMenuOpen) {
+            // The tile menu needs its own actions here: the player runs in its own activity, so the ones of `MainScreen` do not reach over,
+            // and a long press on an episode in the player's list would do nothing. Nothing opens a page from here: that list only shows
+            // "watched"/"unwatched" (`TileMenuRequest.inPlayer`). TV: the menu hangs on `app.sheet` (`tileMenuPanel`), which `TvPanel` draws.
+            val tileActions = remember { if (app.isTv) null else TileActions(app) {} }
+            val tileMenuTv: ((TileMenuRequest) -> Unit)? = if (app.isTv) ({ w -> tileMenuPanel(app, w) {} }) else null
+            val menuLook = if (app.isTv) LocalSwiftlyMenuLook.current else rememberPlayerMenuLook()
+            // **A light first frame.** Composing the whole player (hundreds of nodes, its menus, the engine) takes the main thread for
+            // a long stretch; the window stood black for all of it. So frame 1 is only the title's picture (what iOS `startScrim`
+            // shows), and the player is composed from the next frame on, over that picture. TV keeps its single pass.
+            var heavy by remember { mutableStateOf(app.isTv) }
+            if (!heavy) androidx.compose.runtime.LaunchedEffect(Unit) { androidx.compose.runtime.withFrameNanos { }; heavy = true }
+            // The small window shows the picture alone: an open menu goes.
+            val menus = de.paulherter.swiftly.design.parts.LocalSwiftlyMenuHost.current
+            androidx.compose.runtime.LaunchedEffect(smallWindow.value) { if (smallWindow.value) menus?.close() }
+            CompositionLocalProvider(LocalTileMenu provides tileMenuTv, LocalTileActions provides tileActions, LocalSwiftlyMenuLook provides menuLook) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
-                liveStore.value?.let { store ->
+                if (!heavy) wish.value?.let { PlayerBackdrop(it.id) }
+                // All glass in every player is the plain one over a film, whatever part it stands on.
+                if (heavy) CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlyOverVideo provides true) { liveStore.value?.let { store ->
                     // Live mode of the same player: the live session's picture and menus, no title.
-                    key(store) { PlayerPage(app, null, smallWindow.value, ::imageImage, store) { finish() } }
+                    key(store) { PlayerPage(app, null, smallWindow.value, ::imageImage, store) { leave() } }
                 } ?: wish.value?.let { w ->
                     // A new request (from the app while the small window runs) rebuilds the player.
                     // TV gets its own player (`tv/TvPlayer.kt`, mirrors tvOS `PlayerScreen.swift`) instead of
@@ -123,17 +156,13 @@ class PlayerActivity : ComponentActivity() {
                     // mechanics in `PlayItem`.
                     key(w) {
                         if (app.isTv) de.paulherter.swiftly.tv.TvPlayer(app, w) { finish() }
-                        else PlayerPage(app, w, smallWindow.value, ::imageImage) { finish() }
+                        else PlayerPage(app, w, smallWindow.value, ::imageImage) { leave() }
                     }
-                }
+                } }
                 if (!smallWindow.value) if (app.isTv) de.paulherter.swiftly.tv.TvPanel(app, scrim = 0.72f) else SheetStatus(app)
                 // "Continue here": the card above everything, also above the player (`Handoff.kt`).
                 if (!smallWindow.value) HandoffLayer(inPlayer = true)
-                // Phone: the same tile menu as everywhere else, above everything. TV needs no holder of its own:
-                // `tileMenuPanel` hangs on `app.sheet`, which `TvPanel` above already draws.
-                // `open`: never reached in the player, whose episode list only shows
-                // "watched"/"unwatched" (`TileMenuRequest.inPlayer`), no "Go to overview".
-                if (!app.isTv && !smallWindow.value) TileMenuStatus(app, tileMenu, {}) { tileMenu = null }
+                if (!app.isTv) TurnCover()
             }
             }
         }
@@ -165,7 +194,59 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    /** Black over everything while the window turns; it leaves once the window stands sideways, at the latest after [COVER_CAP_MS]. */
+    @Composable
+    private fun TurnCover() {
+        val frame = LocalWindowInfo.current
+        LaunchedEffect(Unit) {
+            if (!cover.value) return@LaunchedEffect
+            withTimeoutOrNull(COVER_CAP_MS) { snapshotFlow { entered.value && frame.containerSize.width > frame.containerSize.height }.first { it } }
+            turnsWithoutMotion(false)
+            cover.value = false
+        }
+        val black by animateAlphaAsState(if (cover.value) 1f else 0f, playerEaseOut(SwiftlyTokens.Motion.quick.response), LocalReduceMotion.current, "turnCover")
+        if (black > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = black }.background(Color.Black))
+    }
+
+    override fun onEnterAnimationComplete() {
+        super.onEnterAnimationComplete()
+        entered.value = true
+    }
+
+    /** The system applies a turn in one step (`rotationAnimation` in the manifest) only for a window that carries the full-screen flag. */
+    private fun turnsWithoutMotion(on: Boolean) {
+        @Suppress("DEPRECATION") val flag = WindowManager.LayoutParams.FLAG_FULLSCREEN
+        if (on) window.addFlags(flag) else window.clearFlags(flag)
+    }
+
+    /**
+     * **Turn back first, fade out afterwards** (iOS `PlayerFrame.close`): the app below is upright, so on a phone held sideways the window
+     * turns while the player still covers the screen; the fade then has nothing left to turn. A turn that never comes ends with a cap.
+     */
+    private fun leave() {
+        if (leaving || isFinishing) return
+        val c = resources.configuration
+        val turnsBack = !(application as SwiftlyApplication).isTv && !isInPictureInPictureMode &&
+            c.smallestScreenWidthDp < TABLET_WIDTH && c.orientation == Configuration.ORIENTATION_LANDSCAPE
+        if (!turnsBack) { finish(); return }
+        leaving = true
+        // The close runs once: a second Back during the turn changes nothing.
+        onBackPressedDispatcher.addCallback(this) { }
+        turnsWithoutMotion(true)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        window.decorView.postDelayed({ if (!isFinishing) finish() }, TURN_BACK_CAP_MS)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (leaving && newConfig.orientation == Configuration.ORIENTATION_PORTRAIT) window.decorView.post { if (!isFinishing) finish() }
+    }
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean = leaving || super.dispatchTouchEvent(event)
+
     override fun finish() {
+        // The page behind comes forward again while the player fades out.
+        SwiftlyPlayerPresentation.playerLeaves()
         super.finish()
         if (android.os.Build.VERSION.SDK_INT < 34) {
             @Suppress("DEPRECATION")
@@ -208,6 +289,8 @@ class PlayerActivity : ComponentActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         smallWindow.value = isInPictureInPictureMode
+        if (isInPictureInPictureMode) SwiftlyPlayerPresentation.playerLeaves()
+        else if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) SwiftlyPlayerPresentation.playerOpens()
         (application as SwiftlyApplication).smallWindow.value = isInPictureInPictureMode
         // Out of the small window without the activity coming back to the front: swiped away.
         if (!isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) { liveStore.value?.stop(); finish() }
@@ -233,8 +316,42 @@ private const val EXTRA_LIVE = "live"
 
 /** Opens the player in live mode on the tuned channel (the same screen as a film, landscape like it). */
 internal fun openPlayerInLiveMode(context: android.content.Context) {
-    context.startActivity(Intent(context, PlayerActivity::class.java).putExtra(EXTRA_LIVE, true))
+    SwiftlyPlayerPresentation.playerOpens()
+    context.startActivity(Intent(context, PlayerActivity::class.java).putExtra(EXTRA_LIVE, true), playerStartOptions(context))
 }
+
+/** How the player comes in (iOS `PlayerFrame.showItem`), with the system's animation for it and for the app below. */
+private enum class PlayerOpening(val enter: Int, val exit: Int) {
+    /** From a handover: the card lies above and has its own motion. */
+    Handover(R.anim.hold, R.anim.hold),
+    /** The phone is upright and the player landscape only: black at once, the turn behind it. */
+    Turn(0, 0),
+    Fade(R.anim.player_enter, R.anim.hold);
+
+    companion object {
+        fun now(app: SwiftlyApplication): PlayerOpening {
+            // The app's own configuration: the player's may already be the one it is turning to.
+            val c = app.resources.configuration
+            return when {
+                Handoff.arrival != null -> Handover
+                !app.isTv && app.settings.landscapeFixed && c.smallestScreenWidthDp < TABLET_WIDTH &&
+                    c.orientation == Configuration.ORIENTATION_PORTRAIT -> Turn
+                else -> Fade
+            }
+        }
+    }
+}
+
+/** What `startActivity` takes along so the player opens as it should. */
+internal fun playerStartOptions(context: android.content.Context): Bundle? {
+    val opening = PlayerOpening.now(context.applicationContext as SwiftlyApplication)
+    return android.app.ActivityOptions.makeCustomAnimation(context, opening.enter, opening.exit).toBundle()
+}
+
+private const val TABLET_WIDTH = 600
+/** PlayerFrame.swift: the hold's cap (1200 ms) and the turn's own (250 ms). */
+private const val COVER_CAP_MS = 1450L
+private const val TURN_BACK_CAP_MS = 250L
 
 /** May the player enter the small window? Only on phones, and only if the device supports it. */
 internal fun imageImageAllowed(isTv: Boolean, canImageInImage: Boolean): Boolean = !isTv && canImageInImage

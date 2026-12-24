@@ -1,5 +1,5 @@
-//! The account footer of the sidebar is one button: a click anywhere on the row (avatar, name, server line, the empty
-//! middle, the gear) opens the profile, and the row's accessibility bounds are the click area.
+//! The Mac has no account footer in the sidebar: the profile is the round avatar at the right end of the top row. A click
+//! anywhere on the avatar opens the profile, and its accessibility bounds are the click area.
 #![allow(clippy::expect_used)]
 #![allow(clippy::unwrap_used)]
 
@@ -28,23 +28,22 @@ fn flat(nodes: &[A11yNode], out: &mut Vec<A11yNode>) {
     }
 }
 
-fn footer(s: &Shell) -> [f32; 4] {
+fn avatar(s: &Shell) -> [f32; 4] {
     let mut v = Vec::new();
     flat(&s.a11y_nodes().1, &mut v);
     v.into_iter()
-        .find(|n| n.label == "Konto")
+        .find(|n| n.label == "Profil")
         .and_then(|n| n.bounds)
-        .expect("the account footer is announced")
+        .expect("the profile avatar is announced")
 }
 
 #[test]
-fn a_click_anywhere_on_the_account_footer_opens_the_profile() {
-    // Fractions of the row's width: avatar, name, the empty middle, right before the gear, the gear.
-    for (fx, long) in [0.12_f32, 0.30, 0.55, 0.80, 0.95]
+fn a_click_anywhere_on_the_profile_avatar_opens_the_profile() {
+    // Fractions of the avatar's width and height.
+    for (fx, long) in [0.2_f32, 0.5, 0.8]
         .into_iter()
         .flat_map(|f| [(f, false), (f, true)])
     {
-        // The real app shows the signed-in account (a long name and a long server address), the demo its sample.
         swiftly_desktop::desk::set_card(if long {
             swiftly_desktop::desk::Card::account(
                 "A very long display name for the footer",
@@ -56,10 +55,10 @@ fn a_click_anywhere_on_the_account_footer_opens_the_profile() {
         let mut s = shell();
         let mut now = 0.0;
         run(&mut s, &mut now, 600.0);
-        let b = footer(&s);
+        let b = avatar(&s);
         assert!(
-            (b[2] - 200.0).abs() < 24.0,
-            "the footer is the sidebar wide: {b:?}"
+            (b[2] - 42.0).abs() < 4.0 && (b[3] - 42.0).abs() < 4.0,
+            "the avatar is 42 pt round: {b:?}"
         );
         let p = (b[0] + b[2] * fx, b[1] + b[3] / 2.0);
         s.tap_at(p, now + 50.0);
@@ -67,7 +66,67 @@ fn a_click_anywhere_on_the_account_footer_opens_the_profile() {
         run(&mut s, &mut now, 300.0);
         assert!(
             s.suite_mut().unwrap().form_open().is_some(),
-            "a click at {fx} of the footer ({p:?}, row {b:?}) opens the profile"
+            "a click at {fx} of the avatar ({p:?}, box {b:?}) opens the profile"
         );
     }
+}
+
+fn tap_top_search(s: &mut Shell, now: f64) {
+    let ([x, y, w, h], _) = s.suite_mut().unwrap().top_row_rects();
+    s.tap_at((x + w / 2.0, y + h / 2.0), now);
+}
+
+#[test]
+fn top_search_keeps_the_first_letter_before_the_next_frame() {
+    let mut s = shell();
+    let mut now = 0.0;
+    run(&mut s, &mut now, 600.0);
+    tap_top_search(&mut s, now);
+    assert_eq!(s.suite_mut().unwrap().tab(), 0);
+    assert!(s.wants_text());
+    assert!(s.text_key("N"));
+    assert_eq!(s.suite_mut().unwrap().tab(), 3);
+    assert!(s.text_key("ord"));
+    assert_eq!(s.suite_mut().unwrap().search().text(), "Nord");
+    assert!(s.suite_mut().unwrap().run_command("cmd.movies", now + 60.0));
+    now += 80.0;
+    run(&mut s, &mut now, 500.0);
+    tap_top_search(&mut s, now);
+    assert_eq!(s.suite_mut().unwrap().tab(), 1);
+    assert!(s.text_key("Film"));
+    assert_eq!(s.suite_mut().unwrap().search().text(), "Film");
+}
+
+#[test]
+fn top_search_commits_only_after_composition_and_escape_drops_preedit() {
+    use swiftly_text::TextInputEvent as E;
+    let mut s = shell();
+    let mut now = 0.0;
+    run(&mut s, &mut now, 600.0);
+    tap_top_search(&mut s, now);
+    let preedit = E::Preedit {
+        text: "にほん".into(),
+        cursor: None,
+    };
+    assert!(s.text_event(&preedit));
+    now += 50.0;
+    run(&mut s, &mut now, 80.0);
+    assert_eq!(s.suite_mut().unwrap().tab(), 0);
+    let mut nodes = Vec::new();
+    flat(&s.a11y_nodes().1, &mut nodes);
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n.key == "top.search" && n.focused && n.editable && n.bounds.is_some())
+    );
+    assert!(s.ime_state().allowed && s.ime_state().area.is_some());
+    assert!(s.text_key("\u{1b}"));
+    assert!(!s.wants_text());
+    assert_eq!(s.suite_mut().unwrap().tab(), 0);
+    tap_top_search(&mut s, now);
+    assert!(s.text_event(&preedit));
+    assert!(s.text_event(&E::Commit("日本".into())));
+    assert_eq!(s.suite_mut().unwrap().tab(), 3);
+    assert_eq!(s.suite_mut().unwrap().search().text(), "日本");
+    assert!(s.wants_text());
 }

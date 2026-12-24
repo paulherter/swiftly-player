@@ -38,6 +38,7 @@ fn check(name: &str, img: &RgbaImage) {
         "golden {name}: size"
     );
     let (max, share) = img.diff(&golden);
+    common::keep_drawn(name, img, max);
     assert!(
         common::golden_ok(max, share),
         "golden {name} differs by {max} ({:.4} % of the pixels)",

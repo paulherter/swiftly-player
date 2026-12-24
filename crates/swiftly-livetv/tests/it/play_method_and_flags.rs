@@ -92,7 +92,10 @@ fn end_failures_have_short_text_keys() {
     use swiftly_livetv::EndFailure;
     assert_eq!(
         EndFailure::NotOnThisServer.text_key(),
-        "Geht auf diesem Server nicht"
+        "Auf diesem Server kannst du den anderen Stream nicht beenden."
     );
-    assert_eq!(EndFailure::Failed.text_key(), "Konnte nicht beendet werden");
+    assert_eq!(
+        EndFailure::Failed.text_key(),
+        "Der andere Stream ließ sich nicht beenden."
+    );
 }

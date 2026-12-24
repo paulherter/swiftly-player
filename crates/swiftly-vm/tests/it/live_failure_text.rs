@@ -3,8 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use swiftly_l10n::{Locale, Translator};
-use swiftly_livetv::TuneFailure;
-use swiftly_vm::live_failure_text::tune_failure_text;
+use swiftly_livetv::{EndFailure, TuneFailure};
+use swiftly_vm::live_failure_text::{tune_failure_text, tune_failure_text_after_end};
 
 fn all() -> Vec<TuneFailure> {
     vec![
@@ -64,4 +64,32 @@ fn the_texts_differ_per_language_and_name_the_holder() {
         tune_failure_text(&de, &TuneFailure::NotFound).text,
         "Sender nicht gefunden"
     );
+}
+
+#[test]
+fn a_refused_end_is_said_under_the_busy_tuner_and_nowhere_else() {
+    let busy = TuneFailure::TunerBusy {
+        holder: Some("Anna".into()),
+        can_end: true,
+    };
+    for lang in ["de", "en", "ru"] {
+        let t = Translator::new(Locale::parse(lang));
+        for refused in [EndFailure::NotOnThisServer, EndFailure::Failed] {
+            let before = tune_failure_text(&t, &busy);
+            let after = tune_failure_text_after_end(&t, &busy, Some(refused));
+            assert_eq!(after.text, before.text, "{lang}: the first line stays");
+            let said = after.detail.expect("the refusal");
+            assert_ne!(Some(&said), before.detail.as_ref(), "{lang}");
+            assert!(!said.is_empty(), "{lang}");
+            let down = TuneFailure::SourceDown;
+            assert_eq!(
+                tune_failure_text_after_end(&t, &down, Some(refused)),
+                tune_failure_text(&t, &down)
+            );
+        }
+        assert_eq!(
+            tune_failure_text_after_end(&t, &busy, None),
+            tune_failure_text(&t, &busy)
+        );
+    }
 }

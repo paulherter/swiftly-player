@@ -1,4 +1,4 @@
-//! Frame goldens and behaviour tests of the Downloads page after `MacDownloads.swift` (software renderer, bundled Inter).
+//! Frame goldens and behaviour tests of the Downloads page after `Sources/Shared/DownloadsView.swift` (software renderer, bundled Inter).
 //! PNGs live in `swiftly-ui/tests/golden`; `UPDATE_GOLDENS=1` rewrites them.
 
 use crate::common;
@@ -38,6 +38,7 @@ fn check(name: &str, img: &RgbaImage) {
         "golden {name}: size"
     );
     let (max, _) = img.diff(&golden);
+    common::keep_drawn(name, img, max);
     assert!(max <= TOLERANCE, "golden {name} differs by {max}");
 }
 
@@ -76,23 +77,6 @@ fn mac_frames() {
     d.press("row:e4");
     d.press("row:f1");
     check("downloads_mac_edit", &shoot(&mut d, &mut now, 500.0));
-    d.press("edit");
-    let id = d
-        .vm()
-        .list()
-        .rows
-        .iter()
-        .find(|r| r.items.len() > 1)
-        .map(|r| r.id.clone())
-        .unwrap_or_default();
-    d.press(&format!("grp:{id}"));
-    assert_eq!(d.series(), Some(id.as_str()));
-    check("downloads_mac_series", &shoot(&mut d, &mut now, 900.0));
-    d.show_menu("row:e2");
-    check(
-        "downloads_mac_series_menu",
-        &shoot(&mut d, &mut now, 1200.0),
-    );
 }
 
 #[test]
@@ -105,7 +89,6 @@ fn ring_labels_and_sublines_follow_the_mac_app() {
         "Wartet",
         "L\u{00E4}dt, anhalten",
         "Angehalten, fortsetzen",
-        "Auf diesem PC",
         "Fehlgeschlagen, erneut versuchen",
     ] {
         assert!(
@@ -113,6 +96,12 @@ fn ring_labels_and_sublines_follow_the_mac_app() {
             "ring label {word} missing in {v:?}"
         );
     }
+    // The app's row (`DownloadRow.packageRow`) ends in the ring in every state, the finished one filled; the row without
+    // it came from the old Mac app.
+    assert!(
+        v.iter().any(|(l, _)| l == "Auf diesem PC"),
+        "a finished row carries the filled ring: {v:?}"
+    );
     let sub = |title: &str| {
         v.iter()
             .find(|(l, _)| l == title)
@@ -127,7 +116,7 @@ fn ring_labels_and_sublines_follow_the_mac_app() {
 }
 
 #[test]
-fn ring_click_edit_and_delete_have_no_question() {
+fn ring_click_edit_and_delete_asks_first() {
     let mut now = 0.0;
     let mut d = DownloadsScreen::new(mac(), Cx::deterministic(), Scenario::Mixed);
     let _ = shoot(&mut d, &mut now, 300.0);
@@ -160,13 +149,33 @@ fn ring_click_edit_and_delete_have_no_question() {
     );
     d.press("edit");
     assert!(d.editing());
-    d.press("row:f2");
-    d.press("delete");
-    assert!(!d.editing(), "deleting leaves edit mode");
+    let _ = shoot(&mut d, &mut now, 600.0);
     assert!(
-        state(&d, "f2").is_none(),
-        "removed at once, no confirmation"
+        !labels(&d)
+            .iter()
+            .any(|(l, _)| l.starts_with("L\u{00E4}dt, ")),
+        "no ring while editing"
     );
+    d.press("delete");
+    assert!(!d.sheet_open(), "nothing chosen, nothing to ask");
+    d.press("row:f2");
+    let _ = shoot(&mut d, &mut now, 700.0);
+    assert!(
+        labels(&d)
+            .iter()
+            .any(|(l, _)| l.starts_with("1 entfernen \u{00B7} ")),
+        "the button at the foot says how many and how big: {:?}",
+        labels(&d)
+    );
+    d.press("delete");
+    assert!(
+        d.sheet_open(),
+        "the button asks (`SwiftlySheet`, \"Entfernen\")"
+    );
+    assert!(state(&d, "f2").is_some(), "asking removes nothing");
+    d.press("delete.go");
+    assert!(!d.editing(), "deleting leaves edit mode");
+    assert!(state(&d, "f2").is_none(), "removed after the answer");
     assert!(!d.sheet_open());
     let _ = d.vm().send(DownloadsIntent::Pause("f1".into()));
 }
@@ -301,6 +310,8 @@ fn season_sheet_selects_with_the_download_rules() {
     d.press("sel.onlyun");
     d.press("sel.all");
     d.press("sel.go");
+    assert!(d.load_open(), "the download sheet of the chosen episodes");
+    d.press("load.go");
     assert!(!d.load_open());
     let mut ids: Vec<String> = d.vm().entries().into_iter().map(|e| e.id).collect();
     ids.sort();
@@ -413,7 +424,7 @@ fn delete_key_removes_the_selection() {
     assert!(d.delete_key());
     assert!(!d.editing());
     assert!(d.vm().entries().iter().all(|e| e.id != "f2"));
-    // The same on the series page.
+    // The row of a series stands for all its finished episodes; the one still loading stays.
     let id = d
         .vm()
         .list()
@@ -422,11 +433,17 @@ fn delete_key_removes_the_selection() {
         .find(|r| r.items.len() > 1)
         .map(|r| r.id.clone())
         .unwrap_or_default();
-    d.press(&format!("grp:{id}"));
     d.press("edit");
-    d.press("row:e2");
+    d.press(&format!("grp:{id}"));
+    assert_eq!(d.selected().len(), 3, "the three finished episodes");
     assert!(d.delete_key());
-    assert!(d.vm().entries().iter().all(|e| e.id != "e2"));
+    let left: Vec<String> = d.vm().entries().iter().map(|e| e.id.clone()).collect();
+    assert!(
+        !left
+            .iter()
+            .any(|e| ["e1", "e2", "e3"].contains(&e.as_str()))
+    );
+    assert!(left.iter().any(|e| e == "e4"));
     d.pointer_move(10.0, 10.0, now);
     d.pointer_leave(now);
 }
@@ -436,7 +453,7 @@ fn check_circle_and_ring_state_animate() {
     let mut now = 0.0;
     let mut d = DownloadsScreen::new(mac(), Cx::deterministic(), Scenario::States);
     let _ = shoot(&mut d, &mut now, 400.0);
-    // The ring of the loading title pauses: the new face is revealed over 0.28 s, then it rests.
+    // The ring of the loading title pauses: the new face is revealed with `reveal`, then it rests.
     d.press("ring:a1");
     let early = shoot(&mut d, &mut now, 440.0);
     let mid = shoot(&mut d, &mut now, 520.0);
@@ -505,7 +522,8 @@ fn the_add_sheet_has_a_sound_row_and_menus_under_its_buttons() {
     assert!(!d.sheet_open() && d.load_open(), "Esc closes only the menu");
     d.press("load.quality");
     assert!(d.sheet_open(), "the quality menu is open");
-    check("downloads_mac_add_menu", &shoot(&mut d, &mut now, 1200.0));
+    // Taken here, compared at the end: a picture that differs must not hide what the choices do.
+    let menu = shoot(&mut d, &mut now, 1200.0);
     d.press("load.q:1");
     assert!(!d.sheet_open() && d.load_open(), "a choice closes the menu");
     d.press("load.sound");
@@ -523,6 +541,7 @@ fn the_add_sheet_has_a_sound_row_and_menus_under_its_buttons() {
         Some(2),
         "the chosen track goes with the title"
     );
+    check("downloads_mac_add_menu", &menu);
 }
 
 #[test]
@@ -560,10 +579,10 @@ fn the_season_sheet_grows_out_of_its_button() {
     assert_ne!(mid.pixels, end.pixels, "the card height follows the rows");
 }
 
-/// The row is a button on the desktop (`Dim` style): Tab reaches it, Return opens the series, and the series page goes back
-/// by itself when its last episode is removed (`onChange(of: episodes.isEmpty)`).
+/// The row is a button on the desktop (`Dim` style): Tab reaches it and Return opens the series, on the series page every
+/// other place opens (`DownloadsView.rowFor`: `openItem = Item(id:name:type: "Series")`).
 #[test]
-fn rows_take_tab_and_return_and_the_series_page_goes_back_when_empty() {
+fn rows_take_tab_and_return_and_open_the_series() {
     use swiftly_ui::NavKey;
     let mut now = 0.0;
     let mut d = DownloadsScreen::new(mac(), Cx::deterministic(), Scenario::Mixed);
@@ -589,28 +608,16 @@ fn rows_take_tab_and_return_and_the_series_page_goes_back_when_empty() {
     assert_eq!(d.focused(), Some(want), "Tab reaches the series row");
     d.nav_key(NavKey::Enter, true, now);
     d.nav_key(NavKey::Enter, false, now);
-    assert_eq!(d.series(), Some(id.as_str()), "Return opens it");
-    let all: Vec<String> = d
-        .vm()
-        .entries()
-        .iter()
-        .filter(|e| e.series.is_some())
-        .map(|e| e.id.clone())
-        .collect();
-    d.press("edit");
-    for e in &all {
-        d.press(&format!("row:{e}"));
-    }
-    assert!(d.delete_key());
-    now += 20.0;
-    let _ = d.frame(now);
-    assert_eq!(d.series(), None, "the page went back");
+    let opened = d.take_titles();
+    assert_eq!(opened.len(), 1, "Return opens it");
+    assert_eq!(format!("serie-{}", opened[0].id), id);
+    assert_eq!(opened[0].facts.kind.as_deref(), Some("Series"));
 }
 
-/// The series page has no back control of its own: the window's back button is the one way back (the Mac's pushed page has
-/// only the toolbar's chevron). Two arrows on top of each other were seen on the page's top left corner.
+/// The list has no back control of its own: the window's back button is the one way back (the Mac's page has only the
+/// toolbar's chevron), and opening a series leaves the list as it is for the way back to it.
 #[test]
-fn the_series_page_has_no_back_button_of_its_own() {
+fn the_list_has_no_back_button_of_its_own() {
     let mut now = 0.0;
     let mut d = DownloadsScreen::new(mac(), Cx::deterministic(), Scenario::Mixed);
     let _ = shoot(&mut d, &mut now, 300.0);
@@ -622,19 +629,16 @@ fn the_series_page_has_no_back_button_of_its_own() {
         .find(|r| r.items.len() > 1)
         .map(|r| r.id.clone())
         .unwrap_or_default();
+    let words = |d: &DownloadsScreen| -> Vec<String> {
+        labels(d).into_iter().map(|(label, _)| label).collect()
+    };
+    let before = words(&d);
     assert!(
-        !labels(&d).iter().any(|(l, _)| l == "Zurück"),
-        "the list has no back button either"
+        !before.iter().any(|l| l == "Zurück"),
+        "the list drew its own back button next to the window's: {before:?}"
     );
     d.press(&format!("grp:{id}"));
     let _ = shoot(&mut d, &mut now, 900.0);
-    assert_eq!(d.series(), Some(id.as_str()));
-    assert!(
-        !labels(&d).iter().any(|(l, _)| l == "Zurück"),
-        "the series page drew its own back button next to the window's: {:?}",
-        labels(&d)
-    );
-    // The way back is the window's: it closes the series page, then the page itself.
-    assert!(d.back(now));
-    assert_eq!(d.series(), None, "back closes the series page");
+    assert_eq!(words(&d), before, "the list stands as it was");
+    assert!(d.is_root());
 }

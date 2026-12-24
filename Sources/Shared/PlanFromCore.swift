@@ -4,6 +4,7 @@ import class SwiftlyCore.Core
 import enum SwiftlyCore.PlanOnly
 import enum SwiftlyCore.PlayFailure
 import struct SwiftlyCore.AccountRef
+import struct SwiftlyCore.PlanOnlyRequest
 
 /// **The plan for a title, asked from the core** (`playPlanOnly`; the Rust port of `JellyfinClient.playbackPlan` +
 /// `PlaybackPlan.make`: one request, the version, direct play or stream or conversion, the session and the
@@ -25,8 +26,9 @@ enum PlanFromCore {
         let answer: PlanOnly
         do {
             answer = try await core.playPlanOnly(
-                account: account, locale: locale, itemId: itemID, sourceId: sourceID, hardwareAv1: HardwareAV1.isSupported,
-                maxBitrate: Int64(maxBitrate), subtitle: subtitle)
+                account: account, locale: locale, request: PlanOnlyRequest(
+                    itemId: itemID, sourceId: sourceID, hardwareAv1: HardwareAV1.isSupported,
+                    maxBitrate: Int64(maxBitrate), subtitle: subtitle))
         } catch {
             return .failed(error)
         }

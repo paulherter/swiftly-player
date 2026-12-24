@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.Color
 import de.paulherter.swiftly.BuildConfig
 import de.paulherter.swiftly.KernRules
 import de.paulherter.swiftly.SwiftlyApplication
+import de.paulherter.swiftly.shared.Texts
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
 import org.json.JSONArray
@@ -53,6 +54,8 @@ class Looks(private val app: SwiftlyApplication) {
 
     fun info(id: String): LookInfo = catalog.firstOrNull { it.id == id } ?: catalog.first()
 
+    private val seasons = SeasonReturn(catalog.associate { it.id to (it.season != null) })
+
     // MARK: State
 
     /** The try-on record, as the package's `LookTryOn` hands it back each call. */
@@ -70,6 +73,9 @@ class Looks(private val app: SwiftlyApplication) {
     val tvPage = mutableStateOf(false)
     /** TV: the "What's new" page is open with this entry (`GiftFlow.Stage.whatsNew`); `null`: closed. */
     val tvWhatsNew = mutableStateOf<JSONObject?>(null)
+    /** TV: the gift page with this look (`GiftFlow.Stage.offer` / `.claiming`); `null`: closed. */
+    val tvGift = mutableStateOf<TvGiftStage?>(null)
+    class TvGiftStage(val lookId: String, val claiming: Boolean)
     /** TV: the buy page was opened from the looks page, so closing it without a purchase ends the preview. */
     var tvFromLooks = false
 
@@ -99,7 +105,9 @@ class Looks(private val app: SwiftlyApplication) {
         val state = JSONObject().put("saved", JSONObject(selection)).put("supporter", supporter)
             .put("owned", JSONArray(owned.toList()))
         tryState = state.toString()
-        run("show")
+        saved.value = selection
+        this.owned.value = owned.toSet()
+        if (!endSeason()) run("show")
     }
 
     /** One step of the package's `LookTryOn`; stores what became permanent. */
@@ -107,9 +115,15 @@ class Looks(private val app: SwiftlyApplication) {
         val answer = JSONObject(KernRules.looksTryOn(tryState, op, arg))
         val state = answer.getJSONObject("state")
         tryState = state.toString()
-        val savedSelection = state.getJSONObject("saved").toString()
-        if (savedSelection != saved.value) app.store.remember(SELECTION, KernRules.looksNormalize(savedSelection))
-        saved.value = savedSelection
+        val savedSelection = KernRules.looksNormalize(state.getJSONObject("saved").toString())
+        if (savedSelection != saved.value) {
+            // Like LookStore.change: never replace the return selection on a preview, edit or season-to-season switch.
+            val change = seasons.change(saved.value, savedSelection)
+            if (change == SeasonReturn.Change.Enter) app.store.remember(BEFORE_SEASON, saved.value)
+            app.store.remember(SELECTION, savedSelection)
+            if (change == SeasonReturn.Change.Leave) app.store.forget(BEFORE_SEASON)
+            saved.value = savedSelection
+        }
         val own = state.getJSONArray("owned").strings().toSet()
         if (own != owned.value) app.store.remember(OWNED, JSONArray(own.sorted()).toString())
         owned.value = own
@@ -194,10 +208,12 @@ class Looks(private val app: SwiftlyApplication) {
         applyIcon(context)
     }
 
-    /** "Hol ihn dir": the gift is picked up for good and worn. */
+    /** "Hol ihn dir": wear the gift while it is available. */
     fun claim(lookID: String, context: Context) {
+        if (!giftAvailable(lookID)) return
+        val before = saved.value
         run("claim", lookID)
-        applyIcon(context)
+        if (saved.value != before) applyIcon(context)
     }
 
     // MARK: Icon
@@ -243,12 +259,30 @@ class Looks(private val app: SwiftlyApplication) {
     val winterNow = mutableStateOf(testBuild && app.store.rememberValue(WINTER_NOW) == "1")
 
     fun setWinterNow(on: Boolean) {
+        if (winterNow.value == on) return
         winterNow.value = on
         app.store.remember(WINTER_NOW, if (on) "1" else "0")
+        if (endSeason()) applyIcon()
+    }
+
+    private fun endSeason(): Boolean {
+        val target = seasons.restore(saved.value, now()) { app.store.rememberValue(BEFORE_SEASON) } ?: return false
+        if (previewing.value) run("end")
+        // The core may reject a previous selection after a refund.
+        if (!run("choose", target).getBoolean("accepted")) run("choose", switching("original"))
+        return true
     }
 
     /** Whether a gift can be picked up now. */
-    fun giftAvailable(lookID: String): Boolean = KernRules.looksGiftAvailable(lookID, JSONArray(owned.value.toList()).toString(), now())
+    fun giftAvailable(lookID: String): Boolean = inSeason(info(lookID)) &&
+        KernRules.looksGiftAvailable(lookID, JSONArray(owned.value.toList()).toString(), now())
+
+    private fun inSeason(look: LookInfo): Boolean = look.season == null || seasonActive(look)
+
+    /** Ownership outlives the season, but does not make an expired gift wearable. */
+    fun availableLooks(includeUnclaimed: Boolean = true): List<LookInfo> = catalog.filter {
+        if (it.isGift && it.id !in owned.value) includeUnclaimed && giftAvailable(it.id) else inSeason(it)
+    }
 
     fun anyGiftAvailable(): Boolean = KernRules.looksAnyGiftAvailable(JSONArray(owned.value.toList()).toString(), now())
 
@@ -276,22 +310,20 @@ class Looks(private val app: SwiftlyApplication) {
     }
 
     /** Whether today lies in the look's window (`LookSeason.isActive`), the last day included. */
-    fun seasonActive(look: LookInfo): Boolean {
-        val s = look.season ?: return false
-        val c = java.util.Calendar.getInstance().also { it.timeInMillis = now() }
-        val today = (c.get(java.util.Calendar.MONTH) + 1) * 100 + c.get(java.util.Calendar.DAY_OF_MONTH)
-        val from = s.fromMonth * 100 + s.fromDay
-        val to = s.toMonth * 100 + s.toDay
-        return if (to < from) today >= from || today <= to else today in from..to
-    }
+    fun seasonActive(look: LookInfo): Boolean = look.season != null && KernRules.looksSeasonActive(look.id, now())
 
-    /** "2. Nov.": the last day of the window this year (`LooksPanel.end(of:)`), for "Bis %@ dabei". */
+    fun seasonNotice(look: LookInfo): String? = seasonEnd(look)?.let { translated("Gilt bis %@.", it.removeSuffix(".")) }
+
+    fun effectName(look: LookInfo): String =
+        if (look.season?.id == "winter") translated("Schneefall") else translated("Fledermäuse und Spinnennetz")
+
+    /** Last day of the current season in the selected app language. */
     fun seasonEnd(look: LookInfo): String? = look.season?.let { s ->
-        val c = java.util.Calendar.getInstance()
+        val c = java.util.Calendar.getInstance().also { it.timeInMillis = now() }
         var year = c.get(java.util.Calendar.YEAR)
         if (s.toMonth * 100 + s.toDay < s.fromMonth * 100 + s.fromDay && c.get(java.util.Calendar.MONTH) + 1 >= s.fromMonth) year += 1
         c.set(year, s.toMonth - 1, s.toDay)
-        val locale = java.util.Locale.getDefault()
+        val locale = java.util.Locale.forLanguageTag(Texts.language)
         java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, "dMMM"), locale).format(c.time)
     }
 
@@ -321,6 +353,7 @@ class Looks(private val app: SwiftlyApplication) {
     companion object {
         /** `LookStorageKey` and `WhatsNew.lastSeenKey` in the package. Never change. */
         const val SELECTION = "look.selection"
+        private const val BEFORE_SEASON = "look.beforeSeason"
         const val WINTER_NOW = "look.test.winter"
         const val OWNED = "look.owned"
         const val OFFERED = "look.gift.offered"

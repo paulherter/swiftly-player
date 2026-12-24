@@ -59,7 +59,7 @@ extension EnvironmentValues {
     /// The player's full-screen menu draws a pushed level's back arrow and title in its own header: the level leaves its back row out.
     @Entry public var swiftlyMenuBackInHeader: Bool = false
     /// The player's full-screen sheet on a roomy screen (an iPad either way round): the sheet's content sits in the middle of
-    /// the glass instead of at its top („Einstellungen … links oben anstatt mittig wie am Handy … alles ist oben“).
+    /// the glass instead of at its top (as on the phone).
     @Entry public var swiftlySheetCentred: Bool = false
     /// Set (the player's full-screen sheet): a plain level (Zeit anpassen, Aussehen, Geschwindigkeit …) is at most this wide,
     /// left-aligned, like the columns of the sheet; nil (the framed box) fills the box.
@@ -153,6 +153,7 @@ public enum SwiftlyMenuMetric {
         public static let wide: CGFloat = 640
         public static let row: CGFloat = 72
         public static let pad: CGFloat = 24
+        public static let padHalf: CGFloat = pad / 2
         public static let boxPad: CGFloat = 12
         public static let radius: CGFloat = 28
         public static let rowRadius: CGFloat = 16
@@ -306,10 +307,13 @@ public struct SwiftlyMenuLevelSpec {
     /// Rows that stay put below the list.
     public var fixedRows: [SwiftlyMenuRowSpec]
     public var footer: [SwiftlyMenuFooterButton]
+    /// The row the list opens at and the arrow keys begin on (a long list with the running entry far down); nil: the top.
+    public var startsAt: String?
     public init(id: String, backTitle: String? = nil, segments: SwiftlyMenuSegmentsSpec? = nil, rows: [SwiftlyMenuRowSpec] = [],
-                step: SwiftlyMenuStepSpec? = nil, fixedRows: [SwiftlyMenuRowSpec] = [], footer: [SwiftlyMenuFooterButton] = []) {
+                step: SwiftlyMenuStepSpec? = nil, fixedRows: [SwiftlyMenuRowSpec] = [], footer: [SwiftlyMenuFooterButton] = [],
+                startsAt: String? = nil) {
         self.id = id; self.backTitle = backTitle; self.segments = segments; self.rows = rows; self.step = step
-        self.fixedRows = fixedRows; self.footer = footer
+        self.fixedRows = fixedRows; self.footer = footer; self.startsAt = startsAt
     }
 }
 
@@ -341,15 +345,19 @@ public final class SwiftlyMenuNavigator {
     // Keyboard and pointer (Mac, iPad with a keyboard): the row the cursor is on, among the rows the live level registered.
     /// The id of the highlighted row; the pointer sets it too, so hover and arrow keys share one highlight.
     public var cursor: String?
+    /// The row the last arrow key went to; the list follows it. The pointer never scrolls the list.
+    public private(set) var keyed: String?
+    @ObservationIgnored private var start: String?
     @ObservationIgnored public private(set) var keys: [String] = []
     @ObservationIgnored private var drill: Set<String> = []
     @ObservationIgnored private var activate: (String) -> Void = { _ in }
     @ObservationIgnored private var goBack: (() -> Void)?
 
     /// The live level says which rows can be reached by key and what activating one does.
-    public func register(keys: [String], drill: Set<String>, back: (() -> Void)?, activate: @escaping (String) -> Void) {
+    public func register(keys: [String], drill: Set<String>, back: (() -> Void)?, start: String? = nil, activate: @escaping (String) -> Void) {
         if self.keys != keys, let c = cursor, !keys.contains(c) { cursor = nil }
         self.keys = keys; self.drill = drill; self.goBack = back; self.activate = activate
+        self.start = start.flatMap { keys.contains($0) ? $0 : nil }
     }
 
     public enum Key { case up, down, left, right, enter }
@@ -360,10 +368,12 @@ public final class SwiftlyMenuNavigator {
         switch key {
         case .down, .up:
             guard !keys.isEmpty else { return false }
+            if cursor == nil, let start { cursor = start; keyed = start; return true }
             let at = cursor.flatMap(keys.firstIndex(of:))
             let next = key == .down ? (at.map { min($0 + 1, keys.count - 1) } ?? 0)
                                     : (at.map { max($0 - 1, 0) } ?? keys.count - 1)
             cursor = keys[next]
+            keyed = keys[next]
         case .enter:
             guard let c = cursor else { return false }
             activate(c)
@@ -395,7 +405,7 @@ public final class SwiftlyMenuNavigator {
         }
     }
 
-    public func reset() { path = []; leaving = nil; cursor = nil }
+    public func reset() { path = []; leaving = nil; cursor = nil; keyed = nil }
 }
 
 /// The menu's motions, all from the package's springs; Reduce Motion turns each into a short fade.
@@ -490,11 +500,14 @@ private struct MenuLevelLayout: Layout {
 struct SwiftlyMenuLevel<Top: View, List: View, Bottom: View>: View {
     @Environment(\.swiftlyMenuMaxHeight) private var maxHeight
     @Environment(\.swiftlyMenuBottomInset) private var bottomInset
+    @Environment(\.swiftlyMenuNavigator) private var navigator
+    let startsAt: String?
     let top: Top
     let list: List
     let bottom: Bottom
 
-    init(@ViewBuilder top: () -> Top, @ViewBuilder list: () -> List, @ViewBuilder bottom: () -> Bottom) {
+    init(startsAt: String? = nil, @ViewBuilder top: () -> Top, @ViewBuilder list: () -> List, @ViewBuilder bottom: () -> Bottom) {
+        self.startsAt = startsAt
         self.top = top(); self.list = list(); self.bottom = bottom()
     }
 
@@ -503,12 +516,16 @@ struct SwiftlyMenuLevel<Top: View, List: View, Bottom: View>: View {
             VStack(spacing: 0) { top }.layoutValue(key: MenuSlotKey.self, value: .top)
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 0) { list; Color.clear.frame(height: 0).id("menu-end") }
+                    VStack(spacing: 0) { list; Color.clear.frame(height: .zero).id("menu-end") }
                 }
+                .onAppear { if let startsAt { proxy.scrollTo(startsAt, anchor: .center) } }
+                .onChange(of: navigator?.keyed) { _, row in if let row { proxy.scrollTo(row) } }
+                // The rows run out where the list goes on, as in the sheets (F-68); a list that fits keeps clean ends.
+                .swiftlySheetListFade()
                 #if DEBUG
                 // The debug command "scroll" of the player scrolls the open list to its end.
                 .onReceive(NotificationCenter.default.publisher(for: Notification.Name("swiftly.debug.menuScrollEnd"))) { _ in
-                    withAnimation { proxy.scrollTo("menu-end", anchor: .bottom) }
+                    withAnimation(SwiftlyMotion.standard) { proxy.scrollTo("menu-end", anchor: .bottom) }
                 }
                 #endif
             }
@@ -528,7 +545,7 @@ private struct MenuSlideFade: ViewModifier {
     let x: CGFloat
     let opacity: Double
     func body(content: Content) -> some View {
-        content.offset(x: reduceMotion ? 0 : x).opacity(opacity)
+        content.offset(x: reduceMotion ? 0 : x).swiftlyFadeAsOne(opacity)
     }
 }
 
@@ -587,20 +604,20 @@ public struct SwiftlyMenuBox<Root: View, Pushed: View>: View {
         ZStack(alignment: .topLeading) {
             ForEach(shown, id: \.self) { id in
                 let p = place(id)
-                Group { id.isEmpty ? AnyView(root.id(contentKey).transition(.opacity)) : AnyView(pushed(id)) }
+                Group { id.isEmpty ? AnyView(root.id(contentKey).transition(.swiftlyFadeAsOne)) : AnyView(pushed(id)) }
                     .environment(\.swiftlyMenuLevelID, id)
                     .frame(width: inner)
                     .fixedSize(horizontal: false, vertical: true)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights[id] = $0 }
                     .offset(x: reduceMotion ? 0 : p.x)
-                    .opacity(p.o)
+                    .swiftlyFadeAsOne(p.o)
                     .allowsHitTesting(p.live)
                     .accessibilityHidden(!p.live)
                     .transition(.modifier(active: MenuSlideFade(x: SwiftlyMenuMetric.slide, opacity: 0),
                                           identity: MenuSlideFade(x: 0, opacity: 1)))
             }
         }
-        .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
+        .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
         .environment(\.swiftlyMenuNavigator, navigator)
         .environment(\.swiftlyMenuMaxHeight, max(0, maxHeight - 2 * pad))
         .environment(\.swiftlyMenuRowHeight, framed ? SwiftlyMenuSizing.rowHeight(maxHeight: maxHeight) : SwiftlyTokens.Size.menuRow)
@@ -634,12 +651,12 @@ private struct MenuAppear: ViewModifier {
     let anchor: UnitPoint
     func body(content: Content) -> some View {
         if reduceMotion {
-            content.opacity(shown ? 1 : 0)
+            content.swiftlyFade(shown)
         } else {
             content
                 .scaleEffect(shown ? 1 : (SwiftlyTokens.Motion.menu.scale ?? 1), anchor: anchor)
                 .offset(y: shown ? 0 : -SwiftlyMenuMetric.enterOffset)
-                .opacity(shown ? 1 : 0)
+                .swiftlyFade(shown)
         }
     }
 }
@@ -764,6 +781,17 @@ extension View {
     }
     #endif
 
+    #if os(tvOS)
+    /// **Where every system dialog of the TV app hangs** (`alert`, `confirmationDialog`). A dialog writes its buttons in the
+    /// tint it finds where it is attached: under the app's `.tint(accent)` that was light blue on the white focus surface.
+    /// Without a tint the system's own colours apply: light at rest, dark on the focused row, red for a destructive one.
+    /// The dialog hangs on an empty view behind the page, so the page itself keeps its accent.
+    public func swiftlyDialogHost<Dialog: View>(@ViewBuilder _ dialog: (Color) -> Dialog) -> some View {
+        // `as Color?`: the bare `nil` picks the older overload, which writes another environment value than `.tint(accent)`.
+        background { dialog(Color.clear).tint(nil as Color?) }
+    }
+    #endif
+
     /// **Mode `.actionList`**: the system's dialog with a list of actions (a choice, or "sure?"), cancel included.
     @ViewBuilder
     public func swiftlyActionList<Actions: View, Message: View>(_ title: Text, isPresented: Binding<Bool>, showsTitle: Bool = true,
@@ -772,6 +800,11 @@ extension View {
         #if os(iOS)
         modifier(SwiftlyHostedActionList(isPresented: isPresented, title: title, showsTitle: showsTitle,
                                          message: AnyView(message()), entries: actions()))
+        #elseif os(tvOS)
+        swiftlyDialogHost {
+            $0.confirmationDialog(title, isPresented: isPresented, titleVisibility: showsTitle ? .visible : .hidden,
+                                  actions: actions, message: message)
+        }
         #else
         confirmationDialog(title, isPresented: isPresented, titleVisibility: showsTitle ? .visible : .hidden,
                            actions: actions, message: message)
@@ -784,6 +817,10 @@ extension View {
         #if os(iOS)
         modifier(SwiftlyHostedActionList(isPresented: isPresented, title: title, showsTitle: showsTitle,
                                          message: nil, entries: actions()))
+        #elseif os(tvOS)
+        swiftlyDialogHost {
+            $0.confirmationDialog(title, isPresented: isPresented, titleVisibility: showsTitle ? .visible : .hidden, actions: actions)
+        }
         #else
         confirmationDialog(title, isPresented: isPresented, titleVisibility: showsTitle ? .visible : .hidden, actions: actions)
         #endif

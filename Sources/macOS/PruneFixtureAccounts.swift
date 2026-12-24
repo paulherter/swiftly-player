@@ -39,7 +39,7 @@ enum PruneFixtureAccounts {
             return f.string(from: Date())
         }()
         let name = "mac-konten-\(stamp).json"
-        let wanted = URL(fileURLWithPath: "/Users/paul/Documents/Swiftly/Sicherungen/\(name)")
+        let wanted = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/Swiftly/Sicherungen/\(name)")
         let fallback = AppLog.path.deletingLastPathComponent().appendingPathComponent(name)
         var written: URL?
         if let data = try? FixtureAccountPrune.backup(of: before) {

@@ -81,8 +81,9 @@ impl LookTryOn {
         if !(look == Look::ORIGINAL || (look.is_gift && self.owned.contains(look.id))) {
             return false;
         }
-        // The look's own glow colour is a supporter's.
-        selection.accent_id.is_none() && !selection.palette().glow.is_colour()
+        // Claimed seasonal looks include their own glow colour. A custom accent stays a supporter option.
+        selection.accent_id.is_none()
+            && (look.availability.is_some() || !selection.palette().glow.is_colour())
     }
 
     /// Picked up at least one gift.

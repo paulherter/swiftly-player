@@ -40,7 +40,7 @@ class LegacySearchParityTest {
         assumeTrue("no SWIFTLY_GOLDEN_DIR", golden != null)
         val failures = cases.mapNotNull { (name, new) ->
             File("/tmp/andscr-new-$name.json").writeText(new)
-            val old = File(golden!!, "$name.json").readText()
+            val old = GoldenSince.old(name, File(golden!!, "$name.json").readText(), url!!)
             val diff = if (old.trimStart().startsWith("{") || old.trimStart().startsWith("[")) JsonParity.diff(old, new)
                        else if (old == new) null else "text old '$old' new '$new'"
             diff?.let { "$name: $it" }

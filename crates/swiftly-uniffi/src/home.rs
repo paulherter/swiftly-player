@@ -41,6 +41,8 @@ pub struct AccountRef {
     pub plex_machine_id: Option<String>,
     #[uniffi(default = None)]
     pub plex_account_token: Option<String>,
+    #[uniffi(default = None)]
+    pub plex_is_local: Option<bool>,
 }
 
 #[uniffi::remote(Record)]
@@ -200,6 +202,9 @@ pub struct TileDetails {
     pub official_rating: Option<String>,
     /// The second playback resumes at, when started.
     pub resume_seconds: Option<f64>,
+    /// Provider logo tags/paths, resolved against the active account by the app.
+    pub logo_image_tag: Option<String>,
+    pub parent_logo_image_tag: Option<String>,
 }
 
 impl From<swiftly_vm::TileDetails> for TileDetails {
@@ -217,6 +222,8 @@ impl From<swiftly_vm::TileDetails> for TileDetails {
             community_rating: d.community_rating,
             official_rating: d.official_rating,
             resume_seconds: d.resume_seconds,
+            logo_image_tag: d.logo_image_tag,
+            parent_logo_image_tag: d.parent_logo_image_tag,
         }
     }
 }

@@ -20,7 +20,7 @@ AetherEngine: https://github.com/superuser404notfound/AetherEngine, tag 7.58.0 (
 
 FFmpegBuild: https://github.com/superuser404notfound/FFmpegBuild, tag 3.13.0 (revision 9282e592b81d9aa1d699dcc70d46cf6b4d66b55f). Its build.sh fetches FFmpeg n8.1.3 (https://github.com/FFmpeg/FFmpeg, tag n8.1.3) and applies the patches in its patches folder.
 
-libdovi: https://github.com/superuser404notfound/LibDovi, tag 2.1.0. LibTrueHD: https://github.com/superuser404notfound/LibTrueHD, tag 3.2.0, with the truehdd source at https://github.com/superuser404notfound/truehdd, commit 33bae1657ceb25b5fe0347f42c544c3414e2760e.
+libdovi: https://github.com/superuser404notfound/LibDovi, tag 2.1.0. LibTrueHD: https://github.com/superuser404notfound/LibTrueHD, tag 3.2.1, with the truehdd source at https://github.com/superuser404notfound/truehdd, commit 33bae1657ceb25b5fe0347f42c544c3414e2760e.
 
 Android: the FFmpeg 6.0.1 tarball https://ffmpeg.org/releases/ffmpeg-6.0.1.tar.xz, the script Werkzeuge/media3-ffmpeg-bauen.sh and the Media3 source (https://github.com/androidx/media, tag 1.9.4, module decoder_ffmpeg) are used; the script is in https://github.com/paulherter/swiftly-player.
 
@@ -77,7 +77,7 @@ Send the request, with the version and platform you have, to info@swiftlyplayer.
 | AetherEngine | 7.58.0 (revision 7ea27bff8d8fb4a457d6e0042b0537eb31253583) | LGPL-3.0-only with App Store exception | Vincent Herbst | https://github.com/superuser404notfound/AetherEngine/tree/7.58.0 | Apple (iPhone, iPad, Mac, Apple TV) |
 | FFmpeg through FFmpegBuild (libavcodec, libavformat, libavutil, libswscale, libswresample, libavfilter; dynamic frameworks) | FFmpeg n8.1.3 in FFmpegBuild 3.13.0 (revision 9282e592b81d9aa1d699dcc70d46cf6b4d66b55f) | LGPL-2.1-or-later | The FFmpeg developers; FFmpegBuild: superuser404notfound | https://github.com/superuser404notfound/FFmpegBuild/tree/3.13.0 | Apple (iPhone, iPad, Mac, Apple TV) |
 | libdovi (dolby_vision crate) | LibDovi 2.1.0 (revision 0d7cce1d6836a30d13a3a2326e50a153af53f014) | MIT | quietvoid and contributors; packaging: Vincent Herbst | https://github.com/superuser404notfound/LibDovi/tree/2.1.0 | Apple (iPhone, iPad, Mac, Apple TV) |
-| LibTrueHD (truehd and oamd crates, truehdd) | LibTrueHD 3.2.0 (revision 12b26e487a2ade918e53380d47f5727883fedafc) | MIT AND Apache-2.0 | Quick104, Vincent Herbst (LibTrueHD); Rainbaby and the truehdd contributors (truehd, oamd) | https://github.com/superuser404notfound/LibTrueHD/tree/3.2.0 | Apple (iPhone, iPad, Mac, Apple TV) |
+| LibTrueHD (truehd and oamd crates, truehdd) | LibTrueHD 3.2.1 (revision 75d2090039f09a52ac7bcc81e78fb2dafb1371af) | MIT AND Apache-2.0 | Quick104, Vincent Herbst (LibTrueHD); Rainbaby and the truehdd contributors (truehd, oamd) | https://github.com/superuser404notfound/LibTrueHD/tree/3.2.1 | Apple (iPhone, iPad, Mac, Apple TV) |
 | libmpv with FFmpeg (Windows) | mpv-winbuild release 2026-11-05-3138fc8eea (file mpv-dev-lgpl-x86_64) | LGPL-2.1-or-later | mpv developers and FFmpeg developers | https://github.com/zhongfly/mpv-winbuild/releases/tag/2026-11-05-3138fc8eea | Windows |
 | libmpv of the system | as installed by your distribution (package dependency mpv / libmpv2) | LGPL-2.1-or-later | mpv developers and FFmpeg developers | https://mpv.io/ | Linux |
 | Android: Media3 / ExoPlayer (media3-exoplayer, media3-ui, media3-decoder; the only player engine on Android) | 1.9.4 | Apache-2.0 | The Android Open Source Project | https://github.com/androidx/media | Android, Android TV |
@@ -100,6 +100,7 @@ Notes:
 |---|---|---|---|---|---|
 | Lottie (lottie-ios) | 4.6.1 | Apache-2.0 | Airbnb, Inc. | https://github.com/airbnb/lottie-ios | Apple (iPhone, iPad, Mac, Apple TV) |
 | Inter (typeface) | Inter-SemiBold.ttf (18pt SemiBold); on Linux, Windows and Android also InterVariable.ttf | OFL-1.1 | The Inter Project Authors | https://github.com/rsms/inter | Apple (iPhone, iPad, Mac, Apple TV), Linux, Windows, Android |
+| Onest (typeface) | Onest-Variable.ttf (variable, weights 100-900); on Android onest_variable.ttf | OFL-1.1 | The Onest Project Authors | https://github.com/googlefonts/onest | Apple (iPhone, iPad, Mac, Apple TV), Android |
 | Rust libraries of the Swiftly core (about 600 crates) | as locked in Cargo.lock; full list in rust-crates.txt | MIT, Apache-2.0, MPL-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MIT-0 (per crate) | The authors of each crate (named in each crate's own license text) | https://crates.io | Apple (iPhone, iPad, Mac, Apple TV), Android, Android TV, Windows, Linux |
 | Lucide (icon set) | lucide-static 1.65.0 (the icons the app uses, with a heavier stroke and a few drawn in the same style) | ISC | Lucide Icons and Contributors; some icons derived from Feather (Cole Bemis, MIT) | https://github.com/lucide-icons/lucide | Apple (iPhone, iPad, Mac, Apple TV), Android, Linux, Windows |
 | figma-squircle (corner smoothing, ported to Kotlin) | the corner maths of figma-squircle, ported to Compose (SmoothCornerShape) | MIT | Tien Pham | https://github.com/phamfoo/figma-squircle | Android, Android TV |
@@ -228,17 +229,20 @@ Notes:
 - [`LICENSES/BSD-2-Clause.txt`](LICENSES/BSD-2-Clause.txt)
 - [`LICENSES/BSD-3-Clause.txt`](LICENSES/BSD-3-Clause.txt)
 - [`LICENSES/FTL.txt`](LICENSES/FTL.txt)
+- [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt)
 - [`LICENSES/GSM.txt`](LICENSES/GSM.txt)
 - [`LICENSES/ISC-Lucide.txt`](LICENSES/ISC-Lucide.txt)
 - [`LICENSES/ISC.txt`](LICENSES/ISC.txt)
 - [`LICENSES/LGPL-2.1-or-later.txt`](LICENSES/LGPL-2.1-or-later.txt)
 - [`LICENSES/LGPL-3.0-AetherEngine-exception.txt`](LICENSES/LGPL-3.0-AetherEngine-exception.txt)
+- [`LICENSES/LGPL-3.0.txt`](LICENSES/LGPL-3.0.txt)
 - [`LICENSES/MIT-LibDovi.txt`](LICENSES/MIT-LibDovi.txt)
 - [`LICENSES/MIT-LibTrueHD.txt`](LICENSES/MIT-LibTrueHD.txt)
 - [`LICENSES/MIT-figma-squircle.txt`](LICENSES/MIT-figma-squircle.txt)
 - [`LICENSES/MIT.txt`](LICENSES/MIT.txt)
 - [`LICENSES/NOTICE-LibTrueHD.txt`](LICENSES/NOTICE-LibTrueHD.txt)
 - [`LICENSES/OFL-1.1-Inter.txt`](LICENSES/OFL-1.1-Inter.txt)
+- [`LICENSES/OFL-1.1-Onest.txt`](LICENSES/OFL-1.1-Onest.txt)
 - [`LICENSES/PNG-libpng-2.txt`](LICENSES/PNG-libpng-2.txt)
 - [`LICENSES/WTFPL-zimg.txt`](LICENSES/WTFPL-zimg.txt)
 - [`LICENSES/Zlib.txt`](LICENSES/Zlib.txt)

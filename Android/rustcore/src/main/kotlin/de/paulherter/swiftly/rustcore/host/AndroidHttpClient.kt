@@ -31,6 +31,8 @@ import javax.net.ssl.SSLException
  * 15 s without data, a request's own timeout replaces that, redirects are followed (at most 10) and a target on
  * another origin gets only `Accept`, `User-Agent` and (with a body) `Content-Type`, so the token and the user's
  * gateway headers never leave the server they were meant for; no response cache; any status is an answer.
+ * A request that was sent with content never moves from https to http, whatever the status: the 3xx answer is the result
+ * (the same rule as in the core's own transport and on Apple).
  *
  * Failures use the `NSURLError` codes the core's rules know (-1001 timeout, -1003 no host, -1004 no connection,
  * -1005 lost, -1200 range for TLS).
@@ -67,6 +69,7 @@ class AndroidHttpClient(
         var target = request.url
         var method = request.method
         var body = request.body
+        val withContent = request.body != null
         var headers = request.headers.toMutableList()
         prepare?.invoke(target, headers)
         // HttpURLConnection refuses PATCH (ProtocolException on Android and the JVM): PATCH goes out through OkHttp, one hop, a 3xx is the answer.
@@ -96,12 +99,15 @@ class AndroidHttpClient(
                     }
                     val status = c.responseCode
                     val location = c.getHeaderField("Location")
+                    // A proof of purchase goes to one service: any 3xx is the result.
+                    if (request.noRedirects && status in REDIRECTS) return respond(c, status, target)
                     if (status in REDIRECTS && location != null && hop < MAX_REDIRECTS) {
                         val next = URL(URL(target), location)
                         val hadBody = body != null
                         val turnsIntoGet = status == 303 || ((status == 301 || status == 302) && method == NetMethod.POST)
                         // The Seerr sign-in never turns its POST into a GET: the 3xx is the result.
                         if (request.keepMethod && turnsIntoGet) return respond(c, status, target)
+                        if (contentLeavesHttps(withContent, URL(target), next)) return respond(c, status, target)
                         if (status == 303 || ((status == 301 || status == 302) && method == NetMethod.POST)) {
                             method = NetMethod.GET
                             body = null
@@ -171,6 +177,10 @@ class AndroidHttpClient(
             NetMethod.DELETE -> "DELETE"
             NetMethod.PATCH -> "PATCH"
         }
+
+        /** Content sent over https stays there. */
+        fun contentLeavesHttps(hasContent: Boolean, from: URL, to: URL): Boolean =
+            hasContent && from.protocol.equals("https", true) && to.protocol.equals("http", true)
 
         fun sameOrigin(a: URL, b: URL): Boolean {
             fun port(u: URL) = if (u.port != -1) u.port else u.defaultPort

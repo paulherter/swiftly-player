@@ -44,6 +44,30 @@ fn activity(s: &RemoteSession) -> Option<f64> {
     s.last_activity.as_deref().and_then(parse_timestamp)
 }
 
+/// Is this session an older run of this very app? After a reinstall the device id is new, but the server keeps the
+/// old session for a while, with the same device name and program as the session of this run. Only recognised
+/// while the own session is in the list (it carries the name and program to compare with).
+pub fn is_own_old_session(
+    s: &RemoteSession,
+    sessions: &[RemoteSession],
+    own_device_id: &str,
+) -> bool {
+    if s.device_id.as_deref() == Some(own_device_id) {
+        return false;
+    }
+    let (Some(name), Some(program)) = (
+        s.device_name.as_deref().filter(|n| !n.is_empty()),
+        s.program.as_deref().filter(|p| !p.is_empty()),
+    ) else {
+        return false;
+    };
+    sessions.iter().any(|own| {
+        own.device_id.as_deref() == Some(own_device_id)
+            && own.device_name.as_deref() == Some(name)
+            && own.program.as_deref() == Some(program)
+    })
+}
+
 /// Everything that can be taken over, most recent activity first.
 ///
 /// A list, not a single session: if something plays on two devices, the UI asks which one
@@ -57,6 +81,7 @@ pub fn offerings<'a>(
     let mut list: Vec<&RemoteSession> = sessions
         .iter()
         .filter(|s| fits(s, own_device_id, own_user_id, now))
+        .filter(|s| !is_own_old_session(s, sessions, own_device_id))
         .collect();
     // Most recent first: whoever did something last is probably sitting in front of it.
     list.sort_by(|a, b| {
@@ -217,6 +242,7 @@ pub fn play_targets(
     for s in sessions
         .iter()
         .filter(|s| target_why_not(s, own_device_id, own_user_id, now).is_none())
+        .filter(|s| !is_own_old_session(s, sessions, own_device_id))
     {
         match freshest.iter().position(|k| k.device_id == s.device_id) {
             Some(i) => {
@@ -436,6 +462,7 @@ mod tests {
     struct Make {
         id: &'static str,
         device: Option<&'static str>,
+        name: &'static str,
         user: Option<&'static str>,
         takes_commands: bool,
         running: Option<Value>,
@@ -447,6 +474,7 @@ mod tests {
             Make {
                 id: "s1",
                 device: Some("iphone"),
+                name: "iPhone im Wohnzimmer",
                 user: Some("paul"),
                 takes_commands: true,
                 running: None,
@@ -458,7 +486,7 @@ mod tests {
                 "Id": self.id,
                 "DeviceId": self.device,
                 "UserId": self.user,
-                "DeviceName": "iPhone im Wohnzimmer",
+                "DeviceName": self.name,
                 "Client": "Swiftly",
                 "SupportsRemoteControl": self.takes_commands,
                 "NowPlayingItem": self.running,
@@ -655,6 +683,7 @@ mod tests {
         let itself = Make {
             id: "selbst",
             device: Some("appletv"),
+            name: "Apple TV",
             running: Some(title("e1")),
             forward: Some(1.0),
             ..Make::new()
@@ -731,6 +760,7 @@ mod tests {
         let itself = Make {
             id: "selbst",
             device: Some("appletv"),
+            name: "Apple TV",
             running: Some(title("e1")),
             ..Make::new()
         }
@@ -1078,5 +1108,34 @@ mod tests {
         );
         assert!(must_report(&list[..1], "own") && !must_report(&list, "own"));
         assert_eq!(target_name(&list[0]), "Wohnzimmer");
+    }
+
+    fn app_session(id: &str, device: &str, name: &str, playing: bool) -> RemoteSession {
+        raw(json!({
+            "Id": id, "DeviceId": device, "UserId": "paul", "DeviceName": name,
+            "Client": "Swiftly Player", "SupportsRemoteControl": true,
+            "PlayableMediaTypes": ["Video"],
+            "NowPlayingItem": if playing { title("e1") } else { Value::Null },
+            "LastActivityDate": stamp(5.0),
+        }))
+    }
+
+    /// After a reinstall the old session (same device name and client, other device id) is no target and no
+    /// takeover offer; a different device with the same client, and the own session's name, stay as they were.
+    #[test]
+    fn own_old_session_after_reinstall_is_neither_target_nor_offer() {
+        let list = [
+            app_session("s-new", "own-new", "live iPhone", false),
+            app_session("s-old", "own-old", "live iPhone", true),
+            app_session("s-tv", "tv", "Wohnzimmer", true),
+        ];
+        let targets = play_targets(&list, "own-new", "paul", NOW);
+        let names: Vec<String> = targets.iter().map(target_name).collect();
+        assert_eq!(names, ["Wohnzimmer"]);
+        let offered = offerings(&list, "own-new", "paul", NOW);
+        assert_eq!(ids(&offered), ["s-tv"]);
+        assert!(is_own_old_session(&list[1], &list, "own-new"));
+        assert!(!is_own_old_session(&list[2], &list, "own-new"));
+        assert!(!is_own_old_session(&list[0], &list, "own-new"));
     }
 }

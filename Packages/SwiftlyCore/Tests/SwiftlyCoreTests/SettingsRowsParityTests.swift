@@ -53,7 +53,7 @@ import Testing
     @Test @MainActor func freshInstallPlayback() throws {
         let m = try model(settingsFacts())
         expect(m, section: "Qualität", [
-            Old(key: "immerDirectPlay", title: "Immer Direct Play", under: "Der Server wandelt nie um"),
+            Old(key: "immerDirectPlay", title: "Immer Direct Play"),
             // Direct Play is on by default, so the bitrate row is dimmed with its note.
             Old(key: "bitratenGrenze", title: "Höchste Bitrate", under: "Nicht nötig bei Direct Play",
                 value: "Unbegrenzt", enabled: false),
@@ -63,20 +63,20 @@ import Testing
         expect(m, section: "Sprache", [
             Old(key: "tonSprache", title: "Ton", value: "Automatisch"),
             Old(key: "utSprache", title: "Untertitel", value: "Aus"),
-            Old(key: "utAuto", title: "Untertitel automatisch", under: "Wenn der Ton nicht deine Sprache ist"),
+            Old(key: "utAuto", title: "Untertitel automatisch"),
             Old(key: "utAussehen", title: "Untertitel-Stil", value: ""),
         ])
         expect(m, section: "Ablauf", [
             Old(key: "naechsteAuto", title: "Nächste Folge automatisch"),
-            Old(key: "introAbspannAuto", title: "Intro und Abspann", under: "Werden automatisch übersprungen"),
-            Old(key: "naechsteKnopfAus", title: "Nächste-Folge-Knopf ausblenden", under: "Automatisch weiter bleibt, wie du es eingestellt hast"),
+            Old(key: "introAbspannAuto", title: "Intro und Abspann"),
+            Old(key: "naechsteKnopfAus", title: "Nächste-Folge-Knopf ausblenden"),
         ])
         expect(m, section: "Im Player", [
             Old(key: "zurueckSek", title: "Zurückspulen", value: "10 s"),
-            Old(key: "vorSek", title: "Vorspulen", value: "30 s"),
+            Old(key: "vorSek", title: "Vorspulen", value: "10 s"),
             Old(key: "querformatFest", title: "Querformat sperren"),
-            Old(key: "technikschild", title: "Technische Daten", under: "Zeigt Format und Bitrate im Player"),
-            Old(key: "endzeitImPlayer", title: "Endzeit im Player", under: "Zeigt, wann der Titel endet"),
+            Old(key: "technikschild", title: "Technische Daten"),
+            Old(key: "endzeitImPlayer", title: "Endzeit im Player"),
         ])
     }
 
@@ -101,7 +101,7 @@ import Testing
             $0.set(15, forKey: "zurueckSek")
         }
         expect(m, section: "Qualität", [
-            Old(key: "immerDirectPlay", title: "Immer Direct Play", under: "Der Server wandelt nie um"),
+            Old(key: "immerDirectPlay", title: "Immer Direct Play"),
             Old(key: "bitratenGrenze", title: "Höchste Bitrate", value: "8 Mbit/s"),
             Old(key: "pufferstufe", title: "Puffer", value: "Normal"),
         ])
@@ -118,12 +118,12 @@ import Testing
         #expect(off.sections.sections.first { $0.titleKey == "Offline" } == nil)
         let features = off.sections.sections.first { $0.titleKey == "Funktionen" }?.rows.first { $0.key == "downloadsAn" }
         #expect(features?.title == "Downloads")
-        #expect(features?.under == "Titel offline schauen")
+        // Rows have no second line since the Catalyst build 61 reference (4fe6a1034).
+        #expect(features?.under == nil)
         let on = try model(facts) { $0.set(true, forKey: "downloadsAn") }
         expect(on, section: "Offline", [
-            Old(key: "nurUeberWLAN", title: "Nur über WLAN", under: "Downloads warten auf WLAN"),
-            Old(key: "naechsteFolgeLaden", title: "Nächste Folge vorab laden",
-                under: "Lädt die nächste, löscht die gesehene"),
+            Old(key: "nurUeberWLAN", title: "Nur über WLAN"),
+            Old(key: "naechsteFolgeLaden", title: "Nächste Folge vorab laden"),
             Old(key: "downloadsSpeicher", title: "Speicher", under: "3 Titel auf diesem Gerät", value: "2,31 GB"),
         ])
         // Turning Downloads off while titles are stored asks first; nothing is written yet.
@@ -142,10 +142,12 @@ import Testing
         facts.seerrConnected = true
         let m = try model(facts)
         expect(m, section: "Server und Dienste", [
-            Old(key: "eigeneHeader", title: "Eigene Header", under: "Für einen Dienst vor dem Server", value: "2"),
-            Old(key: "seerr", title: "Seerr", under: "Anfragen, was noch nicht da ist", value: "Verbunden"),
+            // The page draws this row itself and reads the state and the answer of the check from it.
+            Old(key: "verbindungPruefen", title: "Verbindung prüfen"),
+            Old(key: "eigeneHeader", title: "Eigene Header", value: "2"),
+            Old(key: "seerr", title: "Seerr", value: "Angemeldet"),
             // Added after the old screens: the core's switch that hides "Vom Server löschen" everywhere.
-            Old(key: "loeschenSperren", title: "Löschen vom Server sperren", under: "Blendet „Vom Server löschen“ aus"),
+            Old(key: "loeschenSperren", title: "Löschen vom Server sperren"),
         ])
         expect(m, section: "Synchronisierung", [
             // No second line since 03e1379779 / 9fd2a8e931: the footer under the card says where it lives.
@@ -168,12 +170,17 @@ import Testing
             Old(key: "titelAlsLogo", title: "Titel als Logo"),
             // Added after the old screens: a core switch read by every platform's lists.
             Old(key: "leereSerienAusblenden", title: "Leere Serien ausblenden"),
+            // New in the core after the old screens, no second line: "Fehlende Folgen zeigen", "Folgenbild in Listen",
+            // "Sammlungen im Querformat" (settings tree goldens).
+            Old(key: "fehlendeFolgenAn", title: "Fehlende Folgen zeigen"),
+            Old(key: "folgenbildInListen", title: "Folgenbild in Listen"),
+            Old(key: "sammlungenQuer", title: "Sammlungen im Querformat"),
         ])
         var facts = settingsFacts()
         facts.watchersPlugin = true
         let withPlugin = try model(facts)
         let keys = withPlugin.sections.sections.first { $0.titleKey == "Filme und Serien" }?.rows.map(\.key)
-        #expect(keys == ["fortschritt", "merklisteAn", "gesehenVonAn", "alphabetAn", "titelAlsLogo", "leereSerienAusblenden"])
+        #expect(keys == ["fortschritt", "merklisteAn", "gesehenVonAn", "alphabetAn", "titelAlsLogo", "leereSerienAusblenden", "fehlendeFolgenAn", "folgenbildInListen", "sammlungenQuer"])
         let gesehen = withPlugin.sections.sections.flatMap(\.rows).first { $0.key == "gesehenVonAn" }
         #expect(gesehen?.title == "Gesehen von")
         #expect(gesehen?.under == nil)

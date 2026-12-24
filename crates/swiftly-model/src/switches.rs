@@ -3,6 +3,7 @@
 //! Everything that filters or offers by these switches asks here, so no host decides on its own.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crate::Item;
 
@@ -20,7 +21,7 @@ pub fn landscape_collections() -> bool {
 
 /// Sets "Sammlungen im Querformat".
 pub fn set_landscape_collections(on: bool) {
-    LANDSCAPE_COLLECTIONS.store(on, Ordering::Relaxed);
+    change(&LANDSCAPE_COLLECTIONS, on, ListSwitch::LandscapeCollections);
 }
 
 /// "Folgenbild in Listen" is on: an episode in a list tile shows its own image instead of the series poster. Off
@@ -30,9 +31,64 @@ pub fn episode_images_in_lists() -> bool {
     EPISODE_IMAGES_IN_LISTS.load(Ordering::Relaxed)
 }
 
+/// A switch that changes what a loaded list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListSwitch {
+    /// "Leere Serien ausblenden": the answers of the server are sifted, so a list has to be asked for again.
+    HollowSeries,
+    /// "Fehlende Folgen zeigen": part of the question to the server.
+    MissingEpisodes,
+    /// "Folgenbild in Listen": only the choice of the picture.
+    EpisodeImages,
+    /// "Sammlungen im Querformat": only the choice of the picture.
+    LandscapeCollections,
+}
+
+struct Watch {
+    alive: Box<dyn Fn() -> bool + Send + Sync>,
+    told: Box<dyn Fn(ListSwitch) + Send + Sync>,
+}
+
+fn watches() -> std::sync::MutexGuard<'static, Vec<Arc<Watch>>> {
+    static WATCHES: Mutex<Vec<Arc<Watch>>> = Mutex::new(Vec::new());
+    WATCHES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Calls `told` with `page` after every change of a [`ListSwitch`], for as long as the page lives (F-426). The pages that
+/// are gone leave the list with every new one.
+pub fn watch_lists<P: Send + Sync + 'static>(
+    page: Weak<P>,
+    told: impl Fn(&Arc<P>, ListSwitch) + Send + Sync + 'static,
+) {
+    let alive = Weak::clone(&page);
+    let watch = Watch {
+        alive: Box::new(move || alive.strong_count() > 0),
+        told: Box::new(move |switch| {
+            if let Some(page) = page.upgrade() {
+                told(&page, switch);
+            }
+        }),
+    };
+    let mut all = watches();
+    all.retain(|w| (w.alive)());
+    all.push(Arc::new(watch));
+}
+
+/// Writes a list switch; the same value again tells nobody.
+fn change(cell: &AtomicBool, on: bool, switch: ListSwitch) {
+    if cell.swap(on, Ordering::Relaxed) == on {
+        return;
+    }
+    // A copy for the calls: a page may start to watch, or go, meanwhile.
+    let all = watches().clone();
+    for watch in all {
+        (watch.told)(switch);
+    }
+}
+
 /// Sets "Folgenbild in Listen".
 pub fn set_episode_images_in_lists(on: bool) {
-    EPISODE_IMAGES_IN_LISTS.store(on, Ordering::Relaxed);
+    change(&EPISODE_IMAGES_IN_LISTS, on, ListSwitch::EpisodeImages);
 }
 
 /// "Fehlende Folgen zeigen" is on: the season and episode lists of a series ask the server for the placeholders it
@@ -44,7 +100,7 @@ pub fn shows_missing_episodes() -> bool {
 
 /// Sets "Fehlende Folgen zeigen".
 pub fn set_show_missing_episodes(on: bool) {
-    SHOW_MISSING_EPISODES.store(on, Ordering::Relaxed);
+    change(&SHOW_MISSING_EPISODES, on, ListSwitch::MissingEpisodes);
 }
 
 /// Series without episodes stay out of every list (libraries, home rows, search). On unless switched off.
@@ -54,7 +110,7 @@ pub fn hides_empty_series() -> bool {
 
 /// Sets "Leere Serien ausblenden".
 pub fn set_hide_empty_series(on: bool) {
-    HIDE_EMPTY_SERIES.store(on, Ordering::Relaxed);
+    change(&HIDE_EMPTY_SERIES, on, ListSwitch::HollowSeries);
 }
 
 /// "Löschen vom Server sperren" is on: no "Vom Server löschen" action is offered or runs.
@@ -84,4 +140,25 @@ pub fn without_hollow_seasons(mut items: Vec<Item>) -> Vec<Item> {
         items.retain(|i| !i.is_hollow_season());
     }
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page that is closed leaves the list with the next page that opens, not only with the next change of a switch.
+    #[test]
+    fn a_closed_page_leaves_the_watches() {
+        let closed = Arc::new(());
+        watch_lists(Arc::downgrade(&closed), |_, _| {});
+        let held = watches().len();
+        drop(closed);
+        let open = Arc::new(());
+        watch_lists(Arc::downgrade(&open), |_, _| {});
+        assert_eq!(
+            watches().len(),
+            held,
+            "the new one took the place of the closed one"
+        );
+    }
 }

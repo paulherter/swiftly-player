@@ -161,13 +161,17 @@ fn the_public_hosts_hook_also_decides_the_guessed_scheme() {
     let out = Command::new(std::env::current_exe().expect("test exe"))
         .args([
             "--exact",
-            "the_public_hosts_hook_also_decides_the_guessed_scheme",
+            &swiftly_test_support::test_name(
+                module_path!(),
+                "the_public_hosts_hook_also_decides_the_guessed_scheme",
+            ),
             "--nocapture",
         ])
         .env("SWIFTLY_TEST_PUBLIC_HOSTS", "127.0.0.2, fx.local")
         .env(CHILD, "1")
         .output()
         .expect("spawn child");
+    swiftly_test_support::assert_one_test_ran(&out);
     assert!(
         out.status.success(),
         "child failed:\n{}",

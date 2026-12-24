@@ -14,7 +14,9 @@ mod error;
 mod http;
 mod layer;
 mod mock;
+mod reach;
 pub mod redact;
+mod refusal;
 #[cfg(feature = "reqwest")]
 mod reqwest_transport;
 mod scheme_policy;
@@ -32,6 +34,8 @@ pub use layer::{
     RequestOptions, Scoped, Timer, scoped,
 };
 pub use mock::{MockTransport, Recorded};
+pub use reach::{Reach, reach};
+pub use refusal::{note_refusal, refusal_sentence, refusal_sentence_in};
 #[cfg(feature = "reqwest")]
 pub use reqwest_transport::{
     ReqwestTransport, TlsOptions, TransportConfig, map_error as map_reqwest_error,

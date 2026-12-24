@@ -658,8 +658,9 @@ mod tests {
             self.0.lock().unwrap().insert(name, value);
             Ok(())
         }
-        fn remove(&self, name: String) {
+        fn remove(&self, name: String) -> Result<(), crate::stores::SecretError> {
             self.0.lock().unwrap().remove(&name);
+            Ok(())
         }
     }
 

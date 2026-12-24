@@ -55,13 +55,12 @@ public struct PlexConnector: Sendable {
     /// the answer must be the one we are looking for. **Without that check** a different
     /// server answering at a recycled home address would be taken for ours (the account
     /// often holds two: an owned one and a shared one).
-    public init(identity: PlexIdentity, token: String, machineIdentifier: String,
+    public init(identity: PlexIdentity, machineIdentifier: String,
                 timeout: TimeInterval = 3, urlSession: URLSession = PlexConnector.probeSession) {
         self.init { connection in
             guard let base = URL(string: connection.uri) else { return false }
             return await PlexConnector.identityMatches(
-                base: base, identity: identity, token: token,
-                machineIdentifier: machineIdentifier,
+                base: base, identity: identity, machineIdentifier: machineIdentifier,
                 timeout: connection.isRelay ? max(timeout, 6) : timeout, session: urlSession)
         }
     }
@@ -155,12 +154,12 @@ public struct PlexConnector: Sendable {
 
     // MARK: - Probe
 
-    static func identityMatches(base: URL, identity: PlexIdentity, token: String,
-                                machineIdentifier: String, timeout: TimeInterval,
-                                session: URLSession) async -> Bool {
+    /// Asked without the token: who answers is not known yet, and `/identity` needs no sign-in.
+    static func identityMatches(base: URL, identity: PlexIdentity, machineIdentifier: String,
+                                timeout: TimeInterval, session: URLSession) async -> Bool {
         var req = URLRequest(url: base.appendingPathComponent("identity"))
         req.timeoutInterval = timeout
-        for (name, value) in identity.headers(token: token) { req.setValue(value, forHTTPHeaderField: name) }
+        for (name, value) in identity.headers(token: nil) { req.setValue(value, forHTTPHeaderField: name) }
         guard let (data, response) = try? await session.data(for: req),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let answer = try? JSONDecoder().decode(PlexEnvelope<PlexListing>.self, from: data)

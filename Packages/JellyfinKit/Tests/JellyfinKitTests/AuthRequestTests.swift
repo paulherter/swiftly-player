@@ -160,14 +160,14 @@ struct NewAccessTests {
         #expect(item(type: "Season", name: "Specials").newArrivalsRow == "Specials")
     }
 
-    @Test("Bei einer Serie zählt ChildCount neue Folgen, nicht Staffeln")
+    @Test("Bei einer Serie zählt ChildCount die Staffeln, wie im Kern")
     func series() {
         let eight = item(type: "Series", children: 8).newArrivalsRow
         #expect(eight?.contains("8") == true)
-        // The bug was that "Staffeln" (seasons) appeared here. The word must
-        // not occur in either language.
-        #expect(eight?.lowercased().contains("staffel") == false)
-        #expect(eight?.lowercased().contains("season") == false)
+        // The core's wording (`arrivals_line`). "8 neue Folgen" was wrong (F-24): neither word for episodes may occur.
+        let words = eight?.lowercased() ?? ""
+        #expect(["staffel", "season", "сезон"].contains { words.contains($0) })
+        #expect(!["folge", "episode", "эпизод"].contains { words.contains($0) })
         // Singular and plural differ.
         #expect(item(type: "Series", children: 1).newArrivalsRow != eight)
         // Without a count the year stays.

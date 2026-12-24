@@ -13,7 +13,7 @@ fn width(fonts: &mut FontSystem, s: &str, style: &TextStyle) -> f32 {
 #[test]
 fn tabular_figures_give_every_digit_the_same_advance() {
     let mut fonts = FontSystem::bundled_only();
-    let plain = TextStyle::new(15.0, 400);
+    let plain = TextStyle::new(15.0, 400).inter();
     let tab = plain.with_tabular();
     let (a, b) = (
         width(&mut fonts, "1111", &plain),
@@ -38,7 +38,7 @@ fn tabular_figures_give_every_digit_the_same_advance() {
 #[test]
 fn line_spacing_adds_points_to_the_font_height() {
     let mut fonts = FontSystem::bundled_only();
-    let base = TextStyle::new(17.0, 400);
+    let base = TextStyle::new(17.0, 400).inter();
     let h0 = fonts
         .layout("Zeile", &base, Some(200.0), None, Align::Start)
         .height();
@@ -55,5 +55,25 @@ fn line_spacing_adds_points_to_the_font_height() {
             "{extra}: {h} vs {}",
             h0 + extra
         );
+    }
+}
+
+/// Key signs and Greek are not in Onest. They come from the bundled Inter, so a machine without a font for them (Windows)
+/// draws no empty box next to "Abspielen".
+#[test]
+fn key_signs_come_from_the_bundled_fonts() {
+    let mut fonts = FontSystem::bundled_only();
+    let style = TextStyle::new(13.0, 400);
+    for s in [
+        "\u{21B5}",
+        "\u{2318}I",
+        "\u{21E7}\u{2318}G",
+        "\u{2423}",
+        "αβγ",
+    ] {
+        let missing = fonts
+            .layout(s, &style, None, None, Align::Start)
+            .missing_glyphs();
+        assert_eq!(missing, 0, "{s} has no glyph in the bundled fonts");
     }
 }

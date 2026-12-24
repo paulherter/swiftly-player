@@ -83,6 +83,7 @@ string_enum! {
         // l10n:keep (Jellyfin enum wire value (protocol vocabulary))
         Audio => "Audio",
         Person => "Person",
+        // l10n:keep (Jellyfin enum wire value (protocol vocabulary))
         Genre => "Genre",
         MusicGenre => "MusicGenre",
         Studio => "Studio",

@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -25,10 +27,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.findRootCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
@@ -43,10 +41,14 @@ import de.paulherter.swiftly.design.parts.SwiftlyTabItem
 import de.paulherter.swiftly.design.parts.SwiftlyTabLook
 import de.paulherter.swiftly.design.parts.SwiftlyTabSection
 import de.paulherter.swiftly.design.parts.partText
+import de.paulherter.swiftly.design.parts.swiftlyZoomPick
+import de.paulherter.swiftly.design.parts.swiftlyZoomPicture
+import de.paulherter.swiftly.design.parts.swiftlyZoomSource
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
+import de.paulherter.swiftly.design.parts.launchProfile
 
 // The tablet's window parts, twin of `Sources/Shared/PadChrome.swift` and the sidebar in `StylePlayer.swift`: the sidebar with the
 // areas and the bookmarks under them, and the row at the top of every root page (search field and profile picture). The page frames
@@ -105,7 +107,7 @@ val PadTitlelessBottom = 16.dp
 
 /**
  * **The sidebar** (iOS `Sidebar.padBar`): Start, Movies, Series, Live TV where the server has it, Requests while Seerr is connected (an area like the others);
- * under them the bookmarks. Search and the profile stand in the page's top row.
+ * under them the bookmarks. Search and the profile stand in the page's top row. What plays elsewhere and the open groups keep their badge at the foot.
  */
 @Composable
 fun PadSidebar(app: SwiftlyApplication, section: Region, away: Boolean, marked: String?, liveOn: Boolean, select: (Region) -> Unit, open: (Destination) -> Unit,
@@ -128,33 +130,41 @@ fun PadSidebar(app: SwiftlyApplication, section: Region, away: Boolean, marked: 
         modifier = modifier, look = SwiftlyTabLook(accent = Theme.accent, ground = Theme.reason), topInset = top,
         below = if (app.settings.watchlist) { { PadBookmarks(app, marked, open) } } else null,
         select = { id -> select(Region.valueOf(id)) },
+        footer = { Box(Modifier.navigationBarsPadding()) { TakeoverCharacter(app, bottom = SwiftlyTokens.Spacing.md.dp) } },
     )
 }
+
+/** The row name the bookmarks' covers register under as zoom sources. */
+private const val SidebarZoomRow = "sidebar"
 
 /** The bookmarks under the sidebar's rows (iOS `SidebarBookmarks`): the heading opens the whole list, then the newest titles as library rows. */
 @Composable
 private fun PadBookmarks(app: SwiftlyApplication, marked: String?, open: (Destination) -> Unit) {
     val list = app.watchlist
+    val zoom = swiftlyZoomPick()
     LaunchedEffect(app.accountId()) { list.adopt(app.rk) }
     Column(Modifier.padding(horizontal = SwiftlyTokens.Spacing.sm.dp)) {
         Row(
-            Modifier.fillMaxWidth().height(SwiftlyTokens.Size.controlHeight.dp)
+            Modifier.padding(top = SwiftlyTokens.Spacing.md.dp).fillMaxWidth().height(SwiftlyTokens.Size.controlHeight.dp)
                 .tapOn { open(Destination("merkliste", translated("Merkliste"), "Merkliste")) }
                 .padding(horizontal = SwiftlyTokens.Spacing.sm.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BasicText(translated("Merkliste"), Modifier.weight(1f),
                 style = partText(SwiftlyTokens.TypeScale.labelGroup).copy(color = SwiftlyTokens.Colors.textTertiary.color))
-            Symbol(Glyph.AngleRight, 14.dp, color = SwiftlyTokens.Colors.textTertiary.color)
+            Symbol(Glyph.AngleRight, 13.dp, color = SwiftlyTokens.Colors.textTertiary.color)
         }
         if (list.items.isEmpty() && !list.loads) {
-            BasicText(translated("Noch nichts gemerkt"), Modifier.padding(horizontal = SwiftlyTokens.Spacing.sm.dp, vertical = SwiftlyTokens.Spacing.xs.dp),
+            BasicText(translated("Noch nichts gemerkt"), Modifier.padding(horizontal = SwiftlyTokens.Spacing.sm.dp).padding(top = SwiftlyTokens.Spacing.xs.dp),
                 style = partText(SwiftlyTokens.TypeScale.captionDefault).copy(color = SwiftlyTokens.Colors.textTertiary.color))
         }
-        Column(Modifier.verticalScroll(rememberScrollState())) {
+        Column(Modifier.verticalScroll(rememberScrollState(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling())) {
             list.items.take(12).forEach { t ->
-                SwiftlyLibraryRow(t.title, padLine(t), onClick = { open(Destination(t.id, t.title, t.type)) }, marked = marked == t.id) {
-                    TileCover(t.poster, if (t.type == "Series") Glyph.Tv else Glyph.Film)
+                // The page grows out of the row's cover, which stays where it is (iOS `SidebarTitle.row`).
+                SwiftlyLibraryRow(t.title, padLine(t), onClick = { zoom?.note(SidebarZoomRow, t.id); open(Destination(t.id, t.title, t.type)) }, marked = marked == t.id) {
+                    Box(Modifier.fillMaxSize().swiftlyZoomSource(t.id, SidebarZoomRow, stays = true).swiftlyZoomPicture(t.id, SidebarZoomRow)) {
+                        TileCover(t.poster, if (t.type == "Series") Glyph.Tv else Glyph.Film)
+                    }
                 }
             }
         }
@@ -181,6 +191,7 @@ class PadSearch(val term: String, val change: (String) -> Unit, val focused: Boo
 @Composable
 fun PadTopSearch(app: SwiftlyApplication, openSearch: () -> Unit, open: (Destination) -> Unit, live: PadSearch? = null) {
     var typed by remember { mutableStateOf("") }
+    var opened by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().height(SwiftlyTokens.Size.searchField.dp),
         horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp), verticalAlignment = Alignment.CenterVertically,
@@ -188,7 +199,12 @@ fun PadTopSearch(app: SwiftlyApplication, openSearch: () -> Unit, open: (Destina
         Box(Modifier.weight(1f)) {
             SwiftlySearchField(live?.term ?: typed, { new ->
                 if (live != null) live.change(new)
-                else if (new.isEmpty()) typed = new else { app.search.term = new; typed = ""; openSearch() }
+                else {
+                    // Fast typing reaches this field again before the Search page has taken over: every letter goes on into the
+                    // term, and the page is opened once (a second call would count as a second tap on the tab and close it).
+                    typed = new; app.search.term = new
+                    if (new.isNotEmpty() && !opened) { opened = true; openSearch() }
+                }
             }, translated("Filme, Serien und Folgen"), translated("Eingabe löschen"),
                 icon = { Symbol(Glyph.Magnifier, 17.dp, color = LocalContentColor.current) },
                 clearIcon = { Symbol(Glyph.CrossCircleFilled, 17.dp, color = LocalContentColor.current) },
@@ -199,10 +215,9 @@ fun PadTopSearch(app: SwiftlyApplication, openSearch: () -> Unit, open: (Destina
             BasicText(translated("Abbrechen"), Modifier.tapOn { live.change(""); live.focus(false) },
                 style = partText(SwiftlyTokens.TypeScale.labelField).copy(color = Theme.accent))
         }
-        val transition = AccountSwitchTransition.transition
-        Box(Modifier.size(PadAvatar).tapOn { open(Destination("profil", translated("Profil"), "Profil")) }
-            .onGloballyPositioned { AccountSwitchTransition.targetReport(it.boundsInRoot(), (it.findRootCoordinates().size.width).toFloat()) }
-            .graphicsLayer { alpha = if (transition != null && !transition.replaced) 0f else 1f }) {
+        // No account picture flies in the wide layout: only the phone's header reports a landing spot (iOS `ProfileTarget`).
+        LaunchedEffect(Unit) { AccountSwitchTransition.dropTarget() }
+        Box(Modifier.size(PadAvatar).launchProfile().tapOn { open(Destination("profil", translated("Profil"), "Profil")) }) {
             ProfileImage(app, PadAvatar)
             val moved = LocalDownloadsMoved.current
             if (moved > 0) de.paulherter.swiftly.design.parts.SwiftlyBadge(
@@ -217,7 +232,7 @@ private val PadAvatar = 42.dp
 
 
 /** The title page's text column: 420 wide in the wide layout (`titleColumn(wide:)`). */
-fun Modifier.titleColumn(wide: Boolean): Modifier = if (wide) widthIn(max = 420.dp) else this
+fun Modifier.titleColumn(wide: Boolean): Modifier = if (wide) widthIn(max = Theme.formWidth) else this
 
 /** The play button and action row as one block: half the reading column in the wide layout (`titleActionBlock(wide:)`). */
 fun Modifier.titleActionBlock(wide: Boolean): Modifier = if (wide) widthIn(max = Theme.readWidth * 0.5f) else this

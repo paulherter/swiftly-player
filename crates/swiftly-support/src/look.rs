@@ -225,7 +225,7 @@ pub enum LookGlow {
     None,
     /// "Dynamisch": the colour of the page's first picture (free, the default).
     Off,
-    /// "Farbe": the look's own colour, 20 percent at its centre (supporters only).
+    /// "Farbe": the look's own colour, 20 percent at its centre.
     Soft,
     /// Stored by earlier versions: the colour, as `Soft`.
     Bright,
@@ -243,7 +243,7 @@ impl LookGlow {
         }
     }
 
-    /// The look's own colour: only supporters wear it.
+    /// Whether this glow uses the look's own colour.
     pub fn is_colour(self) -> bool {
         matches!(self, Self::Soft | Self::Bright)
     }

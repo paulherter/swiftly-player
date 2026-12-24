@@ -33,6 +33,13 @@ public final class SeriesModel {
     public func selectSeason(_ id: String) { vm.send(intent: .selectSeason(id: id)) }
     public func moreEpisodes() { vm.send(intent: .moreEpisodes) }
     public func retryEpisodes() { vm.send(intent: .retryEpisodes) }
+
+    /// The page, or one of its parts, stands on the silence of a server that is away: the host asks again by itself
+    /// (F-433, `asksWhenServerSilent`). The core tells silence from a refusal; after a refusal only the retry button asks.
+    public var waitsForServer: Bool { more.waitsForServer }
+    /// One try the page makes by itself: all parts, not only the one that says so.
+    public func askAgain() { load() }
+
     public func setEpisodeWatched(_ id: String, _ on: Bool) { vm.send(intent: .setEpisodeWatched(id: id, on: on)) }
     public func markSeasonWatched() { vm.send(intent: .markSeasonWatched) }
     public func setWatched(_ on: Bool) { vm.send(intent: .setWatched(on: on)) }
@@ -40,6 +47,8 @@ public final class SeriesModel {
     public func dismissMessage() { vm.send(intent: .dismissMessage) }
     public func switchAccount(_ account: AccountRef?) { vm.send(intent: .accountSwitched(account: account)) }
     public func setOptions(_ options: SeriesOptions) { vm.send(intent: .options(options: options)) }
+    /// The downloads on this device as the stored list's JSON: without a server the main button plays the downloaded episode.
+    public func setDownloads(_ listJSON: String) { vm.setDownloads(list: listJSON) }
     public func trailer() { vm.send(intent: .trailer) }
     public func menu(_ kind: MenuKind) { vm.send(intent: .menu(kind: kind)) }
 

@@ -1,9 +1,13 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.design.SwiftlyVisibility
+import androidx.compose.ui.layout.boundsInWindow
+import de.paulherter.swiftly.design.SwiftlyMotion
 import de.paulherter.swiftly.rustcore.host.CoreWords
 import de.paulherter.swiftly.rustcore.legacyEpisodeCardWidth
 import de.paulherter.swiftly.rustcore.PlayerStartVeil
 import de.paulherter.swiftly.rustcore.PlayerStartVeilEvent
+import de.paulherter.swiftly.rustcore.playerMidFailure
 import de.paulherter.swiftly.rustcore.playerStartFailure
 import de.paulherter.swiftly.rustcore.playerStartTimeoutSeconds
 import de.paulherter.swiftly.rustcore.playerStartVeilStep
@@ -17,24 +21,16 @@ import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
 import android.app.Activity
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
@@ -43,7 +39,6 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.heading
-import coil3.compose.AsyncImage
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.Constraints
@@ -70,7 +65,6 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -87,9 +81,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideOutHorizontally
@@ -97,7 +89,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -141,6 +132,13 @@ import de.paulherter.swiftly.design.animateAlphaAsState
 import de.paulherter.swiftly.design.SwiftlyFadeLayer
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
+import de.paulherter.swiftly.design.parts.LocalSwiftlyPageOwnsErrorGlow
+import de.paulherter.swiftly.design.parts.SwiftlyBackdropMode
+import de.paulherter.swiftly.design.parts.SwiftlyPageBackdrop
+import de.paulherter.swiftly.design.parts.SwiftlyStatusMode
+import de.paulherter.swiftly.design.parts.SwiftlyBadge
+import de.paulherter.swiftly.design.parts.SwiftlyBadgeKind
+import de.paulherter.swiftly.design.parts.SwiftlyCloseButton
 import de.paulherter.swiftly.design.parts.SwiftlyPlayerSkipPill
 import de.paulherter.swiftly.design.parts.SwiftlyPlayerNextCard
 import de.paulherter.swiftly.design.parts.SwiftlyPlayerSheetBar
@@ -156,7 +154,6 @@ import de.paulherter.swiftly.design.parts.SwiftlyMenuNavigator
 import de.paulherter.swiftly.design.parts.LocalSwiftlyMenuLook
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.boundsInRoot
 import de.paulherter.swiftly.design.SwiftlyPending
 import de.paulherter.swiftly.design.SwiftlyTokens
 import kotlinx.coroutines.CancellationException
@@ -464,6 +461,48 @@ class PlayItem(
         showsImage[0] = false
         run.launch { mediaOpen(p.url, position.takeIf { it > 1 }) }
     }
+    /** The stream broke off after the first picture and nothing brought it back (iOS `phase == .failed`): the page over the last picture, on every device. */
+    var midFailed by mutableStateOf(false); private set
+    /** Playback gave up after the first picture: the page over the last picture. */
+    private fun midGivesUp() {
+        AppLog.writeOut("[Player] Wiedergabe abgerissen bei ${lastGoodPoint.toInt()} s")
+        midFailed = true
+        screenKeep.failed()
+    }
+    /**
+     * **The stream brings no picture any more** (F-283): the engine rests, the time stays where the last picture or the jump was, and the
+     * page offers to try again. A clock that ran on without a picture was never played.
+     */
+    private fun streamGivesUp(reason: String) {
+        if (midFailed) return
+        AppLog.writeOut("[Netz] $reason: aufgegeben")
+        restoring = false; waitsNetwork = false; pictureMissing = false
+        pictureWait.rest()
+        stopNow("aufgegeben")
+        running = false; buffers = false
+        position = lastGoodPoint
+        midGivesUp()
+    }
+    /** The time that counts while the stream brings nothing: the last picture's, or the jump's. */
+    private val timeHeld: Boolean get() = restoring || midFailed || (imageFree && !fromSlab() && !pictureWait.counts(SystemClock.elapsedRealtime()))
+    /** "Erneut versuchen" on that page: loads again at the last good second (iOS `midRetry`). */
+    fun midAgain() {
+        val p = plan ?: return
+        AppLog.writeOut("[Player] Wiedergabe erneut versucht ab ${lastGoodPoint.toInt()} s")
+        midFailed = false
+        hint = null
+        // A download has no stream to watch; for a stream the watch clears it once the clock runs again.
+        restoring = !fromSlab()
+        end[0] = false
+        tracksPostLayout = true
+        powerGuardBackSet()
+        pictureWait.restart(SystemClock.elapsedRealtime(), jump = false)
+        run.launch {
+            stopNow("Neuversuch")
+            app.rk.playbackPoint(lastGoodPoint)
+            mediaOpen(p.url, lastGoodPoint.takeIf { it > 1 })
+        }
+    }
     var offeringArt by mutableStateOf(CoreWords.Angebot.NOBODY); private set
     var offeringPost by mutableStateOf<Double?>(null); private set
     var offerText by mutableStateOf(""); private set
@@ -533,7 +572,9 @@ class PlayItem(
     var hint by mutableStateOf<String?>(null)
     var techFixed by mutableStateOf<List<TechRow>>(emptyList()); private set
     var techLive by mutableStateOf<JSONObject?>(null); private set
-    var fillFrame by mutableStateOf(app.store.rememberValue("bildformat") == "fill" || app.store.rememberValue("bildfuellend") == "1"); private set
+    var picture by mutableStateOf(pictureMode(app.store.rememberValue("bildformat"), app.store.rememberValue("bildfuellend"))); private set
+    // The remembered picture format goes to the engine before the first picture (iOS and tvOS `pictureFormat(PictureModeStore.load())`).
+    init { player.pictureSet(picture) }
     /**
      * **Whether VLC is buffering although it should be playing.** Counterpart to `stalls` in
      * `Sources/tvOS/PlayerScreen.swift`: VLCKit on Apple has no `Buffering` event, so tvOS measures the
@@ -645,6 +686,7 @@ class PlayItem(
 
     suspend fun trickplayLoad() {
         trickplayDetail = null
+        trickplayLast = null
         trickplaySheets.clear()
         trickplayUnderRoute.clear()
         val raw = withContext(Dispatchers.IO) { app.rk.trickplayDetail().await() }
@@ -655,14 +697,17 @@ class PlayItem(
         trickplayDetail = hasRead
     }
 
-    /** The image for a position, cut from its sheet; `null` while the sheet is still loading. */
+    /** The tile shown last: it stays while the next sheet is on the way (`TrickplayImages.lastCrop` on iOS). */
+    private var trickplayLast: android.graphics.Bitmap? = null
+
+    /** The image for a position, cut from its sheet; while the sheet is on the way the one shown last (`null` before the first). */
     fun trickplayImage(seconds: Double): android.graphics.Bitmap? {
         @Suppress("UNUSED_EXPRESSION") trickplayState
         val detail = trickplayDetail ?: return null
         val tile = detail.tile(seconds) ?: return null
-        val sheet = trickplaySheets[tile.sheet] ?: run { trickplayRequest(tile.sheet, detail); return null }
+        val sheet = trickplaySheets[tile.sheet] ?: run { trickplayRequest(tile.sheet, detail); return trickplayLast }
         val r = detail.tileRect(tile, sheet.width, sheet.height)
-        return runCatching { android.graphics.Bitmap.createBitmap(sheet, r.x, r.y, r.width, r.height) }.getOrNull()
+        return runCatching { android.graphics.Bitmap.createBitmap(sheet, r.x, r.y, r.width, r.height) }.getOrNull()?.also { trickplayLast = it }
     }
 
     private fun trickplayRequest(number: Int, detail: TrickplayDetail) {
@@ -718,6 +763,9 @@ class PlayItem(
                 // a started title; `Stopped` reports nothing, the end goes through `playbackEnd`.
                 // Whoever resumes by hand takes focus back (after a permanent loss).
                 PlayerEngine.Event.Playing -> {
+                    // The tick is slow while paused and may not have looked at all: the watch starts to count here, not before the pause.
+                    standstill.rest(SystemClock.elapsedRealtime())
+                    midFailed = false
                     // Played again after the end stayed open (Play restarted it, or a step back went on from there).
                     if (FilmEnd.playingClears(end[0], endShown)) { endShown = false; end[0] = false }
                     running = true; focusFetch(); app.rk.runStateReported(true, pointNow()); delayCatchUp()
@@ -726,59 +774,57 @@ class PlayItem(
                     plan?.let { if (!PlaybackService.wanted()) PlaybackService.an(context, it.title, it.subtitle) }
                     if (handoffFadeIn) nowOrAfter("stumm") { player.volume = 0 }
                 }
-                PlayerEngine.Event.Paused -> { running = false; app.rk.runStateReported(false, pointNow()); tickWake.trySend(Unit) }
+                PlayerEngine.Event.Paused -> { running = false; standstill.rest(SystemClock.elapsedRealtime()); app.rk.runStateReported(false, pointNow()); tickWake.trySend(Unit) }
                 PlayerEngine.Event.Stopped -> running = false
                 PlayerEngine.Event.Frame -> showsImage[0] = true
                 is PlayerEngine.Event.Buffering -> buffers = e.percent < 100f
                 // **A dropped connection looks like end of file** (mirrors `stateSwitched` on iOS): if the last
                 // good position is well before the end, it was a dead stream, not the end.
-                PlayerEngine.Event.Ended -> { running = false; if (!teardown("Ende")) end[0] = true }
+                PlayerEngine.Event.Ended -> { running = false; if (!teardown("Ende")) { end[0] = true; tickWake.trySend(Unit) } }
                 PlayerEngine.Event.Error -> {
                     val code = player.lastError
-                    // A sound-output error with a bitstream mode: once more with PCM only (decoded by the device or
-                    // the FFmpeg extension) before telling the viewer.
-                    if (code != null && code.soundOutput && (retryPassthrough ?: app.settings.passthrough) != "off") {
-                        retryPassthrough = "off"
-                        AppLog.writeOut("[Media3] Ton-Ausgabe ${code.name}: neuer Versuch ohne Durchreichen")
-                        val spot = if (imageFree) pointNow() else position
-                        plan?.let { run.launch { mediaOpen(it.url, spot) } }
-                        return@onEvents
-                    }
-                    // A Dolby Vision track the decoder refuses before any picture: once more with the base layer (HDR10).
-                    val dvProfile = plan?.dolbyVision
-                    if (code?.decoder == true && !imageFree && !dvFirstFrameFailed && dvProfile != null && dvProfile != 5 && dvProfile != 10) {
-                        dvFirstFrameFailed = true
-                        AppLog.writeOut("[Media3] Dekoder lehnt Dolby Vision (Profil $dvProfile) ab: neuer Versuch mit der Basisschicht")
-                        plan?.let { run.launch { mediaOpen(it.url, position) } }
-                        return@onEvents
-                    }
-                    // **The device's sound decoder fails** (E-AC-3, AC-3, DTS, TrueHD ...), before or after the first picture:
-                    // once more at the same spot with the FFmpeg extension taking the sound (a build without its libraries has none).
-                    if (code != null && code.audio && code.decoder && !ffmpegAudioTried && !switches && player.ffmpegDecodes(code.audioMime)) {
-                        ffmpegAudioTried = true
-                        player.ffmpegAudioPrefer(true)
-                        AppLog.writeOut("[Media3] Ton-Dekoder des Geräts scheitert (${code.name}, ${code.audioMime}): neuer Versuch mit FFmpeg")
-                        val spot = if (imageFree) pointNow() else position
-                        plan?.let { run.launch { mediaOpen(it.url, spot) } }
-                        return@onEvents
-                    }
-                    // **No decoder for this title on the device** (codec, bit depth, picture size, or a sound the extension cannot take
-                    // either), at the start or later: the core plans it as a server transcode, once per title (it answers "failed"
-                    // for the second call). A decoder failure is never a lost connection (`teardown` below asks the core).
-                    if (code?.decoder == true && plan?.method != "Transcode" && !switches) {
-                        AppLog.writeOut("[Media3] Dekoder lehnt den Titel ab (${code.name}${if (code.audio) ", Ton" else ""}): neuer Versuch als Umwandlung")
-                        val spot = if (imageFree) pointNow() else position
-                        run.launch { decoderRetry(spot) }
-                        return@onEvents
+                    val spot = if (imageFree) pointNow() else position
+                    val facts = ErrorFacts(retryPassthrough ?: app.settings.passthrough, imageFree, plan?.dolbyVision, dvFirstFrameFailed,
+                        ffmpegAudioTried, code?.audio == true && player.ffmpegDecodes(code.audioMime), plan?.method == "Transcode", switches)
+                    when (errorStep(code, facts)) {
+                        // Decoded by the device or the FFmpeg extension, before telling the viewer.
+                        ErrorStep.PcmOnly -> {
+                            retryPassthrough = "off"
+                            AppLog.writeOut("[Media3] Ton-Ausgabe ${code?.name}: neuer Versuch ohne Durchreichen")
+                            plan?.let { run.launch { mediaOpen(it.url, spot) } }
+                            return@onEvents
+                        }
+                        ErrorStep.BaseLayer -> {
+                            dvFirstFrameFailed = true
+                            AppLog.writeOut("[Media3] Dekoder lehnt Dolby Vision (Profil ${facts.dolbyVisionProfile}) ab: neuer Versuch mit der Basisschicht")
+                            plan?.let { run.launch { mediaOpen(it.url, position) } }
+                            return@onEvents
+                        }
+                        // E-AC-3, AC-3, DTS, TrueHD ..., before or after the first picture (a build without the FFmpeg libraries has none).
+                        ErrorStep.FfmpegSound -> {
+                            ffmpegAudioTried = true
+                            player.ffmpegAudioPrefer(true)
+                            AppLog.writeOut("[Media3] Ton-Dekoder des Geräts scheitert (${code?.name}, ${code?.audioMime}): neuer Versuch mit FFmpeg")
+                            plan?.let { run.launch { mediaOpen(it.url, spot) } }
+                            return@onEvents
+                        }
+                        // Codec, bit depth, picture size, or a sound the extension cannot take either, at the start or later: the core plans it as
+                        // a server transcode, once per title (it answers "failed" for the second call). A decoder failure is never a lost
+                        // connection (`teardown` below asks the core).
+                        ErrorStep.ServerConverts -> {
+                            AppLog.writeOut("[Media3] Dekoder lehnt den Titel ab (${code?.name}${if (code?.audio == true) ", Ton" else ""}): neuer Versuch als Umwandlung")
+                            run.launch { decoderRetry(spot) }
+                            return@onEvents
+                        }
+                        ErrorStep.GiveUp -> {}
                     }
                     AppLog.writeOut("[Media3] Fehler ${code?.name ?: "?"}${if (imageFree) "" else " vor dem ersten Bild"}")
                     // A dead stream is rebuilt (`teardown`); otherwise the viewer is told.
                     if (!teardown("Fehler", decoderFailure = code?.decoder == true)) {
                         // Before the first picture the start has failed: the veil says so with a way out.
                         if (!imageFree) startMoves(PlayerStartVeilEvent.ENGINE_ERROR)
-                        else hint = translated(
-                            if (code?.decoder == true && !code.audio) "Dieses Videoformat wird auf diesem Gerät nicht unterstützt."
-                            else "Die Folge konnte nicht geladen werden.")
+                        else if (code?.decoder == true && !code.audio) hint = translated("Dieses Videoformat wird auf diesem Gerät nicht unterstützt.")
+                        else midGivesUp()
                     }
                 }
             }
@@ -901,6 +947,8 @@ class PlayItem(
         run.launch { chapterLoad() }
         imageFree = false
         startVeil = PlayerStartVeil.OPENING
+        midFailed = false
+        pictureWait.newTitle(); pictureMissing = false
         startedAt = SystemClock.elapsedRealtime()
         showsImage[0] = false
         buffers = false
@@ -916,6 +964,8 @@ class PlayItem(
         restoring = false
         waitsNetwork = false
         lastGoodPoint = since ?: 0.0
+        seenPoint = lastGoodPoint
+        veilOwed = false
         handoffFadeIn = Handoff.receives(new.itemId)
         mediaOpen(new.url, since, paused)
         if (handoffFadeIn) { onPlayer("stumm") { player.volume = 0 }; AppLog.writeOut("[Ton] stumm unter der Übergabe-Karte") }
@@ -987,12 +1037,18 @@ class PlayItem(
      * reports 0 there, and going back before loading finished set the server progress to zero
      * (findroid#896). On rebuild after a drop, the last good position.
      */
-    private fun endPoint(): Double = when {
+    private fun endPoint(): Double = closingPoint(when {
         !imageFree -> position
-        restoring -> lastGoodPoint
+        timeHeld -> lastGoodPoint
         !playerFree -> position
         else -> (player.time / 1000.0).coerceAtLeast(0.0)
-    }
+    }, duration, broken, seenPoint)
+
+    /** The title stands on a broken stream: it failed, is being rebuilt, or shows nothing of the place it is at. */
+    private val broken: Boolean get() = startVeil == PlayerStartVeil.FAILED || midFailed || restoring || (timeHeld && !end[0])
+
+    /** Counts the title as watched for the review question, never after a break. */
+    private fun watchedReport(spot: Double) { if (!broken) app.doneWatch(spot, duration) }
 
     /**
      * **Playback goes to another device** (`handIn` in the `PlayerScreen.swift` of iOS, tvOS and macOS):
@@ -1004,7 +1060,7 @@ class PlayItem(
         givesOff = true
         val spot = endPoint()
         ended[0] = true
-        app.doneWatch(spot, duration)
+        watchedReport(spot)
         app.playbackEnd(spot)
         nowOrAfter("Pause") { if (player.isPlaying) player.pause() }
         val ok = Handoff.handIn(app, context, videoArea, target, plan, Motion.reduced(context)) {
@@ -1035,10 +1091,25 @@ class PlayItem(
     /** The end of the file was reported and the player stands there (see the tick); playing again takes it back. */
     var endShown by mutableStateOf(false); private set
 
+    /** What the end of the title must not take away: an open menu or sheet, a marker on the bar (`PlayerIntent.KeepOpen` on Apple). */
+    private var keptOpen = false
+    fun keepOpen(on: Boolean) {
+        if (on == keptOpen) return
+        keptOpen = on
+        if (!on) tickWake.trySend(Unit)
+    }
+
+    /**
+     * The title ran out and nothing follows (F-264, the core's rule). [length]: the known length, also of a conversion whose own only
+     * grows. A drop makes the engine's clock jump to the end, so a stream counts by its last good point; a file on the device has none.
+     */
+    private fun closesNow(length: Double): Boolean = end[0] && !givesOff &&
+        KernRules.closesAtEnd(if (fromSlab()) pointNow() else lastGoodPoint, length, follows = plan?.next == true, keptOpen = keptOpen || atPush)
+
     fun finish(close: () -> Unit) {
         val spot = endPoint()
         ended[0] = true
-        app.doneWatch(spot, duration)
+        watchedReport(spot)
         app.playbackEnd(spot)
         stopNow("Schliessen")
         close()
@@ -1155,7 +1226,7 @@ class PlayItem(
                 AppLog.writeOut("[Media3] Kein Umwandlungsplan: ${if (imageFree) "Wiedergabe" else "Start"} scheitert")
                 if (!ended[0]) {
                     if (!imageFree) startMoves(PlayerStartVeilEvent.ENGINE_ERROR)
-                    else hint = translated("Die Folge konnte nicht geladen werden.")
+                    else midGivesUp()
                 }
             }
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -1203,8 +1274,8 @@ class PlayItem(
         val swapOff = if (zooms) SystemClock.elapsedRealtime() + (cardsMetrics.swap * 1000).toLong() else 0L
         offeringArt = CoreWords.Angebot.NOBODY
         overlay = CoreWords.Einblendung.NOTHING
-        val spot = (if (playerFree) player.time / 1000.0 else position).coerceAtLeast(0.0)
-        app.doneWatch(spot, duration)
+        val spot = endPoint()
+        watchedReport(spot)
         try {
             val answer = SwitchAnswer.read(withContext(Dispatchers.IO) { app.rk.episodeSwitch(id, spot).await() })
             app.toStop(answer.pending)
@@ -1251,12 +1322,19 @@ class PlayItem(
      */
     var restoring by mutableStateOf(false); private set
     private var lastGoodPoint = 0.0
-    private var streamStandsSince: Long? = null
-    private var streamLastTime = -1L
-    private var streamRead = 0L
-    private var streamBufferGrew = 0L
-    private var lastImages = -1L
-    private var imagesStateSince: Long? = null
+    /** Where the title last really played; unlike [lastGoodPoint] a jump alone does not move it. */
+    private var seenPoint = 0.0
+    /** The core's one "loading screen gone" came while the start had failed ([veilLifts]). */
+    private var veilOwed = false
+    private val standstill = StreamStandstill(
+        advice = { stands, bytes, now -> KernRules.streamWatchRat(stands, networkSwitchSince?.let { (now - it) / 1000.0 } ?: -1.0, false,
+            (now - lastJump) / 1000.0, bytes) },
+        picturesStand = { before, now -> KernRules.streamWatchImagesState(before, now) },
+        reconnect = CoreWords.StreamWatchRat.NEW_CONNECT)
+    /** Goes on through every rebuild of the stream, which [standstill] does not. */
+    private val pictureWait = PictureWait(KernRules::streamGivesUp)
+    /** The title should play and no picture comes, whatever the clock says: the loader (`playerWaits`). */
+    var pictureMissing by mutableStateOf(false); private set
     private var lastJump = 0L
     private var lastNewLayout = 0L
     private var lastRat = ""
@@ -1268,8 +1346,8 @@ class PlayItem(
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
 
     private fun powerGuardBackSet() {
-        streamStandsSince = null; streamLastTime = -1; streamRead = 0; streamBufferGrew = SystemClock.elapsedRealtime()
-        lastImages = -1; imagesStateSince = null; lastRat = ""
+        standstill.newStream(SystemClock.elapsedRealtime()); lastRat = ""
+        pictureWait.newStream()
         firstFrameRun = 0.0; firstFrameBefore = -1.0; firstFrameWatched = false
     }
 
@@ -1325,14 +1403,16 @@ class PlayItem(
         // Like `newConnect`, but at the position where the clock currently is and without a lockout: the
         // rule itself waits out each stage's grace period.
         lastNewLayout = SystemClock.elapsedRealtime()
-        lastGoodPoint = spot
+        // After the first picture of the title a clock without one was not played: the last good point stays.
+        val from = if (imageFree) lastGoodPoint else spot
+        lastGoodPoint = from
         restoring = true
         tracksPostLayout = true
         powerGuardBackSet()
         end[0] = false
         stopNow("kein erstes Bild")
-        app.rk.playbackPoint(spot)
-        mediaOpen(p.url, spot)
+        app.rk.playbackPoint(from)
+        mediaOpen(p.url, from)
         return true
     }
 
@@ -1470,9 +1550,21 @@ class PlayItem(
         AppLog.writeOut("[Netz] kein Weg mehr — vorgemerkt bei ${lastGoodPoint.toInt()} s")
     }
 
-    private fun rat(standstill: Long, now: Long) = KernRules.streamWatchRat(standstill / 1000.0,
-        networkSwitchSince?.let { (now - it) / 1000.0 } ?: -1.0, false,
-        (now - lastJump) / 1000.0, (now - streamBufferGrew) / 1000.0)
+    /** Once per tick, before [streamCheck]: is a picture missing, and for how long? `true` when the player gave up (F-283). */
+    private fun pictureCheck(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (ended[0] || switches || midFailed || fromSlab() || !imageFree || cardsSwitch != null || !(player.isPlaying || (restoring && player.wantsPlay))) {
+            pictureWait.rest(); pictureMissing = false
+            return false
+        }
+        val values = player.counters()
+        if (pictureWait.look(now, values?.decodedVideo ?: 0L, values?.readBytes ?: 0L, player.playsFromStock)) {
+            streamGivesUp("kein Bild seit ${pictureWait.missing(now) / 1000} s")
+            return true
+        }
+        pictureMissing = !pictureWait.counts(now)
+        return false
+    }
 
     /**
      * Once per tick (iOS `checkStandstill` + `imageFlow`): if the clock stands although VLC plays, or
@@ -1480,52 +1572,44 @@ class PlayItem(
      */
     private fun streamCheck() {
         // Before the first frame the stream still seeks its start position; that is not a hang (iOS `firstPoint`).
-        if (ended[0] || switches || fromSlab() || !imageFree || !player.isPlaying) { streamStandsSince = null; return }
-        val t = player.time
         val now = SystemClock.elapsedRealtime()
+        if (ended[0] || switches || fromSlab() || !imageFree || !player.isPlaying) { standstill.rest(now); return }
+        val t = player.time
         val values = player.counters()
-        // If the buffer grows, the stream is alive. VLC counts in `int`; read as unsigned (`PlayerEngine.counters`).
-        val hasRead = values?.readBytes ?: 0L
-        if (hasRead > streamRead) streamBufferGrew = now
-        streamRead = hasRead
-
-        if (t == streamLastTime || t <= 0) {
-            val since = streamStandsSince ?: now.also { streamStandsSince = it }
-            val r = rat(now - since, now)
-            if (r != lastRat && r != CoreWords.StreamWatchRat.NOT_YET) AppLog.writeOut("[Netz] Bild steht seit ${(now - since) / 1000} s → $r")
-            lastRat = r
-            if (r == CoreWords.StreamWatchRat.NEW_CONNECT) newConnect("Bild steht seit ${(now - since) / 1000} s")
+        val before = standstill.lastTime
+        val look = standstill.look(now, t, values?.readBytes ?: 0L, values?.displayedPictures ?: -1L)
+        if (!look.clockRuns) {
+            if (look.advice != lastRat && look.advice != CoreWords.StreamWatchRat.NOT_YET) AppLog.writeOut("[Netz] Uhr steht bei ${t / 1000} s → ${look.advice}")
+            lastRat = look.advice
+            look.reason?.let { newConnect(it) }
             return
         }
-        // The clock runs again: a rebuild succeeded.
-        if (restoring && streamLastTime > 0) {
+        // The clock runs again and pictures come: a rebuild succeeded.
+        if (restoring && before > 0 && pictureWait.counts(now)) {
             restoring = false
             AppLog.writeOut("[Netz] wiederhergestellt bei ${t / 1000} s")
             if (tracksPostLayout && player.audioTracksCount > 0) { tracksPostLayout = false; languagesApply() }
         }
-        streamLastTime = t
-        streamStandsSince = null
         lastRat = ""
-        // **The clock runs, but does a frame arrive?** (iOS `imageFlow`: measured 76 s of frozen picture with
-        // a running clock.)
-        val images = values?.displayedPictures ?: -1L
-        if (KernRules.streamWatchImagesState(lastImages, images)) { if (imagesStateSince == null) imagesStateSince = now } else imagesStateSince = null
-        lastImages = images
-        imagesStateSince?.let { since ->
-            if (rat(now - since, now) == CoreWords.StreamWatchRat.NEW_CONNECT) {
-                imagesStateSince = null
-                newConnect("kein neues Bild seit ${(now - since) / 1000} s, Uhr laeuft weiter")
-                return
-            }
+        look.reason?.let {
+            // Decoded but not shown would be a slow device, not a dead stream: the log has to tell them apart.
+            newConnect("$it (dekodiert ${values?.decodedVideo}, gezeigt ${values?.displayedPictures}, verloren ${values?.lostPictures})")
+            return
         }
         // Record only what is plausible: after a drop this would otherwise be the end of the file.
         val spot = t / 1000.0
-        if (!restoring && (duration <= 0 || spot < duration - 1)) lastGoodPoint = spot
+        if (!restoring && pictureWait.counts(now) && (duration <= 0 || spot < duration - 1)) { lastGoodPoint = spot; seenPoint = spot }
     }
 
     /** VLC reports end or error. `true` if it was a drop and the stream is being rebuilt. */
     private fun teardown(condition: String, decoderFailure: Boolean = false): Boolean {
         if (ended[0] || switches || fromSlab()) return false
+        if (midFailed) return true
+        // End or error before the jump brought a picture: the page at once, unless the jump went to the very end (F-283).
+        if (imageFree && !decoderFailure && pictureWait.jumpOpen && (duration <= 0 || lastGoodPoint < duration - JUMP_END_MARGIN)) {
+            streamGivesUp("$condition nach einem Sprung ohne Bild")
+            return true
+        }
         val freshValue = networkSwitchSince?.let { SystemClock.elapsedRealtime() - it < KernRules.streamWatchNetworkChangeDeadline() * 1000 } ?: false
         // The core decides what counts as a dead stream; a decoder failure never does.
         if (!KernRules.streamErrorIsDeadStream(decoderFailure, lastGoodPoint, duration, imageFree, freshValue)) return false
@@ -1541,7 +1625,7 @@ class PlayItem(
      */
     private fun newConnect(reason: String) {
         val p = plan ?: return
-        if (ended[0] || switches || fromSlab() || lastGoodPoint <= 1) return
+        if (ended[0] || switches || midFailed || fromSlab() || lastGoodPoint <= 1) return
         // Already here: the UI says what is going on, and the tick holds the good position.
         restoring = true
         if (!networkReachable) {
@@ -1588,9 +1672,10 @@ class PlayItem(
         val z = if (duration > 0) target.coerceIn(0.0, duration) else target.coerceAtLeast(0.0)
         nowOrAfter("Sprung") { player.time = (z * 1000).toLong() }
         position = z
-        // A seek into the last seconds is a seek to the end: the end-of-file event that follows is the end, not a dropped stream.
-        // The tick never records a point this close to the end, so without this the stale earlier point makes the end look dead.
-        if (duration > 0 && z >= duration - STREAM_END_MARGIN) lastGoodPoint = z
+        // The jump's target is the point that counts from here on: a rebuild loads there, never at the place left behind. A seek into the
+        // last seconds is a seek to the end: the end-of-file event that follows is the end, not a dropped stream.
+        lastGoodPoint = z
+        if (imageFree) pictureWait.restart(lastJump, jump = true)
         // Immediately with the target position, queued and not awaited; also "seek to" from the dashboard.
         // The core holds the target until VLC is there, and the offer follows it at once.
         val answer = JSONObject(app.rk.jumpReported(z))
@@ -1616,6 +1701,8 @@ class PlayItem(
 
     fun toggle() {
         jerk(Jerk.Medium)
+        // Play on a headset or in the notification while the page "Verbindung unterbrochen" stands: another try.
+        if (midFailed) { midAgain(); return }
         if (!running) {
             val held = chainHeld
             playPressed()
@@ -1698,13 +1785,15 @@ class PlayItem(
         AppLog.writeOut("[Player] Halten: aus, zurueck auf ${tempo}x")
     }
 
-    private companion object { const val HOLD_RATE = 2f; const val STREAM_END_MARGIN = 10.0 }
+    private companion object { const val HOLD_RATE = 2f; const val JUMP_END_MARGIN = 2.0 }
 
-    fun imageFillingSet(new: Boolean) {
-        fillFrame = new
-        player.fillFrameSet(new)
-        app.store.remember("bildfuellend", if (new) "1" else "0")
-        app.store.remember("bildformat", if (new) "fill" else "original")
+    fun imageFillingSet(new: Boolean) = pictureSet(if (new) de.paulherter.swiftly.rustcore.PlayerPictureMode.FILL else de.paulherter.swiftly.rustcore.PlayerPictureMode.ORIGINAL)
+
+    fun pictureSet(mode: de.paulherter.swiftly.rustcore.PlayerPictureMode) {
+        picture = mode
+        player.pictureSet(mode)
+        app.store.remember("bildfuellend", if (mode == de.paulherter.swiftly.rustcore.PlayerPictureMode.FILL) "1" else "0")
+        app.store.remember("bildformat", pictureWord(mode))
     }
 
     /** The sleep timer lives in the core: this only sends the choice (0 = off) and reads back what the core holds. */
@@ -1750,8 +1839,8 @@ class PlayItem(
 
 
     /** The tracks of one kind as JSON for the core, with language, codec and channels from the media where known. */
-    private fun tracksJson(audio: Boolean): String {
-        val list = (if (audio) player.audioTracks else player.spuTracks)?.filter { it.id >= 0 }.orEmpty()
+    private fun tracksJson(audio: Boolean, playableOnly: Boolean = false): String {
+        val list = (if (audio) (if (playableOnly) player.audioTracksPlayable else player.audioTracks) else player.spuTracks)?.filter { it.id >= 0 }.orEmpty()
         val details = player.trackDetails()
         val a = JSONArray()
         for (t in list) {
@@ -1777,7 +1866,7 @@ class PlayItem(
     private fun languagesApply() {
         val e = app.settings
         val answer = JSONObject(app.rk.tracksSelect(
-            tracksJson(true), tracksJson(false), player.audioTrack.toLong(), e.audioLanguage, e.subtitleLanguage,
+            tracksJson(true, playableOnly = true), tracksJson(false), player.audioTrack.toLong(), e.audioLanguage, e.subtitleLanguage,
             e.subtitleAutomatic, app.store.rememberValue(AUDIO_JE_TITLE) ?: "{}", app.store.rememberValue(UT_JE_TITLE) ?: "{}",
             // The language of the device (not of the app): the start rule takes it after the settings.
             Locale.getDefault().toLanguageTag()))
@@ -1805,6 +1894,19 @@ class PlayItem(
             AppLog.writeOut("[Spuren] spaeter ${plan?.itemId} untertitel=" + names() + " gewaehlt=${player.spuTrack}")
             DebugPlay.subtitle?.let { i -> nowOrAfter("Test-Untertitel") { player.spuTrack = if (i < 0) -1 else list.getOrNull(i)?.id ?: -1 }; AppLog.writeOut("[Spuren] Test: Untertitel $i von ${list.size}") }
             DebugPlay.pauseAt?.let { at -> DebugPlay.pauseAt = null; nowOrAfter("Test-Pause") { player.pause() }; delay(700); vault(at); delay(2000); AppLog.writeOut("[Test] pausiert bei $at") }
+            if (DebugPlay.seekTokens.isNotEmpty()) {
+                val seeks = DebugPlay.seekTokens; DebugPlay.seekTokens = emptyList(); val gap = DebugPlay.seekGapMs
+                run.launch {
+                    while (true) { AppLog.writeOut("[SrtProbe] pos=${player.time} cue=" + player.cueText.replace('\n', ' ')); delay(250) }
+                }
+                delay(4000)
+                for (tok in seeks) {
+                    val t = if (tok.startsWith("r")) (player.time / 1000.0 + tok.drop(1).toDouble()) else tok.toDouble()
+                    AppLog.writeOut("[SrtProbe] seek $t"); vault(t); delay(gap)
+                }
+                delay(6000)
+                AppLog.writeOut("[SrtProbe] done")
+            }
             DebugPlay.reload?.let { what ->
                 DebugPlay.reload = null
                 val before = player.isPlaying
@@ -1826,7 +1928,7 @@ class PlayItem(
     fun audioFromHand(id: Int) {
         if (serverAudio().isNotEmpty()) { audioFromServerList(id); return }
         player.audioTrack = id
-        app.store.remember(AUDIO_JE_TITLE, app.rk.audioFromHand(tracksJson(true), id.toLong(), app.store.rememberValue(AUDIO_JE_TITLE) ?: "{}"))
+        app.store.remember(AUDIO_JE_TITLE, app.rk.audioFromHand(tracksJson(true, playableOnly = true), id.toLong(), app.store.rememberValue(AUDIO_JE_TITLE) ?: "{}"))
     }
 
     /** The audio tracks of the server for the open title (empty for a copy on the device: the player's own list then). */
@@ -1842,7 +1944,9 @@ class PlayItem(
      */
     private fun audioFromServerList(index: Int) {
         val memory = app.store.rememberValue(AUDIO_JE_TITLE) ?: "{}"
-        when (val pick = audioPick(index, app.rk.audioPlayerTrack(tracksJson(true), index.toLong()))) {
+        val playerId = app.rk.audioPlayerTrack(tracksJson(true), index.toLong())
+        val decodable = player.trackDetails()[playerId.toInt()]?.supported ?: true
+        when (val pick = audioPick(index, playerId, decodable)) {
             is AudioPick.Direct -> {
                 player.audioTrack = pick.playerId
                 app.store.remember(AUDIO_JE_TITLE, app.rk.audioFromHand(tracksJson(true), pick.playerId.toLong(), memory))
@@ -1892,7 +1996,7 @@ class PlayItem(
     fun trackList(audio: Boolean): List<Pair<Int, String>> {
         // Audio: the server's own list, so tracks the device cannot decode are there too (picking one reloads the stream).
         if (audio) serverAudio().takeIf { it.isNotEmpty() }?.let { list -> return list.map { it.index to it.text } }
-        val names = runCatching { JSONObject(app.rk.trackNames(tracksJson(true), tracksJson(false))) }.getOrNull() ?: return emptyList()
+        val names = runCatching { JSONObject(app.rk.trackNames(tracksJson(true, playableOnly = true), tracksJson(false))) }.getOrNull() ?: return emptyList()
         val a = names.optJSONArray(if (audio) "ton" else "untertitel") ?: return emptyList()
         return (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
             val parts = listOfNotNull(o.getString("text"),
@@ -1906,10 +2010,18 @@ class PlayItem(
     /** Count only while someone is looking; same tick as `PlaybackTick`, for the same reason. */
     suspend fun techBadgeTick(active: Boolean) {
         if (!active || plan == null) { techLive = null; return }
-        techFixed = JSONArray(app.rk.techFixed(app.settings.techBadgeMeasure)).let { a ->
+        fun rows() = JSONArray(app.rk.techFixed(app.settings.techBadgeMeasure)).let { a ->
             (0 until a.length()).map { a.getJSONObject(it).let { o ->
                 TechRow(o.fieldText("schluessel")?.let { k -> translated(k) }, o.getString("text"), o.getString("art"), o.optBoolean("kopf"))
             } }
+        }
+        techFixed = rows()
+        // A stored file has no server description: its own tracks, as Media3 reads them, say what plays (the core builds the same rows).
+        val slab = plan?.url?.takeIf { it.startsWith("file:") }?.let { java.io.File(Uri.parse(it).path.orEmpty()) }
+        if (slab != null) {
+            var tracks = if (playerFree) player.fileTracks() else null
+            for (i in 0 until 40) { if (tracks != null) break; delay(250); tracks = if (playerFree) player.fileTracks() else null }
+            if (tracks != null) { app.rk.fileTracksSet(tracks, slab.length()); techFixed = rows() }
         }
         while (true) {
             // VLC counts in `int`, which overflows past 2 GB; `PlayerEngine.counters` reads it unsigned.
@@ -1999,7 +2111,8 @@ class PlayItem(
             if (!playerFree) continue
             // **Only the time in between** (mirrors iOS `observe`): in the half-second tick it started late
             // after playing and counted unevenly.
-            onlyTime = !onlyTime
+            // At the end every tick is a full one, so the close (or the menu that held it) is not a slow tick late.
+            onlyTime = !onlyTime && !end[0]
             if (onlyTime) {
                 if (!switches && imageFree && !restoring) {
                     val z = app.rk.displayTime((player.time / 1000.0).coerceAtLeast(0.0), atPush)
@@ -2034,20 +2147,23 @@ class PlayItem(
             app.logWrite()
             // During the change the tick is silent; the old stream's time would already belong to the new episode.
             if (switches) { sharedReport(wish); continue }
-            if (!firstFrameCheck()) streamCheck()
+            if (!pictureCheck() && !firstFrameCheck()) streamCheck()
             delayCatchUp()
             val length = (player.length / 1000.0).coerceAtLeast(0.0)
             // During the rebuild the last good position, not VLC's time: after a drop that jumps to the end.
-            val reported = if (restoring) lastGoodPoint else (player.time / 1000.0).coerceAtLeast(0.0)
+            val reported = if (timeHeld) lastGoodPoint else (player.time / 1000.0).coerceAtLeast(0.0)
             // "Next episode automatically" off: the core offers no card, so nothing advances by itself.
             app.rk.nextAutomaticSet(app.settings.nextAutomatic)
             val answer = JSONObject(app.rk.playbackTick(
-                if (restoring) maxOf(length, duration) else length, reported, showsImage[0], player.isPlaying,
+                if (timeHeld) maxOf(length, duration) else length, reported, showsImage[0], player.isPlaying,
                 player.audioTracksCount > 0, atPush, app.settings.introOutroAutomatic))
             if (startVeil == PlayerStartVeil.OPENING && !imageFree && cardsSwitch == null &&
                 SystemClock.elapsedRealtime() - startedAt > playerStartTimeoutSeconds() * 1000)
                 startMoves(PlayerStartVeilEvent.TIMED_OUT)
-            if (answer.optBoolean("ladeschirmWeg")) {
+            val answered = answer.optBoolean("ladeschirmWeg")
+            val uncovers = !imageFree && veilLifts(answered, veilOwed, startVeil == PlayerStartVeil.FAILED, showsImage[0] || player.isPlaying)
+            veilOwed = (veilOwed || answered) && !uncovers && !imageFree
+            if (uncovers) {
                 imageFree = true
                 startMoves(PlayerStartVeilEvent.PICTURE)
                 // From a handover: the card now zooms onto the picture, the audio fades in.
@@ -2068,7 +2184,7 @@ class PlayItem(
             // After a seek the core returns the target position until VLC is there.
             if (!atPush && answer.has("position")) position = answer.getDouble("position")
             // A file whose header has no length (a cue-less MKV) reports none: the core's answer then carries the item's known runtime.
-            if (!restoring || length > 0) duration = if (length > 0) length else answer.optDouble("dauer", 0.0).takeIf { it > 0 } ?: length
+            if (!(restoring || midFailed) || length > 0) duration = if (length > 0) length else answer.optDouble("dauer", 0.0).takeIf { it > 0 } ?: length
             tickPace = answer.optLong("tickMs", 250L).coerceIn(250L, 10_000L)
             // Paused for the core's idle timeout: the media foreground service ends (it returns on play).
             if (answer.optBoolean("idle")) PlaybackService.from(context)
@@ -2107,10 +2223,15 @@ class PlayItem(
                 if (cardBefore) AppLog.writeOut("[Karte] Countdown abgelaufen")
                 nextEpisode(fromCard = cardBefore)
             }
-            // **The end of a film stays in the player** (iOS: `.ended` is not a reason to close): paused at the end with the play
-            // button, the way out is the X. Nothing is reported here: the session stays the core's until the close reports it
-            // (iOS reports only in `reportStopped` on close), so Play and a step back still run through the core.
-            else if (FilmEnd.standsAtEnd(end[0], hasNext, endShown)) endShown = true
+            // **A title that ran out with nothing after it closes the player**, back to the page before it, as with the X.
+            else if (closesNow(answer.optDouble("dauer", 0.0).takeIf { it > 0 } ?: duration)) {
+                AppLog.writeOut("[Player] Ende: nichts folgt, der Player schließt")
+                finish(close)
+                return
+            }
+            // A stream that broke off (or a group that still picks) stands on its last picture with the controls. Nothing is reported
+            // here: the session stays the core's until the close reports it, so Play and a step back still run through the core.
+            else if (FilmEnd.standsAtEnd(end[0], hasNext, endShown, keptOpen || atPush)) endShown = true
         }
     }
 }
@@ -2121,7 +2242,7 @@ class PlayItem(
  * **Decisions live in the package; here only picture and finger.** `PlayItem` (above) holds VLC,
  * the tick and the reports; the TV uses the same piece (`tv/TvPlayer.kt`).
  *
- * - Controls appear fast (180 ms) and leave slowly (340 ms), after 4 s idle; not while paused,
+ * - Controls appear fast (`Select`) and leave slowly (`Emphasized`), after 4 s idle; not while paused,
  *   dragging or with a sheet open.
  * - **A tap toggles after 260 ms**; a second one before that seeks and leaves the controls as they
  *   were (toggling at once and reverting flashed on every double tap).
@@ -2148,9 +2269,11 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
     LaunchedEffect(liveStandsUp, live?.waitingForPicture) { liveFrameSeen = liveStandsUp && (liveFrameSeen || live?.waitingForPicture == false) }
     val pictureUp = if (live != null) liveStandsUp && (liveFrameSeen || !live.waitingForPicture) else mediaWork.imageFree
     val running = if (live != null) liveStandsUp else mediaWork.running
-    val liveRow = live?.tunedId?.let { live.row(it) }
+    val liveRow = live?.playerRow
     val leave: () -> Unit = if (live != null) ({ live.stop(); close() }) else ({ mediaWork.finish(close) })
-    LaunchedEffect(Unit) { app.playTargetsRefresh() }
+    // The takeover poll rests while the player is open: the player asks for "Übergeben an …" itself, every few seconds, so a TV
+    // that starts Swiftly during the film appears in the menu.
+    LaunchedEffect(Unit) { while (true) { app.playTargetsRefresh(); kotlinx.coroutines.delay(5000) } }
     // **Re-attach the video surface** if Android tore it down on moving to the background; otherwise
     // audio kept playing and the picture stayed black until restart.
     val area = remember { arrayOfNulls<android.widget.FrameLayout>(1) }
@@ -2256,12 +2379,14 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
             ?.isTouchExplorationEnabled == true
     }
     LaunchedEffect(mediaWork.sleepFired) { if (mediaWork.sleepFired > 0) visible = true }
-    // **The end of a film brings the controls up by itself** (iOS: the controls hide only while running, so at the end the big Play
-    // and "0:12 / -0:00" stand there); the 4 s hide below never runs then, since nothing plays.
+    // A title that stands at its end (broken off, or a group that still picks) brings the controls up; the 4 s hide below never runs
+    // then, since nothing plays.
     LaunchedEffect(mediaWork.endShown) { if (mediaWork.endShown) visible = true }
     // A box hanging from a button ("Übergeben an …") keeps the controls it hangs from, like the system menu on iOS
     // (set from inside the player's menu host below).
     var boxOpen by remember { mutableStateOf(false) }
+    // The end of the title does not close the player under an open menu or sheet.
+    androidx.compose.runtime.SideEffect { mediaWork.keepOpen(openLayer != null || menuSession.isOpen || sheetOpen || boxOpen) }
     LaunchedEffect(visible, running, mediaWork.atPush, sheetOpen, touched, openLayer, menuSession.kind, boxOpen) {
         if (!assistive && visible && running && !mediaWork.atPush && !sheetOpen && openLayer == null && menuSession.kind == null && !boxOpen) { delay(4000); visible = false }
     }
@@ -2291,7 +2416,8 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
     mediaWork.smallWindow = smallWindow
     val shown = controlsUpFor(visible, mediaWork.chainHeld)
     val scrimPresent = shown && pictureUp && !smallWindow
-    val controlsPresent = scrimPresent && !layerOpen
+    // A broken stream shows its page in the middle: only the top bar stays with it.
+    val controlsPresent = scrimPresent && !layerOpen && !mediaWork.midFailed
     // **The top bar (title, meta line, capsule, X) is one thing from the first frame to playback** (mirrors `topBarPresent`):
     // everything in it is known before the stream answers, so it is up over the start veil and simply stays when the
     // picture arrives. Only the centre and the footer wait for the picture (`controlsPresent`).
@@ -2305,7 +2431,11 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
     val controlsCoverage by animateAlphaAsState(if (controlsPresent) 1f else 0f, if (reducedMotion) Motion.fadeReduced() else fadeCurve(controlsPresent, layerOpen), reducedMotion, "steuerung")
     // The captions stand above the bar while the controls show (the core's rule; Apple lifts them the same way).
     val barTop = remember { ControlsTop() }
-    if (!isLive) SubtitleClearanceEffect(mediaWork.player, controlsPresent, barTop)
+    if (!isLive) SubtitleClearanceEffect(mediaWork.player, controlsPresent, barTop, layer = layerOpen)
+    // The episode change: the picture steps back and comes forward again, the head names the new episode for a moment.
+    val arrivals = remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val pictureBack = rememberPlayerChange(!isLive && mediaWork.switches, mediaWork.plan?.itemId, pictureUp, covered = mediaWork.cardsSwitch != null, arrivals)
+    val headFlash = rememberHeadFlash(if (isLive) null else mediaWork.plan?.itemId)
     val titleCoverage by animateAlphaAsState(if (titlePresent) 1f else 0f, if (reducedMotion) Motion.fadeReduced() else fadeCurve(titlePresent, layerOpen), reducedMotion, "titel")
 
     // **The overlay at the bottom right** (mirrors `offeringPresent`/`cardPresent`/`buttonPresent` on iOS): skip shows for
@@ -2317,8 +2447,8 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
         && (mediaWork.overlay != CoreWords.Einblendung.NOTHING || (controlsPresent && mediaWork.offeringArt == CoreWords.Angebot.NEXT && !app.settings.hideNextButton))
     val cardPresent = mediaWork.cardsSwitch != null || (offeringPresent && mediaWork.overlay == CoreWords.Einblendung.CARD)
     val buttonPresent = offeringPresent && mediaWork.overlay != CoreWords.Einblendung.CARD && mediaWork.cardsSwitch == null
-    val cardScrim by animateFloatAsState(if (cardPresent && mediaWork.cardsSwitch == null) 1f else 0f,
-        fadeCurve(cardPresent, false), label = "kartenschleier")
+    val cardScrim by animateAlphaAsState(if (cardPresent && mediaWork.cardsSwitch == null) 1f else 0f,
+        if (reducedMotion) Motion.fadeReduced() else fadeCurve(cardPresent, false), reducedMotion, "kartenschleier")
     LaunchedEffect(cardPresent) {
         if (mediaWork.cardsSwitch == null) AppLog.writeOut(if (cardPresent) "[Karte] erscheint bei ${mediaWork.position.toInt()} s von ${mediaWork.duration.toInt()} s"
                                                          else "[Karte] geht (abgesagt oder Steuerung)")
@@ -2343,24 +2473,34 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
         app.playTargets.value.ifEmpty { if (BuildConfig.DEBUG) DebugPlay.targets.map { PlayOutputChoice("debug-$it", it) } else emptyList() }
     } else emptyList()
     val title = if (liveRow != null) liveRow.now?.title ?: liveRow.channel.name else head?.headerLine?.takeIf { it.isNotEmpty() } ?: head?.title.orEmpty()
-    // Live: the channel and the time left (iOS `metaText`).
+    // Which episode, without its name (iOS `metaText`).
+    val episodeMark = head?.takeIf { it.episode }?.let {
+        if (it.seasonNr != null && it.episodeNr != null) translated("S%lld · F%lld", it.seasonNr, it.episodeNr) else it.subtitle.takeIf { u -> u.isNotEmpty() }
+    }
+    // Live: the channel and the time left.
     val meta = if (liveRow != null) listOfNotNull(liveRow.channel.number + " " + liveRow.channel.name, liveRow.remainingText).joinToString(" · ")
     else head?.let {
         // An episode reads "S1 · F3 · Episode name" (iOS PlayerScreen.swift:1882 `pillText` = `metaText` + " · " + `item.name`).
         if (it.episode && it.seasonNr != null && it.episodeNr != null)
-            listOf(translated("S%lld · F%lld", it.seasonNr, it.episodeNr), it.title).filter { s -> s.isNotEmpty() }.joinToString(" · ")
-        else if (it.episode) it.subtitle.takeIf { u -> u.isNotEmpty() }
+            listOfNotNull(episodeMark, it.title).filter { s -> s.isNotEmpty() }.joinToString(" · ")
+        else if (it.episode) episodeMark
         // A film shows only its title (year, runtime and genre belong to the title page), like iOS `metaText`.
         else null
     }
     // iOS `unten = -10`: the bar's hit area reaches slightly into the safe area, so the visible bar
     // sits just above the gesture bar.
     val footBottom = (margin.bottom + PlayerMetric.bottom).coerceAtLeast(0.dp)
+    // The pill row never stands nearer the bottom edge than the title to the top edge; the gesture bar's room counts (iOS `rowBottom`).
+    val rowBottom = maxOf(SwiftlyPending.playerRowBottom.dp, headTop(margin) - margin.bottom)
+    val rowBlock = PlayerMetric.rowTop + de.paulherter.swiftly.design.parts.SwiftlyPlayerPill.height().dp + rowBottom
+    // A title with no line under it on a wide screen (a film outside a group) stands on the buttons' middle, one step larger.
+    val soloTitleWide = de.paulherter.swiftly.design.parts.SwiftlyDevice.current != de.paulherter.swiftly.design.parts.SwiftlyDevice.Phone && !narrow && !hasEpisodes &&
+        meta == null && !(mediaWork.inGroup && app.gemeinsam.value.group != null)
 
     var handOverAt by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     // The host of the small boxes (hand over) that hang from a button of the player.
     // The picture under the glass: taken when a menu opens, dropped once it has faded out.
-    var glassPicture by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    val glassPicture = remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     // The video's live copy for the small glass on it (buttons, pills, the hand-over box), which blurs it as the iPhone blurs the
     // live picture: taken while the controls or a menu show, about thirty times a second while it plays, four while it stands.
     val livePicture = remember { mutableStateOf<de.paulherter.swiftly.design.parts.SwiftlyPlayerPicture?>(null) }
@@ -2373,9 +2513,11 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
             val engine = live?.engine ?: mediaWork.player
             // The glass reads the picture with the veil on it, as the iPhone's blur reads what lies under the button.
             livePicture.value = engine.glassCopy()?.let { c ->
-                de.paulherter.swiftly.design.parts.SwiftlyPlayerPicture(c.image, c.area) { drawPlayerVeil(maxOf(scrimCoverage, cardScrim).coerceIn(0f, 1f), veilTop, veilBottom) }
+                de.paulherter.swiftly.design.parts.SwiftlyPlayerPicture(c.image, c.area) { drawPlayerVeil(de.paulherter.swiftly.design.parts.SwiftlyVeilCurve.veil(maxOf(scrimCoverage, cardScrim)), veilTop, veilBottom) }
             }
-            delay(if (engine.isPlaying) 33 else 250)
+            // Under a full-screen sheet nothing of this glass shows, and the sheet takes copies of its own.
+            val covered = menuSession.isOpen && (menuSession.kind == MenuKind.Tracks || menuSession.kind == MenuKind.Settings)
+            delay(if (engine.isPlaying && !covered) 33 else 250)
         }
     }
     androidx.compose.runtime.CompositionLocalProvider(
@@ -2383,12 +2525,39 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
         de.paulherter.swiftly.design.parts.LocalSwiftlyPlayerPicture provides livePicture,
     ) {
     de.paulherter.swiftly.design.parts.SwiftlyMenuHost(Modifier.fillMaxSize()) {
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    // **A swipe across the picture seeks** (iOS `swipeSeekChanged`), shown through the time row's own preview; not in live, not while
+    // anything covers the picture. A paused title may be swiped.
+    val swipeTarget = remember { mutableStateOf<Double?>(null) }
+    val swipeBlocked = isLive || layerOpen || menuSession.isOpen || screenLocked || smallWindow || sheetOpen || boxOpen || mediaWork.cardsSwitch != null
+    Box(Modifier.fillMaxSize().background(Color.Black).playerRelativeSeek(swipeBlocked, mediaWork.duration,
+        begin = {
+            mediaWork.holdEnd()
+            visible = true
+            jerk(Jerk.Lightweight)
+            mediaWork.atPush = true
+            touched++
+            mediaWork.position
+        },
+        move = { swipeTarget.value = it },
+        end = { to ->
+            mediaWork.atPush = false
+            jerk(Jerk.Medium)
+            mediaWork.vault(to)
+            swipeTarget.value = null
+            touched++
+        },
+        cancel = { swipeTarget.value = null; mediaWork.atPush = false; touched++ })) {
         AndroidView(factory = { ctx -> android.widget.FrameLayout(ctx).also {
                         area[0] = it
                         if (live != null) live.attach(it) else { mediaWork.videoArea = it; mediaWork.player.attach(it) }
                     } },
-                    modifier = Modifier.fillMaxSize())
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        val s = 1f - (1f - SwiftlyPending.playerChangeScale) * pictureBack.value
+                        scaleX = s; scaleY = s
+                    })
+        PlayerArrivalBlur(arrivals.intValue, pictureBack) { mediaWork.player.glassCopy() }
+        // The video is a surface no layer effect reaches, so the dimming lies over it.
+        Box(Modifier.fillMaxSize().drawBehind { if (pictureBack.value > 0f) drawRect(Color.Black, alpha = SwiftlyPending.playerChangeDim * pictureBack.value) })
 
         // **Hold on the picture** (iOS `holdFast`): about half a second without moving plays at 2x until the finger leaves;
         // the chosen speed is never touched (`PlayItem.holdStart`). Blocked while anything covers the picture.
@@ -2410,17 +2579,27 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
         // 260 ms seeks and leaves the controls as the first one set them.
         // Live: a tap shows or hides the controls; swipe up = the next channel, down = the previous (the core zaps and debounces).
         if (live != null) {
-            var zapDrag by remember { mutableFloatStateOf(0f) }
+            val zapBlocked by rememberUpdatedState(layerOpen || menuSession.isOpen || smallWindow)
             Box(Modifier.fillMaxSize()
                 .pointerInput(Unit) { detectTapGestures { visible = !visible; touched++ } }
-                .pointerInput(layerOpen, smallWindow) {
-                    if (layerOpen || smallWindow) return@pointerInput
-                    detectVerticalDragGestures(onDragEnd = {
-                        if (zapDrag < -60f) live.zap(false) else if (zapDrag > 60f) live.zap(true)
-                        zapDrag = 0f
-                    }, onDragCancel = { zapDrag = 0f }) { _, amount -> zapDrag += amount }
+                .pointerInput(live) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            val way = change.position - down.position
+                            if (!change.pressed) {
+                                // A lift that arrives consumed is the system taking the touch away.
+                                if (!change.isConsumed && !zapBlocked) zapSwipe(way.x / density, way.y / density)?.let { live.zap(it) }
+                                break
+                            }
+                            // A moving finger is no tap any more.
+                            if (way.getDistance() > viewConfiguration.touchSlop) change.consume()
+                        }
+                    }
                 })
         }
+        val edgeSwipe = remember { PlayerEdgeSwipeState() }
         if (!isLive) Box(Modifier.fillMaxSize()
             // Any touch: someone is there, the core's chain of automatic episodes starts again.
             .pointerInput(Unit) { awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); mediaWork.present() } } }
@@ -2530,7 +2709,10 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
                         }
                     } while (event.changes.any { it.pressed })
                 }
-            }) {
+            }
+            // Up and down at the edges: brightness left, volume right. Not in live, where up and down change the channel.
+            .playerEdgeSwipe(edgeSwipe, enabled = !layerOpen && !menuSession.isOpen && !smallWindow)) {
+            PlayerEdgeLine(edgeSwipe)
             // Where the pause button sits, a tap pauses even when it is hidden. Lies under the controls: when
             // visible, the real button catches the tap.
             if (pictureUp && !smallWindow) Box(Modifier.align(Alignment.Center).size(108.dp, 132.dp).onTap {
@@ -2540,25 +2722,27 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
         }
 
         // **Start veil**: black until VLC has the first frame. Closing works earlier through the real top bar, which is
-        // up over this veil (`topBarPresent`); the veil carries no buttons of its own (mirrors `startScrim`). Fades with 0.3 s easeOut, like `firstImagePresent` on iOS.
+        // up over this veil (`topBarPresent`); the veil carries no buttons of its own (mirrors `startScrim`). Fades on the landing role, like `firstImagePresent` on iOS.
         // If the card zooms into the picture it covers the change, so no loading screen on top.
-        AnimatedVisibility(!pictureUp && mediaWork.cardsSwitch == null, enter = EnterTransition.None, exit = fadeOut(tween(300, easing = EaseOut))) {
+        PlayerFade(!pictureUp && mediaWork.cardsSwitch == null, SwiftlyMotion.Role.EmphasizedLand, instantIn = true) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 val h = mediaWork.hint
+                // The title's picture under the loader (iOS `startScrim`), so a long start is not a black wall. Not for live, not on a failure.
+                if (live == null && wish != null && mediaWork.startVeil != PlayerStartVeil.FAILED) PlayerBackdrop(wish.id)
                 // **The start failed**: "Das startet nicht" with a way out (`startScrim` on iOS); the top bar's X stays up too.
                 val liveFailure = (live?.phase as? de.paulherter.swiftly.rustcore.LivePhase.Failed)?.failure
                 if (live != null && liveFailure != null) {
                     // The tune failed: the core's words and a retry (iOS `liveFailure`); a busy tuner offers to end the other stream.
                     val text = live.failureText(liveFailure)
                     val other = live.busy?.candidates?.firstOrNull()
-                    EmptyState(Glyph.Warning, text.text, text.detail.orEmpty(),
+                    PlayerErrorPage(text.text, text.detail.orEmpty(),
                         primaryButton = translated("Erneut versuchen") to { live.retry() },
                         quietButton = translated("Schließen") to leave,
                         secondQuietButton = if (liveFailure is de.paulherter.swiftly.rustcore.LiveTuneFailure.TunerBusy && liveFailure.canEnd && other != null)
                             translated("Anderen Stream beenden") to { live.endOtherSession(other.sessionId) } else null)
                 } else if (mediaWork.startVeil == PlayerStartVeil.FAILED) {
                     val failure = remember { playerStartFailure() }
-                    EmptyState(Glyph.Warning, translated(failure.header), translated(failure.text),
+                    PlayerErrorPage(translated(failure.header), translated(failure.text),
                         primaryButton = translated(failure.primary) to { mediaWork.startAgain() },
                         quietButton = translated(failure.quiet) to { mediaWork.finish(close) })
                 } else if (h == null) Loader(Modifier.align(Alignment.Center))
@@ -2567,27 +2751,30 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
             }
         }
 
-        // **Connection lost** (mirrors `connectionHint` on iOS): not an error but an intermediate state,
-        // so quiet and without a button. It disappears by itself when the stream runs again.
-        AnimatedVisibility(mediaWork.restoring && pictureUp && !smallWindow, Modifier.align(Alignment.Center),
-                           enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
-            Column(Modifier.clip(smoothRoundedShape(Theme.corner)).background(Color.Black.copy(alpha = 0.7f))
-                    .padding(horizontal = 22.dp, vertical = 18.dp).clearAndSetSemantics {},
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Loader(size = 26.dp, strength = 2.5.dp)
-                Text(translated("Verbindung unterbrochen"), style = Theme.listTitle, color = Theme.font)
-                Text(translated("Läuft weiter, sobald das Netz zurück ist."), style = Theme.small, color = Theme.fontQuiet)
-            }
-        }
+        // **The stream holds** (iOS `holdLayer`): the loader in place of play/pause, after eight seconds with the message.
+        val waits = playerWaits(pictureUp, isLive, smallWindow, mediaWork.cardsSwitch != null, mediaWork.restoring, mediaWork.switches,
+            mediaWork.running, mediaWork.buffers || mediaWork.pictureMissing) && !mediaWork.midFailed
+        val hold = rememberPlayerHold(waits, mayHint = !mediaWork.switches)
+        PlayerHoldLayer(hold, below = footBottom + rowBlock + PlayerMetric.bar)
 
         // `Playerschleier`: flat, pure black at 42 % (`Theme.reason` lifted HDR video on iOS). **While the next
         // episode's card is up it dims the picture** as with open controls, and the card lies in front.
         // The veil as iOS `PlayerScrim` draws it: the flat picture tone plus a band at the top (200) and one at the bottom (260).
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = maxOf(scrimCoverage, cardScrim).coerceIn(0f, 1f) }
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = de.paulherter.swiftly.design.parts.SwiftlyVeilCurve.veil(maxOf(scrimCoverage, cardScrim)) }
             .drawBehind { drawPlayerVeil(1f, 200.dp.toPx(), 260.dp.toPx()) })
         // **The captions above the veil, below the buttons** (r12-r8; `SubtitleOverlay` sits above `scrim` on Apple): inside the video frame they lay
         // under the 42 % veil and came out grey (brightest pixel 148 of 255).
         if (!isLive) CaptionHost(mediaWork.player, captionArea)
+
+        // **The stream broke off** (iOS `midFailure`): the start's error page with the core's words for it, over the dimmed last picture.
+        PlayerFade(!isLive && mediaWork.midFailed && !smallWindow, SwiftlyMotion.Role.Select) {
+            val failure = remember { playerMidFailure() }
+            Box(Modifier.fillMaxSize().drawBehind { drawPlayerVeil(1f, 200.dp.toPx(), 260.dp.toPx()) }) {
+                PlayerErrorPage(translated(failure.header), translated(failure.text),
+                    primaryButton = translated(failure.primary) to { mediaWork.midAgain() },
+                    quietButton = translated(failure.quiet) to { mediaWork.finish(close) })
+            }
+        }
 
         // **The next episode's card** (variant C): in the tree as long as a next episode exists, so entering
         // and leaving springs start from the current state. Fully inside the safe area, narrower on narrow
@@ -2610,13 +2797,13 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
         // stays readable, but below title, buttons and bar, and so also below the layers. **It slides with the
         // controls**: open, it sits under the title row; closed, it moves to the top edge where that row was.
         // Motion instead of fade, same curve as the controls; with reduced motion it jumps.
-        if (app.settings.techBadge && !smallWindow && mediaWork.techFixed.isNotEmpty()) {
+        PlayerFade(app.settings.techBadge && !smallWindow && mediaWork.techFixed.isNotEmpty(), SwiftlyMotion.Role.Standard) {
             val reduced = motionReduced()
             val up by animateFloatAsState(if (controlsPresent) 0f else 1f,
                 if (reduced) snap() else fadeCurve(controlsPresent, layerOpen), label = "technikschild")
             val distance = with(LocalDensity.current) { (PlayerMetric.button + Theme.tileSpacing).toPx() }
             Box(Modifier.fillMaxSize()
-                    .padding(start = margin.page + headSide(margin), top = margin.top + headTop(margin) + PlayerMetric.button + Theme.tileSpacing)
+                    .padding(start = margin.page + PlayerMetric.page, top = margin.top + PlayerMetric.top + PlayerMetric.button + Theme.tileSpacing)
                     .offset { IntOffset(0, -(up * distance).roundToInt()) }) {
                 TechBadge(mediaWork.techFixed, mediaWork.techLive, { mediaWork.position }, mediaWork.duration,
                               app.settings.techBadgeMeasure, far = false, hint = mediaWork.firstFrameHint)
@@ -2638,10 +2825,10 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
         // Opacity sits on the single parts: header on `topBarCoverage`, centre, hint and footer on `controlsCoverage`.
         Box(Modifier.fillMaxSize()) {
             // **Center of the screen, not of the safe area**: in landscape there is more room below than above.
-            // While seeking only the bar counts; the center gives way.
+            // While seeking the center gives way (the title and the pills under the bar stay).
             // The part has no "enabled": hidden, it is not composed, so it takes no tap (iOS: hittable as long as visible).
             val centerShown by remember { derivedStateOf { controlsCoverage > 0.002f && !mediaWork.atPush } }
-            if (centerShown && !isLive) PlayerTransport(mediaWork, narrow, tickBack, tickPre, waiting = false,
+            if (centerShown && !isLive) PlayerTransport(mediaWork, narrow, tickBack, tickPre, waiting = hold != PlayerHold.NOTHING,
                 modifier = Modifier.align(Alignment.Center).graphicsLayer { alpha = controlsCoverage.coerceIn(0f, 1f) },
                 back = { scrub(-1) }, toggle = { mediaWork.toggle() }, forward = { scrub(1) })
 
@@ -2649,32 +2836,26 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
                 // **Header:** title placeholder (`stateTitle` is shown above it), quietly the meta line below;
                 // only icons on the right, which give way while seeking. The title stays.
                 // The header stands on the menus' grid (iOS `PlayerMetric.headTop`/`headLeading`), so a menu's X lies on this X.
-                Row(Modifier.fillMaxWidth().padding(horizontal = headSide(margin)).padding(top = headTop(margin))
-                        .graphicsLayer { alpha = topBarCoverage.coerceIn(0f, 1f) },
-                    verticalAlignment = Alignment.Top) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Box(Modifier.fillMaxWidth().padding(horizontal = headSide(margin)).padding(top = headTop(margin))) {
+                Row(Modifier.fillMaxWidth().graphicsLayer { alpha = topBarCoverage.coerceIn(0f, 1f) }, verticalAlignment = Alignment.Top) {
+                    PlayerHeadType { Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(SwiftlyPending.playerTitleGap.dp)) {
                         Text(title, style = titleStyle, maxLines = 1, modifier = Modifier.alpha(0f).clearAndSetSemantics {})
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.heightIn(min = SwiftlyPending.playerMetaRowHeight.dp)) {
                             // **In a group the group shows here**, where otherwise season and episode or year and runtime
                             // stand. That is state, so accent color.
                             val group = if (mediaWork.inGroup) app.gemeinsam.value.group else null
-                            if (group != null) Box(Modifier.weight(1f, fill = false)) {
-                                GroupsRow(group.name, app.gemeinsam.value.withWhom, metaStyle.fontSize)
-                            }
-                            else meta?.let { Text(it, style = metaStyle, color = de.paulherter.swiftly.design.SwiftlyPending.playerTitleSub.color.copy(alpha = de.paulherter.swiftly.design.SwiftlyPending.playerTitleSub.alpha), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                              modifier = Modifier.weight(1f, fill = false)) }
-                            if (plan != null && !plan.lossless) Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Symbol(Glyph.Warning, 12.dp, color = Theme.warning)
-                                Text(plan.method, style = warningStyle, color = Theme.warning, maxLines = 1)
-                            }
+                            if (group != null) GroupsRow(group.name, app.gemeinsam.value.withWhom, PlayerMetric.meta, Theme.font, SwiftlyTokens.Spacing.xs.dp)
+                            else meta?.let { Text(it, style = metaStyle, color = de.paulherter.swiftly.design.SwiftlyPending.playerTitleSub.color.copy(alpha = de.paulherter.swiftly.design.SwiftlyPending.playerTitleSub.alpha), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
-                    }
-                    Spacer(Modifier.width(12.dp))
+                    } }
+                    Spacer(Modifier.width(SwiftlyTokens.Spacing.lg.dp))
                     val topShown by remember { derivedStateOf { topBarCoverage > 0.002f && !mediaWork.atPush } }
                     if (topShown) PlayerBarTop(handOver = { handOverAt = it }, close = leave)
                     else Spacer(Modifier.width(playerBarTopWidth()))
                 }
-                PlayerHintLine(mediaWork.hint) { controlsCoverage.coerceIn(0f, 1f) }
+                // Under the header, in the middle, outside the layout (iOS: an overlay moved down by 22).
+                PlayerHintLine(mediaWork.hint, Modifier.align(Alignment.BottomCenter).offset(y = 22.dp)) { controlsCoverage.coerceIn(0f, 1f) }
+                }
                 Spacer(Modifier.weight(1f))
                 // **The bar across the full width**, time on the left, remaining time on the right (mirrors `footer`).
                 val footShown by remember { derivedStateOf { controlsCoverage > 0.002f } }
@@ -2685,13 +2866,13 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
                         if (footShown) LiveTimeRow(liveRow)
                     } else Box(Modifier.fillMaxWidth().height(PlayerMetric.bar).measureControlsTop(barTop).padding(horizontal = PlayerMetric.page)) {
                         if (footShown) PlayerTimeStrip(app, barPosition, mediaWork.duration, mediaWork.plan?.marks.orEmpty(), mediaWork.chapterCount,
-                            preview = { mediaWork.trickplayImage(it) }, shove = { mediaWork.atPush = it; touched++ }, jump = { mediaWork.vault(it) })
+                            preview = { mediaWork.trickplayImage(it) }, shove = { mediaWork.atPush = it; touched++ }, jump = { mediaWork.vault(it) }, swiped = { swipeTarget.value })
                     }
-                    // `rowTop` 2, the pill row, `rowBottom` 4 (iOS `Playermass.rowTop`/`rowBottom`, phone).
-                    Box(Modifier.fillMaxWidth().height(PlayerMetric.rowBlock).padding(horizontal = PlayerMetric.page)
-                            .padding(top = PlayerMetric.rowTop, bottom = PlayerMetric.rowBottom)) {
+                    // `rowTop`, the pill row, `rowBottom` (iOS `PlayerMetric.rowBlock`).
+                    Box(Modifier.fillMaxWidth().height(rowBlock).padding(horizontal = PlayerMetric.page)
+                            .padding(top = PlayerMetric.rowTop, bottom = rowBottom)) {
                         // The pill's word is the core's (`playerListLabel`): "Kapitel" for a film, "Folgen" for an episode (iOS PlayerScreen.swift:1734).
-                        if (footShown && !mediaWork.atPush) PlayerBarRow(isLive || hasFolgenSlot,
+                        if (footShown) PlayerBarRow(isLive || hasFolgenSlot,
                             listSymbol = if (isLive) "list.bullet" else "rectangle.stack.fill",
                             listLabel = de.paulherter.swiftly.rustcore.playerListLabel(isLive, hasEpisodes),
                             folgen = { menuSession.close(); unfoldLayer("folgen") },
@@ -2710,16 +2891,26 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
         // The fixed slot at the right end of the pill row; on a narrow window the row has no room beside its three pills, so the
         // pill sits above the timeline there (iOS: `mass.rowBlock + mass.bar + mass.overBar` or `mass.rowBottom`).
         Box(Modifier.fillMaxSize().padding(start = margin.page, end = margin.page,
-                bottom = footBottom + (if (narrow) PlayerMetric.rowBlock + PlayerMetric.bar + PlayerMetric.overBar else PlayerMetric.rowBottom))
+                bottom = footBottom + (if (narrow) rowBlock + PlayerMetric.bar + PlayerMetric.overBar else rowBottom))
                 .padding(horizontal = PlayerMetric.page),
             contentAlignment = Alignment.BottomEnd) {
-            // The button, but not while the card is there. Fades in and out softly.
-            AnimatedVisibility(visible = buttonPresent, enter = fadeIn(fadeUp), exit = fadeOut(fadeTo)) {
+            // The button, but not while the card is there. It rises 8 dp into its slot and sinks out of it; with a menu open it steps back.
+            val slot by animateAlphaAsState(if (buttonPresent) 1f else 0f, if (reducedMotion) SwiftlyMotion.reducedFade()
+                else playerEaseOut(if (buttonPresent) SwiftlyPending.playerSlotIn else SwiftlyPending.playerSlotOut), reducedMotion, "slot")
+            val stepBack by animateAlphaAsState(if (menuSession.isOpen) 0f else 1f, SwiftlyMotion.spec(SwiftlyMotion.Role.Menu, reduceMotion = reducedMotion), reducedMotion, "slotMenu")
+            val slotSeen by remember { derivedStateOf { slot > 0f } }
+            // The label stays the last one shown while the button leaves.
+            val slotLabel = remember { arrayOf("") }
+            if (buttonPresent) slotLabel[0] = mediaWork.offerText
+            if (buttonPresent || slotSeen) Box(Modifier.graphicsLayer {
+                alpha = (slot * stepBack).coerceIn(0f, 1f)
+                translationY = if (reducedMotion) 0f else (1f - slot) * SwiftlyPending.playerSlotRise.dp.toPx()
+            }) {
                 val skipShare = mediaWork.buttonCountdown
                 val seconds = skipShare?.let { kotlin.math.ceil((1 - it) * SKIP_BUTTON_SECONDS).toInt() }
                 // The fill runs only with automatic skipping (the core's `knopfCountdown`); without it the button stands full from
                 // the start, and the core hides it after its display time and shows it again while the controls are open.
-                SwiftlyPlayerSkipPill(mediaWork.offerText, AppIcons, onClick = { mediaWork.offeringRun() },
+                SwiftlyPlayerSkipPill(slotLabel[0], AppIcons, onClick = { if (buttonPresent) mediaWork.offeringRun() },
                     fill = rememberFillClock(skipShare, running, SKIP_BUTTON_SECONDS),
                     startsIn = seconds?.let { translated("Startet in %lld Sekunden", it) })
             }
@@ -2728,9 +2919,9 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
         // Feedback while seeking: the same rotation as on the buttons (mirrors `jumpBackMessage`).
         val rememberedJump = remember { arrayOfNulls<Jump>(1) }
         leap?.let { rememberedJump[0] = it }
-        AnimatedVisibility(leap != null, enter = fadeIn(tween(150, easing = EaseInOut)), exit = fadeOut(tween(150, easing = EaseInOut))) {
+        PlayerFade(leap != null, SwiftlyMotion.Role.Toggle) {
             rememberedJump[0]?.let { s ->
-                Box(Modifier.fillMaxSize().padding(horizontal = margin.page).padding(horizontal = 44.dp),
+                Box(Modifier.fillMaxSize().padding(horizontal = margin.page).padding(horizontal = (SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg + SwiftlyTokens.Spacing.sm).dp),
                     contentAlignment = if (s.bearing < 0) Alignment.CenterStart else Alignment.CenterEnd) {
                     key(s.bearing, s.tick) { JumpMark(s.bearing, s.seconds) }
                 }
@@ -2742,19 +2933,15 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
         val event = if (mediaWork.inGroup && !smallWindow) app.gemeinsam.value.event else null
         val rememberedEvent = remember { arrayOfNulls<SharedEvent>(1) }
         event?.let { rememberedEvent[0] = it }
-        AnimatedVisibility(event != null, Modifier.align(Alignment.TopCenter).zIndex(4f)
-                .padding(top = margin.top + headTop(margin) + PlayerMetric.button + 8.dp),
-            enter = fadeIn(fadeUp), exit = fadeOut(fadeTo)) {
+        PlayerFade(event != null, SwiftlyMotion.Role.Standard, Modifier.align(Alignment.TopCenter).zIndex(4f)
+                .padding(top = margin.top + PlayerMetric.top + PlayerMetric.button + SwiftlyTokens.Spacing.sm.dp)) {
             rememberedEvent[0]?.let { e -> key(e.id) { GroupsEvent(e) } }
         }
         // A group message (`SyncPlayError`) in the player, where its own messages show.
         val sharedError = app.sharedError.value
         LaunchedEffect(sharedError) { sharedError?.let { mediaWork.hint = it; app.sharedError.value = null } }
 
-        // During the episode change the old episode keeps playing; the spinner says something is coming.
-        if (pictureUp && mediaWork.switches && mediaWork.cardsSwitch == null) Loader(Modifier.align(Alignment.Center))
-
-        // **The three layers**: full screen above the video, fade 0.2 s easeOut; the controls below give way
+        // **The three layers**: full screen above the video, fade on the select role; the controls below give way
         // in the same beat (`fadeCurve`).
         // Reduce Motion: one crossfade layer instead (the transition would take the system's zero scale and cut); the search arrives
         // from the Untertitel & Ton sheet, which fades out on top of it, so it is there at once.
@@ -2801,6 +2988,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
         val menusNow = { if (live != null) liveMenus(app, live, handOver) else playerMenus(app, mediaWork, menuSession, handOver, seasonList, seasonShown) }
         val menuPress: (de.paulherter.swiftly.rustcore.PlayerMenuAction) -> Unit = { a -> if (live != null) livePress(app, live, handOver, a) else playerMenuPress(app, mediaWork, menuSession, run, close, handOver, { seasonChosen = it }, { unfoldLayer("suche") },
             { visible = false; screenLocked = true }, a,
+            together = { mediaWork.plan?.let { p -> sharedCreateOpen(app, p.itemId, p.headerLine.takeIf { it.isNotEmpty() } ?: p.title) } },
             report = { mediaWork.plan?.itemId?.let { id -> run.launch { reportIssueOpen(app, id, mediaWork.position) } } }) }
         // **"Übergeben an …" is a small glass box under its button** (iOS: the system menu of the button), over the picture's blurred copy.
         val handOverHost = de.paulherter.swiftly.design.parts.LocalSwiftlyMenuHost.current
@@ -2830,26 +3018,25 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
             }
             // The box hangs over the picture's blurred copy: taken first, then the box opens (so it never shows without).
             (live?.engine ?: mediaWork.player).snapshot {
-                glassPicture = it?.asImageBitmap()
+                glassPicture.value = it?.asImageBitmap()
                 handOverHost?.showPopup(androidx.compose.ui.geometry.Rect(at.left, at.top, at.right, at.bottom), items, null, handOverLook, handOverSheetLook, covers = true)
             }
         }
         // Tracks, settings and hand over: the full-screen glass of the design parts; the season list stays the anchored box.
-        LaunchedEffect(menuSession.isOpen) {
-            if (menuSession.isOpen) (live?.engine ?: mediaWork.player).snapshot { glassPicture = it?.asImageBitmap() }
-            else { delay(600); glassPicture = null }
-        }
+        // The subtitle search stands on the same copy: it opens from the menu, so the copy stays while it is up.
+        val searchUp = openLayer == "suche"
+        de.paulherter.swiftly.design.parts.RunPlayerBackdrop(menuSession.isOpen || searchUp, glassPicture,
+            playing = { (live?.engine ?: mediaWork.player).isPlaying }) { first -> (live?.engine ?: mediaWork.player).sheetPicture(first) }
         androidx.compose.runtime.CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlyPlayerBackdrop provides glassPicture) {
         if (!smallWindow) PlayerSheetMenus(menuSession, menusNow, canReport = reportOffered, canLock = !isLive, press = menuPress,
             sleepDeadlineMs = { mediaWork.sleepDeadlineMs }, subtitleLook = { app.settings.subtitleLook })
         }
-        if (!smallWindow) PlayerMenuLayer(menuSession, menusNow, canReport = reportOffered, canLock = true, sleepDeadlineMs = { mediaWork.sleepDeadlineMs },
-            press = menuPress, seasonsOnly = true)
+        if (!smallWindow) PlayerSeasonMenu(menuSession, menusNow, press = menuPress)
         // **The "2×" pill while the hold runs** (iOS `holdPill`): the same capsule as the time over the scrubber preview, at the
         // top centre. Only a label: nothing to hit, the finger is still on the picture.
-        HoldPill(mediaWork.holdBoost, Modifier.align(Alignment.TopCenter).zIndex(4f).padding(top = margin.top + 8.dp))
-        // **Screen lock** (iOS `screenLocked`): above everything, fades 0.2 s.
-        AnimatedVisibility(screenLocked, Modifier.zIndex(30f), enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
+        HoldPill(mediaWork.holdBoost, Modifier.align(Alignment.TopCenter).zIndex(4f).padding(top = margin.top + SwiftlyTokens.Spacing.sm.dp))
+        // **Screen lock** (iOS `screenLocked`): above everything, fades in on the select role; unlocking takes it away at once.
+        if (screenLocked) PlayerAppear(SwiftlyMotion.Role.Select, Modifier.zIndex(30f)) {
             PlayerLockOverlay(unlock = { screenLocked = false })
         }
         LaunchedEffect(menuSession.isOpen, menuSession.kind) {
@@ -2866,11 +3053,21 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
         Row(Modifier.fillMaxWidth().zIndex(3f)
                 .padding(start = margin.page, end = margin.page, top = margin.top)
                 .padding(horizontal = headSide(margin)).padding(top = headTop(margin))
-                .graphicsLayer { alpha = titleCoverage.coerceIn(0f, 1f) }) {
-            Text(title, style = titleStyle, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                 modifier = Modifier.weight(1f))
+                .graphicsLayer { alpha = (if (smallWindow) titleCoverage else maxOf(titleCoverage, headFlash.value)).coerceIn(0f, 1f) }) {
+            PlayerHeadType { Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(SwiftlyPending.playerTitleGap.dp)) {
+                if (soloTitleWide) Box(Modifier.height(SwiftlyTokens.Size.playerGlass.dp), contentAlignment = Alignment.CenterStart) {
+                    Text(title, style = titleStyle.copy(fontSize = (titleStyle.fontSize.value + PlayerMetric.soloTitleStep).sp), color = Theme.font,
+                         maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else Text(title, style = titleStyle, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // The episode that just started, while the real meta line is not up.
+                val flashes by remember(headFlash) { derivedStateOf { headFlash.value > 0f } }
+                if (flashes) episodeMark?.let {
+                    Text(it, style = metaStyle, color = SwiftlyPending.playerTitleSub.color.copy(alpha = SwiftlyPending.playerTitleSub.alpha), maxLines = 1,
+                         overflow = TextOverflow.Ellipsis, modifier = Modifier.graphicsLayer { alpha = (1f - topBarCoverage).coerceIn(0f, 1f) })
+                }
+            } }
             // Room for the icon row so the title gets the same width as in the header.
-            Spacer(Modifier.width(12.dp + playerBarTopWidth()))
+            Spacer(Modifier.width(SwiftlyTokens.Spacing.lg.dp + playerBarTopWidth()))
         }
     }
     }
@@ -2881,9 +3078,9 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
 
 /** All player dimensions in one place, shared with the layers so their X sits exactly on the player's X. */
 private object PlayerMetric {
-    /** Left and right margin, inside the safe area (`Theme.rand(wide: false)`). */
-    val page = Theme.edgeSpacing
-    val top = 16.dp
+    /** Left and right margin, inside the safe area: the phone's on the tablet too (iOS `PlayerMetric.page`, `pad` is never set). */
+    val page = Theme.edgeNarrow
+    val top = SwiftlyPending.playerTop.dp
     /** Above the bottom safe area (iOS `Playermass.bottom`, 0 on the phone). */
     val bottom = 0.dp
     /** Hit area of the icon buttons. */
@@ -2892,10 +3089,14 @@ private object PlayerMetric {
     val overBar = 20.dp
     /** Height of the time row, i.e. the slider's hit area. */
     val bar = 44.dp
-    /** The pill row under the timeline: the gap over it (`playerTimelineLift` - `playerBottom` - `playerGlass`), the phone's pill and the margin under it. */
+    /** The gap over the pill row under the timeline (`playerTimelineLift` - `playerBottom` - `playerGlass`). */
     val rowTop = (SwiftlyPending.playerTimelineLift - SwiftlyPending.playerBottom - SwiftlyTokens.Size.playerGlass).dp
-    val rowBottom = SwiftlyPending.playerRowBottom.dp
-    val rowBlock = rowTop + SwiftlyPending.playerPillHeight.dp + rowBottom
+    /** Indent of the rows on a layer. */
+    val inset = 10.dp
+    /** The line of a group under the title. */
+    val meta = 12.sp
+    /** By this much a title without a line under it grows on a wide screen (iOS `soloTitleWide`). */
+    const val soloTitleStep = 4
 }
 
 /**
@@ -2904,9 +3105,14 @@ private object PlayerMetric {
  * title**; the player title is a bar row, not a page title.
  */
 private val titleStyle = Theme.rail
+/** The head's title and line keep their size under the system's text size (iOS `.font(.app(size:))`, `bodyDefault` fixed): they stand on the icons' row. */
+@Composable
+private fun PlayerHeadType(content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides androidx.compose.ui.unit.Density(density.density, 1f), content = content)
+}
 /** The line under the title is the body size on the iPhone (`barLine`: `bodyDefault`, fixed), not the small one. */
 private val metaStyle = Theme.body
-private val warningStyle = Theme.small
 
 /**
  * **The player's safe area**: what remains after `.ignoresSafeArea(edges: mass.topSkip)` on iOS.
@@ -2938,12 +3144,12 @@ private fun playerEdge(portrait: Boolean): Rand {
     return with(density) { Rand(page.toDp(), top.toDp(), bottom.toDp()) }
 }
 
-/** `.snappy(duration: 0.18, extraBounce: 0)`: one spring (response 0.18 s, bounce 0.15); a second tap need not wait. */
-private val fadeUp: FiniteAnimationSpec<Float> = spring(dampingRatio = 0.85f, stiffness = 1218f, visibilityThreshold = 0.001f)
-/** `.smooth(duration: 0.34)`: unhurried, no overshoot. */
-private val fadeTo: FiniteAnimationSpec<Float> = spring(dampingRatio = 1f, stiffness = 341f, visibilityThreshold = 0.001f)
-/** `PlayerScreen.layersCurve`, `.easeOut(duration: 0.2)`: the layers and, while one opens, the controls. */
-private val layersCurve: FiniteAnimationSpec<Float> = tween(200, easing = EaseOut)
+/** Fading in: the select role (iOS `Motion.select`), a spring, so a second tap need not wait. */
+private val fadeUp: FiniteAnimationSpec<Float> = SwiftlyMotion.spec(SwiftlyMotion.Role.Select, visibilityThreshold = 0.001f)
+/** Fading out: the emphasized role (iOS `Motion.sheet`), unhurried, no overshoot. */
+private val fadeTo: FiniteAnimationSpec<Float> = SwiftlyMotion.spec(SwiftlyMotion.Role.Emphasized, visibilityThreshold = 0.001f)
+/** `PlayerScreen.layersCurve`, the select role: the layers and, while one opens, the controls. */
+private val layersCurve: FiniteAnimationSpec<Float> = SwiftlyMotion.spec(SwiftlyMotion.Role.Select, visibilityThreshold = 0.001f)
 
 /** `PlayerScreen.kurve(present:layer:)`: fast in, unhurried out; if a layer takes the place, in the layer's beat. */
 private fun fadeCurve(present: Boolean, layer: Boolean) = if (present) fadeUp else if (layer) layersCurve else fadeTo
@@ -2953,34 +3159,23 @@ private data class Jump(val bearing: Int, val seconds: Int, val tick: Int)
 
 // MARK: Building blocks
 
-/**
- * **Pressing like an iOS button**: no ripple, no shadow; the icon dims on touch and fades back on
- * release. Hidden (`active == false`) the button accepts no tap; it goes to the tap areas below
- * (iOS `allowsHitTesting`).
- */
-private fun Modifier.iconPress(active: Boolean, description: String, perform: () -> Unit): Modifier = composed {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val coverage by animateFloatAsState(if (pressed) 0.35f else 1f,
-        if (pressed) snap() else tween(200, easing = EaseOut), label = "druck")
-    val click = if (active) Modifier.clickable(interactionSource = source, indication = null, role = Role.Button, onClick = perform)
-                    .semantics { contentDescription = description }
-                else Modifier
-    this.then(click).graphicsLayer { alpha = coverage }
-}
-
-/**
- * `.symbolEffect(.bounce, options: .speed(1.7))`: plays once and returns to rest by itself. Briefly
- * larger, then springs back.
- */
-private fun Modifier.hop(tick: Int): Modifier = composed {
-    val scale = remember { Animatable(1f) }
-    LaunchedEffect(tick) {
-        if (tick == 0) return@LaunchedEffect
-        scale.animateTo(1.16f, tween(80, easing = EaseOut))
-        scale.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = 700f))
+/** A start that failed: the status page on the red top glow, which spans the whole width behind it (iOS `PlayerErrorGround`). */
+@Composable
+private fun PlayerErrorPage(title: String, text: String, primaryButton: Pair<String, () -> Unit>, quietButton: Pair<String, () -> Unit>,
+                            secondQuietButton: Pair<String, () -> Unit>? = null) {
+    Box(Modifier.fillMaxSize()) {
+        SwiftlyPageBackdrop(SwiftlyBackdropMode.Error)
+        CompositionLocalProvider(LocalSwiftlyPageOwnsErrorGlow provides true) {
+            // Three buttons on a phone held sideways are nearly as tall as the screen: the page then keeps to the room below the
+            // top bar (iOS `PlayerErrorPlace`); a shorter one stands in the middle of the screen.
+            val sideways = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE && LocalConfiguration.current.screenHeightDp < 480
+            val head = if (sideways && secondQuietButton != null) headTop(playerEdge(false)) + PlayerMetric.button + SwiftlyTokens.Spacing.xs.dp else 0.dp
+            Box(Modifier.padding(horizontal = SwiftlyTokens.Spacing.xl.dp).padding(top = head)) {
+                EmptyState(Glyph.Warning, title, text, primaryButton = primaryButton, quietButton = quietButton, secondQuietButton = secondQuietButton,
+                    mode = SwiftlyStatusMode.Error)
+            }
+        }
     }
-    graphicsLayer { scaleX = scale.value; scaleY = scale.value }
 }
 
 /** Feedback while seeking (mirrors `Sprungmarke`): 108 round, black 45 %, icon 32, "10 s" below. */
@@ -2988,26 +3183,32 @@ private fun Modifier.hop(tick: Int): Modifier = composed {
 private fun JumpMark(bearing: Int, seconds: Int) {
     var rotated by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { rotated = 1 }
-    Column(Modifier.size(108.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
-        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
-        Symbol(if (bearing > 0) Glyph.FastForward else Glyph.Rewind, 32.dp, Modifier.hop(rotated),
+    val bounce = de.paulherter.swiftly.design.parts.rememberPlayerBounce(rotated)
+    Column(Modifier.size(SwiftlyPending.playerSeekDisc.dp).clip(CircleShape).background(SwiftlyPending.scrimPicture.color),
+        verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
+        Symbol(if (bearing > 0) Glyph.FastForward else Glyph.Rewind, 32.dp, Modifier.graphicsLayer { scaleX = bounce(); scaleY = bounce() },
                color = Color.White, strength = Strength.Medium)
         // With sign because it counts up: +10 s, +20 s, +30 s.
         Text((if (bearing < 0) "−" else "+") + translated("%lld s", seconds), style = Theme.tile.copy(fontFeatureSettings = "tnum"), color = Color.White)
     }
 }
 
-/** Mirrors `Loader`: an arc in accent color, 0.7 s per turn, linear. */
+/**
+ * Mirrors `Sources/Shared/Loader.swift`: an arc in the accent over its quiet full ring, one turn per `motion.spin`, linear; it stands
+ * still with Reduce Motion. [size] is the ring's middle line, as a stroke on a SwiftUI `Circle` lies.
+ */
 @Composable
 internal fun Loader(modifier: Modifier = Modifier, size: Dp = 34.dp, strength: Dp = 3.dp) {
-    val rotation by rememberInfiniteTransition(label = "lader")
-        .animateFloat(0f, 360f, infiniteRepeatable(tween(700, easing = LinearEasing)), label = "drehung")
-    Canvas(modifier.size(size).graphicsLayer { rotationZ = rotation }) {
+    val turn: State<Float> = if (motionReduced()) remember { mutableFloatStateOf(0f) } else rememberInfiniteTransition(label = "loader")
+        .animateFloat(0f, 360f, infiniteRepeatable(tween((SwiftlyTokens.Motion.spin.response * 1000).roundToInt(), easing = LinearEasing)), label = "turn")
+    Canvas(modifier.size(size).graphicsLayer { rotationZ = turn.value }) {
         val s = strength.toPx()
-        drawArc(Theme.accent, 0f, 0.22f * 360f, useCenter = false, topLeft = Offset(s / 2, s / 2),
-                size = Size(this.size.width - s, this.size.height - s), style = Stroke(s, cap = StrokeCap.Round))
+        drawCircle(Theme.accent.copy(alpha = LOADER_TRACK), style = Stroke(s))
+        drawArc(Theme.accent, 0f, 0.22f * 360f, useCenter = false, style = Stroke(s, cap = StrokeCap.Round))
     }
 }
+
+private const val LOADER_TRACK = 0.18f // Loader.swift, the ring behind the arc
 
 /** Dimensions of the chapter bar (iOS `Zeitregler`): gap as wide as a notch; no piece gets narrower. */
 internal object ChapterMass { const val gap = 2.0; const val minWidth = 8.0 }
@@ -3027,25 +3228,20 @@ internal fun chapterBarRead(json: String): ChapterBarsShape = JSONObject(json).l
 // MARK: The three layers: mirrors `PlayerLayers.swift` on iOS.
 
 /**
- * **Base of every layer:** pure black, accepts every tap (does nothing with it) so nothing below seeks.
- *
- * **No blur.** iOS puts `.ultraThinMaterial` under 72 % black. VLC draws into a `SurfaceView`
- * here (`attachViews(…, useTextureView = false)`); the system composes its picture separately and a
- * `RenderEffect` on the view does not reach it, so the blur that was here did nothing. Replacement:
- * a bit more black, so the sharp picture below looks as calm as the soft one on iOS.
+ * **Base of every layer:** the picture blurred under the glass of the menus (iOS: a blur and a black step), accepts every tap (does
+ * nothing with it) so nothing below seeks. The video is a surface no blur can read: without the running copy of its picture it is only dark.
  */
 @Composable
 private fun LayersReason() {
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f)).pointerInput(Unit) { detectTapGestures { } })
+    val taps = Modifier.pointerInput(Unit) { detectTapGestures { } }
+    de.paulherter.swiftly.design.parts.SwiftlyPlayerGlassBackdrop(de.paulherter.swiftly.design.parts.LocalSwiftlyPlayerBackdrop.current, taps)
 }
 
-/** Header row of a layer: left what the layer shows, right the X, exactly on the player's X. */
+/** Header row of a layer: the X, exactly on the player's X. */
 @Composable
-private fun LayersHeader(margin: Rand, close: () -> Unit, left: @Composable () -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = headSide(margin)).padding(top = headTop(margin)), verticalAlignment = Alignment.Top) {
-        Box(Modifier.weight(1f)) { left() }
-        Spacer(Modifier.width(12.dp))
-        PlayerCloseButton(true, close = close)
+private fun LayersHeader(margin: Rand, close: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = headSide(margin)).padding(top = headTop(margin)), horizontalArrangement = Arrangement.End) {
+        SwiftlyCloseButton(translated("Schließen"), AppIcons, close)
     }
 }
 
@@ -3053,7 +3249,7 @@ private fun LayersHeader(margin: Rand, close: () -> Unit, left: @Composable () -
  * The series' episodes, the same rows as on the series page (`EpisodesRow`, `SeasonHeader`). The title
  * sits exactly where it sat in the player (`stateTitle`, does not fade); the season picker takes
  * the place of the meta line. List preloaded (`episodesPreload`): on open it is already there, with the
- * current episode in the middle; only a season change fades in again.
+ * current episode in the middle; only a season change fades over.
  */
 @Composable
 private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId: String, seasonIdentifier: String?, title: String, margin: Rand,
@@ -3072,10 +3268,13 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
     val preloaded = remember(seriesIdentifier) { app.seriesCache[seriesIdentifier] }
     var seasons by remember(seriesIdentifier) { mutableStateOf(preloaded?.seasons.orEmpty()) }
     var selected by remember(seriesIdentifier) { mutableStateOf(preloaded?.let { matching(it.seasons, it.selected) }) }
-    var episodes by remember(seriesIdentifier) { mutableStateOf(selected?.let { playerStrip(app.episodesCache[it]) }.orEmpty()) }
-    var seasonListOpen by remember { mutableStateOf(false) }
-    var seasonSwitched by remember { mutableStateOf(false) }
-    val reveal = remember { Animatable(1f) }
+    // The rows by season, and the season whose row stands: a chosen season keeps the old row until its episodes are there. `null` until
+    // the first row, which stands at once; only a change of season fades over.
+    val rows = remember(seriesIdentifier) { mutableStateMapOf<String, List<Episode>>() }
+    var rowSeason by remember(seriesIdentifier) {
+        mutableStateOf(selected?.takeIf { s -> playerStrip(app.episodesCache[s])?.takeIf { it.isNotEmpty() }?.also { rows[s] = it } != null })
+    }
+    fun show(season: String, list: List<Episode>) { rows[season] = list; rowSeason = season }
     val run = rememberCoroutineScope()
 
     // **Reload after a change to watch state** (tile menu): the check mark on the image and the swipe row
@@ -3084,7 +3283,7 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
         val g = selected ?: return
         try {
             val f = episodesRead(withContext(Dispatchers.IO) { app.rk.playerEpisodes(seriesIdentifier, g).await() })
-            if (selected == g) episodes = f
+            if (selected == g) show(g, f)
         } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
 
@@ -3096,9 +3295,9 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
             seasons = s.seasons
             if (selected == null || seasons.none { it.id == selected }) selected = matching(seasons, s.selected)
             val g = selected ?: return@LaunchedEffect
-            if (episodes.isEmpty()) playerStrip(app.episodesCache[g])?.let { episodes = it }
+            if (rows[g].isNullOrEmpty()) playerStrip(app.episodesCache[g])?.takeIf { it.isNotEmpty() }?.let { show(g, it) }
             val f = episodesRead(withContext(Dispatchers.IO) { app.rk.playerEpisodes(seriesIdentifier, g).await() })
-            if (selected == g) episodes = f
+            if (selected == g) show(g, f)
         } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
 
@@ -3106,25 +3305,15 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
     fun chooseSeason(new: String) {
         if (new == selected) return
         selected = new
-        seasonSwitched = true
-        playerStrip(app.episodesCache[new])?.let { episodes = it }
+        playerStrip(app.episodesCache[new])?.let { show(new, it) }
         run.launch {
             try {
                 val f = episodesRead(withContext(Dispatchers.IO) { app.rk.playerEpisodes(seriesIdentifier, new).await() })
-                if (selected == new) episodes = f
+                if (selected == new) show(new, f)
             } catch (e: CancellationException) { throw e } catch (_: Exception) {}
         }
     }
     LaunchedEffect(chosen) { chosen?.let { chooseSeason(it) } }
-
-    // A new season fades in instead of appearing hard (`easeOut(duration: 0.25)`); where the running tile stands is the strip's job.
-    LaunchedEffect(episodes) {
-        if (seasonSwitched) {
-            seasonSwitched = false
-            reveal.snapTo(0f)
-            launch { reveal.animateTo(1f, tween(250, easing = EaseOut)) }
-        }
-    }
 
     // **Folgen as the sheet's content** (iOS `PlayerSheet` `sheetContent`): the head holds Folgen | Kapitel as a switch (only where
     // the title has chapters) and the season button beside it (only with more than one season); the row of tiles stands right under it.
@@ -3134,18 +3323,20 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
     // The whole panel stands in the room the glass leaves, no scrolling of the sheet (PlayerLayers.swift:993 `sheetRoom`).
     val sheetRoom = maxOf(0f, de.paulherter.swiftly.design.parts.LocalSwiftlyMenuMaxHeight.current - de.paulherter.swiftly.design.parts.LocalSwiftlyMenuBottomInset.current)
     Column(Modifier.fillMaxWidth().height(sheetRoom.dp)) {
-        SwiftlyPlayerSheetBar(Modifier.padding(bottom = SwiftlyPending.playerSheetHeaderGap.dp)) {
+        // A sideways phone: the gap under the head shrinks so the cards keep a size worth tapping (`sheetTight`).
+        SwiftlyPlayerSheetBar(Modifier.padding(bottom = (if (sheetRoom < 330f) SwiftlyTokens.Spacing.railTitle else SwiftlyPending.playerSheetHeaderGap).dp)) {
             if (tabs.size > 1) SwiftlyPlayerSheetTabs(tabs.map { SwiftlyPlayerSheetTab(it.name, tabLabel(it)) }, tab.name, pick = { id -> tab = FolgenTab.valueOf(id) })
-            else Text(tabLabel(tab), style = Theme.rail, color = Theme.font, maxLines = 1)
-            if (tab == FolgenTab.Episodes && seasons.size > 1) {
-                SwiftlyPlayerSheetDrop(seasonLabel() ?: seasons.firstOrNull { it.id == selected }?.name ?: seasons.first().name,
+            else Text(tabLabel(tab), style = de.paulherter.swiftly.design.parts.partFont(SwiftlyPending.playerSheetTitle), color = Theme.font, maxLines = 1)
+            PlayerFade(tab == FolgenTab.Episodes && seasons.size > 1, SwiftlyMotion.Role.Select) {
+                SwiftlyPlayerSheetDrop(seasonLabel() ?: (seasons.firstOrNull { it.id == selected } ?: seasons.firstOrNull())?.name.orEmpty(),
                     onClick = { session.open(MenuKind.Seasons) },
-                    modifier = Modifier.onGloballyPositioned { session.anchors[MenuKind.Seasons] = it.boundsInRoot() })
+                    modifier = Modifier.onGloballyPositioned { session.anchors[MenuKind.Seasons] = it.boundsInWindow() })
             }
         }
-        if (tab == FolgenTab.Chapters) {
+        PlayerCrossfade(tab, SwiftlyMotion.Role.Toggle, Modifier.weight(1f).fillMaxWidth()) { shownTab ->
+        if (shownTab == FolgenTab.Chapters) {
             PanelStrip(focus = chapters.rows.indexOfFirst { it.current }.takeIf { it >= 0 }, count = chapters.rows.size, lines = 1, overview = null,
-                       modifier = Modifier.weight(1f)) { width ->
+                       modifier = Modifier.fillMaxSize()) { width ->
                 items(chapters.rows, key = { it.index }) { c ->
                     // The running chapter is larger like the running episode (PlayerLayers.swift:1240).
                     val tileWidth = width * (if (c.current) RUNNING_GROWTH else 1f)
@@ -3159,17 +3350,17 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
                 }
             }
         } else {
+            // A new season's row fades over the old one (`Theme.reveal` in `episodesLoad(seasonSwitched:)`).
+            rowSeason?.let { season -> PlayerCrossfade(season, SwiftlyMotion.Role.Standard, Modifier.fillMaxSize()) { shownSeason ->
+            val episodes = rows[shownSeason].orEmpty()
             val running = episodes.firstOrNull { it.id == runningId }
             // The running episode's description under the row (PlayerLayers.swift:996 `runningOverview`).
             val overview = running?.overview?.trim()?.takeIf { it.isNotEmpty() }
             PanelStrip(focus = episodes.indexOfFirst { it.id == runningId }.takeIf { it >= 0 }, count = episodes.size, lines = 2, overview = overview,
-                       modifier = Modifier.weight(1f).graphicsLayer { alpha = reveal.value }) { width ->
+                       modifier = Modifier.fillMaxSize()) { width ->
                 items(episodes, key = { it.id }) { f ->
-                    val menu = LocalTileMenu.current
-                    val lengthy: (() -> Unit)? = menu?.let { m -> {
-                        m(TileMenuRequest(f.id, f.title, "Episode", f.image, landscape = true, f.subline,
-                                             inPlayer = true, afterwards = { run.launch { episodesRefresh() } }))
-                    } }
+                    val menu = tilePressMenu(TileMenuRequest(f.id, f.title, "Episode", f.image, landscape = true, f.subline,
+                                                             inPlayer = true, afterwards = { run.launch { episodesRefresh() } }))
                     val ongoing = f.id == runningId
                     val tileWidth = width * (if (ongoing) RUNNING_GROWTH else 1f)
                     // "3. Name" (PlayerLayers.swift:1068 `sheetEpisodeName`), then the length, or "Noch … Min." where it was left
@@ -3182,16 +3373,18 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
                         else -> f.remainingTime ?: minutes
                     }
                     val share = if (ongoing) duration().takeIf { it > 0 }?.let { (position() / it).toFloat() } else if (f.watched) null else f.progress?.toFloat()
-                    Box(if (lengthy != null) Modifier.longPressFirst(lengthy) else Modifier) {
+                    Box {
                         SwiftlyTile(SwiftlyTileMode.Landscape, SwiftlyTileSize.Phone, header, subtitle = line, progress = share,
                                     badge = if (f.watched) de.paulherter.swiftly.design.parts.SwiftlyTileBadge.Watched else null,
-                                    width = tileWidth, look = rememberTileLook(), onClick = { start(f.id) }) {
-                            AsyncImage(model = f.image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                    width = tileWidth, look = rememberTileLook(), onClick = { start(f.id) }, menu = menu) {
+                            ServerPicture(model = f.image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                         }
                         if (ongoing) RunningMark(tileWidth, nowLabel)
                     }
                 }
             }
+            } }
+        }
         }
     }
 }
@@ -3222,11 +3415,12 @@ private fun PanelStrip(focus: Int?, count: Int, lines: Int, overview: String?, m
     val menuRoom = de.paulherter.swiftly.design.parts.LocalSwiftlyMenuMaxHeight.current - de.paulherter.swiftly.design.parts.LocalSwiftlyMenuBottomInset.current
     val state = rememberLazyListState(initialFirstVisibleItemIndex = focus ?: 0)
     val density = LocalDensity.current
-    BoxWithConstraints(modifier.fillMaxWidth()) {
+    // On a large screen the row stands in the middle of the room under the head, not at its top (`swiftlySheetCentred`).
+    BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = if (sheetCentred()) Alignment.CenterStart else Alignment.TopStart) {
         val roomHeight = if (constraints.hasBoundedHeight) maxHeight.value else menuRoom
         // Picture, the caption's lines and the description must fit under the head (PlayerLayers.swift:1012-1016).
         val caption = if (lines == 2) 46f else 28f
-        val below = if (overview == null) 0f else 54f
+        val below = if (overview == null) 0f else 54f + SwiftlyTokens.Spacing.md
         val width = minOf(260f, maxOf(120f, (roomHeight - caption - below) * 16f / 9f))
         val viewport = maxWidth.value + 2 * bleed
         // Where the running card lands (`firstSpot` = UnitPoint(x: 0.04)): first in the row, a little in, the card before it cut.
@@ -3235,19 +3429,19 @@ private fun PanelStrip(focus: Int?, count: Int, lines: Int, overview: String?, m
             val index = focus ?: return@LaunchedEffect
             state.scrollToItem(index, -with(density) { inset.dp.roundToPx() })
         }
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { // SwiftlyPending.playerStripCaptionGap, TokensPending.swift:291
+        Column(verticalArrangement = Arrangement.spacedBy(SwiftlyPending.playerStripCaptionGap.dp)) {
             LazyRow(
                 Modifier.layout { m, c ->
                     // Over the sheet's margins on both sides (`.frame(width: room + 2 * bleed).offset(x: -bleed)`).
                     val extra = (2 * bleed).dp.roundToPx()
                     val p = m.measure(c.copy(minWidth = c.maxWidth + extra, maxWidth = c.maxWidth + extra))
                     layout(c.maxWidth, p.height) { p.place(-extra / 2, 0) }
-                },
+                }, flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(),
                 state = state, contentPadding = PaddingValues(horizontal = bleed.dp),
                 horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp), verticalAlignment = Alignment.Top,
             ) { tiles(width) }
-            if (overview != null) Text(overview, style = de.paulherter.swiftly.design.parts.partText(SwiftlyPending.playerSheetRowText), color = SwiftlyPending.playerSheetDim.color,
-                                       maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 560.dp))
+            if (overview != null) Text(overview, style = de.paulherter.swiftly.design.parts.partFont(SwiftlyPending.playerSheetRowText), color = SwiftlyPending.playerSheetDim.color,
+                                       maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 560.dp).padding(top = SwiftlyTokens.Spacing.md.dp))
         }
     }
 }
@@ -3257,12 +3451,12 @@ private fun PanelStrip(focus: Int?, count: Int, lines: Int, overview: String?, m
 private fun RunningMark(width: Float, label: String) {
     val shape = smoothRoundedShape(SwiftlyTileMetrics.radius(SwiftlyTileMode.Landscape, SwiftlyTileSize.Phone).dp)
     Box(Modifier.size(width.dp, (width * 9f / 16f).dp).border(2.dp, Theme.accent, shape)) {
-        Row(Modifier.padding(10.dp) // SwiftlyPending.playerTileNowInset, TokensPending.swift:290
+        Row(Modifier.padding(SwiftlyPending.playerTileNowInset.dp)
                 .height(20.dp).background(Theme.accent, CircleShape).padding(horizontal = SwiftlyTokens.Spacing.sm.dp),
             horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp), verticalAlignment = Alignment.CenterVertically) {
             val ink = SwiftlyPending.playerTileNowInk.color
-            Symbol(Glyph.Play, 9.dp, color = ink) // SwiftlyPending.playerTileNowGlyph, TokensPending.swift:289
-            Text(label, style = de.paulherter.swiftly.design.parts.partText(SwiftlyPending.playerTileNow), color = ink, maxLines = 1)
+            Symbol(Glyph.Play, SwiftlyPending.playerTileNowGlyph.dp, color = ink)
+            Text(label, style = de.paulherter.swiftly.design.parts.partFont(SwiftlyPending.playerTileNow), color = ink, maxLines = 1)
         }
     }
 }
@@ -3285,7 +3479,8 @@ fun continuousFill(share: Double?, running: Boolean, length: Double): Float {
         val since = maxOf(value.value, (share ?: 0.0).toFloat())
         value.snapTo(since)
         val rest = ((1f - since) * length * 1000).toInt().coerceAtLeast(1)
-        value.animateTo(1f, tween(rest, easing = LinearEasing))
+        // A countdown is time, not decoration: it keeps running under "Remove animations" (`FillClock` reads the clock).
+        withContext(de.paulherter.swiftly.design.FullDuration) { value.animateTo(1f, tween(rest, easing = LinearEasing)) }
     }
     return value.value
 }
@@ -3428,34 +3623,40 @@ private fun SubtitleSearchPanel(vm: SubtitleSearchVm, margin: Rand, back: () -> 
     val part = rememberSubtitleSearch(vm, added)
     Box(Modifier.fillMaxSize()) {
         LayersReason()
-        Column(Modifier.fillMaxSize().padding(start = margin.page, end = margin.page, top = margin.top, bottom = margin.bottom)
-                .padding(horizontal = PlayerMetric.page).padding(top = PlayerMetric.top + PlayerMetric.button + 6.dp)) {
-            Text(part.title, style = titleStyle, color = Theme.font, maxLines = 1,
-                 modifier = Modifier.padding(horizontal = 10.dp).padding(bottom = 8.dp).semantics { heading() })
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val inset = PlayerMetric.inset
+        Column(Modifier.fillMaxSize().padding(start = margin.page, end = margin.page, top = margin.top)
+                .padding(horizontal = PlayerMetric.page).padding(top = PlayerMetric.top + PlayerMetric.button),
+            verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
+            Text(part.title, style = titleStyle, color = Theme.font, modifier = Modifier.padding(horizontal = inset).semantics { heading() })
+            Row(Modifier.padding(horizontal = inset), horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
                 part.languages.forEach { l ->
-                    Text(l.label, style = Theme.body, color = if (l.selected) Theme.font else Theme.fontQuiet, maxLines = 1,
-                         modifier = Modifier.clip(RoundedCornerShape(50))
-                             .background(if (l.selected) androidx.compose.ui.graphics.Color.White.copy(alpha = 0.18f) else androidx.compose.ui.graphics.Color.Transparent)
+                    Text(l.label, style = Theme.listTitle, color = if (l.selected) Theme.font else Theme.fontQuiet, maxLines = 1,
+                         modifier = Modifier.clip(CircleShape)
+                             .background(if (l.selected) SwiftlyPending.chipSelectedOnPicture.color else Color.Transparent)
                              .pressRow { vm.send(SubtitleSearchIntent.Search(l.value)) }
-                             .padding(horizontal = 12.dp, vertical = 6.dp).semantics { this.selected = l.selected })
+                             .padding(horizontal = SwiftlyTokens.Spacing.md.dp, vertical = SwiftlyTokens.Spacing.xs.dp).semantics { this.selected = l.selected })
                 }
             }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling())
+                    .padding(bottom = margin.bottom)) {
                 when (part.phase) {
                     SubtitleSearchPhase.IDLE, SubtitleSearchPhase.LOADING ->
-                        Text("…", style = Theme.body, color = Theme.fontQuiet, modifier = Modifier.padding(horizontal = 10.dp, vertical = 16.dp))   // token-lint: allow phone-only message inset 10x16; Touch card-gap is 32, Desktop 16 (not this surface)
+                        de.paulherter.swiftly.design.parts.SwiftlySpinner(Modifier.align(Alignment.CenterHorizontally).padding(top = SwiftlyTokens.Spacing.xl.dp))
                     SubtitleSearchPhase.RESULTS, SubtitleSearchPhase.DOWNLOADING -> part.rows.forEach { r ->
-                        Column(Modifier.fillMaxWidth().clip(smoothRoundedShape(Theme.cornerField))
+                        Row(Modifier.fillMaxWidth()
                                 .pressRow { if (part.phase != SubtitleSearchPhase.DOWNLOADING) vm.send(SubtitleSearchIntent.Download(r.id)) }
-                                .padding(horizontal = 10.dp, vertical = 8.dp)) {
-                            Text(r.title, style = Theme.body, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(r.sourceLine, style = Theme.small, color = Theme.fontQuiet, maxLines = 1)
-                            if (r.metaLine.isNotEmpty()) Text(r.metaLine, style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 1)
+                                .padding(horizontal = inset, vertical = SwiftlyTokens.Spacing.sm.dp),
+                            horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.railTitle.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(r.title, style = Theme.listTitle, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(r.sourceLine, style = Theme.small, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (r.metaLine.isNotEmpty()) Text(r.metaLine, style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            de.paulherter.swiftly.design.parts.SwiftlySpinner(Modifier.alpha(if (r.busy) 1f else 0f))
                         }
                     }
-                    else -> Text(part.message.orEmpty(), style = Theme.body, color = Theme.fontQuiet,
-                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 16.dp))
+                    else -> Text(part.message.orEmpty(), style = Theme.listTitle, color = Theme.fontQuiet,
+                                 modifier = Modifier.padding(horizontal = inset).padding(top = SwiftlyTokens.Spacing.lg.dp))
                 }
             }
         }
@@ -3464,41 +3665,35 @@ private fun SubtitleSearchPanel(vm: SubtitleSearchVm, margin: Rand, back: () -> 
 }
 
 /**
- * **The "2×" pill while a hold runs** (iOS `holdPill`), shared by phone and TV: the same capsule as the time over the
- * scrubber preview. Only a label: nothing to hit. The caller places it (top centre) and passes the sizes of its screen.
+ * **The "2×" pill while a hold runs** (iOS `AppParts.holdBadge`), shared by phone and TV: the shared badge over the picture. Only a
+ * label: nothing to hit. The caller places it (top centre); the TV brings its own [label].
  */
 @Composable
-fun HoldPill(shown: Boolean, modifier: Modifier, icon: androidx.compose.ui.unit.Dp = 12.dp, text: androidx.compose.ui.unit.TextUnit = 14.sp,
-             sidePad: androidx.compose.ui.unit.Dp = 12.dp, topPad: androidx.compose.ui.unit.Dp = 6.dp) {
-    val fade: FiniteAnimationSpec<Float> = if (motionReduced()) Motion.fadeReduced() else Motion.select()
-    AnimatedVisibility(shown, modifier, enter = fadeIn(fade), exit = fadeOut(fade)) {
-        Row(Modifier.clip(CircleShape).background(Theme.reason.copy(alpha = 0.82f)).padding(horizontal = sidePad, vertical = topPad)
-                .clearAndSetSemantics {},
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {   // token-lint: allow icon-to-text gap of the 2x pill, no token has 5
-            Symbol(Glyph.DoubleSpeed, icon, color = Theme.font, filled = true)
-            Text("2×", style = Theme.tile.copy(fontSize = text, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
-                 color = Theme.font, maxLines = 1)
-        }
+fun HoldPill(shown: Boolean, modifier: Modifier, label: @Composable () -> Unit = {
+    SwiftlyBadge(SwiftlyBadgeKind.Glass, "2×", icon = { Symbol(Glyph.DoubleSpeed, SwiftlyTokens.TypeScale.labelTile.size.dp, color = Theme.font, filled = true) })
+}) {
+    val fade: FiniteAnimationSpec<Float> = Motion.select()
+    SwiftlyVisibility(shown, modifier, enter = fadeIn(fade), exit = fadeOut(fade)) {
+        Box(Modifier.clearAndSetSemantics {}) { label() }
     }
 }
 
-/** The one line under the top bar (a hint of the player), at the controls' opacity. */
+/** The one line under the top bar (a hint of the player), at the controls' opacity; the caller places it. */
 @Composable
-internal fun PlayerHintLine(hint: String?, alpha: () -> Float) {
+internal fun PlayerHintLine(hint: String?, modifier: Modifier = Modifier, alpha: () -> Float) {
     hint?.let {
-        Text(it, style = Theme.small.copy(textAlign = TextAlign.Center), color = Theme.fontQuiet,
-             modifier = Modifier.fillMaxWidth().padding(horizontal = PlayerMetric.page).padding(top = 10.dp)
-                 .graphicsLayer { this.alpha = alpha() })
+        Text(it, style = Theme.small.copy(textAlign = TextAlign.Center), color = Theme.font,
+             modifier = modifier.fillMaxWidth().padding(horizontal = PlayerMetric.page).graphicsLayer { this.alpha = alpha() })
     }
 }
 
 /** Whether the controls (and so the hint line) are up: the held chain ("Schaust du noch?") keeps them up until Play. */
 internal fun controlsUpFor(visible: Boolean, chainHeld: Boolean): Boolean = visible || chainHeld
 
-/** A hint goes after five seconds, unless the core says it stays (`hinweisBleibt`: the held chain's question). Phone and TV both use this. */
+/** A hint goes after [ms] (the phone five seconds, the TV four), unless the core says it stays (`hinweisBleibt`: the held chain's question). Phone and TV both use this. */
 @Composable
-internal fun HintTimer(hint: String?, stays: Boolean, clear: () -> Unit) {
-    LaunchedEffect(hint, stays) { if (hint != null && !stays) { delay(5000); clear() } }
+internal fun HintTimer(hint: String?, stays: Boolean, ms: Long = 5000, clear: () -> Unit) {
+    LaunchedEffect(hint, stays) { if (hint != null && !stays) { delay(ms); clear() } }
 }
 
 

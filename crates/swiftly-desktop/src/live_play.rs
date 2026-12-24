@@ -7,7 +7,7 @@ use crate::login_screen::Pending;
 use crate::player_host::{PlanAsk, Planner, Switched};
 use crate::player_screen::{LiveEngine, PlayerScreen};
 use std::sync::{Arc, Mutex, PoisonError};
-use swiftly_jellyfin::{PendingReport, PlayMethod, ReportPlan};
+use swiftly_jellyfin::{PendingReport, PlayMethod, PostReportRules, ReportPlan};
 use swiftly_model::DeliveryMethod;
 use swiftly_playback::device_profile::DeviceProfile;
 use swiftly_playback::endpoints::PlaybackEndpoints;
@@ -57,7 +57,7 @@ pub struct PlayRequest {
 /// What a start comes to: a title ready for the engine. A press without a pick starts the default version at once; the
 /// other versions are the Play button's menu (`DetailVm::versions`), never a question after the press.
 pub enum Prepared {
-    /// Everything fetched, the engine can start.
+    /// The engine can start; what only the screen shows may still come.
     Ready(Box<Ready>),
 }
 
@@ -68,9 +68,21 @@ impl Prepared {
             Prepared::Ready(r) => Some(r),
         }
     }
+
+    /// The title with everything around it, waited for (tests, tools; blocks, so never on the runtime or the window's thread).
+    #[must_use]
+    pub fn settled(self) -> Prepared {
+        let Prepared::Ready(mut r) = self;
+        if let Some(late) = r.late.take()
+            && let Ok(late) = late.blocking_recv()
+        {
+            r.add(late);
+        }
+        Prepared::Ready(r)
+    }
 }
 
-/// Everything fetched before the engine starts.
+/// What the engine needs to start; what only the screen shows may still be on its way (`late`).
 pub struct Ready {
     spec: PlayerSpec,
     head: (String, String),
@@ -85,6 +97,51 @@ pub struct Ready {
     memory: Arc<SettingsMemory>,
     /// What the Mac's player takes from the item and the account (see [`ReadyExtra`]).
     extra: ReadyExtra,
+    /// The rest of the title, read beside the start; `None`: everything is here.
+    late: Option<tokio::sync::oneshot::Receiver<Late>>,
+}
+
+/// What no start waits for (the Mac's player reads it once it is open): it changes neither the address nor the second nor the
+/// tracks.
+struct Late {
+    sections: Vec<Segment>,
+    chapters: Vec<Chapter>,
+    trickplay: Option<Trickplay>,
+    next: Option<NextEpisode>,
+    next_code: Option<String>,
+    account_next: Option<bool>,
+    convert_allowed: Option<bool>,
+}
+
+/// Reads [`Late`], everything side by side; a failure leaves its part empty.
+async fn read_late(client: Arc<Client>, item: swiftly_model::Item, source: Option<String>) -> Late {
+    let server = Server::Jellyfin(Arc::clone(&client));
+    let (sections, chapters, trickplay, next, own) = futures_util::join!(
+        sections(&client, &item.id),
+        client.chapters(&item.id, source.as_deref()),
+        client.trickplay(
+            &item.id,
+            source.as_deref(),
+            swiftly_playback::trickplay::DEFAULT_TARGET,
+        ),
+        next_episode(&client, &item),
+        // The account's own wish for the next episode and its right to have video converted (`loadViews`:
+        // `nextAutomaticAccount`, `convertAllowed`); a failure leaves both unset.
+        server.account_defaults(),
+    );
+    let (next, next_code) = match next {
+        Some((n, code)) => (Some(n), code),
+        None => (None, None),
+    };
+    Late {
+        sections,
+        chapters,
+        trickplay,
+        next,
+        next_code,
+        account_next: own.as_ref().and_then(|g| g.next_episode_automatic),
+        convert_allowed: own.as_ref().and_then(|g| g.convert_allowed),
+    }
 }
 
 /// Facts about the title and the account that only the screen needs.
@@ -94,6 +151,9 @@ pub struct ReadyExtra {
     pub next_code: Option<String>,
     /// The Jellyfin account's own "play the next episode by itself" (`EnableNextEpisodeAutoPlay`).
     pub account_next: Option<bool>,
+    /// The server may convert video for this account (`EnableVideoPlaybackTranscoding`); without it the player offers no
+    /// quality. `None`: the server did not say.
+    pub convert_allowed: Option<bool>,
     /// The title's `OriginalLanguage`, so the audio track in it is listed "(Original)".
     pub original_language: Option<String>,
     /// The season this episode is in (the episodes layer opens on it).
@@ -116,7 +176,7 @@ impl TrackMemoryStore for SettingsMemory {
     }
     fn save(&self, key: &str, all: &std::collections::HashMap<String, String>) {
         if let Ok(text) = serde_json::to_string(all) {
-            let _ = self.0.set(key, Value::Str(text));
+            crate::store::set_logged(&*self.0, key, Value::Str(text));
         }
     }
 }
@@ -135,7 +195,7 @@ impl swiftly_library::KeyValue for SettingsKv {
         }
     }
     fn set(&self, key: &str, value: &str) {
-        let _ = self.0.set(key, Value::Str(value.to_owned()));
+        crate::store::set_logged(&*self.0, key, Value::Str(value.to_owned()));
     }
 }
 
@@ -162,6 +222,41 @@ pub(crate) fn text(store: &swiftly_settings::JsonFileStore, key: &str) -> String
 }
 
 impl Ready {
+    fn add(&mut self, late: Late) {
+        self.sections = late.sections;
+        self.chapters = late.chapters;
+        self.trickplay = late.trickplay;
+        self.spec.next = late.next;
+        self.extra.next_code = late.next_code;
+        self.extra.account_next = late.account_next;
+        self.extra.convert_allowed = late.convert_allowed;
+    }
+
+    /// The title once the rest of it is here (a switch loads it whole).
+    async fn whole(mut self) -> Ready {
+        if let Some(late) = self.late.take()
+            && let Ok(late) = late.await
+        {
+            self.add(late);
+        }
+        self
+    }
+
+    /// The server indices of the sound and the subtitle the title starts on (`-1`: no subtitle).
+    pub fn tracks(&self) -> (Option<i64>, i64) {
+        (self.spec.audio_index, self.spec.subtitle_index)
+    }
+
+    /// The next episode's id, once it is known.
+    pub fn next_id(&self) -> Option<&str> {
+        self.spec.next.as_ref().map(|n| n.id.as_str())
+    }
+
+    /// The skip sections, once they are here.
+    pub fn sections(&self) -> &[Segment] {
+        &self.sections
+    }
+
     /// The id of the title that is about to play.
     pub fn item_id(&self) -> &str {
         &self.spec.item_id
@@ -194,56 +289,148 @@ impl Ready {
 }
 
 impl Prepared {
-    /// A title that plays from a file on the device: no network plan, the reports queue up as pending ones.
+    /// A title that plays from a file on the device: no network plan, the reports queue up as pending ones. `around` is
+    /// what the server added, if it answered.
     pub(crate) fn offline(
-        core: &Core,
+        settings: &Arc<swiftly_settings::JsonFileStore>,
         spec: PlayerSpec,
         head: (String, String),
         server: Server,
         account: String,
+        around: crate::live_offline::Around,
     ) -> Prepared {
         let request = PlayRequest {
             item_id: spec.item_id.clone(),
             since: spec.start_at,
             source_id: None,
         };
-        let memory = Arc::new(SettingsMemory(Arc::clone(&core.settings)));
+        let memory = Arc::new(SettingsMemory(Arc::clone(settings)));
         // The Plex timeline report wants the length of the title.
         let duration_ms =
             (spec.request.runtime > 0.0).then_some((spec.request.runtime * 1000.0) as i64);
         Prepared::Ready(Box::new(Ready {
             spec,
             head,
-            sections: Vec::new(),
-            chapters: Vec::new(),
-            trickplay: None,
+            sections: around.sections,
+            chapters: around.chapters,
+            trickplay: around.trickplay,
             request,
             server,
             duration_ms,
             account,
             memory,
-            extra: ReadyExtra::default(),
+            extra: around.extra,
+            late: None,
         }))
     }
 }
 
 /// Stops that did not get through are kept in the settings file (`pending.reports`).
-pub(crate) struct SettingsPending(
-    pub(crate) Arc<swiftly_settings::JsonFileStore>,
-    pub(crate) Mutex<()>,
-);
+pub(crate) struct SettingsPending(pub(crate) Arc<swiftly_settings::JsonFileStore>);
+
+/// Every reader and writer of the kept stops takes this: players and the catch-up work side by side.
+static PENDING: Mutex<()> = Mutex::new(());
+
+pub(crate) fn read_pending(store: &swiftly_settings::JsonFileStore) -> Vec<PendingReport> {
+    match store.get("pending.reports") {
+        Some(Value::Str(s)) => serde_json::from_str(&s).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn change_pending(
+    store: &swiftly_settings::JsonFileStore,
+    change: impl FnOnce(Vec<PendingReport>) -> Vec<PendingReport>,
+) {
+    let _g = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
+    let before = read_pending(store);
+    let after = change(before.clone());
+    if after != before
+        && let Ok(text) = serde_json::to_string(&after)
+    {
+        crate::store::set_logged(store, "pending.reports", Value::Str(text));
+    }
+}
+
+/// Keeps a stop for later: one per title and account, the newer one wins.
+pub(crate) fn keep_stop(store: &swiftly_settings::JsonFileStore, report: PendingReport) {
+    change_pending(store, |all| PostReportRules::record(report, &all));
+}
 
 impl PendingSink for SettingsPending {
     fn record(&self, report: PendingReport) {
-        let _g = self.1.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut all: Vec<PendingReport> = match self.0.get("pending.reports") {
-            Some(Value::Str(s)) => serde_json::from_str(&s).unwrap_or_default(),
-            _ => Vec::new(),
-        };
-        all.push(report);
-        if let Ok(text) = serde_json::to_string(&all) {
-            let _ = self.0.set("pending.reports", Value::Str(text));
+        keep_stop(&self.0, report);
+    }
+    fn forget(&self, item_id: &str, account: &str) {
+        change_pending(&self.0, |all| {
+            PostReportRules::over_fetches(item_id, account, &all)
+        });
+    }
+}
+
+/// Sends the kept stops of `account`, oldest first (`AppModel.pendingSubmit`): a newer state on the server wins, and at the
+/// first error the rest stays. Never twice at once.
+pub(crate) async fn submit_pending(
+    server: &Server,
+    store: &swiftly_settings::JsonFileStore,
+    account: &str,
+) {
+    static RUNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering;
+    let due = PostReportRules::due(&read_pending(store), account);
+    if due.is_empty() || RUNS.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let settled = match server {
+        Server::Jellyfin(c) => c.report_later_all(&due, |_| {}).await,
+        Server::Plex(c) => MediaServer::report_later(&**c, &due).await,
+    };
+    // Only what went out: a stop of the same title kept meanwhile is newer and stays.
+    change_pending(store, |all| {
+        all.into_iter()
+            .filter(|m| !(settled.contains(&m.id()) && due.contains(m)))
+            .collect()
+    });
+    RUNS.store(false, Ordering::SeqCst);
+}
+
+/// Hands every report on and notes the stop of a title on its download (`stoppsProcess`): where it ended and whether it
+/// counts as watched, with or without network. A title that never started keeps the position it had.
+struct NotesStops {
+    inner: Arc<dyn swiftly_vm::Reporter>,
+    account: String,
+    started: Mutex<Option<String>>,
+}
+
+impl NotesStops {
+    fn note(&self, m: &swiftly_vm::ReportMessage) {
+        let mut started = self.started.lock().unwrap_or_else(PoisonError::into_inner);
+        match m.kind {
+            swiftly_vm::ReportKind::Start => *started = Some(m.item_id.clone()),
+            swiftly_vm::ReportKind::Progress { .. } => {}
+            swiftly_vm::ReportKind::Stop => {
+                if started.as_deref() == Some(m.item_id.as_str()) {
+                    *started = None;
+                    drop(started);
+                    crate::live_downloads::remember_stop(
+                        &self.account,
+                        &m.item_id,
+                        (m.seconds.max(0.0) * 1e7) as i64,
+                    );
+                }
+            }
         }
+    }
+}
+
+impl swiftly_vm::Reporter for NotesStops {
+    fn report(&self, m: swiftly_vm::ReportMessage) {
+        self.note(&m);
+        self.inner.report(m);
+    }
+    fn report_acked(&self, m: swiftly_vm::ReportMessage, on_outcome: swiftly_vm::OutcomeFn) {
+        self.note(&m);
+        self.inner.report_acked(m, on_outcome);
     }
 }
 
@@ -291,25 +478,50 @@ async fn sections(client: &Client, id: &str) -> Vec<Segment> {
 }
 
 /// The episode after this one: the next in its season, else the first of the next season (specials, season 0, are
-/// skipped unless the title itself is one). `None` for a film or the last episode of the series.
+/// skipped unless the title itself is one). `None` for a film or the last episode of the series. A shuffled run goes along
+/// its own order.
 async fn next_episode(
     client: &Client,
     item: &swiftly_model::Item,
 ) -> Option<(NextEpisode, Option<String>)> {
-    let series = item.series_id.as_deref()?;
-    let all = client.episodes(series, None).await.ok()?;
-    swiftly_model::next_episode(&all, &item.id).map(|e| {
+    let next = match crate::live_shuffle::after(&item.id) {
+        Some(given) => given,
+        None => {
+            let series = item.series_id.as_deref()?;
+            let all = client.episodes(series, None).await.ok()?;
+            swiftly_model::next_episode(&all, &item.id).cloned()
+        }
+    };
+    next.map(|e| {
         (
             NextEpisode {
                 id: e.id.clone(),
                 title: e.name.clone(),
             },
-            swiftly_vm::episode_code(swiftly_l10n::current_locale(), e),
+            swiftly_vm::episode_code(swiftly_l10n::current_locale(), &e),
         )
     })
 }
 
-/// Fetches the plan and the extras and builds the spec. Runs on the network runtime.
+/// The episode a series starts at (`TileMenu.play`: `stateInSeriesChecked`): the next one, else the first. `None` when
+/// `id` is no series or the server does not say; an error is the sentence for the page.
+async fn episode_of_series<S: swiftly_vm::DetailServer>(
+    server: &S,
+    id: &str,
+) -> Option<Result<String, String>> {
+    let item = server.item(id).await.ok()?;
+    if item.kind() != swiftly_model::ItemKind::Series {
+        return None;
+    }
+    Some(match server.state_in_series_checked(id).await {
+        Ok(Some(episode)) => Ok(episode.id),
+        Ok(None) => Err(swiftly_l10n::tr("Danach kommt nichts mehr.").into()),
+        Err(e) => Err(crate::live::say(&e)),
+    })
+}
+
+/// [`prepare_title`]; a series ("Abspielen" on its tile) starts at its next episode. The question is asked only when
+/// the title itself has nothing to play, so a film starts without a further request.
 async fn prepare(
     client: Arc<Client>,
     account: String,
@@ -317,28 +529,64 @@ async fn prepare(
     store: Arc<swiftly_settings::JsonFileStore>,
     extras: Extras,
 ) -> Result<Prepared, String> {
-    let profile = DeviceProfile::for_flavour(flavour(), extras.max_bitrate);
-    // AV1 Dolby Vision 10.0 does not render right through mpv: the server transcodes it (shared rule).
-    let plan = swiftly_vm::fetch_plan_for(
-        &*client,
-        &req.item_id,
-        profile,
-        req.source_id.as_deref(),
-        Some((
-            flavour(),
-            swiftly_playback::dolby_vision::HostDecoders::default(),
-        )),
+    let first = prepare_title(
+        Arc::clone(&client),
+        account.clone(),
+        req.clone(),
+        Arc::clone(&store),
+        extras,
     )
-    .await
-    .map_err(|e| crate::live::say(&e))?
-    .ok_or(swiftly_l10n::tr(
-        "Der Server hat keine Datei zu diesem Titel.",
-    ))?;
-    let item = client
-        .item(&req.item_id)
-        .await
-        .map_err(|e| crate::live::say(&e))?;
-    let sections = sections(&client, &req.item_id).await;
+    .await;
+    if first.is_ok() {
+        return first;
+    }
+    match episode_of_series(&*client, &req.item_id).await {
+        Some(Ok(item_id)) => {
+            let server = Server::Jellyfin(Arc::clone(&client));
+            if let Some(file) =
+                crate::live_offline::prepare_file(&server, &store, &account, &item_id, req.since)
+                    .await
+            {
+                return file;
+            }
+            let req = PlayRequest { item_id, ..req };
+            prepare_title(client, account, req, store, extras).await
+        }
+        Some(Err(text)) => Err(text),
+        None => first,
+    }
+}
+
+/// Fetches the plan and the title side by side (`PlayRequest.start`) and builds the spec; everything else is read beside the
+/// start ([`Late`]). Runs on the network runtime.
+async fn prepare_title(
+    client: Arc<Client>,
+    account: String,
+    req: PlayRequest,
+    store: Arc<swiftly_settings::JsonFileStore>,
+    extras: Extras,
+) -> Result<Prepared, String> {
+    let profile = DeviceProfile::for_flavour(flavour(), extras.max_bitrate);
+    let (plan, item) = futures_util::join!(
+        // AV1 Dolby Vision 10.0 does not render right through mpv: the server transcodes it (shared rule).
+        swiftly_vm::fetch_plan_for(
+            &*client,
+            &req.item_id,
+            profile,
+            req.source_id.as_deref(),
+            Some((
+                flavour(),
+                swiftly_playback::dolby_vision::HostDecoders::default(),
+            )),
+        ),
+        client.item(&req.item_id),
+    );
+    let plan = plan
+        .map_err(|e| crate::live::say(&e))?
+        .ok_or(swiftly_l10n::tr(
+            "Der Server hat keine Datei zu diesem Titel.",
+        ))?;
+    let item = item.map_err(|e| crate::live::say(&e))?;
     let streams = plan
         .source
         .as_ref()
@@ -395,27 +643,19 @@ async fn prepare(
     if plan.method == DeliveryMethod::Transcode {
         swiftly_playback::track_mapping::mark_delivered_files(&mut streams);
     }
-    let source_id = plan.media_source_id.clone();
-    let chapters = client.chapters(&req.item_id, source_id.as_deref()).await;
-    let trickplay = client
-        .trickplay(
-            &req.item_id,
-            source_id.as_deref(),
-            swiftly_playback::trickplay::DEFAULT_TARGET,
-        )
-        .await;
-    let (next, next_code) = match next_episode(&client, &item).await {
-        Some((n, code)) => (Some(n), code),
-        None => (None, None),
-    };
-    // The account's own wish for the next episode (`loadViews`: `nextAutomaticAccount`); a failure leaves it unset.
-    let account_next = Server::Jellyfin(Arc::clone(&client))
-        .account_defaults()
-        .await
-        .and_then(|g| g.next_episode_automatic);
+    let (tx, late) = tokio::sync::oneshot::channel();
+    let rest = read_late(
+        Arc::clone(&client),
+        item.clone(),
+        plan.media_source_id.clone(),
+    );
+    tokio::spawn(async move {
+        let _ = tx.send(rest.await);
+    });
     let extra = ReadyExtra {
-        next_code,
-        account_next,
+        next_code: None,
+        account_next: None,
+        convert_allowed: None,
         original_language: item.original_language.clone(),
         season_id: item.season_id.clone(),
         tech: Some(crate::player_host::TechFacts::from_plan(&plan)),
@@ -465,7 +705,7 @@ async fn prepare(
         },
         audio_index: audio,
         subtitle_index: extras.subtitle.or(picked.subtitle).unwrap_or(-1),
-        next,
+        next: None,
         series_id: item.series_id.clone(),
         track_title: Some(track_title),
         downloaded: false,
@@ -474,15 +714,16 @@ async fn prepare(
     Ok(Prepared::Ready(Box::new(Ready {
         spec,
         head,
-        sections,
-        chapters,
-        trickplay,
+        sections: Vec::new(),
+        chapters: Vec::new(),
+        trickplay: None,
         request: req,
         server: Server::Jellyfin(client),
         duration_ms: None,
         account,
         memory,
         extra,
+        late: Some(late),
     })))
 }
 
@@ -523,9 +764,12 @@ async fn prepare_plex(
             frame_rate_match: false,
             server_extracts_text: false,
         },
-        next: NextSource::Rule {
-            downloads: Vec::new(),
-            without_network: false,
+        next: match crate::live_shuffle::after(&req.item_id) {
+            Some(given) => NextSource::Given(given.map(Box::new)),
+            None => NextSource::Rule {
+                downloads: Vec::new(),
+                without_network: false,
+            },
         },
     };
     let answer =
@@ -625,6 +869,8 @@ async fn prepare_plex(
         }
         Server::Jellyfin(_) => None,
     };
+    // Plex has no such right to ask for: the client answers without a request that there is no quality choice.
+    let defaults = server.account_defaults().await;
     Ok(Prepared::Ready(Box::new(Ready {
         spec,
         head,
@@ -645,13 +891,16 @@ async fn prepare_plex(
             season_id: r.item.season_id.clone(),
             tech: Some(crate::player_host::TechFacts::from_plan(&r.plan)),
             code: swiftly_vm::episode_code(swiftly_l10n::current_locale(), &r.item),
-            ..ReadyExtra::default()
+            account_next: defaults.as_ref().and_then(|g| g.next_episode_automatic),
+            convert_allowed: defaults.as_ref().and_then(|g| g.convert_allowed),
         },
+        late: None,
     })))
 }
 
 impl Core {
-    /// Starts fetching what a title needs to play.
+    /// Starts fetching what a title needs to play. A finished download plays its file, whatever way led here
+    /// (`AppModel.plan(for:)`); the server is asked for a stream only without one, or when the file did not open before.
     pub fn prepare_play(
         &self,
         account: &swiftly_vm::AccountRef,
@@ -663,10 +912,23 @@ impl Core {
                 let key = account.key();
                 let store = Arc::clone(&self.settings);
                 self.spawn(async move {
-                    let _ = tx.send(prepare(client, key, req, store, Extras::default()).await);
+                    let server = Server::Jellyfin(Arc::clone(&client));
+                    let done = match crate::live_offline::prepare_file(
+                        &server,
+                        &store,
+                        &key,
+                        &req.item_id,
+                        req.since,
+                    )
+                    .await
+                    {
+                        Some(file) => file,
+                        None => prepare(client, key, req, store, Extras::default()).await,
+                    };
+                    let _ = tx.send(done);
                 });
             }
-            Ok(Server::Plex(_)) => {
+            Ok(Server::Plex(plex)) => {
                 let (net, host, account, store) = (
                     Arc::clone(&self.net),
                     self.host(),
@@ -674,9 +936,48 @@ impl Core {
                     Arc::clone(&self.settings),
                 );
                 self.spawn(async move {
-                    let _ = tx.send(
-                        prepare_plex(net, host, account, req, store, Extras::default()).await,
-                    );
+                    let server = Server::Plex(Arc::clone(&plex));
+                    let key = account.key();
+                    if let Some(file) = crate::live_offline::prepare_file(
+                        &server,
+                        &store,
+                        &key,
+                        &req.item_id,
+                        req.since,
+                    )
+                    .await
+                    {
+                        let _ = tx.send(file);
+                        return;
+                    }
+                    let start = |req| {
+                        prepare_plex(
+                            Arc::clone(&net),
+                            host.clone(),
+                            account.clone(),
+                            req,
+                            Arc::clone(&store),
+                            Extras::default(),
+                        )
+                    };
+                    let mut done = start(req.clone()).await;
+                    if done.is_err() {
+                        match episode_of_series(&*plex, &req.item_id).await {
+                            Some(Ok(item_id)) => {
+                                done = match crate::live_offline::prepare_file(
+                                    &server, &store, &key, &item_id, req.since,
+                                )
+                                .await
+                                {
+                                    Some(file) => file,
+                                    None => start(PlayRequest { item_id, ..req }).await,
+                                };
+                            }
+                            Some(Err(text)) => done = Err(text),
+                            None => {}
+                        }
+                    }
+                    let _ = tx.send(done);
                 });
             }
             Err(e) => {
@@ -750,7 +1051,15 @@ pub fn episode_card(e: &swiftly_model::Item) -> crate::player_host::EpisodeCardD
     crate::player_host::EpisodeCardData {
         id: e.id.clone(),
         title: e.name.clone(),
+        number: e.index_number,
+        overview: e.overview.clone(),
         header,
+        runtime_seconds: e.runtime_seconds(),
+        stored_seconds: e
+            .user_data
+            .as_ref()
+            .and_then(|d| d.playback_position_ticks)
+            .map(|ticks| ticks as f64 / 10_000_000.0),
         sub: (!sub.is_empty()).then_some(sub),
         progress: if e.is_watched() { None } else { share },
         watched: e.is_watched(),
@@ -806,6 +1115,7 @@ impl crate::player_host::EpisodeSource for CoreEpisodes {
                         .map(|s| crate::player_host::SeasonRow {
                             id: s.id.clone(),
                             name: s.name.clone(),
+                            number: s.index_number,
                         })
                         .collect();
                     (rows, chosen)
@@ -855,13 +1165,27 @@ fn preview_with(
     handle: tokio::runtime::Handle,
     p: &Ready,
 ) -> Option<(Trickplay, crate::trick_preview::SheetSource)> {
+    let source = p.spec.plan.media_source_id.clone();
+    preview_of(
+        handle,
+        p.trickplay,
+        &p.server,
+        p.request.item_id.clone(),
+        source,
+    )
+}
+
+/// The preview offer `trickplay` of version `source` of the title `item`, with the way to its sheets.
+fn preview_of(
+    handle: tokio::runtime::Handle,
+    trickplay: Option<Trickplay>,
+    server: &Server,
+    item: String,
+    source: Option<String>,
+) -> Option<(Trickplay, crate::trick_preview::SheetSource)> {
     {
-        let tp = p.trickplay?;
-        let (item, source) = (
-            p.request.item_id.clone(),
-            p.spec.plan.media_source_id.clone(),
-        );
-        let fetch: crate::trick_preview::SheetSource = match &p.server {
+        let tp = trickplay?;
+        let fetch: crate::trick_preview::SheetSource = match server {
             Server::Jellyfin(client) => {
                 let client = Arc::clone(client);
                 Arc::new(move |sheet| {
@@ -922,7 +1246,7 @@ pub fn card_still_with(
                         };
                         let request = swiftly_net::HttpRequest::new(
                             swiftly_net::Method::Get,
-                            url.parse().ok()?,
+                            swiftly_vm::settled_picture(&url.parse().ok()?).await?,
                         );
                         let response = swiftly_net::HttpTransport::send(&*net, request)
                             .await
@@ -947,6 +1271,46 @@ impl Core {
         ))
     }
 
+    /// How the player of `p` asks for the rest of its title.
+    fn late_parts(
+        &self,
+        p: &Ready,
+        mut late: tokio::sync::oneshot::Receiver<Late>,
+    ) -> crate::player_host::LateAsk {
+        use std::task::Poll;
+        use tokio::sync::oneshot::error::TryRecvError;
+        let (handle, net) = (self.runtime_handle(), Arc::clone(&self.net));
+        let (server, item) = (p.server.clone(), p.request.item_id.clone());
+        let source = p.spec.plan.media_source_id.clone();
+        Box::new(move || {
+            let l = match late.try_recv() {
+                Ok(l) => l,
+                Err(TryRecvError::Empty) => return Poll::Pending,
+                Err(TryRecvError::Closed) => return Poll::Ready(None),
+            };
+            let still = l
+                .next
+                .as_ref()
+                .map(|n| card_still_with(handle.clone(), Arc::clone(&net), &server, &n.id));
+            Poll::Ready(Some(crate::player_host::LateParts {
+                sections: l.sections,
+                chapters: l.chapters,
+                trickplay: preview_of(
+                    handle.clone(),
+                    l.trickplay,
+                    &server,
+                    item.clone(),
+                    source.clone(),
+                ),
+                next: l.next,
+                still,
+                next_code: l.next_code,
+                account_next: l.account_next,
+                convert_allowed: l.convert_allowed,
+            }))
+        })
+    }
+
     /// The player screen for a prepared title, over libmpv. `Err` names why the engine could not start.
     pub fn open_player(
         &self,
@@ -956,7 +1320,8 @@ impl Core {
         p: Prepared,
     ) -> Result<PlayerScreen, String> {
         let Prepared::Ready(p) = p;
-        let p = *p;
+        let mut p = *p;
+        let late = p.late.take().map(|late| self.late_parts(&p, late));
         let (engine, feed) = match FACTORY.get() {
             Some(f) => f()?,
             None => {
@@ -964,7 +1329,7 @@ impl Core {
                 ContainerIds::wrap(engine, feed, &p.spec.request.streams, &p.spec.request.url)
             }
         };
-        let pending = Arc::new(SettingsPending(Arc::clone(&self.settings), Mutex::new(())));
+        let pending = Arc::new(SettingsPending(Arc::clone(&self.settings)));
         let (spawner, clock) = (self.host().spawner, self.host().clock);
         let reporter: Arc<dyn swiftly_vm::Reporter> = match &p.server {
             Server::Jellyfin(c) => Arc::new(ClientReporter::new(
@@ -983,6 +1348,11 @@ impl Core {
                 pending,
             )),
         };
+        let reporter: Arc<dyn swiftly_vm::Reporter> = Arc::new(NotesStops {
+            inner: reporter,
+            account: p.account.clone(),
+            started: Mutex::new(None),
+        });
         let preview = self.preview_source(&p);
         let spec_item_id_value = p.spec.item_id.clone();
         let still = p
@@ -993,7 +1363,7 @@ impl Core {
         let extra = p.extra.clone();
         let mut screen =
             PlayerScreen::live(env, cx, now, p.spec, p.head, engine, feed, reporter, |_| {});
-        screen.set_title_facts(extra.next_code, extra.account_next);
+        screen.set_title_facts(extra.next_code, extra.account_next, extra.convert_allowed);
         screen.vm().set_original_language(extra.original_language);
         screen.set_season_id(extra.season_id);
         screen.vm().set_after_play(Some(self.after_play()));
@@ -1016,6 +1386,7 @@ impl Core {
         if let Some(still) = still {
             screen.set_card_still(still);
         }
+        screen.set_late(late);
         // The title's own picture for the system's media widgets (volume flyout, lock screen, MPRIS).
         let id = spec_item_id_value;
         screen.set_poster(
@@ -1033,6 +1404,19 @@ impl Core {
 // ---- the host of the player's switches (next episode, quality, subtitle on a transcode) -----------------------------
 
 impl Ready {
+    /// The address the engine opens (a file on the device or the server's).
+    pub fn address(&self) -> &str {
+        &self.spec.request.url
+    }
+    /// The facts about the title and the account the screen gets.
+    pub fn extra(&self) -> &ReadyExtra {
+        &self.extra
+    }
+    /// The second the title starts at.
+    pub fn start_at(&self) -> f64 {
+        self.spec.start_at
+    }
+
     /// The title with everything around it, for [`PlayerScreen::set_planner`]'s switch.
     fn into_switched(
         self,
@@ -1083,30 +1467,61 @@ pub struct CorePlanner {
     warm: Mutex<Option<Warm>>,
 }
 
+/// The part of a per-server settings key that names the account's server.
+fn server_key(account: &swiftly_vm::AccountRef) -> String {
+    match (&account.plex_machine_id, account.server_kind) {
+        (Some(machine), swiftly_jellyfin::ServerKind::Plex) => {
+            swiftly_settings::plex_server(machine)
+        }
+        _ => swiftly_settings::jellyfin_server(&account.base_url),
+    }
+}
+
+/// The quality chosen for the account's server, else the device-wide one (`immerDirectPlay`, `bitratenGrenze`).
+pub fn quality_from_store(
+    settings: &swiftly_settings::JsonFileStore,
+    account: &swiftly_vm::AccountRef,
+) -> Quality {
+    let key = server_key(account);
+    let read = |name: &str| {
+        settings
+            .get(&swiftly_settings::server_key(name, &key))
+            .or_else(|| settings.get(name))
+    };
+    Quality {
+        direct_play: !matches!(read("immerDirectPlay"), Some(Value::Bool(false))),
+        limit: if let Some(Value::Int(n)) = read("bitratenGrenze") {
+            n
+        } else {
+            0
+        },
+    }
+}
+
+/// What the core's live player decides by (Apple `CorePlaybackBackend.prefs(app)`, Android `livePlayerPrefs`): the same
+/// settings as a film, without preparing a next title. `convert`: the account's right, `None` while it is unknown.
+pub fn live_prefs(
+    settings: &swiftly_settings::JsonFileStore,
+    account: &swiftly_vm::AccountRef,
+    convert: Option<bool>,
+) -> swiftly_vm::PlayerPrefs {
+    let quality = quality_from_store(settings, account);
+    let base = swiftly_vm::PlayerPrefs {
+        network_favorable: false,
+        direct_play: quality.direct_play,
+        bitrate_limit: quality.limit,
+        ..swiftly_vm::PlayerPrefs::default()
+    };
+    crate::player_screen::prefs_from_store(settings, &base, None, convert)
+}
+
 impl CorePlanner {
     fn server_key(&self) -> String {
-        match (&self.account.plex_machine_id, self.account.server_kind) {
-            (Some(machine), swiftly_jellyfin::ServerKind::Plex) => {
-                swiftly_settings::plex_server(machine)
-            }
-            _ => swiftly_settings::jellyfin_server(&self.account.base_url),
-        }
+        server_key(&self.account)
     }
 
     fn start(&self, ask: &PlanAsk) -> Pending<Result<Switched, String>> {
         let (tx, rx) = Pending::channel();
-        let key = self.account.key();
-        // A copy on the device wins: no server needed.
-        if let Some((item, file)) =
-            crate::live_downloads::finished(&crate::live_downloads::downloads_dir(), &key, &ask.id)
-        {
-            let second = crate::live_offline::episode_tag(item.season, item.episode);
-            let _ = tx.send(
-                crate::live_offline::offline_spec(&item, &file, ask.since)
-                    .map(|spec| Switched::bare(spec, (item.title.clone(), second))),
-            );
-            return rx;
-        }
         let (handle, net, host, settings, account, ask) = (
             self.handle.clone(),
             Arc::clone(&self.net),
@@ -1131,6 +1546,19 @@ impl CorePlanner {
             let answer = async {
                 let server = swiftly_vm::make_client(&net, &host, &account)
                     .map_err(|e| crate::live::say(&e))?;
+                // A copy on the device wins: no server needed.
+                if let Some(file) = crate::live_offline::prepare_file(
+                    &server,
+                    &settings,
+                    &account.key(),
+                    &req.item_id,
+                    req.since,
+                )
+                .await
+                {
+                    let Prepared::Ready(r) = file?;
+                    return Ok(r.into_switched(&handle, &net));
+                }
                 let prepared = match &server {
                     Server::Jellyfin(c) => {
                         prepare(
@@ -1155,7 +1583,7 @@ impl CorePlanner {
                     }
                 };
                 match prepared {
-                    Prepared::Ready(r) => Ok(r.into_switched(&handle, &net)),
+                    Prepared::Ready(r) => Ok((*r).whole().await.into_switched(&handle, &net)),
                 }
             }
             .await;
@@ -1207,20 +1635,7 @@ impl Planner for CorePlanner {
     }
 
     fn quality(&self) -> Quality {
-        let key = self.server_key();
-        let read = |name: &str| {
-            self.settings
-                .get(&swiftly_settings::server_key(name, &key))
-                .or_else(|| self.settings.get(name))
-        };
-        Quality {
-            direct_play: !matches!(read("immerDirectPlay"), Some(Value::Bool(false))),
-            limit: if let Some(Value::Int(n)) = read("bitratenGrenze") {
-                n
-            } else {
-                0
-            },
-        }
+        quality_from_store(&self.settings, &self.account)
     }
 
     fn save_quality(&self, quality: Quality) {
@@ -1276,22 +1691,32 @@ impl Core {
             move |id: String, source: Option<String>, converted: bool| {
                 let (net, host, account) = (Arc::clone(&net), host.clone(), account.clone());
                 Box::pin(async move {
+                    use crate::live_downloads::LookupFailed;
+                    // The core only says that there is no list; whether a request broke off meanwhile tells the reason.
+                    let breaks = crate::net::silences();
+                    let failed = || {
+                        if crate::net::silences() == breaks {
+                            LookupFailed::Refused
+                        } else {
+                            LookupFailed::Silent
+                        }
+                    };
                     // One implementation for every platform: the core's `download_subtitle_files`.
                     let rows = if jellyfin {
                         match swiftly_vm::LegacyDetail::new(&net, &host, &account) {
                             Ok(d) => d
                                 .download_subtitle_files_checked(&id, source.as_deref(), converted)
                                 .await
-                                .ok_or(crate::live_downloads::LookupFailed),
-                            Err(_) => return Err(crate::live_downloads::LookupFailed),
+                                .ok_or_else(failed),
+                            Err(_) => return Err(LookupFailed::Refused),
                         }
                     } else {
                         match swiftly_vm::LegacyPlexDetail::new(&net, &host, &account) {
                             Ok(d) => d
                                 .download_subtitle_files_checked(&id, source.as_deref(), converted)
                                 .await
-                                .ok_or(crate::live_downloads::LookupFailed),
-                            Err(_) => return Err(crate::live_downloads::LookupFailed),
+                                .ok_or_else(failed),
+                            Err(_) => return Err(LookupFailed::Refused),
                         }
                     };
                     rows.map(|rows| parse_subtitle_rows(&rows))
@@ -1535,6 +1960,9 @@ impl LiveEngine for MpvFeed {
         use swiftly_player_surface::VideoSurface;
         self.0.display_hints().size
     }
+    fn letterbox(&self) -> Option<swiftly_playback::letterbox::LetterboxBars> {
+        self.0.letterbox()
+    }
     fn wake_driven(&self) -> bool {
         self.0.wakes_host()
     }
@@ -1764,6 +2192,9 @@ impl PlaybackEngine for IdsEngine {
     fn set_fill(&self, on: bool) {
         self.0.set_fill(on);
     }
+    fn set_picture(&self, mode: swiftly_playback::engine::PictureMode) {
+        self.0.set_picture(mode);
+    }
     fn place(&self, rect: swiftly_playback::engine::Rect) {
         self.0.place(rect);
     }
@@ -1793,6 +2224,9 @@ impl LiveEngine for IdsFeed {
     }
     fn source_size(&self) -> Option<(u32, u32)> {
         self.0.source_size()
+    }
+    fn letterbox(&self) -> Option<swiftly_playback::letterbox::LetterboxBars> {
+        self.0.letterbox()
     }
     fn frame_swap(&self, max_w: u32, max_h: u32, out: &mut swiftly_ui::VideoFrame) -> bool {
         self.0.frame_swap(max_w, max_h, out)
@@ -2134,6 +2568,7 @@ pub fn smoke_play_on(
             device_id: "smoke-play".into(),
             plex_machine_id: None,
             plex_account_token: None,
+            plex_is_local: None,
         };
         (
             found,
@@ -2222,12 +2657,13 @@ pub fn smoke_play_on(
         .recv_timeout(wait)
         .map_err(|_| "plan timed out")??
     };
+    let planned_ms = t.elapsed().as_millis();
+    let prepared = prepared.settled();
     let Some(ready) = prepared.ready() else {
         return Err("the server asks for a version".into());
     };
     out.push(format!(
-        "plan {} ms: {:?} {} sections, url {}",
-        t.elapsed().as_millis(),
+        "plan {planned_ms} ms: {:?} {} sections, url {}",
         ready.spec.plan.method,
         ready.sections.len(),
         ready.url().split('?').next().unwrap_or("")
@@ -2632,6 +3068,20 @@ fn smoke_download(
 mod container_id_tests {
     use super::ContainerIds;
     use swiftly_playback::engine::{EngineEvent, EngineTrack};
+
+    /// The picture format passes through as itself: "Zoomen" is not "Füllen" switched off.
+    #[test]
+    fn the_picture_format_reaches_the_engine() {
+        use swiftly_playback::engine::{PictureMode, PlaybackEngine};
+        let sim = std::sync::Arc::new(crate::player_screen::SimEngine::default());
+        let ids = std::sync::Arc::new(ContainerIds::of(&[]));
+        super::IdsEngine(
+            std::sync::Arc::<crate::player_screen::SimEngine>::clone(&sim),
+            ids,
+        )
+        .set_picture(PictureMode::Zoom);
+        assert_eq!(sim.calls(), ["fill false", "picture zoom"]);
+    }
 
     fn stream(index: i64, container: Option<i64>) -> swiftly_model::MediaStream {
         swiftly_model::MediaStream {

@@ -37,6 +37,17 @@ struct ImageSlabTests {
         #expect(slab.read("fehlt") == nil)
     }
 
+    @Test("Ein einzelnes Bild geht weg, die anderen bleiben")
+    func removeOne() {
+        let slab = ImagePlate(folder: freshFolder(), limit: 1_000)
+        defer { try? FileManager.default.removeItem(at: slab.folder) }
+        slab.write(Data([1]), "a")
+        slab.write(Data([2]), "b")
+        slab.remove("a")
+        #expect(slab.read("a") == nil)
+        #expect(slab.read("b") == Data([2]))
+    }
+
     @Test("Aufräumen wirft die am längsten nicht gezeigten weg, bis drei Viertel")
     func cleanUp() throws {
         let slab = ImagePlate(folder: freshFolder(), limit: 300)

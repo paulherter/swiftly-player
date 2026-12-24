@@ -104,7 +104,7 @@ struct StartRail: View {
             } else {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: Theme.tileSpacing) {
-                    ForEach(rail.tiles, id: \.id) { tile in
+                    ForEach(rail.tiles, id: \.rowKey) { tile in
                         switch rail.kind {
                         case .genres: GenreCard(tile: tile)
                         default: CoverTile(tile: tile, side: StartMetric.tileSide(wide: wide))

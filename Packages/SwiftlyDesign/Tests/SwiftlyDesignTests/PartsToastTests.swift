@@ -22,4 +22,24 @@ final class PartsToastTests: XCTestCase {
         XCTAssertEqual(SwiftlyToastRules.seconds(for: "a", device: .phone), SwiftlyPartsTheme.toastMin)
         XCTAssertEqual(SwiftlyToastRules.seconds(for: "a", device: .tv), SwiftlyPartsTheme.toastMax)
     }
+
+    /// F-367: a toast whose text is set anew in the moment it closes must not stand for good.
+    @MainActor func testATextSetAnewWhileClosingIsClosedToo() async throws {
+        var message: String? = "Server away"
+        var closed = 0
+        let toast = Task { @MainActor in
+            await SwiftlyToastRules.close(every: .milliseconds(30)) {
+                closed += 1
+                // The page's next try fails in the same moment.
+                message = closed == 1 ? "Server away" : nil
+            }
+        }
+        for _ in 0..<100 where message != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(message)
+        toast.cancel()
+        await toast.value
+        let after = closed
+        try await Task.sleep(for: .milliseconds(90))
+        XCTAssertEqual(closed, after, "a toast that is gone closes nothing")
+    }
 }

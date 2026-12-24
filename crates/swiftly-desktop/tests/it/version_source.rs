@@ -53,7 +53,7 @@ fn the_settings_row_names_the_apple_build_number() {
     );
     assert_eq!(
         swiftly_desktop::build_info::version_row(),
-        format!("Swiftly Player {marketing} (Build {build})")
+        format!("Swiftly Player {marketing} ({build})")
     );
     assert_eq!(
         swiftly_desktop::build_info::build_number(),

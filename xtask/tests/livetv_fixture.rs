@@ -390,3 +390,137 @@ fn livetv_plex_channels_guide_tune_and_stop() {
         200
     );
 }
+
+#[test]
+fn livetv_another_person_holds_the_tuner_and_can_be_ended() {
+    let s = Server::livetv(&[("SWIFTLY_FIXTURE_LIVETV", "busy-other")]);
+    assert_eq!(s.open(102).status, 500, "Anna watches 101");
+    let sessions = s.get("/Sessions").text();
+    assert!(
+        sessions.contains(r#""Id":"sess-tuner""#) && sessions.contains(r#""Type":"TvChannel""#),
+        "{sessions}"
+    );
+    let stop = s.call("POST", "/Sessions/sess-tuner/Playing/Stop", "");
+    assert_eq!(stop.status, 204);
+    assert!(!s.get("/Sessions").text().contains("sess-tuner"));
+    let (mine, _) = zap_to(&s, 102);
+    s.close(&mine);
+}
+
+#[test]
+fn livetv_double_channel_and_a_narrow_one() {
+    let s = Server::livetv(&[
+        ("SWIFTLY_FIXTURE_LIVETV_DOUBLE", "1"),
+        ("SWIFTLY_FIXTURE_LIVETV_43", "1"),
+    ]);
+    let list = s
+        .get("/LiveTv/Channels?userId=u1&addCurrentProgram=false")
+        .text();
+    let named = |num: u32| {
+        list.matches(&format!(r#""Id":"{}""#, channel_id(num)))
+            .count()
+    };
+    assert_eq!((named(101), named(102)), (1, 2), "{list}");
+    let info = s.open(103).text();
+    assert!(
+        info.contains(r#""AspectRatio":"4:3""#) && info.contains(r#""Height":576,"Width":720"#),
+        "{info}"
+    );
+    assert!(s.open(101).text().contains(r#""AspectRatio":"16:9""#));
+    let _ = zap_to(&s, 103);
+}
+
+#[test]
+fn livetv_only_the_first_guide_load_fails() {
+    let s = Server::livetv(&[
+        ("SWIFTLY_FIXTURE_LIVETV", "guide-first"),
+        ("SWIFTLY_FIXTURE_LIVETV_GUIDE_SECS", "2"),
+    ]);
+    let guide = format!("/LiveTv/Programs?channelIds={}", channel_id(101));
+    assert_eq!(s.get("/LiveTv/Channels?userId=u1").status, 200);
+    assert_eq!(s.get(&guide).status, 503);
+    std::thread::sleep(Duration::from_millis(2200));
+    assert_eq!(s.get(&guide).status, 200);
+    assert_eq!(s.get("/fixture/livetv/fail-guide").status, 200);
+    assert_eq!(s.get(&guide).status, 503, "again, when asked for");
+}
+
+/// The four stream kinds of a transport stream, by the stream types its program map names.
+fn stream_types(ts: &[u8]) -> Vec<u8> {
+    let map = ts
+        .chunks(188)
+        .find(|p| p[0] == 0x47 && (u16::from(p[1] & 0x1f) << 8 | u16::from(p[2])) == 0x1000)
+        .expect("a program map");
+    let table = &map[5 + usize::from(map[4])..];
+    let end = 3 + (usize::from(table[1] & 0x0f) << 8 | usize::from(table[2])) - 4;
+    let mut at = 12 + (usize::from(table[10] & 0x0f) << 8 | usize::from(table[11]));
+    let mut kinds = Vec::new();
+    while at + 5 <= end {
+        kinds.push(table[at]);
+        at += 5 + (usize::from(table[at + 3] & 0x0f) << 8 | usize::from(table[at + 4]));
+    }
+    kinds
+}
+
+fn first_segment(s: &Server, num: u32, opened: &str) -> Vec<u8> {
+    let live = field(opened, "LiveStreamId");
+    let base = format!("/videos/{}", guid(num));
+    let list = s
+        .get(&format!("{base}/live.m3u8?LiveStreamId={live}"))
+        .text();
+    let piece = list.lines().find(|l| l.contains(".ts")).expect("a piece");
+    let piece = piece.split('?').next().unwrap();
+    let got = s.get(&format!("{base}/{piece}"));
+    assert_eq!(got.status, 200);
+    got.body
+}
+
+#[test]
+fn a_channel_has_two_sounds_and_a_subtitle_in_the_list_and_in_the_stream() {
+    let s = Server::livetv(&[("SWIFTLY_FIXTURE_LIVETV_TRACKS", "1")]);
+    let opened = s.open(102).text();
+    for want in [
+        r#""Type":"Video","AspectRatio":"16:9","Index":0"#,
+        r#""DisplayTitle":"Deutsch - AAC - stereo""#,
+        r#""DisplayTitle":"English - AAC - stereo""#,
+        r#""Codec":"DVBSUB""#,
+        r#""DefaultAudioStreamIndex":1"#,
+    ] {
+        assert!(opened.contains(want), "{want} in {opened}");
+    }
+    assert_eq!(opened.matches(r#""Type":"Audio""#).count(), 2);
+    // H.264, twice AAC, private data (the DVB subtitle).
+    let kinds = stream_types(&first_segment(&s, 102, &opened));
+    assert_eq!(kinds, [0x1b, 0x0f, 0x0f, 0x06]);
+    // The other channels stay as they were.
+    let plain = s.open(103).text();
+    assert_eq!(plain.matches(r#""Type":"Audio""#).count(), 1);
+    assert_eq!(stream_types(&first_segment(&s, 103, &plain)), [0x1b, 0x0f]);
+    // Plex names the same tracks under its own ids.
+    let tuned = s
+        .call("POST", "/livetv/dvrs/2/channels/102.emu/tune", "")
+        .text();
+    for want in [
+        r#""id":"24","index":1"#,
+        r#""id":"25","index":2"#,
+        r#""streamType":3"#,
+    ] {
+        assert!(tuned.contains(want), "{want} in {tuned}");
+    }
+}
+
+#[test]
+fn a_channel_sends_six_sound_channels() {
+    let s = Server::livetv(&[("SWIFTLY_FIXTURE_LIVETV_51", "1")]);
+    let opened = s.open(101).text();
+    assert!(opened.contains(r#""ChannelLayout":"5.1""#) && opened.contains(r#""Channels":6"#));
+    assert!(opened.contains("TranscodingMaxAudioChannels=6"));
+    let ts = first_segment(&s, 101, &opened);
+    // The first ADTS header: three bits of channel configuration.
+    let at = ts
+        .windows(4)
+        .position(|w| w[0] == 0xff && w[1] == 0xf1 && w[2] & 0xc0 == 0x40)
+        .expect("a sound frame");
+    assert_eq!((ts[at + 2] & 1) << 2 | ts[at + 3] >> 6, 6);
+    assert!(s.open(102).text().contains(r#""Channels":2"#));
+}

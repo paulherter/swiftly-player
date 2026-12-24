@@ -53,6 +53,8 @@ public final class SettingsModel {
     public func confirm(_ kind: ConfirmKind, yes: Bool) throws { try vm.send(intent: .confirm(kind: kind, yes: yes)) }
     /// Edit the Home rows or genres (shift, drop, add, remove).
     public func home(_ edit: SettingsHomeEdit) throws { try vm.send(intent: .home(edit: edit)) }
+    /// The names of the libraries and collections chosen for Home (the store keeps only ids); a page asks again when they change.
+    public func setStartLibraries(_ choice: [HomeLibraryChoice]) { vm.setStartLibraries(choice: choice) }
     public func checkServer() throws { try vm.send(intent: .checkServer) }
     public func moveRow(_ key: String, delta: Int32) throws { try vm.send(intent: .moveRow(key: key, delta: delta)) }
 

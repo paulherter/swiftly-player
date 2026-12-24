@@ -337,7 +337,7 @@ public actor JellyfinClient {
             throw JellyfinError(petition: error)
         }
         guard let http = response as? HTTPURLResponse else {
-            throw JellyfinError.transport("Keine HTTP-Antwort.")
+            throw JellyfinError.transport(translated("Der Server hat nicht geantwortet."))
         }
         guard (200..<300).contains(http.statusCode) else {
             // A gateway that rejects immediately without redirecting (Cloudflare Access
@@ -383,7 +383,7 @@ public actor JellyfinClient {
             catch { throw JellyfinError(petition: error) }
         }()
         guard let http = response as? HTTPURLResponse else {
-            throw JellyfinError.transport("Keine HTTP-Antwort.")
+            throw JellyfinError.transport(translated("Der Server hat nicht geantwortet."))
         }
         guard (200..<300).contains(http.statusCode) else {
             throw JellyfinError.http(status: http.statusCode,
@@ -465,14 +465,15 @@ public actor JellyfinClient {
     /// `System/Info/Public` is no good for this: the endpoint needs no sign-in and answers
     /// politely even with a revoked token. A call only a valid token passes is needed.
     ///
-    /// - Returns: `true` if the session holds. `false` **only** for 401 or 403; a network
-    /// error means "unknown", and signing someone out for that would be wrong.
+    /// - Returns: `true` if the session holds. `false` **only** for 401: the token is gone. A 403 (a child's hours are over,
+    /// remote access off, a proxy in front) says the token is still good, and a network error means "unknown"; signing
+    /// someone out for either would delete a valid account. The same rule as the core's `session_applies_still`.
     public func sessionAppliesStill() async -> Bool {
         guard let s = session,
               let req = try? request("Users/\(s.userID)", method: "GET") else { return true }
         guard let (_, answer) = try? await urlSession.data(for: req),
               let http = answer as? HTTPURLResponse else { return true }
-        return http.statusCode != 401 && http.statusCode != 403
+        return http.statusCode != 401
     }
 
     /// The user's libraries (movies, series, music ...).
@@ -483,7 +484,7 @@ public actor JellyfinClient {
         var query: [URLQueryItem] = [.init(name: "userId", value: s.userID)]
         if hidden { query.append(.init(name: "includeHidden", value: "true")) }
         let req = try request("UserViews", query: query)
-        return try await send(req, as: ItemsResponse.self).items
+        return try await send(req, as: ItemsResponse.self).items.filter { !$0.isBooksOrPhotos }
     }
 
     public func items(
@@ -993,7 +994,7 @@ public actor JellyfinClient {
                                          .init(name: "replaceAllMetadata", value: "false")])
         let (_, answer) = try await rawSession.data(for: req)
         guard let http = answer as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw JellyfinError.transport("Der Server hat die Auffrischung abgelehnt.")
+            throw JellyfinError.transport(translated("Der Server hat die Anfrage abgelehnt"))
         }
     }
 

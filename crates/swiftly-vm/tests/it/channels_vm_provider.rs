@@ -205,6 +205,79 @@ fn a_refusal_rolls_the_flag_back_and_leaves_an_event_for_the_shell() {
 }
 
 #[test]
+fn a_refused_favourite_has_the_sentence_of_every_refused_action() {
+    assert_eq!(
+        Effect::FavouriteRolledBack(id("2")).hint(),
+        Some("Das hat nicht geklappt.")
+    );
+    // Work for the host has no words.
+    assert_eq!(Effect::SaveHidden(vec![id("2")]).hint(), None);
+    assert_eq!(Effect::WakeAt(NOW).hint(), None);
+}
+
+/// Takes the events the moment the bell rings, as a shell that reads right after `changed`.
+struct TakesAtTheBell {
+    vm: Arc<ChannelsVm<LocalFavourites>>,
+    seen: Mutex<Vec<Effect>>,
+}
+
+impl std::task::Wake for TakesAtTheBell {
+    fn wake(self: Arc<Self>) {
+        let events = self.vm.take_events();
+        self.seen.lock().unwrap().extend(events);
+    }
+}
+
+/// Keeps the tasks until the test runs them.
+#[derive(Default)]
+struct Held(Mutex<Vec<Pin<Box<dyn Future<Output = ()> + Send>>>>);
+
+impl Spawner for Held {
+    fn spawn(&self, task: Pin<Box<dyn Future<Output = ()> + Send>>) {
+        self.0.lock().unwrap().push(task);
+    }
+}
+
+#[test]
+fn the_refusal_is_there_when_the_bell_rings() {
+    let held = Arc::new(Held::default());
+    let vm = Arc::new(
+        ChannelsVm::new(LocalFavourites::default(), FavouriteMode::Server).with_provider(
+            Arc::new(Fake {
+                mode: Mutex::new(Mode::Refuse),
+                calls: Mutex::new(Vec::new()),
+            }),
+            Arc::clone(&held) as Arc<dyn Spawner>,
+            Arc::new(At(AtomicU64::new((NOW as f64 / 1000.0).to_bits()))),
+        ),
+    );
+    vm.send(Do::Open);
+    vm.apply(In::Clock(NOW));
+    vm.apply(In::Loaded(lineup()));
+    vm.send(Do::ToggleFavourite(id("2")));
+    let shell = Arc::new(TakesAtTheBell {
+        vm: Arc::clone(&vm),
+        seen: Mutex::new(Vec::new()),
+    });
+    let waker = std::task::Waker::from(Arc::clone(&shell));
+    let mut changed = Box::pin(vm.changed(vm.version()));
+    assert!(
+        changed
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(&waker))
+            .is_pending()
+    );
+    let tasks = std::mem::take(&mut *held.0.lock().unwrap());
+    for task in tasks {
+        futures_executor::block_on(task);
+    }
+    assert_eq!(
+        *shell.seen.lock().unwrap(),
+        [Effect::FavouriteRolledBack(id("2"))]
+    );
+}
+
+#[test]
 fn a_provider_that_never_answers_is_refused_at_the_deadline() {
     let r = rig(Mode::Never);
     r.vm.send(Do::ToggleFavourite(id("2")));
@@ -236,4 +309,28 @@ fn without_a_provider_the_shell_still_gets_the_effect() {
     vm.apply(In::Loaded(lineup()));
     let fx = vm.send(Do::ToggleFavourite(id("2")));
     assert!(is_request(&fx));
+}
+
+#[test]
+fn what_has_to_be_stored_goes_to_the_keeper_whoever_sends() {
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&kept);
+    let vm = ChannelsVm::new(LocalFavourites::default(), FavouriteMode::Local).with_keeper(
+        Arc::new(move |e: &Effect| store.lock().unwrap().push(e.clone())),
+    );
+    vm.apply(In::Loaded(lineup()));
+    // The sender drops what comes back, as a page that only wants the list to change.
+    let rest = [
+        vm.send(Do::ToggleFavourite(id("2"))),
+        vm.send(Do::Hide(id("3"), true)),
+    ]
+    .concat();
+    assert_eq!(
+        *kept.lock().unwrap(),
+        [
+            Effect::SaveLocalFavourites(vec![id("2")]),
+            Effect::SaveHidden(vec![id("3")])
+        ]
+    );
+    assert!(!rest.iter().any(Effect::is_save), "{rest:?}");
 }

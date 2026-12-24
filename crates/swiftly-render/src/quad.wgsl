@@ -301,6 +301,12 @@ fn shape_main(in: Varyings) -> vec4<f32> {
         let ring = premul(in.border_color) * max(cov_outer - cov_inner, 0.0);
         result = ring + result * (1.0 - ring.a);
     }
+    if (u32(in.params.w) & 64u) != 0u {
+        // Mask the source itself. A separate opaque cover would fade with it and leak the image edge.
+        let d = length(in.grad.xy + (p - origin) / size * in.grad.zw);
+        let t = clamp((d - 0.4) / 0.6, 0.0, 1.0);
+        result = result * (1.0 - t * t * t * (t * (t * 6.0 - 15.0) + 10.0));
+    }
     result = result * opacity;
     if kind == KIND_GRADIENT || kind == KIND_RADIAL || (u32(in.params.w) & 32u) != 0u {
         // Ramps are 8-bit in the target; noise of one level keeps the steps from showing as bands. Fades towards fully

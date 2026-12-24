@@ -6,7 +6,7 @@ final class PartsFieldTests: XCTestCase {
     func testHeightsAndCornerComeFromTokens() {
         XCTAssertEqual(SwiftlyTokens.Size.field, 52)
         XCTAssertEqual(SwiftlyTokens.Size.searchField, 48)
-        XCTAssertEqual(SwiftlyTokens.Radius.field, 16)
+        XCTAssertEqual(SwiftlyTokens.Radius.field, 22)
     }
 
     func testFocusLineOnlyWhileFocusedAndOperable() {

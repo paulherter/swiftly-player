@@ -4,7 +4,6 @@ import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -25,14 +24,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,7 +38,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import de.paulherter.swiftly.design.SwiftlyPending
+import de.paulherter.swiftly.design.parts.SwiftlyBadge
+import de.paulherter.swiftly.design.parts.SwiftlyBadgeKind
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
@@ -102,12 +101,12 @@ suspend fun SwiftlyApplication.offeringsFetch() {
  *
  * Handover only: as before (one device takes over at once, several: pick first). Group only:
  * the "Beitreten" sheet. The header icons are cool-colored, not accent, but the badge itself
- * uses the accent as on iOS.
+ * uses the accent as on iOS. `bottom`: space below, only while the badge is there (the foot of the sidebar).
  */
 @Composable
-fun TakeoverCharacter(app: SwiftlyApplication) {
-    // On the phone what plays elsewhere is the capsule above the tab bar (`ElsewhereMini`), not this badge: only groups are left here.
-    val offerings = emptyList<Offering>()
+fun TakeoverCharacter(app: SwiftlyApplication, bottom: Dp = 0.dp) {
+    // On the phone what plays elsewhere is the capsule above the tab bar (`ElsewhereMini`), not this badge: only groups are left there.
+    val offerings = if (LocalWide.current) app.offerings.value else emptyList()
     val groups = app.gemeinsam.value.openGroups
     val count = offerings.size + groups.size
     val context = LocalContext.current
@@ -121,16 +120,16 @@ fun TakeoverCharacter(app: SwiftlyApplication) {
         takesOver = true
         run.launch { hereContinueWatching(app, context, a, center[0], density, calm); takesOver = false }
     }
-    AnimatedVisibility(count > 0,
-        enter = de.paulherter.swiftly.shared.Motion.orFade(calm, fadeIn(tween(220, easing = EaseInOut)) + scaleIn(tween(220, easing = EaseInOut), initialScale = 0.85f)),
-        exit = de.paulherter.swiftly.shared.Motion.orFade(calm, fadeOut(tween(220, easing = EaseInOut)) + scaleOut(tween(220, easing = EaseInOut), targetScale = 0.85f))) {
+    de.paulherter.swiftly.design.SwiftlyVisibility(count > 0,
+        enter = fadeIn(tween(220, easing = EaseInOut)) + scaleIn(tween(220, easing = EaseInOut), initialScale = 0.85f),
+        exit = fadeOut(tween(220, easing = EaseInOut)) + scaleOut(tween(220, easing = EaseInOut), targetScale = 0.85f)) {
         val firstOne = offerings.firstOrNull()
         val label = when {
             count > 1 -> translated("Läuft gerade")
             offerings.isEmpty() -> translated("Gemeinsam schauen")
             else -> translated("Hier weiterschauen")
         }
-        Box(Modifier.size(44.dp).onGloballyPositioned { center[0] = it.boundsInRoot().center }.tapOn {
+        Box(Modifier.padding(bottom = bottom).size(44.dp).onGloballyPositioned { center[0] = it.boundsInRoot().center }.tapOn {
                 when {
                     // The card grows out of the badge: instead of a sheet from below it comes from the icon that
                     // was tapped and shrinks back into it.
@@ -141,17 +140,23 @@ fun TakeoverCharacter(app: SwiftlyApplication) {
                 }
             }.semantics { contentDescription = label; stateDescription = (offerings.map { it.titleLine } + groups.map { it.name }).joinToString(", ") },
             contentAlignment = Alignment.Center) {
-            Symbol(firstOne?.let { symbolText(it.art) } ?: Glyph.ClusterFilled, Theme.actionSymbol, color = Theme.accent)
-            if (count > 1) Box(Modifier.align(Alignment.TopEnd).offset(x = (-2).dp, y = 4.dp).defaultMinSize(16.dp, 16.dp)
-                    .background(Theme.accent, CircleShape).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
-                Text("$count", style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
-                     color = Theme.onAccent)
-            }
+            // Filled, like the heart and the watchlist beside it.
+            Symbol(firstOne?.let { badgeGlyph(it.art) } ?: Glyph.ClusterFilled, Theme.actionSymbol, color = Theme.accent, filled = true)
+            if (count > 1) SwiftlyBadge(SwiftlyBadgeKind.Counter, "$count", fill = Theme.accent, modifier = Modifier.align(Alignment.TopEnd)
+                .offset(x = SwiftlyPending.badgeCounterOffset[1].dp, y = SwiftlyPending.badgeCounterOffset[2].dp))
         }
     }
 }
 
 private fun symbolText(art: String): Glyph = takeoverIcon(art)
+
+/** The badge's device glyphs, all with a filled twin (iOS `OfferingBadge.headerSymbol`). */
+private fun badgeGlyph(art: String): Glyph = when (art) {
+    "telefon" -> Glyph.Phone
+    "tablet" -> Glyph.Tablet
+    "rechner" -> Glyph.Computer
+    else -> Glyph.Tv
+}
 
 /**
  * Finish over there, continue here at the same position. Mirrors `hereContinueWatching` in
@@ -198,9 +203,11 @@ fun TakeoverStatus(app: SwiftlyApplication) {
     val calm = de.paulherter.swiftly.shared.motionReduced()
     val on = remember { androidx.compose.animation.core.Animatable(0f) }
     androidx.compose.runtime.LaunchedEffect(opened != null) {
-        on.animateTo(if (opened != null) 1f else 0f,
-            if (calm) de.paulherter.swiftly.shared.Motion.fadeReduced()
-            else androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 322f))
+        de.paulherter.swiftly.design.withReducedFadeSeen(calm) {
+            on.animateTo(if (opened != null) 1f else 0f,
+                if (calm) de.paulherter.swiftly.shared.Motion.fadeReduced()
+                else androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 322f))
+        }
         if (opened == null) remembered[0] = null
     }
     if (opened == null && on.value <= 0.001f) return

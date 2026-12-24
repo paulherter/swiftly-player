@@ -1,5 +1,6 @@
 //! The Apple text files, generated from `translations/`: `Localizable.xcstrings` (group App), the direct-only
-//! catalogue (group Direct), `InfoPlist.xcstrings` (group System) and the JellyfinKit `.lproj` files (package keys).
+//! catalogue (group Direct), `Share.xcstrings` (group Share, a table that builds without the switch leave out),
+//! `InfoPlist.xcstrings` (group System) and the JellyfinKit `.lproj` files (package keys).
 //!
 //! The render functions are pure (text in, text out). [`plan`] reads the repository and calls them; the
 //! `l10n` tool writes ([`write`]) or compares ([`differences`]) the result.
@@ -7,12 +8,14 @@
 //! Which key lives in which file is not stored in `translations/`; it is read from the files on disk (so Xcode's
 //! workflow keeps working): a key stays where it is, a new key goes to the App file, or to the Direct file when it
 //! is in `direct.json` only. Package-only keys (`package-keys.txt`, not in the on-disk app catalogue) go to the
-//! `.lproj` files only. The same goes for the `extractionState` and `comment` fields of a key.
+//! `.lproj` files only. The Share group is only in its own table, and the ShareReceive group in no Apple file at all: a key of
+//! either leaves the app catalogue by itself. The same goes for the `extractionState` and `comment` fields of a key.
 
 use crate::files::{self, Group, Translations};
 use crate::plural::PluralCategory;
 use crate::source::{
     self, APP_XCSTRINGS, DIRECT_XCSTRINGS, INFO_XCSTRINGS, PACKAGE_RESOURCES, RawText,
+    SHARE_XCSTRINGS,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -271,6 +274,7 @@ pub fn plan(root: &Path) -> Result<Vec<Output>, String> {
     let tr = files::load(root)?;
     let app_disk = read_meta(&read(root, APP_XCSTRINGS)?)?;
     let direct_disk = read_meta(&read(root, DIRECT_XCSTRINGS)?)?;
+    let share_disk = read_meta(&read(root, SHARE_XCSTRINGS)?)?;
     let info_disk = read_meta(&read(root, INFO_XCSTRINGS)?)?;
     let package = parse_package_keys(&read(root, PACKAGE_KEYS)?)?;
     let table = |group: Group| -> BTreeSet<String> {
@@ -300,6 +304,11 @@ pub fn plan(root: &Path) -> Result<Vec<Output>, String> {
             direct.insert(key.clone());
         }
     }
+    let share = table(Group::Share);
+    let receive = table(Group::ShareReceive);
+    for keys in [&mut app, &mut direct] {
+        keys.retain(|key| !share.contains(key) && !receive.contains(key));
+    }
     let system: BTreeSet<String> = system_keys
         .into_iter()
         .chain(info_disk.keys().filter(|k| known(k)).cloned())
@@ -313,6 +322,10 @@ pub fn plan(root: &Path) -> Result<Vec<Output>, String> {
         (
             PathBuf::from(DIRECT_XCSTRINGS),
             render_xcstrings(&tr, &direct, &direct_disk),
+        ),
+        (
+            PathBuf::from(SHARE_XCSTRINGS),
+            render_xcstrings(&tr, &share, &share_disk),
         ),
         (
             PathBuf::from(INFO_XCSTRINGS),

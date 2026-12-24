@@ -197,7 +197,12 @@ impl HttpClient for World {
             }
             (NetMethod::Get, "request/count") => (200, r#"{"pending":3,"total":9}"#.into()),
             (NetMethod::Get, "issue/count") => (200, r#"{"open":1,"closed":0,"total":1}"#.into()),
-            (NetMethod::Get, "issue") => (200, r#"{"pageInfo":{"results":0},"results":[]}"#.into()),
+            (NetMethod::Get, "issue") => (
+                200,
+                r#"{"pageInfo":{"results":2},"results":[
+                    {"id":71,"issueType":1,"status":1,"createdBy":{"id":2,"displayName":"demo"},"media":{"id":20,"tmdbId":2002,"mediaType":"movie"}},
+                    {"id":72,"issueType":2,"status":2,"createdBy":{"id":2,"displayName":"demo"},"media":{"id":21,"tmdbId":2001,"mediaType":"movie"}}]}"#.into(),
+            ),
             (NetMethod::Delete, p) if p.starts_with("media/") => (204, String::new()),
             (NetMethod::Get, "search") => (
                 200,
@@ -988,4 +993,49 @@ async fn my_requests_paint_from_the_stash_before_seerr_answers() {
             .all(|r| r.id != waiting),
         "a withdrawn request came back from the stash"
     );
+}
+
+/// F-439: the admin page painted from the stash answers its pills from the stored lists while Seerr is still on its way; the
+/// live answer then replaces them and keeps the pill.
+#[tokio::test]
+async fn the_admin_pills_work_on_the_stored_lists_until_the_live_read_is_there() {
+    use swiftly_vm::IssuePill;
+    let cache = memory_cache();
+    SeerrAdminScreen::new(stashed_hub(&World::new(ADMIN), &cache))
+        .load_all()
+        .await
+        .unwrap();
+
+    let world = World::new(ADMIN);
+    world.latency_ms.store(100, Ordering::SeqCst);
+    let admin = SeerrAdminScreen::new(stashed_hub(&world, &cache));
+    let page = admin.restore_all().await.unwrap().expect("the stored page");
+    assert_eq!(page.issues.unwrap().rows.len(), 1, "the open one");
+    let live = tokio::spawn({
+        let admin = Arc::clone(&admin);
+        async move { admin.load_all().await.unwrap() }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(admin.select_issue_pill(IssuePill::All).rows.len(), 2);
+    assert_eq!(admin.issues().rows.len(), 2);
+    let all = page.queue.unwrap().rows.len();
+    assert_eq!(admin.select_pill(RequestPill::All).rows.len(), all);
+    let open = admin.select_pill(RequestPill::Open).rows.len();
+    assert!(open > 0 && open < all, "{open} of {all}");
+    assert_eq!(admin.requests().rows.len(), open);
+    assert!(!live.is_finished(), "all of it before Seerr answered");
+
+    live.await.unwrap();
+    assert_eq!(admin.issues().rows.len(), 2, "the pill stays");
+    assert_eq!(admin.requests().rows.len(), open);
+    // The live answer counts from here on: withdrawn is withdrawn.
+    let waiting = admin.requests().rows[0].id;
+    let after = admin.withdraw(waiting).await.unwrap();
+    assert!(after.rows.iter().all(|r| r.id != waiting));
+    assert!(admin.requests().rows.iter().all(|r| r.id != waiting));
+
+    // Another connection never sees them: its own screen has nothing stored and nothing read.
+    let other = SeerrAdminScreen::new(hub_for(&World::new(ADMIN), None));
+    assert!(other.restore_all().await.unwrap().is_none());
+    assert!(other.select_issue_pill(IssuePill::All).rows.is_empty());
 }

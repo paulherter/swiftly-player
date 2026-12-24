@@ -11,6 +11,8 @@ pub const APP_XCSTRINGS: &str = "Sources/Shared/Localizable.xcstrings";
 /// The texts of the direct distribution (the supporter key, the website link). Their own file, so the Apple apps
 /// never compile them (App Store guideline 3.1.1); `direct-only.txt` lists their keys. Merged into the app table.
 pub const DIRECT_XCSTRINGS: &str = "crates/swiftly-l10n/direct-only.xcstrings";
+/// The texts of connecting devices, a string table of their own (`Share`): a build without the switch leaves the file out.
+pub const SHARE_XCSTRINGS: &str = "Sources/Shared/Share.xcstrings";
 /// Path of the Info.plist catalogue.
 pub const INFO_XCSTRINGS: &str = "Sources/Shared/InfoPlist.xcstrings";
 /// Directory holding the package `.lproj` folders.

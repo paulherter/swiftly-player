@@ -41,12 +41,17 @@ public struct SubtitleLook: Codable, Sendable, Equatable {
         case light, medium, strong
         /// Alpha of the black box, 0 to 255 (medium is the look the box always had).
         public var alpha: Int {
-            switch self { case .light: 96; case .medium: 160; case .strong: 224 }
+            switch self { case .light: 96; case .medium: 128; case .strong: 224 }
         }
     }
 
     public enum Position: String, Codable, Sendable, CaseIterable {
         case bottom, raised
+    }
+
+    /// Whose look text subtitles get: the one chosen on the page, or the system's caption look.
+    public enum Style: String, Codable, Sendable, CaseIterable {
+        case own, system
     }
 
     public var size: Size
@@ -59,14 +64,16 @@ public struct SubtitleLook: Codable, Sendable, Equatable {
     /// On: ASS and SSA are drawn by their own file (libass), as before. Off: the
     /// server's SRT version is loaded instead and this look applies.
     public var keepFileStyle: Bool
+    public var style: Style
 
     public init(size: Size = .normal, colour: Colour = .white, outline: Outline = .normal,
-                shadow: Bool = false, background: Bool = false, boxOpacity: BoxOpacity = .medium,
-                position: Position = .bottom, keepFileStyle: Bool = true) {
+                shadow: Bool = false, background: Bool = true, boxOpacity: BoxOpacity = .medium,
+                position: Position = .bottom, keepFileStyle: Bool = true, style: Style = .own) {
         self.size = size; self.colour = colour; self.outline = outline
         self.shadow = shadow; self.background = background; self.boxOpacity = boxOpacity
         self.position = position
         self.keepFileStyle = keepFileStyle
+        self.style = style
     }
 
     public static let standard = SubtitleLook()
@@ -77,7 +84,7 @@ public struct SubtitleLook: Codable, Sendable, Equatable {
     // MARK: Storage
 
     private enum Key: String, CodingKey {
-        case size, colour, outline, shadow, background, boxOpacity, position, keepFileStyle
+        case size, colour, outline, shadow, background, boxOpacity, position, keepFileStyle, style
     }
 
     /// Tolerant: a missing or unknown field falls back to its default.
@@ -92,6 +99,7 @@ public struct SubtitleLook: Codable, Sendable, Equatable {
         boxOpacity = (try? c.decodeIfPresent(BoxOpacity.self, forKey: .boxOpacity)) ?? d.boxOpacity
         position = (try? c.decodeIfPresent(Position.self, forKey: .position)) ?? d.position
         keepFileStyle = (try? c.decodeIfPresent(Bool.self, forKey: .keepFileStyle)) ?? d.keepFileStyle
+        style = (try? c.decodeIfPresent(Style.self, forKey: .style)) ?? d.style
     }
 
     /// Stable JSON (sorted keys), so equal looks give equal text.

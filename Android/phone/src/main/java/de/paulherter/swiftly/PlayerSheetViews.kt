@@ -42,7 +42,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.launch
 import androidx.compose.ui.draw.drawWithContent
+import de.paulherter.swiftly.tv.tvGlass
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -52,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.SwiftlyPending
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.parts.LocalSwiftlyMenuLook
+import de.paulherter.swiftly.design.parts.LocalSwiftlyMenuBleed
 import de.paulherter.swiftly.design.parts.LocalSwiftlyMenuMaxHeight
 import de.paulherter.swiftly.design.parts.LocalSwiftlyMenuBottomInset
 import de.paulherter.swiftly.design.parts.SwiftlyPlayerPill
@@ -65,6 +68,7 @@ import de.paulherter.swiftly.rustcore.PlayerMenuTrackTabPage
 import de.paulherter.swiftly.rustcore.PlayerMenuTracksPage
 import de.paulherter.swiftly.rustcore.PlayerMenuWords
 import de.paulherter.swiftly.rustcore.PlayerMenus
+import de.paulherter.swiftly.rustcore.PlayerPictureMode
 import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 
@@ -91,6 +95,10 @@ private val ink get() = SwiftlyTokens.Colors.textPrimary.color
 
 /** The levels whose choices open on the right of "Einstellungen"; every other row opens its page or runs its action. */
 private val picks = listOf(PlayerMenuLevel.Speed, PlayerMenuLevel.Sleep, PlayerMenuLevel.Picture, PlayerMenuLevel.Quality)
+
+/** The row "Einstellungen" opens with: the first one with choices the core lists. */
+internal fun firstPick(actions: List<PlayerMenuAction>): PlayerMenuLevel =
+    actions.firstNotNullOfOrNull { (it as? PlayerMenuAction.Open)?.level?.takeIf { l -> l in picks } } ?: PlayerMenuLevel.Speed
 
 private val sleepShown = setOf(15, 30, 60)
 private val bitrateShown = setOf(40, 20, 8, 4)
@@ -145,8 +153,23 @@ private fun SheetRowFrame(modifier: Modifier, height: androidx.compose.ui.unit.D
 
 @Composable
 private fun SheetHairline(modifier: Modifier = Modifier) {
-    Box(modifier.padding(start = SheetLook.rowPad, end = SheetLook.rowPad, top = 6.dp, bottom = 6.dp).fillMaxWidth().height(1.dp)
+    Box(modifier.padding(horizontal = SheetLook.rowPad, vertical = SwiftlyPending.playerSheetLineGap.dp).fillMaxWidth().height(SwiftlyTokens.Size.edgeLine.dp)
         .background(SwiftlyTokens.Colors.colorSeparator.color))
+}
+
+/** Between the parts of a row; tvOS keeps its 12 points of a 1920 wide screen, which are half as many here. */
+private val rowGap: androidx.compose.ui.unit.Dp
+    @Composable get() = SwiftlyTokens.Spacing.md.dp / (if (LocalSheetTv.current) 2 else 1)
+
+/** The name and, at the right end, the dim word: the name keeps its room, the word is what gets cut (iOS `layoutPriority(1)`). */
+@Composable
+private fun SheetRowWords(label: String, labelStyle: androidx.compose.ui.text.TextStyle, end: String?, endStyle: androidx.compose.ui.text.TextStyle, modifier: Modifier) {
+    val between = rowGap * 2 + SwiftlyTokens.Spacing.sm.dp / (if (LocalSheetTv.current) 2 else 1)
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        BasicText(label, style = labelStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (!end.isNullOrEmpty()) BasicText(end, Modifier.weight(1f).padding(start = between),
+            style = endStyle.copy(textAlign = androidx.compose.ui.text.style.TextAlign.End), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 /** A row of the settings list: symbol, name, dim value on the right; the picked row is lit, a row that opens a page carries a chevron. */
@@ -154,15 +177,13 @@ private fun SheetHairline(modifier: Modifier = Modifier) {
 private fun SheetPickRow(label: String, value: String?, symbol: String, on: Boolean, opens: Boolean = false, modifier: Modifier = Modifier,
                          action: () -> Unit) {
     SheetRowFrame(modifier, SheetLook.row, on, action) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(rowGap)) {
             Box(Modifier.width(SheetLook.check), contentAlignment = Alignment.Center) {
-                CompositionLocalProvider(LocalContentColor provides (if (on) ink else SwiftlyPending.playerSheetSegmentInk.color)) { AppIcons(symbol, 18f) }
+                CompositionLocalProvider(LocalContentColor provides (if (on) ink else SwiftlyPending.playerSheetSegmentInk.color)) { AppIcons(symbol, SwiftlyTokens.Size.sheetRowSymbolFont) }
             }
-            BasicText(label, Modifier.weight(1f), style = partFont(SwiftlyPending.playerSheetRowTextOn).copy(color = ink),
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!value.isNullOrEmpty()) BasicText(value, style = partFont(SwiftlyPending.playerSheetRowText)
-                .copy(color = if (on) ink else SwiftlyPending.playerSheetDim.color), maxLines = 1)
-            if (opens) CompositionLocalProvider(LocalContentColor provides SwiftlyPending.playerSheetDim.color) { AppIcons("chevron.right", 16f) }
+            SheetRowWords(label, partFont(SwiftlyPending.playerSheetRowTextOn).copy(color = ink), value,
+                partFont(SwiftlyPending.playerSheetRowText).copy(color = if (on) ink else SwiftlyPending.playerSheetDim.color), Modifier.weight(1f))
+            if (opens) CompositionLocalProvider(LocalContentColor provides SwiftlyPending.playerSheetDim.color) { AppIcons("chevron.right", SwiftlyTokens.Size.sheetChevronFont) }
         }
     }
 }
@@ -172,15 +193,12 @@ private fun SheetPickRow(label: String, value: String?, symbol: String, on: Bool
 private fun SheetChoiceRow(label: String, detail: String?, on: Boolean, modifier: Modifier = Modifier, action: () -> Unit) {
     val look = LocalSwiftlyMenuLook.current
     SheetRowFrame(modifier, SheetLook.row, on, action) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(rowGap)) {
             Box(Modifier.width(SheetLook.check).alpha(if (on) 1f else 0f), contentAlignment = Alignment.Center) {
-                CompositionLocalProvider(LocalContentColor provides look.accent) { AppIcons("checkmark", 16f) }
+                CompositionLocalProvider(LocalContentColor provides look.accent) { AppIcons("checkmark", SwiftlyTokens.Size.sheetCheckFontLarge) }
             }
-            BasicText(label, Modifier.weight(1f),
-                style = partFont(if (on) SwiftlyPending.playerSheetRowTextOn else SwiftlyPending.playerSheetRowText).copy(color = ink),
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!detail.isNullOrEmpty()) BasicText(detail, style = partFont(SwiftlyPending.playerSheetHint).copy(color = SwiftlyPending.playerSheetDim.color),
-                maxLines = 1)
+            SheetRowWords(label, partFont(if (on) SwiftlyPending.playerSheetRowTextOn else SwiftlyPending.playerSheetRowText).copy(color = ink), detail,
+                partFont(SwiftlyPending.playerSheetHint).copy(color = SwiftlyPending.playerSheetDim.color), Modifier.weight(1f))
         }
     }
 }
@@ -188,9 +206,9 @@ private fun SheetChoiceRow(label: String, detail: String?, on: Boolean, modifier
 /** A rare action, small and quiet (Problem melden). */
 @Composable
 private fun SheetQuietRow(label: String, symbol: String, modifier: Modifier = Modifier, action: () -> Unit) {
-    SheetRowFrame(modifier, 36.dp, false, action, pad = SheetLook.rowPad + 2.dp) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CompositionLocalProvider(LocalContentColor provides SwiftlyPending.playerSheetDim.color) { AppIcons(symbol, 14f) }
+    SheetRowFrame(modifier, SwiftlyTokens.Size.sheetRowHeight.dp, false, action, pad = SheetLook.rowPad + SwiftlyTokens.Size.insetFine.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
+            CompositionLocalProvider(LocalContentColor provides SwiftlyPending.playerSheetDim.color) { AppIcons(symbol, SwiftlyTokens.Size.sheetSmallSymbolFont) }
             BasicText(label, style = partFont(SwiftlyPending.playerSheetHint).copy(color = SwiftlyPending.playerSheetDim.color), maxLines = 1)
         }
     }
@@ -200,13 +218,13 @@ private fun SheetQuietRow(label: String, symbol: String, modifier: Modifier = Mo
 
 /**
  * "Einstellungen": on the left a calm list that reads what is set (Geschwindigkeit Normal, Bild Original, ...), on the right only
- * the choices of the row that was tapped, each a row with a check mark, like Untertitel & Ton. Geschwindigkeit is picked when the
- * menu opens. Below the list Gemeinsam schauen, and Problem melden small and quiet. The rows, their order, words and values are the
+ * the choices of the row that was tapped, each a row with a check mark, like Untertitel & Ton. The first row is picked when the
+ * menu opens (Geschwindigkeit; Schlafzeit for a channel, which has no speed). Below the list Gemeinsam schauen, and Problem melden small and quiet. The rows, their order, words and values are the
  * core's (`menus.options`); nothing is listed here. [press] runs an action (a row that opens a page pushes it).
  */
 @Composable
 internal fun PlayerSettingsSheet(menus: PlayerMenus, canReport: Boolean, session: PlayerMenuSession? = null, press: (PlayerMenuAction) -> Unit) {
-    var picked by remember { mutableStateOf<PlayerMenuLevel>(PlayerMenuLevel.Speed) }
+    var picked by remember { mutableStateOf(firstPick(menus.options.rows.map { it.action })) }
     // **Android TV** (tvOS `PlayerSettingsContent`): focus on a left row already shows its choices on the right, at once; Select or
     // Right moves the focus into them and the left side steps back (dim, blurred, out of reach) until Back returns to its row.
     val tv = LocalSheetTv.current
@@ -260,7 +278,7 @@ internal fun PlayerSettingsSheet(menus: PlayerMenus, canReport: Boolean, session
     }
     val zoomChosen = menus.picture.choices.any { c ->
         val a = c.action
-        c.selected && a is PlayerMenuAction.Player && (a.intent as? PlayerIntent.Fill)?.on == true
+        c.selected && a is PlayerMenuAction.Player && (a.intent as? PlayerIntent.Picture)?.mode == PlayerPictureMode.ZOOM
     }
 
     // A focus request can land before the recomposition that makes its target focusable again; ask until it holds.
@@ -287,16 +305,19 @@ internal fun PlayerSettingsSheet(menus: PlayerMenus, canReport: Boolean, session
             onDispose { session.innerBack = null }
         }
         session.innerBack = { if (inChoices) { leaveChoices(); true } else false }
-        // Geschwindigkeit holds the focus when the sheet opens.
+        // The first row holds the focus when the sheet opens.
         androidx.compose.runtime.LaunchedEffect(Unit) { val first = picked; focusSoon(pickTargets[first]) { focusedPick == first } }
     }
 
     BoxWithConstraints(Modifier.fillMaxWidth().height(room)) {
         val wide = maxWidth >= SheetLook.twoColumns
+        // The list steps back and comes forward softly (tvOS), never in one frame.
+        val back by androidx.compose.animation.core.animateFloatAsState(if (tv && inChoices) 1f else 0f,
+            de.paulherter.swiftly.design.motion<Float>(de.paulherter.swiftly.design.SwiftlyMotion.Role.Select), label = "stepsBack")
         val list: @Composable (Modifier) -> Unit = { m ->
             Column(m.then(if (!tv) Modifier else Modifier
                     // tvOS `StepsBack`: quiet, softened, out of reach while the choices hold the focus.
-                    .alpha(if (inChoices) 0.4f else 1f).blur(if (inChoices) 6.dp else 0.dp)
+                    .alpha(1f - 0.6f * back).blur(6.dp * back)
                     .focusProperties { canFocus = !inChoices }
                     .onPreviewKeyEvent { e ->
                         // Right on a row with choices goes into them, like Select.
@@ -345,7 +366,7 @@ internal fun PlayerSettingsSheet(menus: PlayerMenus, canReport: Boolean, session
         }
         // On a large screen the block stands in the middle of the glass, not at its top (iOS `minHeight: box.size.height, alignment: .center`).
         val centred = sheetCentred()
-        Column(Modifier.fillMaxWidth().fillMaxHeight().verticalScroll(rememberScrollState())
+        Column(Modifier.fillMaxWidth().fillMaxHeight().verticalScroll(rememberScrollState(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling())
             .then(if (centred) Modifier.heightIn(min = maxHeight) else Modifier).padding(bottom = SheetLook.cardGap),
             verticalArrangement = if (centred) Arrangement.Center else Arrangement.Top) {
             // Centred in the sheet (iOS PlayerMenuSheets.swift:145-151): a spacer at each end of the HStack, so each side
@@ -371,7 +392,7 @@ internal fun PlayerSettingsSheet(menus: PlayerMenus, canReport: Boolean, session
  */
 /** A large screen (tablet): the sheet's block stands in the middle of the glass, not at its top (iOS `swiftlySheetCentred`). */
 @Composable
-private fun sheetCentred(): Boolean {
+internal fun sheetCentred(): Boolean {
     // The TV is a large screen too (tvOS: 1080 pt high); its 540 dp only count half the points.
     if (LocalSheetTv.current) return true
     val config = androidx.compose.ui.platform.LocalConfiguration.current
@@ -381,14 +402,19 @@ private fun sheetCentred(): Boolean {
 /** iOS `SwiftlyPending.playerSheetCentredMinWidth`: from this short side on the sheet centres its block. */
 private const val SheetCentredMinWidth = 700
 
+/** The list the remote starts in: "Ton", or "Untertitel" while no sound track is chosen there (tracks still loading). */
+internal fun tracksStart(page: PlayerMenuTracksPage): PlayerMenuTrackTabPage =
+    if (page.audio.rows.any { it.selected } || page.subtitles.rows.none { it.selected }) page.audio else page.subtitles
+
 @Composable
 internal fun PlayerTracksSheet(page: PlayerMenuTracksPage, press: (PlayerMenuAction) -> Unit, session: PlayerMenuSession? = null) {
     val room = (LocalSwiftlyMenuMaxHeight.current - LocalSwiftlyMenuBottomInset.current).coerceAtLeast(0f).dp
     val centred = sheetCentred()
+    val bleed = LocalSwiftlyMenuBleed.current
     val tv = LocalSheetTv.current
     val toolTargets = remember { List(3) { androidx.compose.ui.focus.FocusRequester() } }
     val chosenTarget = remember { androidx.compose.ui.focus.FocusRequester() }
-    // Android TV: the focus opens on the chosen subtitle (else the chosen sound); back from a tool's page it lands on that tool.
+    // Android TV: the focus opens in the list "Ton" like on Apple TV (`tracksStart`); back from a tool's page it lands on that tool.
     // Keyed on the depth: the sheet stays composed under a pushed page, so coming back must ask again.
     val atRoot = (session?.stack?.size ?: 1) == 1
     if (tv) androidx.compose.runtime.LaunchedEffect(atRoot) {
@@ -402,7 +428,7 @@ internal fun PlayerTracksSheet(page: PlayerMenuTracksPage, press: (PlayerMenuAct
             if (runCatching { target.requestFocus() }.isSuccess) { session?.tvTool = -1; return@LaunchedEffect }
         }
     }
-    val chosenIn = if (page.subtitles.rows.any { it.selected }) page.subtitles else page.audio
+    val startList = tracksStart(page)
     fun tool(i: Int, action: PlayerMenuAction) { session?.tvTool = i; press(action) }
     Column(Modifier.fillMaxWidth().height(room)) {
         // Both columns centred in the sheet (iOS PlayerMenuSheets.swift:328-332): a spacer at each end of the HStack,
@@ -413,9 +439,9 @@ internal fun PlayerTracksSheet(page: PlayerMenuTracksPage, press: (PlayerMenuAct
             Row(Modifier.fillMaxWidth().then(tall).padding(horizontal = SheetLook.columnGap),
                 horizontalArrangement = Arrangement.spacedBy(SheetLook.columnGap, Alignment.CenterHorizontally)) {
                 Box(Modifier.weight(1f, fill = false).widthIn(max = SheetLook.listWidth).then(tall)) {
-                    TrackColumn(page.audio, press, centred, Modifier.fillMaxWidth(), if (chosenIn === page.audio) chosenTarget else null) }
+                    TrackColumn(page.audio, press, centred, Modifier.fillMaxWidth(), if (startList === page.audio) chosenTarget else null) }
                 Box(Modifier.weight(1f, fill = false).widthIn(max = SheetLook.listWidth).then(tall)) {
-                    TrackColumn(page.subtitles, press, centred, Modifier.fillMaxWidth(), if (chosenIn === page.subtitles) chosenTarget else null) }
+                    TrackColumn(page.subtitles, press, centred, Modifier.fillMaxWidth(), if (startList === page.subtitles) chosenTarget else null) }
             }
         }
         Spacer(Modifier.height(SheetLook.cardGap - 6.dp))
@@ -425,7 +451,13 @@ internal fun PlayerTracksSheet(page: PlayerMenuTracksPage, press: (PlayerMenuAct
             SheetToolTv("textformat.size", page.look.title.text(), toolTargets[1]) { tool(1, page.look.action) }
             page.subtitles.search?.let { search -> SheetToolTv("magnifyingglass", translated("Untertitel suchen"), toolTargets[2]) { tool(2, search) } }
         } else
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(SwiftlyPending.playerControlGap.dp)) {
+        // Over the sheet's margins on both sides, given back inside the scroll (iOS `contentMargins(bleed)`): the pills slide to the screen's edge.
+        Row(Modifier.fillMaxWidth().layout { m, c ->
+                val extra = (2 * bleed).dp.roundToPx()
+                val p = m.measure(c.copy(minWidth = c.maxWidth + extra, maxWidth = c.maxWidth + extra))
+                layout(c.maxWidth, p.height) { p.place(-extra / 2, 0) }
+            }.horizontalScroll(rememberScrollState(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling()).padding(horizontal = bleed.dp),
+            horizontalArrangement = Arrangement.spacedBy(SwiftlyPending.playerControlGap.dp)) {
             SwiftlyPlayerPill("clock", page.subtitleTime.title.text(), AppIcons, { press(page.subtitleTime.action) })
             SwiftlyPlayerPill("textformat.size", page.look.title.text(), AppIcons, { press(page.look.action) })
             page.subtitles.search?.let { search -> SwiftlyPlayerPill("magnifyingglass", translated("Untertitel suchen"), AppIcons, { press(search) }) }
@@ -448,7 +480,7 @@ private fun TrackColumn(tab: PlayerMenuTrackTabPage, press: (PlayerMenuAction) -
                 Box(Modifier.width(SheetLook.check), contentAlignment = Alignment.Center) { Loader(size = 16.dp, strength = 2.dp) }
                 BasicText(translated("Spuren werden geladen …"), style = partFont(SwiftlyPending.playerSheetRowText).copy(color = SwiftlyPending.playerSheetDim.color))
             }
-        } else Column((if (centred) Modifier.heightIn(max = SheetLook.row * tab.rows.size) else Modifier.weight(1f)).verticalScroll(rememberScrollState())) {
+        } else Column((if (centred) Modifier.heightIn(max = SheetLook.row * tab.rows.size) else Modifier.weight(1f)).verticalScroll(rememberScrollState(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling())) {
             tab.rows.forEach { row ->
                 SheetChoiceRow(label(row), null, row.selected, if (chosen != null && row.selected) Modifier.focusRequester(chosen) else Modifier) { press(row.action) }
             }
@@ -456,21 +488,19 @@ private fun TrackColumn(tab: PlayerMenuTrackTabPage, press: (PlayerMenuAction) -
     }
 }
 
-/** Android TV: a tool of "Untertitel & Ton" (the phone's glass pill): a quiet capsule, white with dark ink under the focus. */
+/** Android TV: a tool of "Untertitel & Ton": the same glass pill as in the row under the time bar, white with dark ink under the focus. */
 @Composable
 private fun SheetToolTv(symbol: String, label: String, target: androidx.compose.ui.focus.FocusRequester, action: () -> Unit) {
     de.paulherter.swiftly.tv.FocusArea(Modifier.focusRequester(target).semantics { role = Role.Button }, magnifier = 1f, perform = action) { focused ->
-        Row(Modifier.height(44.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                .background(if (focused) androidx.compose.ui.graphics.Color.White else SwiftlyPending.playerSheetFillQuiet.color)
-                .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    if (focused) drawRect(androidx.compose.ui.graphics.Color(0.08f, 0.08f, 0.08f), blendMode = androidx.compose.ui.graphics.BlendMode.Modulate)
-                }
-                .padding(horizontal = 18.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CompositionLocalProvider(LocalContentColor provides ink) { AppIcons(symbol, 16f) }
-            BasicText(label, style = partFont(SwiftlyPending.playerSheetRowText).copy(color = ink), maxLines = 1)
+        val shape = androidx.compose.foundation.shape.CircleShape
+        val tint = if (focused) de.paulherter.swiftly.shared.Theme.reason else SwiftlyTokens.Colors.textOnGlass.color
+        Row(Modifier.height(de.paulherter.swiftly.tv.TvPlayerPillMetric.height).clip(shape)
+                .then(if (focused) Modifier.background(de.paulherter.swiftly.tv.TvTheme.focusWhite)
+                      else Modifier.tvGlass(de.paulherter.swiftly.design.parts.SwiftlyGlass.Level.Knopf, shape))
+                .padding(start = 12.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            CompositionLocalProvider(LocalContentColor provides tint) { AppIcons(symbol, 14f) }
+            BasicText(label, style = de.paulherter.swiftly.tv.TvTheme.tile.copy(color = tint), maxLines = 1)
         }
     }
 }

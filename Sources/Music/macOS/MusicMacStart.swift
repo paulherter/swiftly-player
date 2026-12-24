@@ -94,7 +94,7 @@ private struct MusicMacRail: View {
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: MusicMacMetric.tileGap) {
-                        ForEach(rail.tiles, id: \.id) { tile in
+                        ForEach(rail.tiles, id: \.rowKey) { tile in
                             if rail.kind == .genres { MusicMacGenreCard(tile: tile) } else { MusicMacTile(tile: tile) }
                         }
                     }

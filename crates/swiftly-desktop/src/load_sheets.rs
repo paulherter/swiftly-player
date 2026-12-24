@@ -1,19 +1,20 @@
 //! The two download sheets of the Mac app, hosted by the Downloads page: the add popover (`LoadPanel`, 320 wide) for a
-//! film or a handful of titles and the season sheet (`MacLoadSelection`, 420 wide) for a series. The rules stay in
+//! film or a handful of titles and the season sheet (`LoadSelection`, the same menu box) for a series. The rules stay in
 //! `swiftly-downloads` (`LoadSelection`, `DownloadRules`); this file holds the sheet state and the drawing.
 //!
 //! Other screens do not reach into the sheets. Their download button builds a [`LoadRequest`] and hands it to
 //! `DownloadsScreen::request_load`.
 
 use crate::browse::wide;
-use crate::downloads_screen::Dyn;
-use crate::forms::{self, Fm};
+use crate::downloads_screen::{Dyn, widgets::sep};
+use crate::forms::{self, Fm, sheet_line};
 use crate::home::{ins, rgba};
 use crate::load_panel::{
-    LoadSpec, mac_load_panel, mac_pick, mono, plain, raised_card, scrim, scrim_at, sheet_button,
+    BOX_BOTTOM, BOX_MARGIN, CLICK_W, LoadSpec, box_at, mac_load_panel, mono, pick_badge, plain,
+    sheet_title,
 };
 use std::collections::HashMap;
-use swiftly_design::tokens_generated::{color, desktop as dtok};
+use swiftly_design::tokens_generated::{color, touch};
 use swiftly_downloads::item::{audio_streams, first_source};
 use swiftly_downloads::load_selection::SeasonRight;
 use swiftly_downloads::{
@@ -21,16 +22,16 @@ use swiftly_downloads::{
     DownloadManagerState as DownloadManager, DownloadRules, DownloadState, FootSpace,
     LoadSelection,
 };
-use swiftly_layout::{Align, Alignment, Axis, Rect, Size};
+use swiftly_layout::{Align, Alignment, Axis, Rect};
 use swiftly_model::Item;
 use swiftly_rules::download_audio::{
-    language_options, preselected, track_options, wished_language,
+    AudioTrackRules, language_options, preselected, track_options, wished_language,
 };
 use swiftly_rules::download_quality::DownloadQuality;
 use swiftly_ui::a11y::{A11yNode, Role};
 use swiftly_ui::components::color;
 use swiftly_ui::icons::Icons;
-use swiftly_ui::popover::{Anchor, MenuEntry, MenuItem};
+use swiftly_ui::popover::{MenuEntry, MenuItem};
 use swiftly_ui::{Action, Cx, Env, Node, Paint, PressStyle, feel};
 use swiftly_vm::{DownloadsIntent, DownloadsVm};
 
@@ -132,6 +133,26 @@ pub enum LoadRequest {
     },
 }
 
+impl LoadRequest {
+    /// The same request on an account the server does not rebuild files for (`downloadQualitySelectable` false): only the
+    /// original, and no single sound track of a film.
+    #[must_use]
+    pub fn original_only(mut self) -> Self {
+        match &mut self {
+            LoadRequest::Add {
+                quality_select,
+                streams,
+                ..
+            } => {
+                *quality_select = false;
+                streams.clear();
+            }
+            LoadRequest::Season { quality_select, .. } => *quality_select = false,
+        }
+        self
+    }
+}
+
 /// The open sheet.
 #[derive(Clone)]
 pub(crate) enum Sheet {
@@ -169,17 +190,28 @@ fn menu_of<T>(
     list: &[T],
     prefix: &str,
     text: impl Fn(&T) -> String,
+    side: impl Fn(&T) -> Option<String>,
     on: impl Fn(&T) -> bool,
 ) -> Vec<MenuEntry> {
     list.iter()
         .enumerate()
         .map(|(i, t)| {
-            MenuEntry::Item(
-                MenuItem::new(Action::from(format!("{prefix}{i}").as_str()), text(t))
-                    .checked(on(t)),
-            )
+            let mut item = MenuItem::new(Action::from(format!("{prefix}{i}").as_str()), text(t))
+                .checked(on(t));
+            item.shortcut = side(t);
+            MenuEntry::Item(item)
         })
         .collect()
+}
+
+/// What a level costs, behind its name in the list (`QualityPicker`): the size of `files` (bytes and runtime) in it, "≈"
+/// before an estimate; nothing where no size is known.
+fn level_size(q: DownloadQuality, files: &[(i64, Option<i64>)]) -> Option<String> {
+    let bytes: i64 = files.iter().map(|(b, t)| q.estimated_bytes(*b, *t)).sum();
+    (bytes > 0).then(|| {
+        let about = if q.is_original() { "" } else { "\u{2248} " };
+        format!("{about}{}", DownloadRules::size(bytes, sep()))
+    })
 }
 
 fn sound_label(options: &[DownloadAudioOption], choice: &DownloadAudioChoice) -> String {
@@ -200,25 +232,47 @@ impl Sheet {
         }
     }
 
+    /// The spot the sheet and the list of its choices hang at: the middle of the button.
+    pub fn spot(&self) -> Option<(f32, f32)> {
+        self.anchor().map(|r| (r.x + r.w / 2.0, r.y + r.h / 2.0))
+    }
+
     /// The menu a picker button of the sheet opens (`load.quality`, `load.sound`, `sel.quality`, `sel.sound`).
     pub fn menu(&self, key: &str) -> Option<Vec<MenuEntry>> {
         match (self, key) {
-            (Sheet::Add(a), "load.quality") if a.pick => Some(menu_of(
-                &a.offered,
-                "load.q:",
-                |q| label(*q),
-                |q| *q == a.quality,
-            )),
+            (Sheet::Add(a), "load.quality") if a.pick => {
+                let files: Vec<_> = a.base.iter().map(|i| (i.bytes, i.runtime_ticks)).collect();
+                Some(menu_of(
+                    &a.offered,
+                    "load.q:",
+                    |q| label(*q),
+                    |q| level_size(*q, &files),
+                    |q| *q == a.quality,
+                ))
+            }
             (Sheet::Add(a), "load.sound") if a.sound_pick() => Some(menu_of(
                 &a.audio_opts,
                 "load.a:",
                 |o| o.label.clone(),
+                |_| None,
                 |o| o.choice == a.audio,
             )),
             (Sheet::Season(s), "sel.quality") => {
                 let offered = s.sel.offered(s.select_quality);
-                (offered.len() > 1)
-                    .then(|| menu_of(&offered, "sel.q:", |q| label(*q), |q| *q == s.sel.quality))
+                (offered.len() > 1).then(|| {
+                    let chosen = s.sel.selected_episodes();
+                    let files: Vec<_> = chosen
+                        .iter()
+                        .map(|e| (size_of(e), e.run_time_ticks))
+                        .collect();
+                    menu_of(
+                        &offered,
+                        "sel.q:",
+                        |q| label(*q),
+                        |q| level_size(*q, &files),
+                        |q| *q == s.sel.quality,
+                    )
+                })
             }
             (Sheet::Season(s), "sel.sound") => {
                 let rules = s.rules();
@@ -228,6 +282,7 @@ impl Sheet {
                         &options,
                         "sel.a:",
                         |o| o.label.clone(),
+                        |_| None,
                         |o| o.choice == chosen,
                     )
                 })
@@ -287,20 +342,27 @@ impl Sheet {
     }
 }
 
+/// A level in the list (`QualityPicker.row`): "Original · Direct Play", "720p · 4 Mbit/s".
 fn label(q: DownloadQuality) -> String {
-    match (q.name(), q.addition(",")) {
+    let t = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
+    match (q.name(), swiftly_vm::download_rate_text(q, &t)) {
         (Some(n), Some(a)) => format!("{n} \u{00B7} {a}"),
         (Some(n), None) => n.to_owned(),
-        _ => swiftly_l10n::tr("Original").to_owned(),
+        _ => format!(
+            "{} \u{00B7} {}",
+            swiftly_l10n::tr("Original"),
+            swiftly_l10n::tr("Direct Play")
+        ),
     }
 }
 
-fn next_quality(offered: &[DownloadQuality], now: DownloadQuality) -> DownloadQuality {
-    let at = offered.iter().position(|q| *q == now).map_or(0, |i| i + 1);
-    offered
-        .get(at % offered.len().max(1))
-        .copied()
-        .unwrap_or(DownloadQuality::Original)
+/// What the badge says (`DownloadQuality.badge`).
+pub(crate) fn badge_label(q: DownloadQuality) -> String {
+    if q.name().is_none() {
+        swiftly_l10n::tr("Direct Play \u{00B7} Originalqualit\u{00E4}t").to_owned()
+    } else {
+        label(q)
+    }
 }
 
 fn size_of(e: &Item) -> i64 {
@@ -421,7 +483,7 @@ impl AddSheet {
             .and_then(|i| i.container.as_deref())
             .map(str::to_uppercase);
         let quality = if self.pick {
-            Some(label(self.quality))
+            Some(badge_label(self.quality))
         } else {
             let parts: Vec<String> = shown.map(label).into_iter().chain(container).collect();
             (!parts.is_empty()).then(|| parts.join(" \u{00B7} "))
@@ -431,10 +493,17 @@ impl AddSheet {
         self.spec.recomputed = v.iter().any(DownloadItem::converted);
         self.spec.can_clean = inq.suffices_to_clean_up() && !inq.dispensable.is_empty();
         self.spec.quality = quality;
-        self.spec.sound = self
-            .sound_pick()
-            .then(|| sound_label(&self.audio_opts, &self.audio));
-        self.spec.free = inq.free_after + bytes;
+        self.spec.sound = if self.sound_pick() {
+            Some(sound_label(&self.audio_opts, &self.audio))
+        } else {
+            // A series brings the language along from its selection (`LoadFlow.audioName`).
+            first.filter(|i| i.audio_index.is_some()).and_then(|i| {
+                let key = i.audio_language.clone()?;
+                let rules = rules_for(self.device_language.clone());
+                Some(rules.language_label(&key).unwrap_or(key))
+            })
+        };
+        self.spec.free = vm.free();
         self.spec.free_after = inq.free_after;
         self.spec.dispensable = inq.dispensable_bytes;
         self.spec.no_wlan = no_wlan;
@@ -444,11 +513,10 @@ impl AddSheet {
     /// A key of the sheet. `Some(true)` closes the sheet.
     pub fn act(&mut self, key: &str, vm: &DownloadsVm<Dyn>) -> Option<bool> {
         match key {
-            "load.quality" => {
-                self.quality = next_quality(&self.offered, self.quality);
-                Some(false)
-            }
             "load.go" | "load.queue" | "load.cell" => {
+                if key == "load.cell" {
+                    let _ = vm.send(DownloadsIntent::OnlyOverWlan(false));
+                }
                 self.start(vm);
                 Some(true)
             }
@@ -472,12 +540,82 @@ impl AddSheet {
     }
 
     fn start(&self, vm: &DownloadsVm<Dyn>) {
+        let items = self.version();
+        // Only what newly joins: a title that had failed before would count as failed at once.
+        let new = items
+            .iter()
+            .map(|i| i.id.clone())
+            .filter(|id| vm.item(id).is_none())
+            .collect();
+        watch_start(vm, new);
         let _ = vm.send(DownloadsIntent::Start {
-            items: self.version(),
+            items,
             images: self.images.clone(),
-            check_space: true,
+            // The sheet has judged the space, as on the Mac (`trigger`, `checkSpace: false`). A second judgement refused the
+            // batch without a word while the space of the removed titles was not measured yet.
+            check_space: false,
         });
     }
+}
+
+// ---- a start that fails at once ---------------------------------------------------------------------------------------
+
+/// How long a start is watched (`DownloadManager.immediateFailed`).
+const WATCH_MS: f64 = 4000.0;
+
+/// Titles a sheet just started. The sheet is gone by the time one fails, so the watch does not live in it.
+struct Started {
+    vm: DownloadsVm<Dyn>,
+    ids: Vec<String>,
+    until: Option<f64>,
+}
+
+thread_local! {
+    static STARTED: std::cell::RefCell<Vec<Started>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn watch_start(vm: &DownloadsVm<Dyn>, ids: Vec<String>) {
+    if !ids.is_empty() {
+        let vm = vm.clone();
+        STARTED.with(|s| {
+            s.borrow_mut().push(Started {
+                vm,
+                ids,
+                until: None,
+            });
+        });
+    }
+}
+
+/// Posts one hint per start of which a title failed within four seconds, as the Mac does. True while a start is watched.
+pub fn report_failed_starts(now: f64) -> bool {
+    STARTED.with(|s| {
+        let mut started = s.borrow_mut();
+        started.retain_mut(|w| {
+            if now >= *w.until.get_or_insert(now + WATCH_MS) {
+                return false;
+            }
+            let failed =
+                w.vm.entries()
+                    .into_iter()
+                    .find(|i| i.state == DownloadState::Error && w.ids.contains(&i.id));
+            if let Some(item) = failed {
+                crate::desk::post_hint(item.reason.as_deref().map_or_else(
+                    || swiftly_l10n::tr("Der Download ist gescheitert.").to_owned(),
+                    |r| {
+                        let reason = swiftly_l10n::t(r);
+                        swiftly_l10n::t_args(
+                            "Der Download ist gescheitert. %@",
+                            &[reason.as_str().into()],
+                        )
+                    },
+                ));
+                return false;
+            }
+            true
+        });
+        !started.is_empty()
+    })
 }
 
 // ---- the season sheet ------------------------------------------------------------------------------------------------
@@ -559,7 +697,7 @@ impl SeasonSheet {
     pub fn refresh(&mut self, vm: &DownloadsVm<Dyn>) {
         self.stored = vm.entries().into_iter().map(|d| (d.id, d.state)).collect();
         self.sel.set_present(self.stored.keys().cloned());
-        self.free = vm.inquiry(0).free_after;
+        self.free = vm.free();
     }
 
     fn episodes_of(&self, season: &str) -> Vec<Item> {
@@ -599,8 +737,29 @@ impl SeasonSheet {
             .collect()
     }
 
-    /// A key of the sheet. `Some(true)` closes the sheet.
-    pub fn act(&mut self, key: &str, vm: &DownloadsVm<Dyn>, now: f64) -> Option<bool> {
+    /// What "Laden" leads to (`sheetShow(newOne, title: current.name)`): the download sheet of the chosen episodes, which
+    /// asks for space and Wi-Fi and starts them. `None` while nothing is chosen.
+    pub fn confirmation(&self, now: f64) -> Option<AddSheet> {
+        let items = self.items(now);
+        if items.is_empty() {
+            return None;
+        }
+        let images = self
+            .pictures
+            .for_episodes(&self.series, &self.sel.selected_episodes());
+        Some(AddSheet::new(
+            self.series.name.clone(),
+            items,
+            images,
+            false,
+            Vec::new(),
+            self.anchor,
+            self.device_language.clone(),
+        ))
+    }
+
+    /// A key of the sheet, all but "Laden" ([`Self::confirmation`]). `Some(true)` closes the sheet.
+    pub fn act(&mut self, key: &str) -> Option<bool> {
         let k = key.strip_prefix("sel.")?;
         if k == "all" {
             let all: Vec<Item> = self.sel.all_episodes().into_iter().cloned().collect();
@@ -624,9 +783,6 @@ impl SeasonSheet {
             let all: Vec<Item> = self.sel.all_episodes().into_iter().cloned().collect();
             let one: Vec<&Item> = all.iter().filter(|e| e.id == id).collect();
             self.sel.toggle(&one);
-        } else if k == "quality" {
-            let offered = self.sel.offered(self.select_quality);
-            self.sel.quality = next_quality(&offered, self.sel.quality);
         } else if let Some(i) = k.strip_prefix("q:").and_then(|i| i.parse::<usize>().ok()) {
             if let Some(q) = self.sel.offered(self.select_quality).get(i) {
                 self.sel.quality = *q;
@@ -637,65 +793,40 @@ impl SeasonSheet {
             }
         } else if k == "retry" {
             self.sel.begin_load();
-        } else if k == "go" {
-            let items = self.items(now);
-            if !items.is_empty() {
-                let images = self
-                    .pictures
-                    .for_episodes(&self.series, &self.sel.selected_episodes());
-                let _ = vm.send(DownloadsIntent::Start {
-                    items,
-                    images,
-                    check_space: true,
-                });
-            }
-            return Some(true);
         } else {
             return None;
         }
         self.sel.reset_quality_if_gone(self.select_quality);
         Some(false)
     }
-
-    /// The height the cards would have; the scroll area is as tall as that, between 58 and 360.
-    fn content_h(&self) -> f32 {
-        let series = 58.0 + 1.0 + 64.0;
-        let mut seasons = 0.0;
-        for (i, s) in self.seasons.iter().enumerate() {
-            seasons += 58.0 + if i + 1 < self.seasons.len() { 1.0 } else { 0.0 };
-            if self.open.as_deref() == Some(s.id.as_str()) {
-                let list = self.episodes_of(&s.id);
-                let refs: Vec<&Item> = list.iter().collect();
-                seasons += self.sel.visible(&refs).len() as f32 * 53.0;
-            }
-        }
-        series + seasons + 12.0 + 12.0
-    }
 }
+
+/// The least and the most height of the rows' scroll view.
+const LIST_H: (f32, f32) = (58.0, 440.0);
 
 fn numbers(count: usize, bytes: i64) -> String {
-    let n = if count == 1 {
-        swiftly_l10n::tr("1 Folge").to_owned()
-    } else {
-        format!("{count} Folgen")
-    };
-    format!("{n} \u{00B7} {}", DownloadRules::size(bytes, ","))
+    format!(
+        "{} \u{00B7} {}",
+        count_label(count),
+        DownloadRules::size(bytes, sep())
+    )
 }
 
-fn line() -> Node {
-    wide(
-        Node::rect(color(color::SURFACE_FOCUS), 0.0).frame(None, Some(1.0), Alignment::CENTER),
-        Alignment::CENTER,
-    )
+fn count_label(count: usize) -> String {
+    if count == 1 {
+        swiftly_l10n::tr("1 Folge").to_owned()
+    } else {
+        swiftly_l10n::plural("%lld Folgen", count as i64, &[])
+    }
 }
 
 /// The 22 pt box of a row: empty ring, accent disc with a minus (some) or a check (all), or the quiet check (already there).
 fn box_image(icons: &Icons, k: CheckboxState) -> Node {
-    let disc = |glyph: &str, pt: f32| {
+    let disc = |glyph: &str, pt: f32, outlined: bool| {
         Node::rect(color(crate::look_glow::accent()), 11.0)
             .frame(Some(22.0), Some(22.0), Alignment::CENTER)
             .overlay(
-                icons.node(glyph, pt, false, color(color::SURFACE_BASE)),
+                icons.node(glyph, pt, outlined, color(crate::look_glow::on_accent())),
                 Alignment::CENTER,
             )
     };
@@ -707,9 +838,9 @@ fn box_image(icons: &Icons, k: CheckboxState) -> Node {
                 radius: 11.0,
             })
         }
-        CheckboxState::Part => disc("minus", 12.0),
-        CheckboxState::Full => disc("check", 11.0),
-        CheckboxState::Present => icons.node("check", 15.0, false, color(color::TEXT_TERTIARY)),
+        CheckboxState::Part => disc("minus", 13.0, true),
+        CheckboxState::Full => disc("check", 11.0, false),
+        CheckboxState::Present => icons.node("check", 15.0, false, color(color::TEXT_PRIMARY)),
     };
     n.frame(Some(22.0), Some(22.0), Alignment::CENTER)
         .opacity(1.0, feel::toggle())
@@ -737,17 +868,22 @@ fn row(
         _ => "",
     };
     let bx = if k == CheckboxState::Present {
-        hit.a11y(
-            A11yNode::new("", Role::Button, swiftly_l10n::tr("Ausw\u{00E4}hlen")).with_value(value),
-        )
+        hit.a11y(A11yNode::new("", Role::Button, title).with_value(value))
     } else {
         forms::tappable(hit, f, box_key, 18.0)
             .press_style(PressStyle::Button)
+            .hover_grow()
             .a11y(
-                A11yNode::new("", Role::Button, swiftly_l10n::tr("Ausw\u{00E4}hlen"))
+                A11yNode::new("", Role::Button, title)
                     .with_value(value)
                     .with_selected(k == CheckboxState::Full),
             )
+    };
+    // Without an arrow the row does the same as the circle, so a screen reader reads it once.
+    let bx = if expanded.is_none() {
+        bx.a11y_hidden()
+    } else {
+        bx
     };
     let c = if k == CheckboxState::Present || quiet {
         color::TEXT_SECONDARY
@@ -758,12 +894,12 @@ fn row(
         plain(
             cx,
             title,
-            if small { 14.0 } else { 15.0 },
+            if small { 13.0 } else { 15.0 },
             if small { 500 } else { 600 },
             c,
         ),
-        Node::spacer(),
-        mono(cx, right, 12.0, color::TEXT_TERTIARY),
+        Node::rest(),
+        mono(cx, right, 13.0, color::TEXT_TERTIARY),
     ];
     if let Some(open) = expanded {
         parts.push(
@@ -772,14 +908,14 @@ fn row(
                     if open { "caret-down" } else { "caret-right" },
                     13.0,
                     true,
-                    color(color::TEXT_TERTIARY),
+                    color(color::TEXT_PRIMARY),
                 )
                 .a11y_hidden(),
         );
     }
     let main = forms::tappable(
         wide(
-            Node::hstack(Align::Center, Some(10.0), parts),
+            Node::hstack(Align::Center, Some(8.0), parts),
             Alignment::LEADING,
         ),
         f,
@@ -787,9 +923,13 @@ fn row(
         10.0,
     )
     .press_style(PressStyle::Row)
-    .a11y(A11yNode::new("", Role::Button, title).with_value(right.to_owned()));
-    // The episode row is 52 high, the season row one step above with 58.
-    Node::hstack(Align::Center, Some(13.0), vec![bx, main])
+    .a11y(
+        A11yNode::new("", Role::Button, title)
+            .with_value(right.to_owned())
+            .with_selected(expanded.is_none() && k == CheckboxState::Full),
+    );
+    // The episode row is 52 high, the season row one step above with 58. The circle's hit area of 44 ends 11 beside it.
+    Node::hstack(Align::Center, Some(11.0), vec![bx, main])
         .padding(ins(0.0, inset, 0.0, 16.0))
         .flex_frame(swiftly_layout::FlexFrame {
             min_h: Some(if small { 52.0 } else { 58.0 }),
@@ -832,7 +972,7 @@ fn series_card(cx: &Cx, icons: &Icons, f: &Fm, s: &SeasonSheet) -> Node {
     let on = s.sel.only_unwatched;
     let switch = Node::hstack(
         Align::Center,
-        Some(13.0),
+        Some(touch::SPACE_MD),
         vec![
             plain(
                 cx,
@@ -841,8 +981,8 @@ fn series_card(cx: &Cx, icons: &Icons, f: &Fm, s: &SeasonSheet) -> Node {
                 600,
                 color::TEXT_PRIMARY,
             ),
-            Node::spacer(),
-            forms::toggle_switch_mac(on),
+            Node::rest(),
+            forms::toggle_switch_mac(on, true),
         ],
     );
     let switch = forms::tappable(wide(switch, Alignment::LEADING), f, "sel.onlyun", 10.0)
@@ -850,27 +990,26 @@ fn series_card(cx: &Cx, icons: &Icons, f: &Fm, s: &SeasonSheet) -> Node {
         .a11y(
             A11yNode::new("", Role::Switch, swiftly_l10n::tr("Nur ungesehene")).with_selected(on),
         );
-    let note = crate::home::text(
+    let note = note(
         cx,
         swiftly_l10n::tr("Entscheidet, was ein Haken ausw\u{00E4}hlt."),
-        swiftly_design::TextStyle {
-            size: dtok::TEXT_CAPTION_SMALL.size,
-            weight: 400,
-            tracking: 0.0,
-            uppercase: false,
-        },
-        color::TEXT_TERTIARY,
-        None,
-        swiftly_text::Align::Start,
     );
     let toggle = Node::vstack(
         Align::Start,
-        Some(3.0),
+        Some(4.0),
         vec![switch, wide(note, Alignment::LEADING)],
     )
-    .padding(ins(12.0, 16.0, 12.0, 16.0));
-    cardify(vec![first, line(), wide(toggle, Alignment::LEADING)])
+    .padding(ins(
+        touch::SPACE_MD,
+        touch::SPACE_LG,
+        touch::SPACE_MD,
+        touch::SPACE_LG,
+    ));
+    cardify(vec![first, sheet_line(), wide(toggle, Alignment::LEADING)])
 }
+
+/// `Theme.cornerCard`.
+const CARD_RADIUS: f32 = touch::RADIUS_CARD;
 
 fn cardify(rows: Vec<Node>) -> Node {
     wide(
@@ -878,10 +1017,10 @@ fn cardify(rows: Vec<Node>) -> Node {
         Alignment::LEADING,
     )
     .background(
-        Node::rect(color(color::SURFACE_CONTROL), 14.0),
+        Node::rect(color(color::SURFACE_RAISED), CARD_RADIUS),
         Alignment::CENTER,
     )
-    .padding(ins(0.0, 16.0, 0.0, 16.0))
+    .padding(ins(0.0, touch::SPACE_LG, 0.0, touch::SPACE_LG))
 }
 
 fn season_card(cx: &Cx, icons: &Icons, f: &Fm, s: &SeasonSheet) -> Node {
@@ -901,7 +1040,7 @@ fn season_card(cx: &Cx, icons: &Icons, f: &Fm, s: &SeasonSheet) -> Node {
                 SeasonRight::NoEpisodes => swiftly_l10n::tr("Keine Folgen").to_owned(),
                 SeasonRight::AllWatched => swiftly_l10n::tr("alles gesehen").to_owned(),
                 SeasonRight::AllThere => swiftly_l10n::tr("alles da").to_owned(),
-                SeasonRight::Count(n) => format!("{n} Folgen"),
+                SeasonRight::Count(n) => count_label(n),
             };
         let open = s.open.as_deref() == Some(season.id.as_str());
         rows.push(row(
@@ -929,28 +1068,32 @@ fn season_card(cx: &Cx, icons: &Icons, f: &Fm, s: &SeasonSheet) -> Node {
                     CheckboxState::Empty
                 };
                 let watched = e.user_data.as_ref().and_then(|d| d.played).unwrap_or(false);
-                let size = DownloadRules::size(size_of(e), ",");
+                // A size the server does not name is a dash.
+                let size = match size_of(e) {
+                    b if b > 0 => DownloadRules::size(b, sep()),
+                    _ => "\u{2014}".to_owned(),
+                };
                 let right = match stored {
                     Some(DownloadState::Done) => swiftly_l10n::tr("geladen").to_owned(),
                     Some(DownloadState::Loads) => swiftly_l10n::tr("l\u{00E4}dt").to_owned(),
                     Some(_) => swiftly_l10n::tr("wartet").to_owned(),
-                    None if watched => format!("gesehen \u{00B7} {size}"),
+                    None if watched => format!("{} \u{00B7} {size}", swiftly_l10n::tr("gesehen")),
                     None => size,
                 };
                 let key = format!("sel.ep:{}", e.id);
-                rows.push(line());
-                // The episode rows come in with the leap curve (the height of the card does not animate in this engine).
+                rows.push(sheet_line());
+                // The episode rows come in on the curve the card grows with.
                 rows.push(
                     row(
                         cx, icons, f, &key, &key, state, &e.name, &right, true, 38.0, None, watched,
                     )
                     .appear_from(1.0, 0.0)
-                    .opacity(1.0, feel::leap()),
+                    .opacity(1.0, feel::sheet()),
                 );
             }
         }
         if nr + 1 < s.seasons.len() {
-            rows.push(line());
+            rows.push(sheet_line());
         }
     }
     cardify(rows)
@@ -967,128 +1110,172 @@ fn footer(cx: &Cx, icons: &Icons, f: &Fm, s: &SeasonSheet) -> Node {
     let space = match s.sel.foot_space(s.free) {
         FootSpace::Free(rest) => mono(
             cx,
-            &format!("Danach {} frei", DownloadRules::size(rest, ",")),
-            12.0,
+            &swiftly_l10n::t_args("Danach %@ frei", &[DownloadRules::size(rest, sep()).into()]),
+            13.0,
             color::TEXT_TERTIARY,
         ),
         FootSpace::Few(missing) => Node::hstack(
             Align::Center,
-            Some(5.0),
+            Some(4.0),
             vec![
                 icons
-                    .node("info", 12.0, true, color(color::STATE_WARNING))
+                    .node("info", 13.0, true, color(crate::look_glow::warning()))
                     .a11y_hidden(),
                 mono(
                     cx,
                     &swiftly_l10n::t_args(
                         "%@ zu wenig",
-                        &[DownloadRules::size(missing, ",").into()],
+                        &[DownloadRules::size(missing, sep()).into()],
                     ),
-                    12.0,
-                    color::STATE_WARNING,
+                    13.0,
+                    crate::look_glow::warning(),
                 ),
             ],
         ),
     };
     let head = Node::hstack(
         Align::Center,
-        Some(10.0),
+        Some(touch::SPACE_SM),
         vec![
-            mono(cx, &left, 14.0, color::TEXT_PRIMARY).frame(None, None, Alignment::LEADING),
-            Node::spacer(),
+            plain(cx, &left, 13.0, 500, color::TEXT_PRIMARY),
+            Node::rest(),
             space,
         ],
     )
-    .padding(ins(0.0, 16.0, 0.0, 16.0));
+    .padding(ins(0.0, touch::SPACE_LG, 0.0, touch::SPACE_LG));
     let offered = s.sel.offered(s.select_quality);
-    let quality = if offered.len() > 1 {
-        mac_pick(
+    let choice = offered.len() > 1;
+    let mut quality = vec![pick_badge(
+        cx,
+        icons,
+        if s.sel.quality.name().is_none() {
+            "check"
+        } else {
+            "arrows-in-simple"
+        },
+        swiftly_l10n::tr("Qualit\u{00E4}t"),
+        &badge_label(s.sel.quality),
+        choice.then_some("sel.quality"),
+    )];
+    if !s.select_quality {
+        quality.push(note(
             cx,
-            icons,
-            "sparkle",
-            swiftly_l10n::tr("Qualit\u{00E4}t"),
-            &label(s.sel.quality),
-            "sel.quality",
-        )
-    } else {
-        wide(
-            Node::hstack(
-                Align::Center,
-                Some(10.0),
-                vec![
-                    plain(
-                        cx,
-                        swiftly_l10n::tr("Qualit\u{00E4}t"),
-                        15.0,
-                        400,
-                        color::TEXT_PRIMARY,
-                    ),
-                    Node::spacer(),
-                    mono(cx, &label(s.sel.quality), 15.0, color::TEXT_SECONDARY),
-                ],
-            )
-            .padding(ins(5.0, 16.0, 5.0, 16.0)),
-            Alignment::LEADING,
-        )
-    };
+            swiftly_l10n::tr(
+                "Kleinere Fassungen gibt der Server f\u{00FC}r dieses Konto nicht frei.",
+            ),
+        ));
+    }
+    let quality = wide(
+        Node::vstack(Align::Start, Some(4.0), quality),
+        Alignment::LEADING,
+    )
+    .padding(ins(0.0, touch::SPACE_LG, 0.0, touch::SPACE_LG));
     let rules = s.rules();
     let sound = s.sel.audio_offered(&rules).then(|| {
-        mac_pick(
-            cx,
-            icons,
-            "speaker-high",
-            swiftly_l10n::tr("Ton"),
-            &sound_label(&s.sel.audio_options(&rules), &s.sound(&rules)),
-            "sel.sound",
+        wide(
+            pick_badge(
+                cx,
+                icons,
+                "speaker-high",
+                swiftly_l10n::tr("Ton"),
+                &sound_label(&s.sel.audio_options(&rules), &s.sound(&rules)),
+                Some("sel.sound"),
+            ),
+            Alignment::LEADING,
         )
+        .padding(ins(0.0, touch::SPACE_LG, 0.0, touch::SPACE_LG))
     });
     let go = if n == 0 {
         swiftly_l10n::tr("Laden").to_owned()
     } else {
         swiftly_l10n::plural("%lld Folgen laden", n as i64, &[(n as i64).into()])
     };
-    let button =
-        sheet_button(cx, icons, f, "sel.go", &go, n > 0).padding(ins(0.0, 16.0, 0.0, 16.0));
-    let mut col = vec![line(), head, quality];
+    let button = load_button(cx, icons, f, "sel.go", &go, n > 0).padding(ins(
+        0.0,
+        touch::SPACE_LG,
+        0.0,
+        touch::SPACE_LG,
+    ));
+    let mut col = vec![sheet_line(), head, quality];
     col.extend(sound);
     col.push(button);
-    Node::vstack(Align::Start, Some(10.0), col).padding(ins(4.0, 0.0, 12.0, 0.0))
+    Node::vstack(Align::Start, Some(8.0), col).padding(ins(4.0, 0.0, 8.0, 0.0))
+}
+
+/// The quiet sentence of a sheet, under what it explains.
+fn note(cx: &Cx, s: &str) -> Node {
+    crate::home::text(
+        cx,
+        s,
+        forms::mac::style(forms::mac::SHEET_NOTE),
+        color::TEXT_TERTIARY,
+        None,
+        swiftly_text::Align::Start,
+    )
+}
+
+/// The footer's button (`.primary(lockedArea: raised)`): the white one with the arrow; while nothing is chosen the raised
+/// surface with quiet words, for the sheet itself has the grey of a locked button.
+fn load_button(cx: &Cx, icons: &Icons, f: &Fm, key: &str, label: &str, enabled: bool) -> Node {
+    let a11y = A11yNode::new("", Role::Button, label);
+    if enabled {
+        return forms::button(
+            cx,
+            icons,
+            f,
+            key,
+            label,
+            Some("arrow-down"),
+            true,
+            false,
+            true,
+        )
+        .a11y(a11y);
+    }
+    let ink = color::TEXT_TERTIARY;
+    let (glyph, gap) = forms::mac::BUTTON_GLYPH;
+    let (h, corner) = forms::mac::PRIMARY;
+    let words = Node::hstack(
+        Align::Center,
+        Some(gap),
+        vec![
+            icons
+                .node("arrow-down", glyph, true, color(ink))
+                .a11y_hidden(),
+            crate::home::text(
+                cx,
+                label,
+                forms::mac::style(forms::mac::BUTTON_PRIMARY),
+                ink,
+                Some(1),
+                swiftly_text::Align::Center,
+            ),
+        ],
+    );
+    wide(words, Alignment::CENTER)
+        .frame(None, Some(h), Alignment::CENTER)
+        .background(
+            Node::rect(color(color::SURFACE_RAISED), corner),
+            Alignment::CENTER,
+        )
+        .key(key)
+        .disabled(true)
+        .a11y(a11y)
 }
 
 fn season_content(cx: &Cx, icons: &Icons, env: &Env, s: &SeasonSheet) -> Node {
     let f = forms::fm(env);
-    let title = wide(
-        plain(cx, &s.series.name, 17.0, 600, color::TEXT_PRIMARY)
-            .padding(ins(14.0, 16.0, 10.0, 16.0)),
-        Alignment::LEADING,
-    );
+    let title = sheet_title(cx, &s.series.name);
+    let title_h = title.fitted_height(CLICK_W);
     let mut col = vec![title];
     if s.sel.disrupted && s.sel.all_episodes().is_empty() {
-        let hint = crate::home::text(
-            cx,
-            swiftly_l10n::tr("Der Server hat nicht geantwortet."),
-            swiftly_design::TextStyle {
-                size: dtok::TEXT_BODY_DEFAULT.size,
-                weight: 400,
-                tracking: 0.0,
-                uppercase: false,
-            },
-            color::TEXT_SECONDARY,
-            None,
-            swiftly_text::Align::Start,
-        );
-        col.push(wide(hint, Alignment::LEADING).padding(ins(0.0, 16.0, 10.0, 16.0)));
-        col.push(
-            sheet_button(
-                cx,
-                icons,
-                &f,
-                "sel.retry",
-                swiftly_l10n::tr("Erneut versuchen"),
-                true,
-            )
-            .padding(ins(0.0, 16.0, 16.0, 16.0)),
-        );
+        // `DisturbHint(spacingTop: 10)`: the pages' own words for a server that is silent.
+        let (title, text) = crate::net::page_trouble(swiftly_l10n::tr(
+            "%@ antwortet nicht. L\u{00E4}uft er noch, oder h\u{00E4}ngt das WLAN?",
+        ));
+        let hint =
+            crate::home::status_inline(cx, icons, "hard-drive-x", &title, &text, "sel.retry");
+        col.push(wide(hint, Alignment::CENTER).padding(ins(10.0, 0.0, touch::SPACE_LG, 0.0)));
     } else {
         let body = Node::vstack(
             Align::Start,
@@ -1096,45 +1283,40 @@ fn season_content(cx: &Cx, icons: &Icons, env: &Env, s: &SeasonSheet) -> Node {
             vec![series_card(cx, icons, &f, s), season_card(cx, icons, &f, s)],
         )
         .padding(ins(0.0, 0.0, 12.0, 0.0));
-        let h = s.content_h().clamp(58.0, 360.0);
-        // The card grows and shrinks with the rows (`withAnimation(Theme.leap) { contentHeight = new }`).
+        let foot = footer(cx, icons, &f, s);
+        // As tall as the cards, at most 440, and never so tall that the footer leaves the window.
+        let taken = title_h + foot.fitted_height(CLICK_W) + BOX_BOTTOM;
+        let room = env.size.h - 2.0 * BOX_MARGIN - taken;
+        let h = body
+            .fitted_height(CLICK_W)
+            .clamp(LIST_H.0, LIST_H.1)
+            .min(room.max(LIST_H.0));
+        // The card grows and shrinks with the rows (`withAnimation(Theme.sheetMotion) { contentHeight = new }`).
         col.push(
             Node::scroll(Axis::Vertical, None, body)
                 .key("season-scroll")
-                .animated_frame(None, Some(h), Alignment::TOP_LEADING, feel::leap()),
+                .animated_frame(None, Some(h), Alignment::TOP_LEADING, feel::sheet()),
         );
-        col.push(footer(cx, icons, &f, s));
+        col.push(foot);
     }
+    col.push(Node::fixed(0.0, BOX_BOTTOM));
     Node::vstack(Align::Start, Some(0.0), col)
 }
 
-/// The node of an open sheet: the dim scrim with the card in the middle, or, with an anchor, the card growing out of the
-/// button's corner (`Leap`, scale 0.94) on a clear catcher. The card heights are estimates (the engine cannot measure a
-/// child before layout); they only decide whether the card flips above the button.
+/// The node of an open sheet (`MenuAtPointer`): a menu box without a dim. It grows out of its top left corner, 18 under the
+/// click (a button without a known click: under its middle), pushed back 12 inside the window; without a spot it stands in
+/// the middle. A click beside it closes it.
 pub(crate) fn sheet_node(cx: &Cx, icons: &Icons, env: &Env, s: &Sheet) -> Node {
-    let (card, w, h) = match s {
-        Sheet::Add(a) => (
-            mac_load_panel(cx, icons, env, &a.spec, a.pick, a.sound_pick()),
-            320.0,
-            340.0,
-        ),
-        Sheet::Season(x) => (
-            raised_card(season_content(cx, icons, env, x), 420.0, &x.series.name),
-            420.0,
-            235.0 + x.content_h().clamp(58.0, 360.0),
-        ),
-    };
-    match s.anchor() {
-        Some(r) => scrim_at(
-            card,
-            swiftly_ui::popover::place(
-                Anchor::Button(r),
-                Size::new(w, h),
-                Rect::new(0.0, 0.0, env.size.w, env.size.h),
-            ),
+    match s {
+        Sheet::Add(a) => mac_load_panel(cx, icons, env, &a.spec, a.pick, a.sound_pick(), s.spot()),
+        Sheet::Season(x) => box_at(
+            season_content(cx, icons, env, x),
+            &x.series.name,
+            "season-box",
+            s.spot(),
             env,
+            "load.close",
         ),
-        None => scrim(card),
     }
 }
 

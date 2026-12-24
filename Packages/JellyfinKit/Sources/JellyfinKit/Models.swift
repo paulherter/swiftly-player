@@ -237,6 +237,12 @@ public struct Item: Codable, Sendable, Identifiable, Equatable {
         (people ?? []).filter(\.isCast)
     }
 
+    /// A library of books or photos: the player shows neither, on no server. Only these named
+    /// kinds: a mixed library comes without a kind and home videos have their own, both stay.
+    public var isBooksOrPhotos: Bool {
+        ["books", "photos"].contains(collectionType?.lowercased() ?? "")
+    }
+
     /// Series, season or collection; has no media file of its own.
     public var isContainer: Bool {
         ["Series", "Season", "BoxSet", "Folder", "CollectionFolder"].contains(type ?? "")
@@ -296,18 +302,12 @@ public struct Item: Codable, Sendable, Identifiable, Equatable {
             if let number = indexNumber { return translated("Staffel \(number)") }
             return name
         case "Series":
-            // `ChildCount` here is **not** the number of seasons.
-            //
-            // `Items/Latest` groups new episodes under their series, and the number
-            // belongs to that group: this many episodes are new. Labeled as seasons, a
-            // series with two seasons read "8 Staffeln" because eight episodes had
-            // been added.
-            //
-            // The server does not say in this response which season it was.
+            // The core's rule (`arrivals_line` in swiftly-rules): a series' `ChildCount` counts its seasons. It read
+            // "N neue Folgen" here once, which users reported as wrong (F-24).
             guard let count = childCount, count > 0 else {
                 return productionYear.map(String.init)
             }
-            return translated("\(count) neue Folgen")
+            return translated("\(count) Staffeln")
         default:
             return productionYear.map(String.init)
         }

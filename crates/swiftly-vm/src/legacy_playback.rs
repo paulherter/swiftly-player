@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use swiftly_images::{ImageAddress, ImageKind as Art, ImageMetric};
+use swiftly_images::{ImageKind as Art, ImageMetric};
 use swiftly_jellyfin::TrackIndices;
-use swiftly_model::{MediaSource, MediaStream};
+use swiftly_l10n::Translator;
+use swiftly_model::{DeliveryMethod, MediaSource, MediaStream};
 use swiftly_net::{ErrorKind, HttpTransport};
 use swiftly_playback::device_profile::Flavour;
 use swiftly_playback::original_audio;
@@ -35,6 +36,7 @@ use crate::play_display::{PlayDisplay, play_display};
 use crate::player_start::{
     NextSource, ReadyStart, StartAnswer, StartRequest, StartSettings, play_start,
 };
+use crate::plex::ImageAddresses;
 
 /// One track as the engine reports it (`TrackInput`).
 #[derive(Deserialize)]
@@ -123,6 +125,20 @@ pub(crate) struct State {
     pub(crate) without_next: bool,
     /// The last tech-badge measurement (`Kern._counter`); `tech_fixed` clears it.
     pub(crate) counter: Option<swiftly_rules::counter::Counter>,
+    /// What the engine reports about a stored file it plays (`file_tracks_set`): a file on the device has no server
+    /// description, so the tech badge describes these real tracks. Cleared when another title opens.
+    pub(crate) stored_file: Option<StoredFile>,
+}
+
+/// The real tracks of a stored file as its engine reads them (`LegacyPlayback::file_tracks_set`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoredFile {
+    /// The picture track: codec in the server's spelling (`h264`), size, frame rate.
+    pub video: MediaStream,
+    /// The sound track that plays; `None` without one.
+    pub audio: Option<MediaStream>,
+    /// The file's size in bytes.
+    pub size: Option<i64>,
 }
 
 /// The open title of one account.
@@ -132,7 +148,7 @@ pub struct LegacyPlayback<T: HttpTransport + 'static> {
     pub(crate) account: AccountRef,
     /// The Jellyfin client; `None` for Plex (no trickplay sheets there).
     pub(crate) client: Option<Arc<Client<T>>>,
-    pub(crate) addresses: ImageAddress,
+    pub(crate) addresses: ImageAddresses,
     pub(crate) words: LabelWords,
     pub(crate) state: Mutex<State>,
     pub(crate) run: Arc<crate::legacy_playback_run::Run>,
@@ -306,7 +322,9 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
         desk: Arc<crate::ReportDesk>,
     ) -> Result<Self, ErrorKind> {
         let source = build_source(transport, host, account)?;
-        let addresses = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;
+        let addresses = source
+            .image_addresses()
+            .ok_or(ErrorKind::NotAuthenticated)?;
         let client = match source {
             Source::Jellyfin(client) | Source::Engine(client, _) => Some(client),
             _ => None,
@@ -339,6 +357,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
                 live: crate::legacy_playback_run::Live::new(),
                 without_next: false,
                 counter: None,
+                stored_file: None,
             }),
             run: Arc::new(crate::legacy_playback_run::Run::new(desk)),
         })
@@ -358,11 +377,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
     /// ([`crate::player_menu::build`]): every platform lists the same speeds and steps. `tempo` is the speed the host plays at,
     /// `offset_ms` the subtitle offset it applies (positive: the text comes later).
     pub fn menu(&self, tempo: f32, offset_ms: i64) -> crate::PlayerMenu {
-        crate::player_menu::build(
-            tempo,
-            offset_ms,
-            crate::decimal_separator(self.host.locale.language()),
-        )
+        crate::player_menu::build(tempo, offset_ms, self.host.locale.language())
     }
 
     /// The offset after one step button (`step_ms` from the menu's rows): clamped and rounded like the player view model.
@@ -614,7 +629,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             ready.plan.method,
             ready.plan.source.as_ref(),
             ready.next.as_ref(),
-            Some(&self.addresses),
+            Some(&self.addresses.now()),
             self.host.locale.clone(),
         );
         Ok((ready, display))
@@ -643,6 +658,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             s.live = crate::legacy_playback_run::Live::new();
             s.display = Some(display);
             s.ready = Some(ready);
+            s.stored_file = None;
         });
     }
 
@@ -682,9 +698,9 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             item,
             start_at: 0.0,
             source: None,
-            streams: crate::subtitle_sidecar::streams(&std::path::PathBuf::from(format!(
-                "{path}.untertitel"
-            ))),
+            streams: crate::subtitle_sidecar::streams(&std::path::PathBuf::from(
+                [path, ".untertitel"].concat(),
+            )),
             audio: None,
             subtitle: -1,
             subtitle_files: slab_subtitle_files(path),
@@ -711,7 +727,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             ready.plan.method,
             ready.source.as_ref(),
             ready.next.as_ref(),
-            Some(&self.addresses),
+            Some(&self.addresses.now()),
             self.host.locale.clone(),
         )
     }
@@ -1002,18 +1018,18 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
                 }
             }
             if opened.is_some() {
-                self.run.row(format!("Spuren: Untertiteldatei {} noch nicht da, wartet", opened.unwrap_or(-1)));
+                self.run.row(format!("Spuren: subtitle file {} is not there yet, waiting", opened.unwrap_or(-1)));
             } else if let Subtitle::Feed(index) = choice
                 && ut_id == -1
             {
-                self.run.row(format!("Spuren: Untertitel {index} nicht zuzuordnen, bleibt aus"));
+                self.run.row(format!("Spuren: subtitle {index} has no match, stays off"));
             }
             let optional = |list: &[Option<i64>]| {
                 format!("[{}]", list.iter().map(|o| o.map_or("nil".to_owned(), |n| format!("Optional({n})"))).collect::<Vec<_>>().join(", "))
             };
             let dash = |v: Option<i64>| v.map_or("\u{2014}".to_owned(), |n| n.to_string());
             self.run.row(format!(
-                "Spuren: Ton {} \u{b7} Untertitel {} \u{b7} Vorgaben {}/{} \u{b7} Zuordnung Ton {} Untertitel {} \u{b7} Kennungen [{}]",
+                "Spuren: audio {} \u{b7} subtitle {} \u{b7} defaults {}/{} \u{b7} matched audio {} subtitle {} \u{b7} ids [{}]",
                 // l10n:keep (debug trace row, not shown to the user)
                 audio_index.map_or("Datei".to_owned(), |n| n.to_string()),
                 match choice { Subtitle::Off => "off".to_owned(), Subtitle::Feed(i) => format!("feed({i})") },
@@ -1066,7 +1082,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             let streams = Self::source_streams(s);
             let ap: Vec<PlayerTrack> = audio_tracks.iter().map(TrackInput::track).collect();
             let z = TrackMapping::compose(&ap, &[], &streams, &[]);
-            let index = z.audio[position];
+            let index = Self::transcoded_audio(s).or(z.audio[position]);
             let imprint = index
                 // l10n:keep (Jellyfin stream type)
                 .and_then(|i| stream_of(&streams, "Audio", i))
@@ -1109,11 +1125,28 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
     pub fn audio_player_track(&self, audio: &str, index: i64) -> i64 {
         let audio_tracks = tracks(audio);
         self.locked(|s| {
+            if let Some(carried) = Self::transcoded_audio(s) {
+                // Its language and codec say nothing about which of the file's tracks it was made from.
+                return match audio_tracks.first() {
+                    Some(only) if carried == index => only.id,
+                    _ => -1,
+                };
+            }
             let streams = Self::source_streams(s);
             let ap: Vec<PlayerTrack> = audio_tracks.iter().map(TrackInput::track).collect();
             let z = TrackMapping::compose(&ap, &[], &streams, &[]);
             z.audio_position(index).map_or(-1, |p| audio_tracks[p].id)
         })
+    }
+
+    /// The server's track the open transcode carries: a converted stream holds the one sound track it was asked for.
+    /// `None` when the file itself plays.
+    fn transcoded_audio(s: &State) -> Option<i64> {
+        let ready = s.ready.as_ref()?;
+        if ready.plan.method != DeliveryMethod::Transcode {
+            return None;
+        }
+        s.chosen.audio.or(ready.audio)
     }
 
     /// `Kern.audioReloadOrder`: the viewer picked the server's track `index` and the player cannot switch to it. The
@@ -1361,6 +1394,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
     #[allow(dead_code)]
     fn picture(&self, id: &str, mark: Option<&str>) -> Option<String> {
         self.addresses
+            .now()
             .construct(id, Art::Poster, mark, ImageMetric::AtMostHigh(600))
             .map(|u| u.to_string())
     }
@@ -1372,6 +1406,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
         let words = &self.words;
         let localizer = crate::tile::Words::new(self.host.locale.clone());
         let sep = crate::decimal_separator(self.host.locale.language());
+        let translator = Translator::new(self.host.locale.clone());
         self.locked(|s| {
             s.counter = None;
             let Some(ready) = s.ready.as_ref() else { return "[]".to_owned() };
@@ -1381,56 +1416,141 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
                 "art": crate::core_words::info_art::of(tech::weight(plan.method) == tech::Weight::Good),
                 "kopf": true,
             })];
-            let join = |values: Vec<Option<String>>| {
-                let present: Vec<String> = values.into_iter().flatten().collect();
-                (!present.is_empty()).then(|| present.join(" \u{b7} "))
-            };
-            let row = |text: String, key: &str| json!({"text": text, "art": "", "schluessel": key, "kopf": false});
+            let duration = ready.item.runtime_seconds();
             if let Some(q) = plan.source.as_ref() {
                 let streams = q.media_streams.clone().unwrap_or_default();
                 let of = |kind: &str| streams.iter().find(|x| x.type_.as_deref() == Some(kind));
                 // l10n:keep (Jellyfin stream types)
                 let (video, audio, subtitle) = (of("Video"), of("Audio"), of("Subtitle"));
-                if let Some(image) = join(vec![
-                    codec_name_value(video.and_then(|v| v.codec.as_deref())),
-                    tech::image_row(video.and_then(|v| v.width), video.and_then(|v| v.height), None, None),
-                    tech::dynamics(video),
-                    if measure { tech::frame_rate(video.and_then(MediaStream::frame_rate)).map(|f| format!("{f} fps")) } else { None },
-                ]) {
-                    rows.push(row(image, "Bild"));
-                }
-                let audio_codec = codec_name_value(audio.and_then(|a| a.codec.as_deref()));
-                if audio_codec.is_some()
-                    && let Some(t) = join(vec![
-                        audio_codec,
-                        track_label::channel_word(audio.and_then(|a| a.channels)),
-                        track_label::language(audio.and_then(|a| a.language.as_deref()), words),
-                    ])
-                {
-                    rows.push(row(t, "Ton"));
-                }
-                let sub_codec = codec_name_value(subtitle.and_then(|a| a.codec.as_deref()));
-                if sub_codec.is_some()
-                    && let Some(u) = join(vec![sub_codec, track_label::language(subtitle.and_then(|a| a.language.as_deref()), words)])
-                {
-                    rows.push(row(u, "Untertitel"));
-                }
-                if let Some(container) = q.container.as_ref() {
-                    let mut text = match q.size {
-                        Some(bytes) => format!("{} \u{b7} {}", container.to_uppercase(), crate::downloads_vm::size_text(bytes, sep)),
-                        None => container.to_uppercase(),
-                    };
-                    let duration = ready.item.runtime_seconds();
-                    if let (Some(size), Some(d)) = (q.size.filter(|b| *b > 0), duration.filter(|d| *d > 1.0))
-                        && let Some(rate) = tech::bitrate(Some(size as f64 * 8.0 / d))
-                    {
-                        text.push_str(&format!(" \u{b7} \u{d8} {rate}"));
-                    }
-                    rows.push(row(text, "Datei"));
-                }
+                Self::badge_rows(&mut rows, (video, audio, subtitle), (q.container.as_deref(), q.size), duration, measure, (words, sep, &translator));
+            } else if let Some(file) = s.stored_file.as_ref() {
+                // A stored file has no server description: its own engine's tracks say what plays.
+                Self::badge_rows(&mut rows, (Some(&file.video), file.audio.as_ref(), None), (plan.container.as_deref(), file.size), duration, measure, (words, sep, &translator));
             }
             serde_json::Value::Array(rows).to_string()
         })
+    }
+
+    /// The picture, sound, subtitle and file rows of the tech badge for the tracks that play (the same text for a server source and a stored file).
+    fn badge_rows(
+        rows: &mut Vec<serde_json::Value>,
+        (video, audio, subtitle): (
+            Option<&MediaStream>,
+            Option<&MediaStream>,
+            Option<&MediaStream>,
+        ),
+        (container, size): (Option<&str>, Option<i64>),
+        duration: Option<f64>,
+        measure: bool,
+        (words, sep, translator): (
+            &dyn swiftly_playback::track_label::LabelText,
+            &str,
+            &Translator,
+        ),
+    ) {
+        use swiftly_playback::tech_details as tech;
+        let join = |values: Vec<Option<String>>| {
+            let present: Vec<String> = values.into_iter().flatten().collect();
+            (!present.is_empty()).then(|| present.join(" \u{b7} "))
+        };
+        let row = |text: String, key: &str| json!({"text": text, "art": "", "schluessel": key, "kopf": false});
+        if let Some(image) = join(vec![
+            codec_name_value(video.and_then(|v| v.codec.as_deref())),
+            tech::image_row(
+                video.and_then(|v| v.width),
+                video.and_then(|v| v.height),
+                None,
+                None,
+            ),
+            tech::dynamics(video),
+            if measure {
+                tech::frame_rate(video.and_then(MediaStream::frame_rate))
+                    .map(|f| format!("{f} fps"))
+            } else {
+                None
+            },
+        ]) {
+            rows.push(row(image, "Bild"));
+        }
+        let audio_codec = codec_name_value(audio.and_then(|a| a.codec.as_deref()));
+        if audio_codec.is_some()
+            && let Some(t) = join(vec![
+                audio_codec,
+                track_label::channel_word(audio.and_then(|a| a.channels)),
+                track_label::language(audio.and_then(|a| a.language.as_deref()), words),
+            ])
+        {
+            rows.push(row(t, "Ton"));
+        }
+        let sub_codec = codec_name_value(subtitle.and_then(|a| a.codec.as_deref()));
+        if sub_codec.is_some()
+            && let Some(u) = join(vec![
+                sub_codec,
+                track_label::language(subtitle.and_then(|a| a.language.as_deref()), words),
+            ])
+        {
+            rows.push(row(u, "Untertitel"));
+        }
+        if let Some(container) = container {
+            let mut text = match size {
+                Some(bytes) => format!(
+                    "{} \u{b7} {}",
+                    container.to_uppercase(),
+                    crate::downloads_vm::size_text(bytes, sep)
+                ),
+                None => container.to_uppercase(),
+            };
+            if let (Some(size), Some(d)) = (size.filter(|b| *b > 0), duration.filter(|d| *d > 1.0))
+                && let Some(rate) = crate::rate_text(size as f64 * 8.0 / d, translator)
+            {
+                text.push_str(&format!(" \u{b7} \u{d8} {rate}"));
+            }
+            rows.push(row(text, "Datei"));
+        }
+    }
+
+    /// `Kern.fileTracksSet`: the real tracks of the stored file that plays now, as its engine reads them (Android: Media3's
+    /// formats). The tech badge then describes the file itself, so a converted download no longer reads like the original.
+    /// `video_codec` is the server's spelling (`h264`, `hevc`); sizes and rates that are not known are 0 or less.
+    #[allow(clippy::too_many_arguments)]
+    pub fn file_tracks_set(
+        &self,
+        video_codec: &str,
+        width: i64,
+        height: i64,
+        frame_rate: f64,
+        audio_codec: &str,
+        channels: i64,
+        language: &str,
+        size: i64,
+    ) {
+        let positive = |v: i64| (v > 0).then_some(v);
+        let mut video = MediaStream {
+            codec: Some(video_codec.to_owned()).filter(|c| !c.is_empty()),
+            type_: Some("Video".to_owned()), // l10n:keep (Jellyfin stream type)
+            width: positive(width),
+            height: positive(height),
+            ..MediaStream::default()
+        };
+        let rate = (frame_rate > 1.0 && frame_rate < 250.0).then_some(frame_rate);
+        video = video.with_frame_rates(rate, rate);
+        let audio = (!audio_codec.is_empty()).then(|| MediaStream {
+            codec: Some(audio_codec.to_owned()),
+            type_: Some("Audio".to_owned()), // l10n:keep (Jellyfin stream type)
+            channels: positive(channels),
+            language: Some(language.to_owned()).filter(|l| !l.is_empty()),
+            ..MediaStream::default()
+        });
+        self.locked(|s| {
+            // Only a title that came from disk (no server source) takes it; a streamed plan keeps the server's description.
+            if s.ready.as_ref().is_some_and(|r| r.plan.source.is_none()) {
+                s.stored_file = Some(StoredFile {
+                    video,
+                    audio,
+                    size: positive(size),
+                });
+            }
+        });
     }
 
     /// `Kern.techTick`: a measurement point from VLC's counters (negative values count as 0) against the previous one;
@@ -1456,6 +1576,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |d| d.as_secs_f64());
         let (should, per_second) = self.tech_source();
+        let translator = Translator::new(self.host.locale.clone());
         self.locked(|s| {
             let Some(c) = Counter::new(raw, spot, running, s.counter.as_ref(), now) else {
                 return "{}".to_owned();
@@ -1470,11 +1591,15 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             let num = |x: f64| serde_json::Number::from_f64(x).map(serde_json::Value::Number);
             put(
                 "eingang",
-                swiftly_playback::tech_details::bitrate(c.input).map(Into::into),
+                c.input
+                    .and_then(|b| crate::rate_text(b, &translator))
+                    .map(Into::into),
             );
             put(
                 "demuxer",
-                swiftly_playback::tech_details::bitrate(c.demuxer).map(Into::into),
+                c.demuxer
+                    .and_then(|b| crate::rate_text(b, &translator))
+                    .map(Into::into),
             );
             put("zeigt", c.shows_per_second.and_then(num));
             put("gezeigt", Some(raw.shown.into()));
@@ -1504,11 +1629,15 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
                 return (-1.0, -1.0);
             };
             let q = r.plan.source.as_ref();
+            // A stored file has no server source: the tracks its engine reported stand in.
+            let file = s.stored_file.as_ref().filter(|_| q.is_none());
             let should = q
                 .and_then(MediaSource::video_track)
                 .and_then(MediaStream::frame_rate)
+                .or_else(|| file.and_then(|f| f.video.frame_rate()))
                 .unwrap_or(-1.0);
-            let per_second = match (q.and_then(|m| m.size), r.item.runtime_seconds()) {
+            let size = q.and_then(|m| m.size).or_else(|| file.and_then(|f| f.size));
+            let per_second = match (size, r.item.runtime_seconds()) {
                 (Some(size), Some(d)) if d > 0.0 => size as f64 / d,
                 _ => -1.0,
             };
@@ -1615,7 +1744,7 @@ mod slab_tests {
 /// The subtitle files that came with a download: `<file>.untertitel/<index>.<ending>` (a folder of its own, so the player
 /// does not load them twice). Sorted by index; empty when there is none.
 pub(crate) fn slab_subtitle_files(path: &str) -> Vec<SubtitleFile> {
-    let folder = std::path::PathBuf::from(format!("{path}.untertitel"));
+    let folder = std::path::PathBuf::from([path, ".untertitel"].concat());
     let mut found: Vec<SubtitleFile> = std::fs::read_dir(&folder)
         .into_iter()
         .flatten()

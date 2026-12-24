@@ -16,7 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 use swiftly_jellyfin::OwnHeader;
-use swiftly_net::{ErrorKind, HttpTransport};
+use swiftly_net::{ErrorKind, HttpTransport, Url};
 
 use crate::client::{CookieJar, NO_SESSION, SeerrClient, SeerrSessionState};
 use crate::mapping::Seerr;
@@ -105,23 +105,72 @@ pub struct SeerrServerConfig {
     /// The gateway headers (Cloudflare Access, Authelia, ...); empty for almost everyone.
     #[serde(default)]
     pub headers: Vec<OwnHeader>,
+    /// Where the address came from: `"found"` (the automatic search) or `"typed"` (a person). A value without it (older
+    /// versions, test runs, a stray sync value) is not trusted by the automatic mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// An address that can only be this device: never a Seerr of the person's media server.
+pub fn is_local_address(address: &str) -> bool {
+    let Ok(url) = Url::parse(address.trim()) else {
+        return false;
+    };
+    match url.host_str() {
+        Some(h) => {
+            let h = h
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_ascii_lowercase();
+            h == "localhost"
+                || h.ends_with(".localhost")
+                || h == "::1"
+                || h == "0.0.0.0"
+                || h.starts_with("127.")
+        }
+        None => false,
+    }
 }
 
 impl SeerrServerConfig {
-    /// A configuration from what the admin typed; `None` for an address that cannot be used.
+    /// A configuration from what a person typed; `None` for an address that cannot be used.
     pub fn typed(address: &str, headers: &[OwnHeader]) -> Option<Self> {
         Some(Self {
             address: Seerr::address(address)?,
             headers: headers.to_vec(),
+            source: Some("typed".to_string()),
         })
     }
 
-    /// The configuration a working connection implies.
+    /// A configuration from the automatic search.
+    pub fn found(address: &str) -> Option<Self> {
+        Some(Self {
+            source: Some("found".to_string()),
+            ..Self::typed(address, &[])?
+        })
+    }
+
+    /// The configuration a working connection implies (the person typed the address).
     pub fn of(access: &SeerrAccess) -> Self {
         Self {
             address: access.address.clone(),
             headers: access.headers.clone(),
+            source: Some("typed".to_string()),
         }
+    }
+
+    /// Whether the automatic mode may use it: it came from the search or from a person, and is no address of this device.
+    pub fn trusted(&self) -> bool {
+        self.source.is_some() && !is_local_address(&self.address)
+    }
+
+    /// Whether a person typed it.
+    pub fn is_typed(&self) -> bool {
+        self.source.as_deref() == Some("typed")
+    }
+
+    /// Whether the automatic search stored it.
+    pub fn is_found(&self) -> bool {
+        self.source.as_deref() == Some("found")
     }
 
     /// The value to store.
@@ -348,6 +397,20 @@ impl SeerrSetup {
         Self::NotConnected {
             entry: AddressEntry::NotSetUp,
         }
+    }
+
+    /// Whether the last question ended without a verdict of Seerr about the session or the account.
+    pub fn is_silent(&self) -> bool {
+        matches!(
+            self,
+            Self::Failed { cause, .. } if !matches!(
+                cause,
+                SignInCause::Wrong(_)
+                    | SignInCause::NoAccess(_)
+                    | SignInCause::Disabled(_)
+                    | SignInCause::NotViaMediaServer
+            )
+        )
     }
 
     /// The address row logic of any state.

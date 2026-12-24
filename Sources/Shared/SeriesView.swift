@@ -126,6 +126,7 @@ struct SeriesDetailView: View {
             await warmed.start(library: numbers)
             return
         }
+        await model.seerr.start.wait()
         let flow = SeerrTitleFlow(hub: model.seerr.hub, art: "tv", tmdb: tmdb)
         seerr = flow
         await flow.start(library: numbers)
@@ -276,6 +277,7 @@ struct SeriesDetailView: View {
         // **Refetch after the player**, and only once the end report has gone through; see
         // `AppModel.playbackEnded`. Otherwise progress and "watched" would stay at their pre-playback state.
         .catchUp(at: model.pagesRefresh) { page?.model.refresh() }
+        .asksWhenServerSilent(model, silent: page?.model.waitsForServer == true) { page?.model.askAgain() }
         // What the core tells the host to do (play, open a trailer page, hand a title to another device ...).
         .onChange(of: button?.effectSeq) { _, _ in drain() }
         .onChange(of: button?.message) { _, new in if let new { message = new } }
@@ -292,6 +294,7 @@ struct SeriesDetailView: View {
         }
         // What the core cannot know: settings, rights, devices in reach.
         .onChange(of: model.watchersShown) { _, _ in page?.send(options: model) }
+        .onChange(of: model.downloads.entries) { _, _ in page?.send(downloads: model) }
         .onChange(of: model.downloadButtonShow) { _, _ in page?.send(options: model) }
         .onChange(of: PlayOutputs.shared.targets.map(\.id)) { _, _ in page?.send(options: model) }
     }
@@ -420,10 +423,16 @@ struct SeriesDetailView: View {
             }
             if page?.model.seasons.disturbed == true && seasonList.isEmpty {
                 DisturbHint(model: model) { page?.model.load() }
+                #if !os(tvOS)
+                episodesHere
+                #endif
             } else {
                 switch part?.status {
                 case .disturbed:
                     DisturbHint(model: model) { page?.model.retryEpisodes() }
+                    #if !os(tvOS)
+                    episodesHere
+                    #endif
                 case .empty:
                     SwiftlyStatusPage(placement: .inline, text: seasonList.isEmpty ? "Keine Folgen" : "Keine Folgen in dieser Staffel")
                 case .ready:
@@ -450,6 +459,20 @@ struct SeriesDetailView: View {
     }
 
 #if !os(tvOS)
+    /// The episodes on this device, under the hint: a downloaded one always plays, also when the server is away.
+    private var episodesHere: some View {
+        let here = CoreDownloadOrder.sorted(DownloadRules.episodesHere(
+            from: model.downloads.entries, series: series.id, season: selectedSeason?.number.map { Int($0) }))
+        return VStack(spacing: 0) {
+            ForEach(here) { entry in
+                Button { episodeStart(entry.asItem, since: entry.resumeFrom) } label: {
+                    EpisodesRow(model: model, episode: entry.asItem, still: model.downloads.image(for: entry))
+                }
+                .buttonStyle(Theme.PressRow())
+            }
+        }
+    }
+
     private func episodeRow(_ row: EpisodeRow) -> some View {
         let episode = page?.episodeItem(row.id) ?? Item(id: row.id, name: row.title, type: "Episode")
         // **Offline, only the loaded episodes play** (the others said „konnte nicht geladen werden“): the rest
@@ -570,7 +593,7 @@ struct SeriesDetailView: View {
         let similar = more?.similar ?? []
         let missing = (seerr?.similar ?? []).missing(besides: page?.model.tmdbId())
         if similar.isEmpty && missing.isEmpty && more?.similarFailed == true {
-            DisturbHint(model: model) { page?.model.refresh() }
+            DisturbHint(model: model) { page?.model.askAgain() }
         } else if similar.isEmpty && missing.isEmpty && more?.similarLoads != false {
             GridPlaceholder(columns: Theme.columns(usableNow: gridWidth - 2 * Theme.margin(wide: wide),
                                                     wide: wide),
@@ -827,6 +850,8 @@ struct EpisodesRow: View {
     var ongoing = false
     /// The core's wording (`AppModel.coreServes`); `nil` shows the Swift one.
     var look: RustEpisodeLook?
+    /// The picture saved with a download, for a row without the server's.
+    var still: URL?
 
     private var watched: Bool { look?.watched ?? episode.userData?.played ?? false }
     private var loaded: DownloadItem? { model.downloads.entries(for: episode.id) }
@@ -891,7 +916,7 @@ struct EpisodesRow: View {
         // Split into named values: with the BlurHash argument the single expression no longer type-checks in time.
         let width: CGFloat = imageWidthValue
         let height: CGFloat = width * Theme.episodeHeight / Theme.episodeWidth
-        let address: URL? = look?.image ?? model.imageURL(for: episode, maxHeight: 280)
+        let address: URL? = look?.image ?? still ?? model.imageURL(for: episode, maxHeight: 280)
         let own: Double? = look?.progress ?? episode.userData?.playedPercentage.map { $0 / 100 }
         // A full bar **and** a checkmark would be the same information twice.
         let share: Double? = watched ? nil : own

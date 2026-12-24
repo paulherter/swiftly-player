@@ -45,3 +45,29 @@ fn the_servers_own_percentage_wins_and_an_unstarted_title_has_none() {
         "{t}"
     );
 }
+
+#[test]
+fn the_viewers_carry_the_episode_counts_and_the_finished_text() {
+    let net = Script::new(|r| {
+        r.url.path().ends_with("/Watchers").then(|| {
+            serde_json::json!([
+                {"UserId": "a", "UserName": "anna", "PlayCount": 3, "WatchedCount": 3, "TotalCount": 10},
+                {"UserId": "b", "UserName": "ben", "PlayCount": 10, "WatchedCount": 10, "TotalCount": 10},
+                {"UserId": "c", "UserName": "cem", "ProgressPercent": 54.6},
+                {"UserId": "d", "UserName": "dora", "PlayCount": 1},
+            ])
+            .to_string()
+        })
+    });
+    let detail = LegacyDetail::new(&net, &host(), &account("TOKEN-A")).unwrap();
+    let raw = futures_executor::block_on(detail.watchers("ser"));
+    let list: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(list[0]["watchedCount"], 3);
+    assert_eq!(list[0]["totalCount"], 10);
+    assert_eq!(list[0]["progressText"], "3 von 10 Folgen");
+    // Everything seen, or a film seen once: nothing more to say.
+    assert!(list[1].get("progressText").is_none());
+    assert_eq!(list[2]["progressText"], "55 %");
+    assert!(list[2].get("watchedCount").is_none());
+    assert!(list[3].get("progressText").is_none());
+}

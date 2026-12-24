@@ -76,6 +76,7 @@ struct EpisodeNextLayer: View {
             ZStack(alignment: .topLeading) {
                 // The gradient only fades; it does not move with the card.
                 EpisodesScrim()
+                    .swiftlyFollowsFade()
                     .opacity(detailsPresent && present ? 1 : 0)
                     .animation(detailsCurve, value: detailsPresent)
                     .allowsHitTesting(false)
@@ -91,7 +92,7 @@ struct EpisodeNextLayer: View {
                         .appMenuLook()
                         .frame(width: card.width, height: card.height)
                         .offset(x: card.minX, y: card.minY)
-                        .opacity(zoom > 0 ? 1 - zoom : (detailsPresent ? 1 : 0))
+                        .swiftlyFade(zoom > 0 ? 1 - zoom : (detailsPresent ? 1 : 0))
                         .animation(detailsCurve, value: detailsPresent)
                         .allowsHitTesting(detailsPresent && zoom == 0)
 
@@ -102,6 +103,7 @@ struct EpisodeNextLayer: View {
                     }
                     .buttonStyle(Theme.PressButton())
                     .disabled(zoom > 0)
+                    .swiftlyFollowsFade()
                     .modifier(CardsStatus(zoom: zoom, card: thumb(card), whole: g.size))
                     .accessibilityLabel(Text("Nächste Folge abspielen: \(abbreviation)"))
                     .accessibilityValue(Text("Startet in \(rest) Sekunden"))
@@ -111,7 +113,7 @@ struct EpisodeNextLayer: View {
                 .gesture(swipe, including: zoom > 0 ? .none : .all)
                 // **Only the card moves in and out**, from the right, from 94% size, with
                 // opacity.
-                .opacity(present ? 1 : 0)
+                .swiftlyFade(present)
                 .scaleEffect(zoom > 0 ? 1 : (present ? 1 : EpisodeCard.startMetric),
                              anchor: UnitPoint(x: card.midX / max(g.size.width, 1),
                                                y: card.midY / max(g.size.height, 1)))
@@ -161,6 +163,7 @@ struct EpisodeNextLayer: View {
                     let d2 = Double(drag.width * drag.width + drag.height * drag.height)
                     let v0 = d2 > 0 ? -Double(w.velocity.width * drag.width + w.velocity.height * drag.height) / d2 : 0
                     withAnimation(Theme.motionReduced ? Theme.fadeReduced
+                                  // lint-motion: allow the release keeps the finger's velocity (EpisodeCard spec)
                                   : .interpolatingSpring(mass: 1, stiffness: f.stiffness,
                                                          damping: f.damping, initialVelocity: v0)) {
                         drag = .zero

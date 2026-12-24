@@ -12,7 +12,7 @@ impl LibraryGenre {
             Some("movies") => vec!["Movie"],
             Some("tvshows") => vec!["Series"],
             Some("music") => vec!["MusicAlbum"],
-            Some("homevideos") => vec!["Video", "Photo"],
+            Some("homevideos") => vec!["Video"],
             Some("books") => vec!["Book"],
             _ => Vec::new(),
         }
@@ -81,6 +81,10 @@ mod tests {
     fn known() {
         assert_eq!(LibraryGenre::types_toward(Some("movies")), ["Movie"]);
         assert_eq!(LibraryGenre::types_toward(Some("tvshows")), ["Series"]);
+    }
+    #[test]
+    fn home_videos_show_no_photos() {
+        assert_eq!(LibraryGenre::types_toward(Some("homevideos")), ["Video"]);
     }
     #[test]
     fn recursive() {

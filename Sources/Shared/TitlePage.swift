@@ -58,6 +58,7 @@ extension TitlePage {
         .environment(\.titleOpener, nil)
         // A title opened from a place sheet is its own page: no X of the sheet in its headers.
         .environment(\.placeClose, nil)
+        .environment(\.closeOverColumn, false)
         .swiftlyZoomDestination(id: title.id)
     }
 
@@ -70,6 +71,7 @@ extension TitlePage {
         }
         .environment(\.titleOpener, nil)
         .environment(\.placeClose, nil)
+        .environment(\.closeOverColumn, false)
         .swiftlyZoomDestination(id: "\(hit.art)-\(hit.id)")
     }
 

@@ -35,6 +35,7 @@ struct LoginFlowView: View {
     var body: some View {
         page
             .task { run.begin() }
+            .searchesNetwork(for: run)
             // Opened from Settings the flow is a subpage like the others: its title, and its first arrow leaves it.
             .environment(\.loginChrome, LoginChrome(title: Self.title(for: s.entry), leave: { close() }))
             .animation(Theme.reveal, value: s.step)
@@ -57,6 +58,7 @@ struct LoginFlowView: View {
             }
             #if DEBUG
             .task(id: s.step) { await LoginWalk.step(s, run: run) }
+            .task(id: s.step) { await PlexWalk.step(run) }
             #endif
     }
 
@@ -89,6 +91,8 @@ struct LoginFlowView: View {
             LoginAddressPage(s: s, send: send) { headers in run.setHeaders(headers.headers); run.send(.connect) }
         case .checking, .found, .insecure:
             LoginCheckPage(s: s, send: send)
+        case .plexServers where s.noPlexServer:
+            LoginProblemPage(s: s, send: send)
         case .wrongKind, .unreachable, .certificate, .plexFailed, .saveFailed:
             LoginProblemPage(s: s, send: send)
         case .who:
@@ -150,6 +154,88 @@ enum LoginWalk {
             LiveRun.event(["kind": "login-code", "code": run.state.code?.code ?? ""])
         default: break
         }
+    }
+}
+
+/// **Proof walk of the Plex sign-in** (`-SwiftlyPlexWalk <profile name>`), so its pages can be judged without a pointer. It sends
+/// the intents the buttons send and nothing else, and only while the fixture server stands in for plex.tv.
+/// - `-SwiftlyPlexWalkPin 1111,1234`: the PINs typed one after the other, a digit at a time, with a pause to see the answer.
+/// - `-SwiftlyPlexWalkRetry`: presses the button of the problem page once.
+/// Every page is shot (`plex-<n>-<step>`) and every step stands in `events.jsonl` with its time.
+@MainActor
+enum PlexWalk {
+    private static var count = 0
+    private static var retried = false
+    private static var tapped = false
+    private static func arg(_ flag: String) -> String? {
+        let a = ProcessInfo.processInfo.arguments
+        guard let i = a.firstIndex(of: flag), i + 1 < a.count else { return nil }
+        return a[i + 1]
+    }
+    /// `false`: the page has gone meanwhile.
+    private static func rest(_ milliseconds: Int) async -> Bool {
+        try? await Task.sleep(for: .milliseconds(milliseconds))
+        return !Task.isCancelled
+    }
+    private static func shoot(_ name: String) async {
+        count += 1
+        await LiveRun.proofShot("plex-\(count)-\(name)")
+    }
+
+    static func step(_ run: LoginFlowRun) async {
+        guard let profile = arg("-SwiftlyPlexWalk") else { return }
+        guard TestPublicHosts.plexIsFixture else {
+            LiveRun.event(["kind": "plex-walk", "step": "refused", "why": "no fixture address"])
+            return
+        }
+        let step = run.state.step
+        LiveRun.event(["kind": "plex-walk", "step": "\(step)", "title": run.state.title, "line": run.state.line ?? "", "error": run.state.error ?? ""])
+        guard await rest(step == .welcomeIn ? 250 : 1100) else { return }
+        await shoot("\(step)")
+        guard !Task.isCancelled else { return }
+        switch step {
+        case .welcome:
+            run.send(.pickKind(kind: .plex))
+        case .plexProfiles:
+            guard let p = run.state.profiles.first(where: { $0.name == profile }) else {
+                LiveRun.event(["kind": "plex-walk", "step": "missing", "profile": profile]); return
+            }
+            run.send(.plexPickProfile(id: p.id))
+        case .plexPin:
+            for (n, pin) in (arg("-SwiftlyPlexWalkPin") ?? "").split(separator: ",").enumerated() {
+                for digit in pin where digit.isNumber {
+                    run.send(.plexPinDigit(digit: String(digit)))
+                    guard await rest(200) else { return }
+                }
+                // The wrong PIN's sentence has to stay: once while the cells shake, once long after.
+                guard await rest(600) else { return }
+                await shoot("pin-\(n + 1)-answer")
+                guard await rest(2400) else { return }
+                await shoot("pin-\(n + 1)-later")
+                LiveRun.event(["kind": "plex-walk", "step": "pin-answered", "wrong": run.state.pin?.wrong ?? false, "hint": run.state.pin?.hint ?? ""])
+            }
+        case .plexServers:
+            guard !run.state.noPlexServer, !run.state.servers.isEmpty else { retry(run, step); return }
+            guard !tapped else { return }
+            tapped = true
+            run.send(.plexTapServer(index: 0))
+            guard await rest(700) else { return }
+            await shoot("server-asked")
+            // A server that does not answer stays on this page with its sentence.
+            for _ in 0..<400 where run.state.servers.first?.connecting == true { guard await rest(100) else { return } }
+            guard await rest(500) else { return }
+            await shoot("server-answer")
+        case .plexFailed:
+            retry(run, step)
+        default: break
+        }
+    }
+
+    private static func retry(_ run: LoginFlowRun, _ step: SwiftlyCore.LoginFlowStep) {
+        guard !retried, ProcessInfo.processInfo.arguments.contains("-SwiftlyPlexWalkRetry") else { return }
+        retried = true
+        LiveRun.event(["kind": "plex-walk", "step": "retry", "from": "\(step)"])
+        run.send(.plexSearchAgain)
     }
 }
 #endif

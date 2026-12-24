@@ -36,7 +36,7 @@ import de.paulherter.swiftly.design.smoothRoundedShape
 fun BetaRedirectPage(openPlay: () -> Unit) {
     Box(Modifier.fillMaxSize().background(Theme.reason).safeDrawingPadding(), contentAlignment = Alignment.Center) {
         Column(
-            Modifier.widthIn(max = 480.dp).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 24.dp),
+            Modifier.widthIn(max = 480.dp).verticalScroll(rememberScrollState(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling()).padding(horizontal = 24.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
         ) {
             Box(Modifier.size(88.dp).clip(smoothRoundedShape(20.dp))) {

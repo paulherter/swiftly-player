@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import SwiftlyDesign
 import struct SwiftlyCore.PlayerChapters
@@ -40,11 +41,11 @@ struct BarTop<Handover: View>: View {
             #if targetEnvironment(macCatalyst)
             // The Mac window has a full screen and nothing else reached it.
             BarCircleEntry(symbol: fullOn ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                           label: fullOn ? "Vollbild beenden" : "Vollbild") {
+                           label: fullOn ? "Vollbild verlassen" : "Vollbild") {
                 MacFullScreen.playerToggle()
-                // The window takes a moment to change; read the state again afterwards (Funde-2 row 11).
-                Task { try? await Task.sleep(for: .seconds(1)); fullOn = MacFullScreen.isOn }
             }
+            // Esc, the green button and the menu change it as well, so the window says when it has (Funde-2 row 11).
+            .onReceive(MacFullScreen.changed) { _ in fullOn = MacFullScreen.isOn }
             #endif
             // The one X of player and menus (`SwiftlyCloseButton`): the menu's X sits on this spot with this look.
             SwiftlyCloseButton(label: Text("Player schließen"), icon: playerIcon, action: close)
@@ -103,6 +104,11 @@ struct BarRow<Slot: View>: View {
 #if targetEnvironment(macCatalyst)
 /// The Mac window's own full screen (green traffic light, ⌃⌘F): UIKit has no call for it, so the key AppKit window is asked.
 @MainActor enum MacFullScreen {
+    /// The window has finished entering or leaving full screen, whoever asked for it. AppKit's own notifications by name.
+    static let changed = NotificationCenter.default.publisher(for: Notification.Name("NSWindowDidEnterFullScreenNotification"))
+        .merge(with: NotificationCenter.default.publisher(for: Notification.Name("NSWindowDidExitFullScreenNotification")))
+        .receive(on: RunLoop.main)
+
     /// Whether the window is in full screen now (`NSWindowStyleMaskFullScreen`, bit 14).
     static var isOn: Bool {
         guard let type = NSClassFromString("NSApplication") as? NSObject.Type,
@@ -128,6 +134,12 @@ struct BarRow<Slot: View>: View {
         guard enteredByPlayer else { return }
         enteredByPlayer = false
         if isOn { toggle() }
+    }
+
+    /// Esc in full screen: leaves full screen (whoever entered it) and keeps the player open; the next Esc closes the player.
+    static func leave() {
+        enteredByPlayer = false
+        toggle()
     }
 
     static func toggle() {

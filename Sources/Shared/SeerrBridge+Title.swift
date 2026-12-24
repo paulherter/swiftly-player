@@ -85,7 +85,7 @@ enum SeerrTitleWarm {
 
     /// Starts (once per title) the load of the title's Seerr page.
     static func warm(hub: SwiftlyCore.SeerrHub, tmdb: Int64) {
-        guard flows[tmdb] == nil else { return }
+        guard flows[tmdb] == nil, !SeerrStartGate.deciding else { return }
         let flow = SeerrTitleFlow(hub: hub, art: "tv", tmdb: tmdb)
         flows[tmdb] = flow
         order.append(tmdb)
@@ -307,12 +307,14 @@ typealias SeerrCard = SwiftlyCore.SeerrTileCard
 extension SeerrModel {
     /// What a person did that is not on the server; empty without Seerr.
     func personCards(tmdb: Int64) async -> [SeerrCard] {
+        await start.wait()
         guard connected, await hub.ready() else { return [] }
         return (try? await SwiftlyCore.SeerrListsScreen(hub: hub).personCredits(tmdb: tmdb)) ?? []
     }
 
     /// The parts of a collection that are not on the server; empty without Seerr.
     func collectionCards(tmdb: Int64) async -> [SeerrCard] {
+        await start.wait()
         guard connected, await hub.ready() else { return [] }
         return (try? await SwiftlyCore.SeerrListsScreen(hub: hub).collectionParts(id: tmdb)) ?? []
     }

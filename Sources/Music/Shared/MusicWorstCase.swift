@@ -31,7 +31,7 @@ enum WorstCase {
     static func tiles(_ tiles: [Tile]) -> [Tile] {
         many(tiles) { t, i in
             var t = t
-            t.title = text(t.title, i); t.line = textIf(t.line, i)
+            t.rowKey += "#\(i)"; t.title = text(t.title, i); t.line = textIf(t.line, i)
             if i % 2 == 1 { t.images = nil; t.mosaic = [] }
             return t
         }
@@ -51,7 +51,7 @@ enum WorstCase {
     static func songs(_ rows: [SongRow]) -> [SongRow] {
         many(rows) { r, i in
             var r = r
-            r.id += "#\(i)"; r.title = text(r.title, i); r.line = textIf(r.line, i)
+            r.id += "#\(i)"; r.rowKey += "#\(i)"; r.title = text(r.title, i); r.line = textIf(r.line, i)
             if i % 2 == 1 { r.images = nil }
             return r
         }
@@ -66,7 +66,7 @@ enum WorstCase {
     static func cards(_ rows: [AlbumCard]) -> [AlbumCard] {
         many(rows) { r, i in
             var r = r
-            r.id += "#\(i)"; r.title = text(r.title, i); r.line = textIf(r.line, i)
+            r.id += "#\(i)"; r.rowKey += "#\(i)"; r.title = text(r.title, i); r.line = textIf(r.line, i)
             if i % 2 == 1 { r.images = nil }
             return r
         }
@@ -89,7 +89,7 @@ enum WorstCase {
         if UserDefaults.standard.bool(forKey: "MusicFake500"), var v = view, case .loaded(let head, let rows) = v.screen, !rows.isEmpty {
             let big = (0 ..< 500).map { i -> SongRow in
                 var r = rows[i % rows.count]
-                r.id += "#\(i)"; r.index = UInt32(i)
+                r.id += "#\(i)"; r.rowKey += "#\(i)"; r.index = UInt32(i)
                 return r
             }
             v.screen = .loaded(head: head, rows: big)

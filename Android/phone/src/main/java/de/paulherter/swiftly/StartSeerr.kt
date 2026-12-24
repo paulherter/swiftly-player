@@ -4,7 +4,6 @@ import de.paulherter.swiftly.tv.tvFocusLight
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,6 +25,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -41,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.focus.focusProperties
@@ -51,13 +53,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import coil3.compose.AsyncImage
+import de.paulherter.swiftly.design.LocalReduceMotion
+import de.paulherter.swiftly.design.LocalSwiftlyHaptics
+import de.paulherter.swiftly.design.SwiftlyFadeLayer
+import de.paulherter.swiftly.design.SwiftlyHaptics
+import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.animateAlphaAsState
+import de.paulherter.swiftly.design.motion
+import de.paulherter.swiftly.design.parts.SwiftlyNoticeCard
+import de.paulherter.swiftly.design.parts.SwiftlyNoticeMetric
+import de.paulherter.swiftly.design.parts.SwiftlyScrollPhysics
 import de.paulherter.swiftly.rustcore.HomeLibraryChoice
 import de.paulherter.swiftly.rustcore.SeerrArrival
 import de.paulherter.swiftly.rustcore.SeerrHomeInfo
@@ -178,6 +188,11 @@ class SeerrHomeFlow(private val app: SwiftlyApplication) {
     var info by mutableStateOf<SeerrHomeInfo?>(null)
         private set
     private var settled by mutableStateOf(false)
+    /** The profile [info] was read for. After a switch the old block can still take a press. */
+    private var owner = app.accountId()
+
+    /** The stored values and the Seerr lists are those of the profile in front (F-405): only its own block may write there. */
+    private fun inFront(who: String) = app.accountId() == who && app.settingsSync.isFront(who)
 
     private fun memoryKey() = "seerrHome-" + seerrHomeMemoryKey(app.settings.serverKey().ifEmpty { null })
     private fun remembered() = app.store.rememberValue(memoryKey()).orEmpty()
@@ -190,8 +205,9 @@ class SeerrHomeFlow(private val app: SwiftlyApplication) {
         return seerrHomePending(remembered())
     }
 
-    /** The first start of a profile waits for Seerr up to the core's budget, so the rows below do not shift (`holdsPage`). */
-    fun holdsPage() = block()?.holdsPage ?: false
+    /** The first start of a profile waits for Seerr up to the core's budget, so the rows below do not shift (`holdsPage`).
+     *  Not at a start that decides about the move to https: only Seerr waits for that. */
+    fun holdsPage() = !app.seerrStart.used && (block()?.holdsPage ?: false)
 
     /**
      * Reads the block (the page's effects call this on every change of connection, switches or order). The read runs in the
@@ -208,20 +224,24 @@ class SeerrHomeFlow(private val app: SwiftlyApplication) {
             info = null; settled = false
             return
         }
-        val lists = app.seerr.lists()
+        val who = app.accountId()
+        val stored = app.seerr.lists()
         if (!settled) {
-            withContext(Dispatchers.IO) { lists.beginHome(remembered()) }
+            withContext(Dispatchers.IO) { stored.beginHome(remembered()) }
             // What the last start showed is there at once (the core's stash, no call); the live read below replaces it.
             val stale = withContext(Dispatchers.IO) {
-                try { lists.restoreHome(dismissedRead(app), seerrArrivalOn(app), seerrRequestsOn(app)) }
+                try { stored.restoreHome(dismissedRead(app), seerrArrivalOn(app), seerrRequestsOn(app)) }
                 catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             }
-            if (stale != null && !settled && info == null) info = stale
+            if (stale != null && !settled && info == null && inFront(who)) { info = stale; owner = who }
         }
+        // The first request is below: with the session the start settles on.
+        val lists = app.seerr.ready().lists()
+        if (lists !== stored && !settled) withContext(Dispatchers.IO) { lists.beginHome(remembered()) }
         val loaded = coroutineScope {
             if (!settled) launch {
                 val gate = withContext(Dispatchers.IO) { runCatching { lists.gateHome() }.getOrNull() }
-                if (gate != null && !settled && info == null && gate.state == SeerrHomeState.PENDING) info = gate
+                if (gate != null && !settled && info == null && gate.state == SeerrHomeState.PENDING && inFront(who)) { info = gate; owner = who }
             }
             withContext(Dispatchers.IO) {
                 try {
@@ -230,6 +250,8 @@ class SeerrHomeFlow(private val app: SwiftlyApplication) {
                 } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             }
         }
+        // Another profile came in front meanwhile: the answer is not theirs.
+        if (!inFront(who)) return
         // A failed read ends the reserve, but a block already on the page stays (iOS `SeerrBridge+Home`: `info?.state != .shown`):
         // offline the page keeps what it showed and the server notice stands above it.
         if (loaded == null) { if (info?.state != SeerrHomeState.SHOWN) info = null; settled = true }
@@ -240,7 +262,7 @@ class SeerrHomeFlow(private val app: SwiftlyApplication) {
             info = null; settled = true
         } else {
             if (loaded.state != SeerrHomeState.PENDING) { app.store.remember(memoryKey(), loaded.memory); settled = true }
-            info = loaded
+            info = loaded; owner = who
             store(loaded)
         }
         // Start stands: the first Seerr read of this start (account, own requests, admin queue, discover rails) fills the
@@ -249,17 +271,22 @@ class SeerrHomeFlow(private val app: SwiftlyApplication) {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { runCatching { hub.warmUp() } }
     }
 
-    /** The X or a swipe on a card: hidden for good; the core closes the stack of fewer than two. */
+    /** The X or a swipe on a card: hidden for good; the core closes the stack of fewer than two.
+     *  A block whose profile is no longer in front does nothing: the ids would land in the next profile's list. */
     fun dismiss(requestId: Long) {
+        if (!inFront(owner)) return
         val lists = app.seerr.lists()
         val ids = lists.dismissArrival(requestId)
-        app.store.remember(dismissedKey, ids.joinToString(","))
+        dismissedWrite(app, ids)
         val next = lists.home()
+        // The next start reserves the room the block has now, not the one with the card gone.
+        app.store.remember(memoryKey(), next.memory)
         info = next
         store(next)
     }
 
     fun setExpanded(on: Boolean) {
+        if (!inFront(owner)) return
         val next = app.seerr.lists().setArrivalsExpanded(on)
         info = next
         store(next)
@@ -286,7 +313,8 @@ fun SeerrHomePartView(app: SwiftlyApplication, flow: SeerrHomeFlow, part: SeerrH
     when (part) {
         SeerrHomePart.Arrival -> if (h.arrivals.isNotEmpty() || h.attention != null) Column(
             Modifier, verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
-            if (h.arrivals.isNotEmpty()) Box(Modifier.padding(horizontal = Theme.margin(LocalWide.current))) {
+            // Wide, the card ends with the second landscape tile of the row below (iOS `arrivalWidth`).
+            if (h.arrivals.isNotEmpty()) Box(Modifier.padding(horizontal = Theme.margin(LocalWide.current)).widthIn(max = arrivalWidth(LocalWide.current))) {
                 ArrivalStack(h.arrivals, h.arrivalsExpanded, pending, app.isTv,
                     play = { a -> arrivalPlay(app, a, open) },
                     openTitle = { a -> open(Destination(a.libraryId, a.title, if (a.art == "tv") "Series" else "Movie")) },
@@ -307,9 +335,7 @@ fun SeerrHomePartView(app: SwiftlyApplication, flow: SeerrHomeFlow, part: SeerrH
                             Text(a.title, style = Theme.body.copy(fontSize = Theme.rowTitleSize, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = Theme.font)
                             Text(a.detail, style = Theme.small, color = Theme.fontVeryQuiet)
                         }
-                        if (a.count > 0) Text(a.count.toString(), style = Theme.badge.copy(fontFeatureSettings = "tnum"), color = Theme.reason,
-                            modifier = Modifier.background(Theme.warning, CircleShape)
-                                .padding(horizontal = SwiftlyTokens.Spacing.sm.dp, vertical = SwiftlyTokens.Spacing.xs.dp))
+                        SeerrCountMark(a.count.toInt())
                         Symbol(Glyph.AngleRight, 13.dp, color = Theme.font, strength = Strength.Semibold)
                     }
                 }
@@ -319,8 +345,8 @@ fun SeerrHomePartView(app: SwiftlyApplication, flow: SeerrHomeFlow, part: SeerrH
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
             de.paulherter.swiftly.design.parts.SwiftlyRailHeader(h.railTitle, titleColor = Theme.font, linkColor = Theme.fontVeryQuiet,
                 modifier = Modifier.padding(horizontal = Theme.margin(LocalWide.current)))  // iOS `RailTitle(name: info.railTitle)` (SeerrHomeBlock.swift:111)
-            LazyRow(contentPadding = PaddingValues(horizontal = Theme.margin(LocalWide.current)), horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
-                items(h.rail, key = { it.key }) { t -> SeerrCardTile(t, Modifier.width(Theme.tileWidth)) { run.launch { openSeerrCard(app, t, open) } } }
+            LazyRow(flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), contentPadding = PaddingValues(horizontal = Theme.margin(LocalWide.current)), horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
+                items(h.rail.eachOnce(), key = { it.key }) { t -> SeerrCardTile(t, Modifier.width(Theme.railsWidth(LocalWide.current))) { run.launch { openSeerrCard(app, t, open) } } }
             }
         }
     }
@@ -332,12 +358,22 @@ private fun Modifier.eatTouches(): Modifier = pointerInput(Unit) {
     }
 }
 
-private val cardHeight = 90.dp
+/** The arrival card's width: the whole row on the phone, two landscape tiles and their gap in the wide layout. */
+internal fun arrivalWidth(wide: Boolean): androidx.compose.ui.unit.Dp =
+    if (wide) homeTileSize(landscape = true, wide = true).width * 2 + Theme.tileSpacing else androidx.compose.ui.unit.Dp.Unspecified
+
+/** The TV's card. The phone's card is the shared notice: as tall as its picture, or its three lines of text in a large type. */
+private val tvCardHeight = 90.dp
 private val cardGap = 8.dp
 private val peek = 12.dp
 private val closedRoom = 8.dp
 private val footerRoom = 44.dp
 private const val shownBehind = 2
+/** `ArrivalStack.stagger`: 0.03 s from card to card, up to the fourth. */
+private const val cardStagger = 30L
+private const val staggered = 4
+/** From this share of its way out a card counts as gone (`SwipeAwayCard.leaves`). */
+private const val leaves = 0.7f
 
 /**
  * **Several "ist da" notices as a stack** (like the notification stacks of the phone). State and order live in the core
@@ -356,19 +392,40 @@ fun ArrivalStack(arrivals: List<SeerrArrival>, expanded: Boolean, pending: Boole
     val count = arrivals.size
     val stacked = count > 1
     val open = expanded && stacked
-    val spec = spring<androidx.compose.ui.unit.Dp>(dampingRatio = 0.84f, stiffness = 224f)
-    val snap = tween<androidx.compose.ui.unit.Dp>(0)
+    val calm = LocalReduceMotion.current
+    // Phone: the front card's own height, once it stands (a card without a poster is as low as its text); until then, and as skeleton, a card with a poster.
+    var measured by remember { mutableStateOf<androidx.compose.ui.unit.Dp?>(null) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val cardHeight = if (tv) tvCardHeight else measured.takeIf { !pending } ?: run {
+        val text = (SwiftlyTokens.TypeScale.labelNotice.lineHeight * 2 + SwiftlyTokens.TypeScale.captionSmall.lineHeight) *
+            density.fontScale + SwiftlyTokens.Spacing.xs
+        (maxOf(SwiftlyNoticeMetric.picture.height, text) + 2 * SwiftlyNoticeMetric.padding).dp
+    }
+    val spec = motion<androidx.compose.ui.unit.Dp>(SwiftlyMotion.Role.Emphasized)
+    val snap = androidx.compose.animation.core.snap<androidx.compose.ui.unit.Dp>()
+    // A newly measured height is no movement: room and places take it at once.
+    val heightBefore = remember { arrayOf(cardHeight) }
+    val resized = heightBefore[0] != cardHeight
+    androidx.compose.runtime.SideEffect { heightBefore[0] = cardHeight }
     val total = if (open) cardHeight * count + cardGap * (count - 1) + footerRoom else cardHeight + (if (stacked) closedRoom else 0.dp)
-    val room by animateDpAsState(total, if (pending) snap else spec, label = "arrival-room")
+    val room by animateDpAsState(total, if (pending || resized) snap else spec, label = "arrival-room")
     Box(Modifier.fillMaxWidth().height(room)) {
         arrivals.forEachIndexed { index, a ->
             androidx.compose.runtime.key(a.requestId) {
+                // Each card follows the one above it by a breath; with Reduce Motion none moves, they only fade.
+                val unfolded = heldBack(open, if (calm) 0L else cardStagger * minOf(index, staggered))
                 val behind = if (open) 0 else minOf(index, shownBehind)
-                val y by animateDpAsState(if (open) (cardHeight + cardGap) * index else peek * behind, if (pending) snap else spec, label = "arrival-y")
-                val scale by animateFloatAsState(if (open) 1f else 1f - 0.05f * behind, spring(0.84f, 224f), label = "arrival-scale")
-                val fade by animateFloatAsState(if (!open && index > shownBehind) 0f else 1f, tween(150), label = "arrival-fade")
+                val back = if (unfolded) 0 else minOf(index, shownBehind)
+                val still = pending || calm
+                val y by animateDpAsState(if (unfolded) (cardHeight + cardGap) * index else peek * back, if (still || resized) snap else spec, label = "arrival-y")
+                val scale by animateFloatAsState(if (unfolded) 1f else 1f - 0.05f * back,
+                    if (still) androidx.compose.animation.core.snap() else motion(SwiftlyMotion.Role.Emphasized), label = "arrival-scale")
+                val fade by animateAlphaAsState(if (!unfolded && index > shownBehind) 0f else 1f, motion(SwiftlyMotion.Role.Emphasized), calm, label = "arrival-fade")
                 val live = !pending && (open || index == 0)
-                Box(Modifier.zIndex((count - index).toFloat()).fillMaxWidth().height(cardHeight)
+                // Each card keeps its own height, whatever the room of the stack is.
+                val tall = if (tv || pending) Modifier.height(cardHeight) else Modifier.wrapContentHeight(Alignment.Top, unbounded = true)
+                    .onSizeChanged { if (index == 0) measured = with(density) { it.height.toDp() } }
+                Box(Modifier.zIndex((count - index).toFloat()).fillMaxWidth().then(tall)
                     .graphicsLayer { translationY = y.toPx(); scaleX = scale; scaleY = scale; transformOrigin = TransformOrigin(0.5f, 1f); alpha = fade }) {
                     ArrivalCard(a, pending, tv, live, depth = behind, lifted = stacked && !open && index < shownBehind,
                         badge = if (stacked && !open && index == 0) count else null,
@@ -377,27 +434,42 @@ fun ArrivalStack(arrivals: List<SeerrArrival>, expanded: Boolean, pending: Boole
                 }
             }
         }
-        if (open) FooterButton(Modifier.align(Alignment.BottomCenter)) { setExpanded(false) }
+        SwiftlyFadeLayer(heldBack(open, if (calm) 0L else (SwiftlyTokens.Motion.pressRowsDelay.response * 1000).toLong()),
+                         Modifier.align(Alignment.BottomCenter), motion(SwiftlyMotion.Role.Emphasized)) { FooterButton(tv, Modifier) { if (open) setExpanded(false) } }
     }
 }
 
+/** [now], reached [wait] milliseconds later (`Animation.delay`); a turn in between starts the wait again from where it is. */
 @Composable
-private fun FooterButton(modifier: Modifier, perform: () -> Unit) {
+private fun heldBack(now: Boolean, wait: Long): Boolean {
+    var held by remember { mutableStateOf(now) }
+    androidx.compose.runtime.LaunchedEffect(now, wait) { if (wait > 0) kotlinx.coroutines.delay(wait); held = now }
+    return held
+}
+
+@Composable
+private fun FooterButton(tv: Boolean, modifier: Modifier, perform: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Box(modifier.height(footerRoom).onFocusChanged { focused = it.isFocused }.clickable(onClick = perform), contentAlignment = Alignment.Center) {
-        Text(translated("Weniger anzeigen"), style = Theme.small, color = Theme.fontQuiet,
+        if (tv) Text(translated("Weniger anzeigen"), style = Theme.small, color = Theme.fontQuiet,
              modifier = Modifier.clip(CircleShape).background(Theme.area).tvFocusLight(focused, CircleShape)
                  .padding(horizontal = 14.dp, vertical = 7.dp))
+        else Box(Modifier.height(32.dp).clip(CircleShape).background(Theme.groupsArea)
+                .padding(horizontal = SwiftlyTokens.Spacing.md.dp), contentAlignment = Alignment.Center) {
+            Text(translated("Weniger anzeigen"), style = Theme.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = Theme.fontQuiet)
+        }
     }
 }
 
 @Composable
 private fun ArrivalCard(a: SeerrArrival, pending: Boolean, tv: Boolean, live: Boolean, depth: Int, lifted: Boolean, badge: Int?,
                         tap: () -> Unit, play: () -> Unit, close: () -> Unit) {
-    val shape = smoothRoundedShape(Theme.corner)
+    val shape = smoothRoundedShape(if (tv) Theme.corner else Theme.cornerCard)
     val scope = rememberCoroutineScope()
     val travel = remember { Animatable(0f) }
     var width by remember { mutableIntStateOf(1) }
+    val edge = with(androidx.compose.ui.platform.LocalDensity.current) { Theme.margin(LocalWide.current).toPx() }
+    val haptics = LocalSwiftlyHaptics.current
     var focused by remember { mutableStateOf(false) }
     // TV: the card is a focus target that holds Abspielen and the X; Compose's D-pad search never steps from it into its own children, so the
     // order card -> Abspielen -> X (and back) is set by hand.
@@ -407,18 +479,25 @@ private fun ArrivalCard(a: SeerrArrival, pending: Boolean, tv: Boolean, live: Bo
     val content by animateFloatAsState(if (pending) 0f else 1f, tween(250), label = "arrival-content")
     val swipe = if (!tv && live) Modifier.draggable(rememberDraggableState { d -> scope.launch { travel.snapTo(travel.value + d) } }, Orientation.Horizontal,
         onDragStopped = { v ->
-            val away = abs(travel.value) > width * 0.4f || abs(v) > 1800f
-            if (away) {
-                travel.animateTo(if (travel.value + v * 0.05f >= 0f) width * 1.2f else -width * 1.2f, spring(stiffness = 300f))
-                close()
-            } else travel.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 320f))
+            // The card lies between two empty fields of the page's width: it comes to rest in the field its run-out reaches, home or outside.
+            val field = width + 2 * edge
+            val rest = travel.value + SwiftlyScrollPhysics.runOut(v)
+            var gone = false
+            travel.animateTo(if (abs(rest) <= field / 2) 0f else if (rest > 0f) field else -field, SwiftlyScrollPhysics.bounce(), v) {
+                if (!gone && abs(value) > field * leaves) { gone = true; haptics.tap(SwiftlyHaptics.Weight.Light); close() }
+            }
         }) else Modifier
-    Box(Modifier.fillMaxSize().onSizeChanged { width = it.width.coerceAtLeast(1) }
+    val lift = SwiftlyTokens.Shadows.small
+    val fills = if (tv || pending) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
+    Box(fills.onSizeChanged { width = it.width.coerceAtLeast(1) }
         .offset { IntOffset(travel.value.roundToInt(), 0) }
         .then(swipe)
+        // The shadow lets the card behind read as a sheet of its own (iOS `ArrivalBanner.lifted`).
+        .then(if (lifted && !tv && !pending) Modifier.shadow((lift.blur / 2).dp, shape, clip = false,
+            ambientColor = lift.colorToken.color, spotColor = lift.colorToken.color) else Modifier)
         .clip(shape).background(Theme.area)
-        .background(Color.Black.copy(alpha = 0.10f * depth))
-        .border(1.dp, Color.White.copy(alpha = if (depth > 0) 0.12f else 0f), shape)
+        .background(Color.Black.copy(alpha = if (tv) 0.10f * depth else 0f))
+        .border(1.dp, Color.White.copy(alpha = if (tv && depth > 0) 0.12f else 0f), shape)
         .tvFocusLight(focused && tv && live, shape)
         .then(if (tv && live) Modifier.onPreviewKeyEvent { e ->
             if (focused && e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && e.key == androidx.compose.ui.input.key.Key.DirectionRight) { playReq.requestFocus(); true } else false
@@ -428,7 +507,7 @@ private fun ArrivalCard(a: SeerrArrival, pending: Boolean, tv: Boolean, live: Bo
         .then(if (live) Modifier.clickable(onClick = tap) else Modifier)
         .then(if (!live && !pending) Modifier.clearAndSetSemantics { } else Modifier)) {
         // Skeleton bars of the exact final shape; they stay until the card is opaque.
-        Row(Modifier.fillMaxSize().alpha(1f - content).padding(start = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically,
+        Row(Modifier.matchParentSize().alpha(1f - content).padding(start = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(40.dp, 60.dp).clip(smoothRoundedShape(6.dp)).background(Color.White.copy(alpha = 0.07f)))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -438,33 +517,43 @@ private fun ArrivalCard(a: SeerrArrival, pending: Boolean, tv: Boolean, live: Bo
             Box(Modifier.width(92.dp).height(30.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.07f)))
             Box(Modifier.width(28.dp))
         }
-        Row(Modifier.fillMaxSize().alpha(content).padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically,
+        if (!tv) {
+            // The shared notice card (iOS `ArrivalBanner`); behind the front card it lies a little darker, with a light edge.
+            val poster = a.poster?.takeIf { it.isNotEmpty() }
+            SwiftlyNoticeCard(a.line, translated("Abspielen"), { if (live) play() }, translated("Ausblenden"), { if (live) close() },
+                closeGlyph = { Symbol(Glyph.Cross, 13.dp, color = Theme.fontVeryQuiet, strength = Strength.Semibold) },
+                modifier = fills.alpha(content), caption = translated("Deine Anfrage"), badge = badge,
+                picture = if (poster == null) null else { { FadingPicture(tmdbImage(poster, 185), contentDescription = null, modifier = Modifier.fillMaxSize().background(Theme.raised)) } },
+                actionGlyph = AppLogin.glyph(Glyph.Play, 11f))
+            Box(Modifier.matchParentSize().stackEdge(depth, shape))
+        } else Row(Modifier.fillMaxSize().alpha(content).padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            AsyncImage(model = tmdbImage(a.poster, 185), contentDescription = a.title, contentScale = ContentScale.Crop,
-                       modifier = Modifier.size(40.dp, 60.dp).clip(smoothRoundedShape(6.dp)).background(Theme.raised))
+            FadingPicture(tmdbImage(a.poster, 185), contentDescription = a.title,
+                          modifier = Modifier.size(40.dp, 60.dp).clip(smoothRoundedShape(6.dp)).background(Theme.raised))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(a.line, style = Theme.listTitle, color = Theme.font, maxLines = 2, modifier = Modifier.weight(1f, fill = false))
                     badge?.let { Text("$it", style = Theme.small, color = Theme.fontQuiet,
                         modifier = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.10f)).padding(horizontal = 7.dp, vertical = 2.dp)) }
                 }
-                if (live) CardAction(translated("Abspielen"), play, if (tv) Modifier.focusProperties { left = cardReq; right = closeReq }.focusRequester(playReq) else Modifier)
+                if (live) CardAction(translated("Abspielen"), play, Modifier.focusProperties { left = cardReq; right = closeReq }.focusRequester(playReq))
             }
             if (live) {
-                if (tv) {
-                    // TV: the app's focus look (magnify + brighten, no ring), like the other small TV controls.
-                    de.paulherter.swiftly.tv.FocusArea(Modifier.size(44.dp).focusProperties { left = playReq }.focusRequester(closeReq), magnifier = de.paulherter.swiftly.tv.TvTheme.focusMagnifierSmall, perform = close) { focus ->
-                        Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
-                            Symbol(Glyph.Cross, 14.dp, color = if (focus) Theme.font else Theme.fontQuiet, strength = Strength.Semibold, description = translated("Ausblenden"))
-                        }
+                // TV: the app's focus look (magnify + brighten, no ring), like the other small TV controls.
+                de.paulherter.swiftly.tv.FocusArea(Modifier.size(44.dp).focusProperties { left = playReq }.focusRequester(closeReq), magnifier = de.paulherter.swiftly.tv.TvTheme.focusMagnifierSmall, perform = close) { focus ->
+                    Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
+                        Symbol(Glyph.Cross, 14.dp, color = if (focus) Theme.font else Theme.fontQuiet, strength = Strength.Semibold, description = translated("Ausblenden"))
                     }
-                } else Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = close), contentAlignment = Alignment.Center) {
-                    Symbol(Glyph.Cross, 14.dp, color = Theme.fontQuiet, strength = Strength.Semibold, description = translated("Ausblenden"))
                 }
             }
         }
     }
 }
+
+/** A card behind the front one: darker by a step for each place, with a light hairline so its edge reads on a dark page. */
+private fun Modifier.stackEdge(depth: Int, shape: androidx.compose.ui.graphics.Shape): Modifier = if (depth == 0) this else
+    background(SwiftlyTokens.Colors.baseBlack.color.copy(alpha = SwiftlyTokens.State.stackStepDim * depth), shape)
+        .border(1.dp, SwiftlyTokens.Colors.borderHairline.color, shape)
 
 @Composable
 private fun CardAction(text: String, perform: () -> Unit, modifier: Modifier = Modifier) {
@@ -491,7 +580,7 @@ fun TvSeerrPartView(app: SwiftlyApplication, flow: SeerrHomeFlow, part: SeerrHom
             de.paulherter.swiftly.tv.TvRailsTitle(h.railTitle)
             LazyRow(contentPadding = PaddingValues(horizontal = de.paulherter.swiftly.tv.TvTheme.edgePage, vertical = de.paulherter.swiftly.tv.TvTheme.railsPadding),
                     horizontalArrangement = Arrangement.spacedBy(de.paulherter.swiftly.tv.TvTheme.tileSpacing)) {
-                items(h.rail, key = { it.key }) { t ->
+                items(h.rail.eachOnce(), key = { it.key }) { t ->
                     de.paulherter.swiftly.tv.TvTile(tmdbImage(t.poster, 342), t.title, t.badge?.line) { run.launch { openSeerrCard(app, t, open) } }
                 }
             }

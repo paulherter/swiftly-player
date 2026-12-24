@@ -68,7 +68,10 @@ final class ImageTone {
     ///
     /// `nil` means "never computed", an empty array "computed, found nothing". These
     /// differ: a grayscale image must not be searched again on every open.
-    func remembered(for url: URL) -> [Double]? { known[url] }
+    func remembered(for url: URL) -> [Double]? { known[name(url)] }
+
+    /// The name without the token: a held address and the real one are the same picture.
+    private func name(_ url: URL) -> URL { URL(string: ImageKey.of(url)) ?? url }
 
     /// **The hues of a picture from its BlurHash**: no download, no waiting, known in the page's first frame (Q8: the detail
     /// page's colour came only after the picture's own tones had been fetched and computed). Empty when there is no hash.
@@ -84,21 +87,22 @@ final class ImageTone {
 
     /// Up to three hues in degrees, by weight; empty if none can be derived.
     func tones(for url: URL) async -> [Double] {
-        if let done = known[url] { return done }
-        if let running = ongoing[url] { return await running.value }
+        let name = name(url)
+        if let done = known[name] { return done }
+        if let running = ongoing[name] { return await running.value }
 
         // **Detached, not just `nonisolated`.** A plain `Task` inherits the main
         // actor, and `audioOut` ran on it despite `nonisolated`: decoding, downscaling
         // and a histogram over every pixel, in the middle of a focus change.
         let task = Task.detached(priority: .userInitiated) { () -> [Double] in
-            guard let (data, _) = try? await URLSession.shared.data(for: .withOwnHeaders(url)) else { return [] }
+            guard let (data, _) = try? await URLSession.shared.data(for: .settled(url)) else { return [] }
             return Self.audioOut(data)
         }
-        ongoing[url] = task
+        ongoing[name] = task
         let result = await task.value
-        if known[url] == nil { railsEpisode.append(url) }
-        known[url] = result
-        ongoing[url] = nil
+        if known[name] == nil { railsEpisode.append(name) }
+        known[name] = result
+        ongoing[name] = nil
         if railsEpisode.count > Self.atMost {
             let distance = railsEpisode.prefix(railsEpisode.count - Self.atMost)
             for alt in distance { known[alt] = nil }

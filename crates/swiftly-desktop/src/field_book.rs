@@ -47,6 +47,11 @@ impl<K: Copy + PartialEq> FieldBook<K> {
         self.clip = clip;
     }
 
+    /// Puts text on the clipboard that stands in no field (a marked part of a page).
+    pub fn copy(&mut self, text: &str) {
+        self.clip.set_text(text);
+    }
+
     /// Adds a field.
     pub fn add(mut self, key: K, editor: TextEditor) -> FieldBook<K> {
         self.fields.push((key, FieldState::new(editor)));

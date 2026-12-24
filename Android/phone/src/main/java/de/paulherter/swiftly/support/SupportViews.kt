@@ -1,19 +1,14 @@
 package de.paulherter.swiftly.support
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,41 +19,29 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import de.paulherter.swiftly.CardView
-import de.paulherter.swiftly.Choice
 import de.paulherter.swiftly.Destination
-import de.paulherter.swiftly.Footer
-import de.paulherter.swiftly.GroupsTitle
-import de.paulherter.swiftly.SeparatorLine
+import de.paulherter.swiftly.LocalWide
 import de.paulherter.swiftly.SettingGroup
-import de.paulherter.swiftly.SettingPage
 import de.paulherter.swiftly.SheetRequest
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.ValueRow
-import de.paulherter.swiftly.pressRow
+import de.paulherter.swiftly.readColumn
 import de.paulherter.swiftly.shared.Glyph
-import de.paulherter.swiftly.design.parts.SwiftlyPlanCard
-import androidx.compose.ui.text.font.FontWeight
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.SwiftlyNoticeCard
 import de.paulherter.swiftly.shared.SecondaryButton
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
@@ -72,9 +55,11 @@ import kotlinx.coroutines.delay
 
 /** The ask, as a sheet from below (`app.sheet`): mark, intro, then what this build offers. */
 fun supportSheetShow(app: SwiftlyApplication, fromLooks: Boolean = false) {
-    // Both builds' sheet is iOS's "Hilf Swiftly zu wachsen": full height, in the look's glow, its own X.
-    val grow = !app.isTv
-    app.sheet.value = SheetRequest(translated("Swiftly unterstützen"), emptyList(), null, heading = !grow, full = grow,
+    // The store build's sheet is iOS's "Hilf Swiftly zu wachsen": full height, in the look's glow, its own X.
+    // A build that sells nothing shows a plain sheet with its one field.
+    val keyEntry = app.support.keyEntry
+    val grow = !app.isTv && keyEntry == null
+    app.sheet.value = SheetRequest(keyEntry ?: translated("Swiftly unterstützen"), emptyList(), null, heading = !grow, full = grow,
         backdrop = if (grow) ({ GrowBackdrop(app) }) else null, content = { close ->
         if (fromLooks) {
             // Closing without a purchase ends the preview that led here (`LookTryOn`).
@@ -117,7 +102,7 @@ fun SupportPromptWatcher(app: SwiftlyApplication, ask: () -> Unit, thanks: () ->
         if (app.play.value != null || app.sheet.value != null) return@LaunchedEffect
         if (!app.isTv && app.looks.askedThisSession) return@LaunchedEffect
         // On TV "What's new" is the one big ask; the support ask waits for the next time.
-        if (app.isTv && app.looks.tvWhatsNew.value != null) return@LaunchedEffect
+        if (app.isTv && (app.looks.tvWhatsNew.value != null || app.looks.tvGift.value != null)) return@LaunchedEffect
         // No popup any more: the package's notice shows at the top of Home (phone); the sheet opens only on a tap.
         if (!app.isTv && !support.noticeOpen.value && support.decide().showsCard) {
             support.answer("shown")
@@ -151,28 +136,6 @@ fun SheetText(text: String, quiet: Boolean = true, small: Boolean = false, cente
             .copy(textAlign = if (center) TextAlign.Center else TextAlign.Start),
          color = if (quiet) (if (small) Theme.fontVeryQuiet else Theme.fontQuiet) else Theme.font,
          modifier = Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(top = top))
-}
-
-/**
- * **One tip as a choice**: symbol, name, price. Nothing is chosen at first; the chosen one carries
- * the accent edge. A tip bought before reads "Thank you" and cannot be chosen again (Play keeps
- * every tip once, acknowledged, never consumed).
- */
-@Composable
-fun TipChoice(emoji: String, title: String, price: String, chosen: Boolean, owned: Boolean, choose: () -> Unit) {
-    val shape = smoothRoundedShape(Theme.cornerField)
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(shape)
-            .background(if (chosen) Theme.raised else Theme.groupsArea)
-            .border(1.5.dp, if (chosen) Theme.accent else Color.Transparent, shape)
-            .then(if (owned) Modifier.alpha(0.55f) else Modifier.pressRow(choose))
-            .semantics(mergeDescendants = true) { role = Role.RadioButton; selected = chosen }
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(emoji, style = Theme.body.copy(fontSize = 20.sp))
-        Text(title, style = Theme.listTitle, color = Theme.font, modifier = Modifier.weight(1f))
-        Text(if (owned) translated("Danke") else price, style = Theme.body.copy(fontFeatureSettings = "tnum"),
-             color = if (chosen) Theme.font else Theme.fontQuiet)
-    }
 }
 
 // MARK: - Thanks
@@ -246,26 +209,18 @@ fun SupportHeaderHeart(app: SwiftlyApplication) {
 private var heartHasBeaten = false
 
 /**
- * **The rare notice at the top of the home page**, `SupportPrompt.decide` -> `showsCard`. A calm card, never a pop-up: it says
- * Swiftly is free and supporting is a choice. One tap on the cross closes it; "Unterstützen" opens the support sheet.
+ * **The rare notice at the top of the home page** (iOS `SupportAsk`). No pop-up: a card of the notice family that says Swiftly is
+ * free and that supporting is a choice. One tap on the cross closes it; "Unterstützen" opens the support sheet. When it shows is
+ * the core's rule (`SupportPromptWatcher`), and its showing is recorded there, so closing it needs no answer.
  */
 @Composable
 fun SupportHomeCard(app: SwiftlyApplication) {
-    val support = app.support
-    val decision = remember(support.changed.intValue, app.play.value == null, support.channel.available.value) { support.decide() }
-    // Decided again after the quiet minute, when the page has been open that long.
-    var late by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) { delay(61_000); late += 1 }
-    val now = remember(late, decision) { if (late > 0) support.decide() else decision }
-    if (!now.showsCard) return
-    // The quiet card (`SupportAsk`): the package's ask card, two buttons, no menu.
-    SwiftlyPlanCard.Ask(AppLook.colors, texts = {
-        Text(translated("Du hast mit Swiftly %lld Stunden geschaut.", now.watchedHours), style = giftFont(15f, FontWeight.SemiBold), color = Theme.font)
-        Text(translated("Wenn es dir einen Kaffee wert ist, freuen wir uns sehr."), style = giftFont(15f), color = Theme.fontQuiet)
-    }, buttons = {
-        Box(Modifier.weight(1f)) { GiftButton(translated("Unterstützen"), primary = true) { supportSheetShow(app) } }
-        Box(Modifier.weight(1f)) { GiftButton(translated("Nicht jetzt"), primary = false) { support.answer("snooze") } }
-    })
+    SwiftlyNoticeCard(
+        translated("Swiftly ist kostenlos. Wenn es dir gefällt, kannst du es freiwillig unterstützen."),
+        translated("Unterstützen"), { supportSheetShow(app) }, translated("Ausblenden"), { app.support.noticeOpen.value = false },
+        closeGlyph = { Symbol(Glyph.Cross, 13.dp, color = Theme.fontVeryQuiet, strength = Strength.Semibold) },
+        modifier = Modifier.padding(horizontal = Theme.edgeSpacing).readColumn(LocalWide.current), // the page's margin outside
+    )
 }
 
 // MARK: - Settings, About
@@ -276,7 +231,9 @@ fun SupportSettingsGroup(app: SwiftlyApplication, open: (Destination) -> Unit) {
     val support = app.support
     if (!support.available && !support.isSupporter) return
     SettingGroup("Swiftly") {
-        ValueRow(Glyph.Heart, translated("Swiftly unterstützen"), translated("Mit einem Kaffee Danke sagen"),
+        val keyEntry = support.keyEntry
+        ValueRow(if (keyEntry != null) Glyph.Keys else Glyph.Heart, keyEntry ?: translated("Swiftly unterstützen"),
+                 if (keyEntry != null) null else translated("Mit einem Kaffee Danke sagen"),
                  value = if (support.isSupporter) translated("Danke") else null) {
             if (support.isSupporter) supportThanksShow(app, open) else supportSheetShow(app)
         }
@@ -286,12 +243,13 @@ fun SupportSettingsGroup(app: SwiftlyApplication, open: (Destination) -> Unit) {
 /** The version line in Profile and Settings, with the heart and "Supporter" for supporters. */
 @Composable
 fun VersionLine(app: SwiftlyApplication, text: String, modifier: Modifier = Modifier) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
         // White at 30 percent is 2.67:1 and not allowed for text.
-        Text(text, style = Theme.small, color = Theme.fontVeryQuiet)
-        if (app.support.isSupporter) {
-            Symbol(Glyph.HeartFilled, 11.dp, color = Theme.accent)
-            Text(translated("Unterstützer"), style = Theme.small.copy(fontWeight = FontWeight.SemiBold), color = Theme.accent)
+        Text(text, style = Theme.footnote, color = Theme.fontVeryQuiet)
+        // iOS `SupporterMark`: the heart carries the accent, the word is plain text.
+        if (app.support.isSupporter) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
+            Symbol(Glyph.HeartFilled, 12.dp, color = Theme.accent)
+            Text(translated("Unterstützer"), style = Theme.footnote, color = Theme.font)
         }
     }
 }
@@ -300,11 +258,8 @@ fun VersionLine(app: SwiftlyApplication, text: String, modifier: Modifier = Modi
 @Composable
 fun BoxScope.SupporterAvatarHeart(app: SwiftlyApplication, avatar: Dp) {
     if (!app.support.isSupporter) return
-    val size = (avatar.value * 0.36f).coerceIn(14f, 22f).dp
-    Box(Modifier.align(Alignment.BottomEnd).offset(x = 2.dp, y = 2.dp).size(size).clip(CircleShape)
-            .background(Theme.reason).padding(2.dp).clip(CircleShape).background(Theme.accentQuiet)
-            .semantics { contentDescription = translated("Unterstützer") },
-        contentAlignment = Alignment.Center) {
-        Symbol(Glyph.HeartFilled, size * 0.45f, color = Theme.accent)
-    }
+    Symbol(Glyph.HeartFilled, avatar * 0.2f, color = Theme.accent, strength = Strength.Semibold,
+           modifier = Modifier.align(Alignment.BottomEnd).offset(x = avatar * 0.04f, y = avatar * 0.04f)
+               .background(Theme.groupsArea, CircleShape).padding(avatar * 0.06f)
+               .semantics { contentDescription = translated("Unterstützer") })
 }

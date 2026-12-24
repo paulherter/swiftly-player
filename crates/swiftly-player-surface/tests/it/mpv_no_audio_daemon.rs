@@ -2,6 +2,7 @@
 //! session, a test box) libmpv's PipeWire output used to hang forever in `pw_thread_loop_stop` when the engine was
 //! closed. Closing must always return and playback must carry on silently. Skips when libmpv is not installed.
 #![cfg(all(feature = "mpv", target_os = "linux"))]
+#![allow(clippy::expect_used)]
 
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -81,14 +82,17 @@ fn closing_without_an_audio_daemon_never_hangs() {
                     .args([
                         "--ignored",
                         "--exact",
-                        "child_plays_audio_and_closes",
+                        &swiftly_test_support::test_name(
+                            module_path!(),
+                            "child_plays_audio_and_closes",
+                        ),
                         "--test-threads",
                         "1",
                     ])
                     .env("XDG_RUNTIME_DIR", &runtime)
                     .env("SWIFTLY_TEST_WAV", &wav)
                     .env_remove("SWIFTLY_MPV_OPTS")
-                    .stdout(Stdio::null())
+                    .stdout(Stdio::piped())
                     .stderr(Stdio::null())
                     .spawn()
                     .expect("spawn")
@@ -96,7 +100,20 @@ fn closing_without_an_audio_daemon_never_hangs() {
             .collect();
         let t0 = Instant::now();
         while !kids.is_empty() && t0.elapsed() < Duration::from_secs(20) {
-            kids.retain_mut(|k| k.try_wait().expect("wait").is_none());
+            let (done, open): (Vec<_>, Vec<_>) = kids
+                .into_iter()
+                .map(|mut k| (k.try_wait().expect("wait").is_some(), k))
+                .partition(|(done, _)| *done);
+            kids = open.into_iter().map(|(_, k)| k).collect();
+            for (_, k) in done {
+                let out = k.wait_with_output().expect("output");
+                swiftly_test_support::assert_one_test_ran(&out);
+                assert!(
+                    out.status.success(),
+                    "a child failed:\n{}",
+                    String::from_utf8_lossy(&out.stdout)
+                );
+            }
             std::thread::sleep(Duration::from_millis(100));
         }
         for mut k in kids {

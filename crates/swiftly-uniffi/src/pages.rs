@@ -118,6 +118,35 @@ pub struct PersonModel {
     client: Client,
     locale: Locale,
     hits: Mutex<Vec<SeerrHit>>,
+    loads: Newest,
+}
+
+/// Counts the loads of a page, so that only the newest lands: two changes in a row start two, and the older answer (read
+/// before the second change) may come last.
+#[derive(Default)]
+struct Newest(std::sync::atomic::AtomicU64);
+
+impl Newest {
+    fn begin(&self) -> u64 {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+    }
+    fn is(&self, load: u64) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst) == load
+    }
+}
+
+/// A next page on its way. The host may drop the call half way (Android cancels it when somebody leaves the page); the
+/// model hears of it either way, or it would wait for that page and never ask for another.
+struct NextPage<'a> {
+    vm: &'a Mutex<PersonVm>,
+    since: i64,
+    page: Option<(Vec<Item>, i64)>,
+}
+
+impl Drop for NextPage<'_> {
+    fn drop(&mut self) {
+        lock(self.vm).page_loaded(self.since, self.page.take());
+    }
 }
 
 impl PersonModel {
@@ -149,12 +178,13 @@ impl PersonModel {
             client,
             locale: host.locale.clone(),
             hits: Mutex::new(Vec::new()),
+            loads: Newest::default(),
         }))
     }
 
-    async fn page(&self, id: &str, since: i64) -> Option<(Vec<Item>, i64)> {
+    async fn page(&self, id: &str, since: i64, limit: i64) -> Option<(Vec<Item>, i64)> {
         let q = ItemsQuery {
-            limit: PERSON_PAGE_SIZE,
+            limit,
             start_index: since,
             sort_by: "ProductionYear,SortName".into(),
             sort_order: "Descending".into(),
@@ -217,9 +247,12 @@ impl PersonModel {
             lock(&self.vm).loaded_without_library();
             return Ok(self.part_of());
         }
+        let load = self.loads.begin();
         let id = lock(&self.vm).person_id().to_owned();
-        let (item, page) =
-            futures_util::future::join(self.client.item(&id), self.page(&id, 0)).await;
+        // An open page is asked for again as far as it was shown.
+        let mut size = lock(&self.vm).load_size();
+        let (item, mut page) =
+            futures_util::future::join(self.client.item(&id), self.page(&id, 0, size)).await;
         let detail = item.ok().map(|i| PersonDetail {
             born: i.premiere_date.clone().and_then(|d| dates.long_date(d)),
             places: i.production_locations.clone().unwrap_or_default(),
@@ -230,7 +263,13 @@ impl PersonModel {
                 .and_then(|m| m.get("Tmdb"))
                 .and_then(|t| t.parse().ok()),
         });
-        lock(&self.vm).loaded(detail, page);
+        while self.loads.is(load) {
+            let Some(more) = lock(&self.vm).loaded_up_to(size, detail.clone(), page) else {
+                break;
+            };
+            size = more;
+            page = self.page(&id, 0, size).await;
+        }
         Ok(self.part_of())
     }
 
@@ -276,8 +315,12 @@ impl PersonModel {
         let next = lock(&self.vm).title_visible(&id);
         if let Some(since) = next {
             let person = lock(&self.vm).person_id().to_owned();
-            let page = self.page(&person, since).await;
-            lock(&self.vm).page_loaded(since, page);
+            let mut on_its_way = NextPage {
+                vm: &self.vm,
+                since,
+                page: None,
+            };
+            on_its_way.page = self.page(&person, since, PERSON_PAGE_SIZE).await;
         }
         Ok(self.part_of())
     }
@@ -397,6 +440,13 @@ mod seerr_person_tests {
     use super::*;
 
     #[test]
+    fn only_the_newest_load_of_a_person_page_lands() {
+        let loads = Newest::default();
+        let (first, second) = (loads.begin(), loads.begin());
+        assert!(loads.is(second) && !loads.is(first));
+    }
+
+    #[test]
     fn a_seerr_cast_tile_opens_the_person_page_with_its_tmdb_id() {
         let info = seerr_cast_person(swiftly_vm::SeerrCast {
             person: 1234,
@@ -411,5 +461,122 @@ mod seerr_person_tests {
             info.image_url.as_deref(),
             Some("https://image.example/185/a.jpg")
         );
+    }
+}
+
+#[cfg(test)]
+mod person_paging_tests {
+    use super::*;
+    use crate::transport::{HttpClient, HttpFailure, NetRequest, NetResponse};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    /// A person with 150 films; while `hang` is set, a page of the filmography never comes.
+    #[derive(Default)]
+    struct Server {
+        hang: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl HttpClient for Server {
+        async fn send(&self, r: NetRequest) -> Result<NetResponse, HttpFailure> {
+            let url = swiftly_net::Url::parse(&r.url).unwrap();
+            let number = |name: &str| {
+                url.query_pairs()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .and_then(|(_, v)| v.parse::<usize>().ok())
+            };
+            let body = match number("limit") {
+                None => serde_json::json!({"Id": "p1", "Name": "Mara Brandt"}),
+                Some(limit) => {
+                    let since = number("startIndex").unwrap_or(0);
+                    if self.hang.load(Ordering::SeqCst) {
+                        std::future::pending::<()>().await;
+                    }
+                    let items: Vec<_> = (since..150.min(since + limit))
+                        .map(|n| serde_json::json!({"Id": format!("m{n}"), "Name": format!("Film {n}"), "Type": "Movie"}))
+                        .collect();
+                    serde_json::json!({"Items": items, "TotalRecordCount": 150})
+                }
+            };
+            Ok(NetResponse {
+                status: 200,
+                headers: vec![],
+                body: body.to_string().into_bytes(),
+                url: None,
+            })
+        }
+    }
+
+    struct NoDates;
+    impl DateText for NoDates {
+        fn long_date(&self, _: String) -> Option<String> {
+            None
+        }
+    }
+
+    struct NoStore;
+    impl swiftly_library::Store for NoStore {
+        fn read(&self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+        fn write(&self, _: &str, _: &[u8]) {}
+        fn remove(&self, _: &str) {}
+    }
+
+    struct Spawn;
+    impl swiftly_vm::Spawner for Spawn {
+        fn spawn(&self, task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>) {
+            drop(tokio::spawn(task));
+        }
+    }
+
+    fn model(server: &Arc<Server>) -> Arc<PersonModel> {
+        let host = Host {
+            spawner: Arc::new(Spawn),
+            clock: Arc::new(swiftly_vm::SystemClock),
+            store: Arc::new(NoStore),
+            locale: Locale::parse("en"),
+            device_name: "test".into(),
+            client_version: "1".into(),
+            zone: swiftly_vm::utc_zone(),
+            cache: None,
+        };
+        let account = AccountRef {
+            base_url: "https://person.example".into(),
+            user_id: "u1".into(),
+            token: "tok".into(),
+            server_kind: swiftly_jellyfin::ServerKind::Jellyfin,
+            device_id: "dev".into(),
+            plex_machine_id: None,
+            plex_account_token: None,
+            plex_is_local: None,
+        };
+        let transport = CoreTransport::new(Arc::clone(server) as Arc<dyn HttpClient>);
+        let person = PersonInfo {
+            id: "p1".into(),
+            name: "Mara Brandt".into(),
+            role: None,
+            kind: None,
+            image_tag: None,
+            tmdb: None,
+            image_url: None,
+        };
+        PersonModel::build(transport, &host, &account, person, None).unwrap()
+    }
+
+    /// Android asks for the next page in the scope of the page: somebody who leaves it cancels the request, and the
+    /// model is kept for the way back.
+    #[tokio::test]
+    async fn a_cancelled_next_page_does_not_end_the_filmography() {
+        let server = Arc::new(Server::default());
+        let m = model(&server);
+        assert_eq!(m.load(Arc::new(NoDates)).await.unwrap().titles.len(), 60);
+        server.hang.store(true, Ordering::SeqCst);
+        let left = tokio::time::timeout(Duration::from_millis(50), m.title_visible("m59".into()));
+        assert!(left.await.is_err(), "the page was still on its way");
+        server.hang.store(false, Ordering::SeqCst);
+        let back = m.title_visible("m59".into()).await.unwrap();
+        assert_eq!(back.titles.len(), 120);
     }
 }

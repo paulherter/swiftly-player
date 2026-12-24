@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The text field: [`FieldState`] (editor + blink clock + loupe) and [`field_content`], the editable text area with
+//! The text field: [`FieldState`] (editor + blink clock + loupe) and [`field_content`] / [`field_area`] (one line / several), the editable text area with
 //! caret, selection, selection handles on touch, preedit underline and placeholder. The chrome around it (the capsule,
 //! the magnifier, the clear button) belongs to the screen, as in the Swift search field.
 
@@ -175,8 +175,48 @@ fn at(x: f32, y: f32, w: f32, h: f32, node: Node) -> Node {
 
 /// The editable area. Its size is the text's (never zero high), so the screen can frame and align it.
 pub fn field_content(cx: &crate::cx::Cx, v: &FieldView, look: &FieldLook) -> Node {
+    content(cx, v, look, None).0
+}
+
+/// The editable area of a field with several lines (`TextField(axis: .vertical)` with `.lineLimit(min...max)`): the text
+/// wraps at `width`, the area is `lines.0` to `lines.1` lines high and shows the caret's line when there is more. Returns
+/// the area and its height.
+pub fn field_area(
+    cx: &crate::cx::Cx,
+    v: &FieldView,
+    look: &FieldLook,
+    width: f32,
+    lines: (usize, usize),
+) -> (Node, f32) {
+    let line = cx
+        .text
+        .borrow_mut()
+        .layout("M", &look.style, None, None, Align::Start)
+        .size()
+        .1;
+    let (node, h, caret_end) = content(cx, v, look, Some(width));
+    let view = h.clamp(line * lines.0 as f32, line * lines.1.max(lines.0) as f32);
+    let up = (caret_end - view).clamp(0.0, (h - view).max(0.0));
+    let node = node
+        .offset(0.0, -up, crate::anim::Motion::Instant)
+        .frame(Some(width), Some(view), Alignment::TOP_LEADING)
+        .clipped();
+    (node, view)
+}
+
+/// The text with caret, selection and composition, on one line or wrapped at `wrap`; its height and the caret's lower edge.
+fn content(
+    cx: &crate::cx::Cx,
+    v: &FieldView,
+    look: &FieldLook,
+    wrap: Option<f32>,
+) -> (Node, f32, f32) {
     let d = &v.display;
     let empty = d.text.is_empty();
+    if v.focused {
+        *cx.field_text.borrow_mut() = Some((d.text.clone(), look.style));
+        cx.field_wrap.set(wrap);
+    }
     let measured = if !empty {
         d.text.as_str()
     } else if v.placeholder.is_empty() {
@@ -187,8 +227,8 @@ pub fn field_content(cx: &crate::cx::Cx, v: &FieldView, look: &FieldLook) -> Nod
     let layout = cx
         .text
         .borrow_mut()
-        .layout(measured, &look.style, None, None, Align::Start);
-    let (tw, lh) = layout.size();
+        .layout(measured, &look.style, wrap, None, Align::Start);
+    let (tw, mut lh) = layout.size();
     let w = tw + CARET_WIDTH;
     let mut kids = Vec::new();
     if !empty {
@@ -222,13 +262,28 @@ pub fn field_content(cx: &crate::cx::Cx, v: &FieldView, look: &FieldLook) -> Nod
         (d.text.as_str(), look.text)
     };
     if !shown.is_empty() {
-        kids.push(Node::text(cx, shown, &look.style, c, Some(1), Align::Start));
+        kids.push(match wrap {
+            None => Node::text(cx, shown, &look.style, c, Some(1), Align::Start),
+            Some(w) => Node::text(cx, shown, &look.style, c, None, Align::Start).frame(
+                Some(w),
+                None,
+                Alignment::TOP_LEADING,
+            ),
+        });
     }
-    let h = look.caret_height.unwrap_or(lh);
-    let mut width = w;
+    let mut caret_end = 0.0;
+    let mut width = wrap.unwrap_or(w);
     if let (true, Some(i)) = (v.focused, d.caret) {
         let rc = layout.caret_rect(if empty { 0 } else { i }, CARET_WIDTH);
         let x = if empty { 0.0 } else { rc.x };
+        let h = look
+            .caret_height
+            .unwrap_or(if wrap.is_some() { rc.h } else { lh });
+        caret_end = rc.y + rc.h;
+        if wrap.is_some() {
+            // An empty last line has a caret before it has text.
+            lh = lh.max(caret_end);
+        }
         if v.caret_on && d.selection.start == d.selection.end {
             kids.push(at(
                 x,
@@ -238,7 +293,9 @@ pub fn field_content(cx: &crate::cx::Cx, v: &FieldView, look: &FieldLook) -> Nod
                 Node::rect(look.caret, 0.75),
             ));
         }
-        width = width.max(x + CARET_WIDTH);
+        if wrap.is_none() {
+            width = width.max(x + CARET_WIDTH);
+        }
     }
     if v.focused && v.touch && !empty && d.selection.start < d.selection.end {
         // Handles: a stem and a knob below the start, above the end (the UIKit look).
@@ -274,9 +331,49 @@ pub fn field_content(cx: &crate::cx::Cx, v: &FieldView, look: &FieldLook) -> Nod
             ));
         }
     }
-    Node::zstack(Alignment::TOP_LEADING, kids)
+    let node = Node::zstack(Alignment::TOP_LEADING, kids)
         .frame(Some(width), Some(lh), Alignment::TOP_LEADING)
-        .key(CONTENT_KEY)
+        .key(CONTENT_KEY);
+    (node, lh, caret_end)
+}
+
+/// The event of a double click `x` points right of the start of the text area of the field with the keyboard: the word
+/// there, everything in a masked field (its word borders are secret), `None` beside the text.
+///
+/// It knows no line, so a field of several lines needs [`double_click_at`].
+pub fn double_click(cx: &crate::cx::Cx, x: f32) -> Option<TextInputEvent> {
+    cx.field_wrap
+        .get()
+        .is_none()
+        .then(|| double_click_at(cx, x, 0.0))
+        .flatten()
+}
+
+/// The same for a point `x` right of and `y` under the start of the text area, in a field of one or several lines.
+pub fn double_click_at(cx: &crate::cx::Cx, x: f32, y: f32) -> Option<TextInputEvent> {
+    let wrap = cx.field_wrap.get();
+    let (text, style) = cx.field_text.borrow().clone()?;
+    if text.is_empty() {
+        return None;
+    }
+    let layout = cx
+        .text
+        .borrow_mut()
+        .layout(&text, &style, wrap, None, Align::Start);
+    if x < 0.0 || x > layout.width() {
+        return None;
+    }
+    // One line answers for its whole height and the little air around it.
+    let y = if wrap.is_some() { y } else { 0.0 };
+    let index = layout.hit_test(x, y);
+    if wrap.is_some() && x > layout.caret_rect(index, CARET_WIDTH).x + style.size {
+        // Right of the end of a short line.
+        return None;
+    }
+    if text.chars().all(|c| c == swiftly_text::MASK) {
+        return Some(TextInputEvent::SelectAll);
+    }
+    Some(TextInputEvent::SelectWord(index))
 }
 
 /// The rectangle (x, y, w, h in the content's own coordinates) the input method's candidate window anchors to: the
@@ -316,5 +413,53 @@ mod blink_wake_tests {
         // The caret really changes between `now` and the wake's neighbour.
         let at = next_blink_at(730.0, 100.0);
         assert_ne!(caret_on(at - 1.0, 100.0), caret_on(at, 100.0));
+    }
+}
+
+#[cfg(test)]
+mod area_tests {
+    use super::*;
+
+    #[test]
+    fn the_area_wraps_between_its_least_and_its_most_lines() {
+        let cx = crate::cx::Cx::deterministic();
+        let ink = Color::new(1.0, 1.0, 1.0, 1.0);
+        let look = FieldLook {
+            style: TextStyle::new(15.0, 400),
+            text: ink,
+            placeholder: ink,
+            caret: ink,
+            selection: ink,
+            caret_height: None,
+        };
+        let height = |text: &str, focused: bool| {
+            let mut st = FieldState::new(TextEditor::multi_line());
+            st.editor.set_text(text);
+            st.set_focused(focused, 0.0);
+            field_area(&cx, &st.view("", false, 0.0), &look, 200.0, (2, 4)).1
+        };
+        let two = height("", false);
+        assert!(two > 0.0);
+        assert_eq!(height("Kurz", true), two, "one line keeps the room of two");
+        let three = height("a\nb\nc", true);
+        assert!((three - two * 1.5).abs() < 0.6, "{three} beside {two}");
+        // A double click takes the word of the line it is on; without its height it takes none.
+        let line = two / 2.0;
+        let mut st = FieldState::new(TextEditor::multi_line());
+        st.editor.set_text("eins\nzwei drei");
+        st.set_focused(true, 0.0);
+        let _ = field_area(&cx, &st.view("", false, 0.0), &look, 200.0, (2, 4));
+        let Some(TextInputEvent::SelectWord(at)) = double_click_at(&cx, 4.0, line * 1.5) else {
+            panic!("a word on the second line");
+        };
+        assert!((5..=9).contains(&at), "zwei, not eins: {at}");
+        assert!(
+            double_click_at(&cx, 150.0, line * 0.5).is_none(),
+            "beside a short line"
+        );
+        assert!(double_click(&cx, 4.0).is_none());
+        // Long text wraps at the width and stops growing at four lines.
+        let long = "Der Server wird gleich neu gestartet. ".repeat(12);
+        assert!((height(&long, true) - two * 2.0).abs() < 0.01);
     }
 }

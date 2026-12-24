@@ -47,6 +47,8 @@ pub struct Shell {
     pressed: bool,
     scale: f32,
     safe: swiftly_ui::Insets,
+    /// The system asks for less motion.
+    reduce_motion: bool,
     size_pt: (f32, f32),
     last_now: f64,
     auto: Option<crate::autoplay::Autoplay>,
@@ -56,6 +58,15 @@ pub struct Shell {
     precise_until: f64,
     /// Shift is held: a vertical wheel turns sideways (AppKit does this for every app on the Mac).
     shift: bool,
+    /// The window strip of Windows and Linux (its buttons and drag area) and its state.
+    strip: Option<crate::window_strip::WindowStrip>,
+    /// The device scale the strip is measured at (logical window pixels), and the whole window in device pixels.
+    os_scale: f32,
+    full_px: (u32, u32),
+    /// The pointer in device pixels of the window, strip included.
+    raw: (f32, f32),
+    /// What the strip asked of the window and the app has not done yet.
+    strip_action: Option<crate::desk::WinAction>,
 }
 
 fn env_for(size_px: (u32, u32), scale: f32) -> Env {
@@ -87,11 +98,76 @@ impl Shell {
             pressed: false,
             scale,
             safe: swiftly_ui::Insets::default(),
+            reduce_motion: false,
             last_now: 0.0,
             auto: None,
             notch: Default::default(),
             precise_until: f64::NEG_INFINITY,
             shift: false,
+            strip: None,
+            os_scale: 1.0,
+            full_px: size_px,
+            raw: (0.0, 0.0),
+            strip_action: None,
+        }
+    }
+
+    /// The services of the screen in front.
+    fn cx(&self) -> Cx {
+        match (&self.suite, &self.home) {
+            (Some(s), _) => s.cx().clone(),
+            (None, Some(h)) => h.cx().clone(),
+            (None, None) => self.demo.cx().clone(),
+        }
+    }
+
+    /// The height of the window strip in device pixels (0 without it).
+    pub fn strip_px(&self) -> u32 {
+        if self.strip.is_some() {
+            crate::window_strip::WindowStrip::height_px(self.os_scale)
+        } else {
+            0
+        }
+    }
+
+    /// The strip's height in the points of the pages.
+    fn strip_pt(&self) -> f32 {
+        self.strip_px() as f32 / self.scale.max(0.5)
+    }
+
+    /// Whether the window strip is up.
+    pub fn strip_on(&self) -> bool {
+        self.strip.is_some()
+    }
+
+    /// Puts the window strip up or takes it away (`os_scale` is the window's device scale). The pages get the window
+    /// minus the strip.
+    pub fn set_strip(&mut self, on: bool, os_scale: f32) {
+        let was = (self.strip.is_some(), self.os_scale);
+        self.os_scale = os_scale.max(0.5);
+        if on && self.strip.is_none() {
+            let width = self.full_px.0 as f32 / self.os_scale;
+            let cx = self.cx();
+            self.strip = Some(crate::window_strip::WindowStrip::new(
+                crate::window_strip::Look::system(),
+                width,
+                self.os_scale,
+                cx,
+            ));
+        } else if !on {
+            self.strip = None;
+            self.strip_action = None;
+        }
+        crate::desk::set_strip_up(self.strip.is_some());
+        if was != (self.strip.is_some(), self.os_scale) {
+            self.resize(self.full_px, self.scale);
+        }
+    }
+
+    /// Whether the window is maximised and active (the strip's glyph and colours).
+    pub fn set_window_state(&mut self, maximized: bool, active: bool) {
+        if let Some(st) = &mut self.strip {
+            st.set_window_state(maximized, active);
         }
     }
 
@@ -166,11 +242,22 @@ impl Shell {
 
     /// What a screen reader gets for the screen in front: its title and nodes in window points.
     pub fn a11y_nodes(&self) -> (&'static str, Vec<swiftly_ui::a11y::A11yNode>) {
-        match (&self.suite, &self.home) {
+        let (title, mut nodes) = match (&self.suite, &self.home) {
             (Some(s), _) => s.a11y_nodes(),
             (None, Some(h)) => (swiftly_l10n::tr("Start"), h.a11y_nodes()),
             (None, None) => ("Swiftly", self.demo.a11y_nodes()),
+        };
+        let dy = self.strip_pt();
+        if dy > 0.0 {
+            fn down(n: &mut swiftly_ui::a11y::A11yNode, dy: f32) {
+                if let Some(b) = &mut n.bounds {
+                    b[1] += dy;
+                }
+                n.children.iter_mut().for_each(|c| down(c, dy));
+            }
+            nodes.iter_mut().for_each(|n| down(n, dy));
         }
+        (title, nodes)
     }
 
     /// A tap at a window point, as a finger or a click makes it (a screen reader activating a node).
@@ -179,6 +266,11 @@ impl Shell {
         self.cursor_moved(px, now);
         self.primary_button(true, now);
         self.primary_button(false, now + 30.0);
+    }
+
+    /// (pending, failed) picture loads (see `Suite::image_counts`).
+    pub fn image_counts(&self) -> (usize, usize) {
+        self.suite.as_ref().map_or((0, 0), |s| s.image_counts())
     }
 
     /// Fills the image page (see `Suite::fill_image_page`); how many blocks fitted.
@@ -205,16 +297,24 @@ impl Shell {
             .is_some_and(|s| s.player_fullscreen_request())
     }
 
-    /// The cursor should be hidden (player with hidden controls).
+    /// The cursor should be hidden (player with hidden controls). Over the caption strip it stays: the controls leave as
+    /// soon as the pointer goes up there, and the strip's buttons need a pointer to be hit.
     pub fn cursor_hidden(&self) -> bool {
-        self.suite
-            .as_ref()
-            .is_some_and(|s| s.player_cursor_hidden())
+        self.raw.1 >= self.strip_px() as f32
+            && self
+                .suite
+                .as_ref()
+                .is_some_and(|s| s.player_cursor_hidden())
     }
 
     /// Whether the player is open over the app.
     pub fn player_open(&self) -> bool {
         self.suite.as_ref().is_some_and(|s| s.player_open())
+    }
+
+    /// How much of the player the last frame showed (0 to 1).
+    pub fn player_shown(&self) -> f32 {
+        self.suite.as_ref().map_or(0.0, |s| s.player_shown())
     }
 
     /// A redraw that reuses the last built interface: the player brings only its video picture up to date.
@@ -318,8 +418,19 @@ impl Shell {
 
     /// The surface changed size or scale.
     pub fn resize(&mut self, size_px: (u32, u32), scale: f32) {
+        self.full_px = size_px;
+        let strip = self.strip_px();
+        if let Some(st) = &mut self.strip {
+            st.resize(
+                size_px.0 as f32 / self.os_scale,
+                self.os_scale,
+                self.reduce_motion,
+            );
+        }
+        let size_px = (size_px.0, size_px.1.saturating_sub(strip).max(1));
         let mut env = env_with(size_px, scale, self.idiom);
         env.safe = self.safe;
+        env.reduce_motion = self.reduce_motion;
         self.scale = scale;
         self.size_pt = (env.size.w, env.size.h);
         self.demo.set_env(env);
@@ -331,6 +442,14 @@ impl Shell {
         }
     }
 
+    /// The system's wish for less motion: every open page takes it at once, every later one when it opens.
+    pub fn set_reduce_motion(&mut self, on: bool) {
+        if self.reduce_motion != on {
+            self.reduce_motion = on;
+            self.resize(self.full_px, self.scale);
+        }
+    }
+
     /// Safe-area insets in points (system bars, cut-outs); applied to the next and every later `resize`.
     pub fn set_safe(&mut self, safe: swiftly_ui::Insets, size_px: (u32, u32)) {
         self.safe = safe;
@@ -339,6 +458,17 @@ impl Shell {
 
     /// The pointer moved to a physical position. A pressed button drags (a scroll or the pan of a back swipe).
     pub fn cursor_moved(&mut self, px: (f64, f64), now: f64) {
+        self.raw = (px.0 as f32, px.1 as f32);
+        let strip = self.strip_px() as f64;
+        if let Some(st) = &mut self.strip {
+            if px.1 < strip && !self.pressed {
+                st.pointer(self.raw);
+                self.cursor_left_inner(now);
+                return;
+            }
+            st.leave();
+        }
+        let px = (px.0, px.1 - strip);
         let p = (px.0 as f32 / self.scale, px.1 as f32 / self.scale);
         self.cursor = p;
         self.wheel.set_cursor(p.0, p.1);
@@ -359,6 +489,13 @@ impl Shell {
 
     /// The pointer left the window: an open press is cancelled.
     pub fn cursor_left(&mut self, now: f64) {
+        if let Some(st) = &mut self.strip {
+            st.leave();
+        }
+        self.cursor_left_inner(now);
+    }
+
+    fn cursor_left_inner(&mut self, now: f64) {
         if let Some(s) = &mut self.suite {
             s.player_pointer_left(now);
             s.pointer_leave(now);
@@ -382,6 +519,9 @@ impl Shell {
 
     /// A press whose release the OS swallowed (window drag, focus lost with the button down) is cancelled.
     pub fn release_stale(&mut self, now: f64) {
+        if let Some(st) = &mut self.strip {
+            st.cancel();
+        }
         if self.pressed && self.finger.is_none() {
             self.pressed = false;
             match (&mut self.suite, &mut self.home) {
@@ -394,6 +534,17 @@ impl Shell {
 
     /// The primary mouse button (or a touch-screen finger) went down or up at the current position.
     pub fn primary_button(&mut self, down: bool, now: f64) {
+        let strip_px = self.strip_px() as f32;
+        if let Some(st) = &mut self.strip {
+            if down && !self.pressed && self.raw.1 < strip_px {
+                self.strip_action = st.press(self.raw, now);
+                return;
+            }
+            if !down && st.holding() {
+                self.strip_action = st.release(self.raw);
+                return;
+            }
+        }
         let (x, y) = self.cursor;
         if down && self.pressed {
             // A press while one is still open: its release never came (a window drag or a focus change swallowed
@@ -402,6 +553,7 @@ impl Shell {
         }
         if down && !self.pressed {
             self.pressed = true;
+            self.cx().mouse_press.set(self.finger.is_none());
             match (&mut self.suite, &mut self.home) {
                 (Some(s), _) => s.touch_down(x, y, now),
                 (None, Some(h)) => h.touch_down(x, y, now),
@@ -430,21 +582,25 @@ impl Shell {
         self.suite.as_mut().is_some_and(|s| s.run_command(cmd, now))
     }
 
-    /// The window action the last input asked for (move, minimise, maximise, close).
+    /// The window action the player drag requested.
     pub fn take_window_action(&mut self) -> Option<crate::desk::WinAction> {
-        self.suite.as_mut().and_then(|s| s.take_window_action())
+        let action = self
+            .strip_action
+            .take()
+            .or_else(|| self.suite.as_mut().and_then(|s| s.take_window_action()));
+        // The system takes the mouse for a move: the strip's press ends there.
+        if action == Some(crate::desk::WinAction::MoveWindow)
+            && let Some(st) = &mut self.strip
+        {
+            st.cancel();
+        }
+        action
     }
 
     /// The window action the last input asked for, left in place.
     pub fn peek_window_action(&self) -> Option<crate::desk::WinAction> {
-        self.suite.as_ref().and_then(|s| s.peek_window_action())
-    }
-
-    /// The window is (no longer) maximised.
-    pub fn set_maximized(&mut self, on: bool) {
-        if let Some(s) = &mut self.suite {
-            s.set_maximized(on);
-        }
+        self.strip_action
+            .or_else(|| self.suite.as_ref().and_then(|s| s.peek_window_action()))
     }
 
     /// The window should close.
@@ -468,7 +624,9 @@ impl Shell {
     /// taps, rubber band: the same path as a pressed pointer); further fingers are ignored until it lifts, so a resting
     /// palm or a second finger never moves the page. A finger down also catches a running scroll.
     pub fn finger_id(&mut self, id: u64, phase: u8, px: (f64, f64), now: f64) {
-        let p = (px.0 as f32 / self.scale, px.1 as f32 / self.scale);
+        self.raw = (px.0 as f32, px.1 as f32);
+        let strip = self.strip_px() as f64;
+        let p = (px.0 as f32 / self.scale, (px.1 - strip) as f32 / self.scale);
         match phase {
             0 => {
                 if self.finger.is_some() {
@@ -526,6 +684,10 @@ impl Shell {
         if self.pressed {
             return;
         }
+        // Nothing scrolls on the player of another device, and a wheel turned into a drag would move its timeline.
+        if self.suite.as_ref().is_some_and(|s| s.remote_front()) {
+            return;
+        }
         // Over the player's volume control the wheel sets the volume and nothing else moves.
         let (dy, precise) = match delta {
             WheelDelta::Lines(_, y) => (y, false),
@@ -538,18 +700,13 @@ impl Shell {
             return;
         }
         let delta = self.shifted(delta);
-        // A mouse wheel notch moves the view under the pointer by the OS's profile (Windows 100 px, Linux viewport^(2/3)),
-        // clamped, with no rubber band; a touchpad keeps the Mac's momentum model below.
-        if let (WheelDelta::Lines(dx, dy), Some(s)) =
-            (delta, self.suite.as_mut().filter(|s| s.wheel_direct()))
+        // A notch uses the same distance and easing on Linux and Windows. New notches retarget the running glide.
+        if let WheelDelta::Lines(dx, dy) = delta
+            && self.suite.as_ref().is_some_and(|s| s.wheel_direct())
         {
-            let n = swiftly_motion::ScrollTuning::for_os(swiftly_motion::Os::current())
-                .notch(f64::from(self.size_pt.1)) as f32;
-            // winit: a notch away from the user is positive (content moves down); the engine adds to the offset. A notch is
-            // not a jump: it becomes a glide of the OS's smoothing time (never shorter than 150 ms) that new notches retarget.
-            let _ = s;
-            let ms = swiftly_motion::ScrollTuning::for_os(swiftly_motion::Os::current())
-                .notch_smoothing_ms;
+            let tuning = swiftly_motion::ScrollTuning::for_os(swiftly_motion::Os::current());
+            let n = tuning.notch(f64::from(self.size_pt.1)) as f32;
+            let ms = tuning.notch_smoothing_ms;
             // Windows also delivers a precision touchpad (and its OS inertia) as fractional wheel lines. That stream is
             // already shaped by the OS: apply it 1:1, clamped (no rubber band on Windows or Linux), and never smooth it a second time.
             if self.is_precise(dx, dy, now) {
@@ -654,16 +811,26 @@ impl Shell {
 
     /// What the system's input method needs now (see `crate::ime`).
     pub fn ime_state(&self) -> crate::ime::ImeState {
-        self.suite
+        let mut state = self
+            .suite
             .as_ref()
             .map(|s| s.ime_state())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Some(a) = &mut state.area {
+            a[1] += self.strip_pt();
+        }
+        state
     }
 
     /// A text-input event for the field in front (caret keys, clipboard, undo, select all). Returns whether a field
     /// used it.
     pub fn text_event(&mut self, ev: &swiftly_text::TextInputEvent) -> bool {
         self.suite.as_mut().is_some_and(|s| s.text_event(ev))
+    }
+
+    /// Copy or "select all" for a page's own text, while no field and no player is in front. Returns whether a page used it.
+    pub fn page_text_event(&mut self, ev: &swiftly_text::TextInputEvent) -> bool {
+        self.suite.as_mut().is_some_and(|s| s.page_text_event(ev))
     }
 
     /// A key for the text field in front (`--demo app`): typed text, `"\u{8}"` for Backspace, `"\n"` for Return,
@@ -687,6 +854,47 @@ impl Shell {
     /// One frame at `now` ms: wheel timers, scripted input, navigation, animations. Returns the quads and whether
     /// another frame is wanted without a new event.
     pub fn frame(&mut self, now: f64) -> (DrawList, bool) {
+        let (list, more) = self.frame_pages(now);
+        let tint = self.suite.as_ref().map(|s| s.strip_tint());
+        let dy = self.strip_pt();
+        let scale = self.scale;
+        let Some(st) = &mut self.strip else {
+            return (list, more);
+        };
+        // The pages sit under the strip: one canvas, the pages moved down, the strip on top.
+        let mut out = DrawList::new(list.width(), list.height() + dy, list.scale());
+        out.append_shifted(&list, 0.0);
+        out.shift_down(dy);
+        if let Some(t) = tint {
+            st.set_tint(t);
+        }
+        out.append_shifted(&st.frame(now, scale), 0.0);
+        (out, more || st.needs_frame())
+    }
+
+    /// The size factor the interface wants right now: the player is drawn 1:1, the pages at the Mac's scale.
+    pub fn wanted_factor(&self) -> f32 {
+        if self.player_open() {
+            crate::desk::ui_factor()
+        } else {
+            crate::desk::render_factor()
+        }
+    }
+
+    /// `frame`, but when this very frame opened or closed the player (a film that finished loading) the picture is built
+    /// again at the factor the new screen wants. Otherwise the player's first frame is drawn at the pages' 0.88 and the next
+    /// one jumps to 1:1: icons and texts start small and then grow.
+    pub fn frame_settled(&mut self, now: f64, os_scale: f32) -> (DrawList, bool) {
+        let out = self.frame(now);
+        let want = os_scale * self.wanted_factor();
+        if (want - self.scale).abs() <= f32::EPSILON {
+            return out;
+        }
+        self.resize(self.full_px, want);
+        self.frame(now)
+    }
+
+    fn frame_pages(&mut self, now: f64) -> (DrawList, bool) {
         self.last_now = now;
         // The wheel glide hands out its share of this frame to the page under the pointer.
         let (dy, dx) = (self.notch.0.take(now), self.notch.1.take(now));

@@ -95,5 +95,11 @@ struct PlaylistDirectoryTests {
     func startSelection() {
         let list = Item(id: "pl", name: "", collectionType: "playlists")
         #expect(!StartLibraries.selectable(list))
+        for kind in ["books", "photos", "Photos"] {
+            #expect(!StartLibraries.selectable(Item(id: "l", name: "", collectionType: kind)))
+        }
+        for kind in [nil, "mixed", "homevideos"] {
+            #expect(StartLibraries.selectable(Item(id: "l", name: "", collectionType: kind)))
+        }
     }
 }

@@ -22,7 +22,7 @@ extension PlexClient: MediaServer {
     /// session (if any) the account.
     static func make(session: Session?, baseURL: URL, deviceID: String, deviceName: String,
                      clientVersion: String, program: String, urlSession: URLSession,
-                     resolver: PlexClient.Resolver? = nil) -> PlexClient {
+                     resolver: PlexClient.Resolver? = nil, gate: PlexClient.Gate? = nil) -> PlexClient {
         #if os(iOS)
         let platform = "iOS"
         #elseif os(tvOS)
@@ -39,7 +39,8 @@ extension PlexClient: MediaServer {
         let identity = PlexIdentity(clientID: deviceID, product: program, version: clientVersion,
                                     platform: platform, device: platform, deviceName: deviceName)
         if let session {
-            return PlexClient(session: session, identity: identity, urlSession: urlSession, resolver: resolver)
+            return PlexClient(session: session, identity: identity, urlSession: urlSession, resolver: resolver,
+                              gate: gate)
         }
         return PlexClient(baseURL: baseURL, token: "", identity: identity, urlSession: urlSession)
     }

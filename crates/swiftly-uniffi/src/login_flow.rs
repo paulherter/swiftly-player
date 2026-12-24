@@ -10,9 +10,10 @@ use swiftly_jellyfin::{LoginCode, QuickConnectDeadline, ServerKind, Session};
 use swiftly_l10n::{Locale, Translator};
 use swiftly_model::code_wait::PollAnswer;
 use swiftly_net::{CertificateReason, ErrorKind};
+use swiftly_vm::ServerProbe;
 use swiftly_vm::login_flow::{
-    CheckedServer, Effect, Entry, Event, LoginFlow, PasswordProblem, PinInput, Secret, ServerCard,
-    Step, WhoUser,
+    CheckedServer, Effect, Entry, Event, LoginFlow, PLEX_WAIT_SECONDS, PasswordProblem, PinInput,
+    Secret, ServerCard, Step, WhoUser,
 };
 use swiftly_vm::plex_sign_in::{PlexAnswer, PlexProfileChoice, PlexServerChoice};
 use swiftly_vm::profile_pin::PinAnswer;
@@ -24,6 +25,7 @@ pub enum LoginFlowEntry {
     AddServer,
     AddAccount {
         server: String,
+        kind: ServerKind,
     },
     SignInAgain {
         user: String,
@@ -143,6 +145,9 @@ pub struct ServerCardInfo {
     pub https: bool,
     /// The address is plain http on a public host that the user allowed: the card carries the badge.
     pub insecure_badge: bool,
+    // Unique within the list of found servers, see [`WhoUserInfo`].
+    #[uniffi(default = "")]
+    pub row_key: String,
 }
 
 fn is_local_host(address: &str) -> bool {
@@ -176,6 +181,7 @@ impl From<&ServerCard> for ServerCardInfo {
             reached_local: is_local_host(&c.address),
             https,
             insecure_badge: !https && !is_local_host(&c.address),
+            row_key: c.id.clone(),
         }
     }
 }
@@ -192,14 +198,6 @@ impl From<ServerCardInfo> for ServerCard {
     }
 }
 
-/// An account whose token is gone.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct NeedsSignInInfo {
-    pub user: String,
-    pub address: String,
-    pub kind: ServerKind,
-}
-
 /// A user of the "who" row.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct WhoUserInfo {
@@ -207,6 +205,9 @@ pub struct WhoUserInfo {
     pub name: String,
     pub image: Option<String>,
     pub passwordless: bool,
+    // Unique within its list: a repeated id gets a key of its own. The core fills it in the state; an intent leaves it empty.
+    #[uniffi(default = "")]
+    pub row_key: String,
 }
 
 /// What the Plex link page shows.
@@ -224,6 +225,9 @@ pub struct LoginPlexProfile {
     pub name: String,
     pub image: Option<String>,
     pub protected: bool,
+    // Unique within its list: a repeated id gets a key of its own. The core fills it in the state; an intent leaves it empty.
+    #[uniffi(default = "")]
+    pub row_key: String,
 }
 
 /// A Plex server row.
@@ -234,6 +238,15 @@ pub struct LoginPlexServer {
     pub shared_by: Option<String>,
     pub local: bool,
     pub online: bool,
+    // Unique within its list: a repeated id gets a key of its own. The core fills it in the state; an intent leaves it empty.
+    #[uniffi(default = "")]
+    pub row_key: String,
+    // Being tried right now: the row shows its spinner and "Verbinden…". The core fills both marks in the state.
+    #[uniffi(default = false)]
+    pub connecting: bool,
+    // The last try got no answer: the row says so, a tap tries again.
+    #[uniffi(default = false)]
+    pub unreachable: bool,
 }
 
 /// The wait for a code (Quick Connect on the code page or beside the list on a TV).
@@ -317,7 +330,6 @@ pub struct LoginFlowState {
     pub working: bool,
     pub server_card: Option<ServerCardInfo>,
     pub found: Vec<ServerCardInfo>,
-    pub needs_sign_in: Vec<NeedsSignInInfo>,
     pub public_users: Vec<WhoUserInfo>,
     pub preselected_user: Option<String>,
     pub user_editable: bool,
@@ -327,8 +339,12 @@ pub struct LoginFlowState {
     /// The host of the server whose certificate did not pass, while `certificate` is set.
     pub certificate_host: Option<String>,
     pub code: Option<CodeWaitPart>,
+    /// The page shows its "Quick Connect" button: the server has it switched on and no code stands on the page yet.
+    pub quick_connect: bool,
     pub plex_link: Option<LoginPlexLink>,
     pub profiles: Vec<LoginPlexProfile>,
+    /// Empty on `PlexServers`: the account has no server. `title` and `line` say so; the page is a problem card with
+    /// "Noch mal suchen" (`PlexSearchAgain`) and "Anderes Plex-Konto" (`PlexOtherAccount`).
     pub servers: Vec<LoginPlexServer>,
     pub pin: Option<ProfilePinPart>,
     pub banner_offline: bool,
@@ -346,11 +362,6 @@ pub enum LoginFlowIntent {
     },
     PickFound {
         card: ServerCardInfo,
-    },
-    PickNeedsSignIn {
-        user: String,
-        address: String,
-        kind: ServerKind,
     },
     Discovered {
         servers: Vec<ServerCardInfo>,
@@ -479,6 +490,10 @@ pub enum LoginFlowIntent {
         offline: bool,
     },
     Back,
+    /// The seconds of `WatchPlexWait` are over; its ticket. Send it always, an old ticket does nothing.
+    PlexOverdue {
+        ticket: u32,
+    },
 }
 
 /// What the Plex run found (the answer of the Plex effects). An empty server list is the "no server" page.
@@ -582,6 +597,12 @@ pub enum LoginFlowEffect {
         kind: ServerKind,
         account_key: Option<String>,
     },
+    /// A Plex step waits for an answer: after `seconds` send `PlexOverdue` with this ticket, so no wait is endless.
+    /// Comes after the effect that asks.
+    WatchPlexWait {
+        ticket: u32,
+        seconds: u32,
+    },
 }
 
 impl From<Effect> for LoginFlowEffect {
@@ -673,12 +694,19 @@ fn who_in(u: WhoUserInfo) -> WhoUser {
     }
 }
 
-fn who_out(u: &WhoUser) -> WhoUserInfo {
+/// One row per entry, each with the `row_key` its list needs (`unique_keys` over the ids).
+fn keyed<T, R>(rows: &[T], id: fn(&T) -> &str, out: fn(&T, String) -> R) -> Vec<R> {
+    let keys = swiftly_vm::unique_keys(rows.iter().map(|r| id(r).to_owned()).collect());
+    rows.iter().zip(keys).map(|(r, key)| out(r, key)).collect()
+}
+
+fn who_out(u: &WhoUser, row_key: String) -> WhoUserInfo {
     WhoUserInfo {
         id: u.id.clone(),
         name: u.name.clone(),
         image: u.image.clone(),
         passwordless: u.passwordless,
+        row_key,
     }
 }
 
@@ -688,15 +716,6 @@ fn event_of(intent: LoginFlowIntent) -> Event {
     match intent {
         I::PickKind { kind } => Event::PickKind(kind),
         I::PickFound { card } => Event::PickFound(card.into()),
-        I::PickNeedsSignIn {
-            user,
-            address,
-            kind,
-        } => Event::PickNeedsSignIn {
-            user,
-            address,
-            kind,
-        },
         I::Discovered { servers } => {
             Event::Discovered(servers.into_iter().map(Into::into).collect())
         }
@@ -831,6 +850,7 @@ fn event_of(intent: LoginFlowIntent) -> Event {
         I::AdoptFailed => Event::AdoptFailed,
         I::Offline { offline } => Event::Offline(offline),
         I::Back => Event::Back,
+        I::PlexOverdue { ticket } => Event::PlexOverdue(ticket),
     }
 }
 
@@ -838,7 +858,7 @@ fn entry_in(e: LoginFlowEntry) -> Entry {
     match e {
         LoginFlowEntry::FirstRun => Entry::FirstRun,
         LoginFlowEntry::AddServer => Entry::AddServer,
-        LoginFlowEntry::AddAccount { server } => Entry::AddAccount { server },
+        LoginFlowEntry::AddAccount { server, kind } => Entry::AddAccount { server, kind },
         LoginFlowEntry::SignInAgain {
             user,
             address,
@@ -855,8 +875,9 @@ fn entry_out(e: &Entry) -> LoginFlowEntry {
     match e {
         Entry::FirstRun => LoginFlowEntry::FirstRun,
         Entry::AddServer => LoginFlowEntry::AddServer,
-        Entry::AddAccount { server } => LoginFlowEntry::AddAccount {
+        Entry::AddAccount { server, kind } => LoginFlowEntry::AddAccount {
             server: server.clone(),
+            kind: *kind,
         },
         Entry::SignInAgain {
             user,
@@ -896,12 +917,14 @@ impl LoginFlowModel {
     #[uniffi::constructor]
     pub fn new(entry: LoginFlowEntry, locale: String) -> Arc<Self> {
         let locale = Locale::parse(&locale);
-        let (flow, effects) = LoginFlow::start_in(entry_in(entry), locale.clone());
+        let (mut flow, effects) = LoginFlow::start_in(entry_in(entry), locale.clone());
+        let mut effects: Vec<LoginFlowEffect> = effects.into_iter().map(Into::into).collect();
+        effects.extend(plex_watch(&mut flow));
         Arc::new(Self {
             inner: Mutex::new(Inner {
                 account_key: None,
                 flow,
-                effects: effects.into_iter().map(Into::into).collect(),
+                effects,
                 translator: Translator::new(locale),
             }),
         })
@@ -957,6 +980,8 @@ impl LoginFlowModel {
                 },
                 other => other,
             }));
+        let watch = plex_watch(&mut g.flow);
+        g.effects.extend(watch);
         state_of(&g.flow, &g.translator)
     }
 
@@ -974,6 +999,15 @@ impl LoginFlowModel {
     pub fn take_effects(&self) -> Vec<LoginFlowEffect> {
         std::mem::take(&mut self.lock().effects)
     }
+}
+
+/// The end of a Plex wait that has just begun, for the host's clock.
+fn plex_watch(flow: &mut LoginFlow) -> Option<LoginFlowEffect> {
+    flow.take_plex_watch()
+        .map(|ticket| LoginFlowEffect::WatchPlexWait {
+            ticket,
+            seconds: PLEX_WAIT_SECONDS,
+        })
 }
 
 fn state_of(flow: &LoginFlow, tr: &Translator) -> LoginFlowState {
@@ -994,7 +1028,6 @@ fn state_of(flow: &LoginFlow, tr: &Translator) -> LoginFlowState {
         working: false,
         server_card: None,
         found: Vec::new(),
-        needs_sign_in: Vec::new(),
         public_users: Vec::new(),
         preselected_user: None,
         user_editable: false,
@@ -1013,6 +1046,7 @@ fn state_of(flow: &LoginFlow, tr: &Translator) -> LoginFlowState {
             expires_in: swiftly_vm::login_flow::quick_connect_expires_in(tr, c.seconds_left),
             wait_line: flow.code_wait_line(tr, c.seconds_left),
         }),
+        quick_connect: flow.offers_code(),
         plex_link: None,
         profiles: Vec::new(),
         servers: Vec::new(),
@@ -1030,21 +1064,16 @@ fn state_of(flow: &LoginFlow, tr: &Translator) -> LoginFlowState {
         kind: None,
     };
     match flow.step() {
-        Step::Welcome {
-            found,
-            needs_sign_in,
-            kind,
-        } => {
+        Step::Welcome { found, kind } => {
             s.step = LoginFlowStep::Welcome;
-            s.found = found.iter().map(Into::into).collect();
-            s.needs_sign_in = needs_sign_in
-                .iter()
-                .map(|(user, address, kind)| NeedsSignInInfo {
-                    user: user.clone(),
-                    address: address.clone(),
-                    kind: *kind,
-                })
-                .collect();
+            s.found = keyed(
+                found,
+                |c| c.id.as_str(),
+                |c, row_key| ServerCardInfo {
+                    row_key,
+                    ..c.into()
+                },
+            );
             s.kind = *kind;
         }
         Step::Address { kind, text } => {
@@ -1095,7 +1124,7 @@ fn state_of(flow: &LoginFlow, tr: &Translator) -> LoginFlowState {
             s.step = LoginFlowStep::Who;
             s.kind = Some(flow.kind());
             s.server_card = flow.checked_server().map(Into::into);
-            s.public_users = users.iter().map(who_out).collect();
+            s.public_users = keyed(users, |u| u.id.as_str(), who_out);
             s.preselected_user.clone_from(preselected);
         }
         Step::Password {
@@ -1145,7 +1174,7 @@ fn state_of(flow: &LoginFlow, tr: &Translator) -> LoginFlowState {
         Step::PlexLoading(_) => s.step = LoginFlowStep::PlexLoading,
         Step::PlexProfiles { profiles } => {
             s.step = LoginFlowStep::PlexProfiles;
-            s.profiles = profiles.iter().map(profile_out).collect();
+            s.profiles = keyed(profiles, |p| p.id.as_str(), profile_out);
         }
         Step::PlexPin {
             profile,
@@ -1153,16 +1182,20 @@ fn state_of(flow: &LoginFlow, tr: &Translator) -> LoginFlowState {
             checking,
         } => {
             s.step = LoginFlowStep::PlexPin;
-            s.profiles = vec![profile_out(profile)];
+            s.profiles = vec![profile_out(profile, profile.id.clone())];
             if let Some(p) = &mut s.pin {
                 p.wrong = *wrong;
                 p.checking = *checking;
                 p.hint = flow.pin_hint(tr);
             }
         }
-        Step::PlexServers { servers, .. } => {
+        Step::PlexServers { servers, probing } => {
             s.step = LoginFlowStep::PlexServers;
-            s.servers = servers.iter().map(server_out).collect();
+            s.servers = keyed(servers, |s| s.id.as_str(), server_out);
+            for (row, probe) in s.servers.iter_mut().zip(probing.probes()) {
+                row.connecting = probe.probing();
+                row.unreachable = *probe == ServerProbe::Unreachable;
+            }
         }
         Step::PlexFailed(problem) => {
             s.step = LoginFlowStep::PlexFailed;
@@ -1194,22 +1227,26 @@ fn state_of(flow: &LoginFlow, tr: &Translator) -> LoginFlowState {
     s
 }
 
-fn profile_out(p: &PlexProfileChoice) -> LoginPlexProfile {
+fn profile_out(p: &PlexProfileChoice, row_key: String) -> LoginPlexProfile {
     LoginPlexProfile {
         id: p.id.clone(),
         name: p.name.clone(),
         image: p.image.clone(),
         protected: p.protected,
+        row_key,
     }
 }
 
-fn server_out(p: &PlexServerChoice) -> LoginPlexServer {
+fn server_out(p: &PlexServerChoice, row_key: String) -> LoginPlexServer {
     LoginPlexServer {
         id: p.id.clone(),
         name: p.name.clone(),
         shared_by: p.shared_by.clone(),
         local: p.local,
         online: p.online,
+        row_key,
+        connecting: false,
+        unreachable: false,
     }
 }
 
@@ -1269,6 +1306,7 @@ mod tests {
                     name: n.into(),
                     image: None,
                     passwordless: false,
+                    row_key: String::new(),
                 })
                 .to_vec(),
         });
@@ -1276,6 +1314,8 @@ mod tests {
         let s = m.set_side_code(true);
         assert!(s.code.is_none());
         m.send(LoginFlowIntent::FoundShown);
+        assert!(m.set_side_code(false).quick_connect, "the button");
+        assert!(!m.set_side_code(true).quick_connect, "the panel instead");
         let s = m.state();
         assert_eq!(s.step, LoginFlowStep::Who);
         assert!(s.code.is_some(), "the panel is there at Who");
@@ -1327,6 +1367,11 @@ mod tests {
         });
         assert_eq!(s.step, LoginFlowStep::WrongKind);
         assert_eq!(s.wrong_kind, Some(ServerKind::Emby));
+        // "Andere Adresse" on that page, the way the shell presses it: back to the address page, the typed text kept.
+        let s = m.send(LoginFlowIntent::OtherAddress);
+        assert_eq!(s.step, LoginFlowStep::Address);
+        assert_eq!(s.kind, Some(ServerKind::Jellyfin));
+        assert!(s.address.contains("192.168.1.5:8096"), "{}", s.address);
     }
 
     #[test]
@@ -1425,6 +1470,9 @@ mod tests {
                     shared_by: None,
                     local: true,
                     online: true,
+                    row_key: String::new(),
+                    connecting: false,
+                    unreachable: false,
                 }],
             },
         });
@@ -1470,6 +1518,7 @@ mod tests {
                     name: "b".into(),
                     image: None,
                     protected: true,
+                    row_key: String::new(),
                 }],
             },
         });
@@ -1485,6 +1534,229 @@ mod tests {
             answer: LoginPinAnswer::Wrong,
         });
         assert!(s.pin.is_some_and(|p| p.wrong));
+        // The cells empty after the shake, the sentence stays until the next digit.
+        let p = m.send(LoginFlowIntent::PlexPinSettled).pin.unwrap();
+        assert_eq!(
+            (p.filled, p.wrong, p.hint.as_str()),
+            (0, true, "Die PIN passt nicht. Versuchs noch mal.")
+        );
+        let p = m
+            .send(LoginFlowIntent::PlexPinDigit { digit: "1".into() })
+            .pin
+            .unwrap();
+        assert_eq!((p.filled, p.wrong), (1, false));
+    }
+
+    /// A server that names the same user, profile or server twice: every row has a key of its own, the first keeps the id.
+    #[test]
+    fn a_repeated_id_gets_a_row_key_of_its_own() {
+        let m = model();
+        m.send(LoginFlowIntent::PickKind {
+            kind: ServerKind::Jellyfin,
+        });
+        m.send(LoginFlowIntent::EditAddress {
+            text: "192.168.0.2".into(),
+        });
+        m.send(LoginFlowIntent::Connect);
+        let mark = m
+            .take_effects()
+            .into_iter()
+            .find_map(|e| match e {
+                LoginFlowEffect::CheckAddress { mark, .. } => Some(mark),
+                _ => None,
+            })
+            .expect("a check effect");
+        m.send(LoginFlowIntent::CheckedOk {
+            mark,
+            kind: ServerKind::Jellyfin,
+            name: "Home".into(),
+            version: None,
+        });
+        m.send(LoginFlowIntent::UsersLoaded {
+            users: ["anna", "ben", "anna"]
+                .map(|n| WhoUserInfo {
+                    id: n.into(),
+                    name: n.into(),
+                    image: None,
+                    passwordless: false,
+                    row_key: String::new(),
+                })
+                .to_vec(),
+        });
+        let s = m.send(LoginFlowIntent::FoundShown);
+        assert_eq!(s.step, LoginFlowStep::Who);
+        let rows = s.public_users.iter().map(|u| (&*u.id, &*u.row_key));
+        assert_eq!(
+            rows.collect::<Vec<_>>(),
+            [("anna", "anna"), ("ben", "ben"), ("anna", "anna#2")]
+        );
+
+        let m = model();
+        m.send(LoginFlowIntent::PickKind {
+            kind: ServerKind::Plex,
+        });
+        let s = m.send(LoginFlowIntent::PlexAnswered {
+            answer: LoginPlexAnswer::Profiles {
+                account: None,
+                profiles: ["a", "a"]
+                    .map(|id| LoginPlexProfile {
+                        id: id.into(),
+                        name: id.into(),
+                        image: None,
+                        protected: false,
+                        row_key: String::new(),
+                    })
+                    .into(),
+            },
+        });
+        let keys: Vec<_> = s.profiles.iter().map(|p| &*p.row_key).collect();
+        assert_eq!(keys, ["a", "a#2"]);
+        let s = m.send(LoginFlowIntent::PlexAnswered {
+            answer: LoginPlexAnswer::Servers {
+                account: None,
+                servers: ["s", "s"]
+                    .map(|id| LoginPlexServer {
+                        id: id.into(),
+                        name: id.into(),
+                        shared_by: None,
+                        local: true,
+                        online: true,
+                        row_key: String::new(),
+                        connecting: false,
+                        unreachable: false,
+                    })
+                    .into(),
+            },
+        });
+        let keys: Vec<_> = s.servers.iter().map(|p| &*p.row_key).collect();
+        assert_eq!(keys, ["s", "s#2"]);
+    }
+
+    /// A tapped server row shows that it is tried, then that it did not answer; another tap tries again.
+    #[test]
+    fn a_plex_server_row_carries_connecting_and_unreachable() {
+        let m = model();
+        m.send(LoginFlowIntent::PickKind {
+            kind: ServerKind::Plex,
+        });
+        let server = |id: &str| LoginPlexServer {
+            id: id.into(),
+            name: id.into(),
+            shared_by: None,
+            local: true,
+            online: true,
+            row_key: String::new(),
+            connecting: false,
+            unreachable: false,
+        };
+        let marks = |s: &LoginFlowState| -> Vec<_> {
+            s.servers
+                .iter()
+                .map(|p| (p.connecting, p.unreachable))
+                .collect()
+        };
+        let s = m.send(LoginFlowIntent::PlexAnswered {
+            answer: LoginPlexAnswer::Servers {
+                account: None,
+                servers: vec![server("a"), server("b")],
+            },
+        });
+        assert_eq!(marks(&s), [(false, false), (false, false)]);
+        let s = m.send(LoginFlowIntent::PlexTapServer { index: 1 });
+        assert_eq!(marks(&s), [(false, false), (true, false)]);
+        let s = m.send(LoginFlowIntent::PlexServerProbed {
+            index: 1,
+            reachable: false,
+        });
+        assert_eq!(marks(&s), [(false, false), (false, true)]);
+        let s = m.send(LoginFlowIntent::PlexTapServer { index: 1 });
+        assert_eq!(marks(&s), [(false, false), (true, false)]);
+    }
+
+    /// A Plex account without a server: the page says so in the core's words and has two ways on.
+    #[test]
+    fn a_plex_account_without_a_server_says_so() {
+        let m = model();
+        m.send(LoginFlowIntent::PickKind {
+            kind: ServerKind::Plex,
+        });
+        let empty = || LoginFlowIntent::PlexAnswered {
+            answer: LoginPlexAnswer::Servers {
+                account: Some("a@b.c".into()),
+                servers: Vec::new(),
+            },
+        };
+        let s = m.send(empty());
+        assert_eq!(s.step, LoginFlowStep::PlexServers);
+        assert!(s.servers.is_empty());
+        assert_eq!(s.title, "Kein Server auf diesem Konto");
+        assert_eq!(
+            s.line.as_deref(),
+            Some(
+                "Richte Plex Media Server ein oder lass dir einen freigeben. Danach hier noch mal suchen."
+            )
+        );
+        assert_eq!(
+            m.send(LoginFlowIntent::PlexSearchAgain).step,
+            LoginFlowStep::PlexLoading
+        );
+        m.send(empty());
+        assert_eq!(
+            m.send(LoginFlowIntent::PlexOtherAccount).step,
+            LoginFlowStep::PlexOpening
+        );
+    }
+
+    /// A shell whose Plex answer never comes: the wait ends on the problem page, and "try again" asks again.
+    #[test]
+    fn a_plex_wait_without_an_answer_ends_on_the_problem_page() {
+        let m = model();
+        m.send(LoginFlowIntent::PickKind {
+            kind: ServerKind::Plex,
+        });
+        m.send(LoginFlowIntent::PlexAnswered {
+            answer: LoginPlexAnswer::Waiting {
+                url: Some("u".into()),
+                code: Some("AB12".into()),
+                seconds_left: 300,
+            },
+        });
+        m.send(LoginFlowIntent::PlexAnswered {
+            answer: LoginPlexAnswer::Profiles {
+                account: None,
+                profiles: ["a", "b"]
+                    .map(|id| LoginPlexProfile {
+                        id: id.into(),
+                        name: id.into(),
+                        image: None,
+                        protected: false,
+                        row_key: String::new(),
+                    })
+                    .into(),
+            },
+        });
+        m.take_effects();
+        let s = m.send(LoginFlowIntent::PlexPickProfile { id: "a".into() });
+        assert_eq!(s.step, LoginFlowStep::PlexLoading);
+        let effects = m.take_effects();
+        let [
+            LoginFlowEffect::SearchPlexServers,
+            LoginFlowEffect::WatchPlexWait { ticket, seconds },
+        ] = effects.as_slice()
+        else {
+            panic!("{} effects", effects.len());
+        };
+        assert_eq!(*seconds, PLEX_WAIT_SECONDS);
+        let s = m.send(LoginFlowIntent::PlexOverdue { ticket: *ticket });
+        assert_eq!(s.step, LoginFlowStep::PlexFailed);
+        assert!(s.error.is_some_and(|e| !e.is_empty()));
+        let s = m.send(LoginFlowIntent::PlexSearchAgain);
+        assert_eq!(s.step, LoginFlowStep::PlexLoading);
+        assert!(matches!(
+            m.take_effects().as_slice(),
+            [LoginFlowEffect::SearchPlexServers, LoginFlowEffect::WatchPlexWait { ticket: next, .. }]
+                if next != ticket
+        ));
     }
 
     #[test]
@@ -1511,6 +1783,7 @@ mod tests {
             name: "E".into(),
             version: None,
         });
+        m.send(LoginFlowIntent::UsersLoaded { users: Vec::new() });
         let s = m.send(LoginFlowIntent::FoundContinue);
         assert_eq!(s.step, LoginFlowStep::Password);
         m.send(LoginFlowIntent::EditUser {
@@ -1549,5 +1822,56 @@ mod tests {
             !m.send(LoginFlowIntent::Offline { offline: false })
                 .banner_offline
         );
+    }
+}
+
+#[cfg(test)]
+mod add_account_tests {
+    use super::*;
+
+    /// F-270: "Konto hinzufügen" on Plex waits for plex.tv from the first page on, and that wait must have an end.
+    #[test]
+    fn a_plex_account_added_from_the_profile_asks_for_its_link_and_watches_the_wait() {
+        let entry = LoginFlowEntry::AddAccount {
+            server: "http://plex.example:32400".into(),
+            kind: ServerKind::Plex,
+        };
+        let flow = LoginFlowModel::new(entry.clone(), "de".into());
+        assert_eq!(flow.state().entry, entry);
+        assert_eq!(flow.state().step, LoginFlowStep::PlexOpening);
+        let effects = flow.take_effects();
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [
+                    LoginFlowEffect::StartPlexPin,
+                    LoginFlowEffect::WatchPlexWait { .. }
+                ]
+            ),
+            "{} effects",
+            effects.len()
+        );
+    }
+
+    /// F-286: "Weiter" on the found card waits for the list of people like the end of its time does.
+    #[test]
+    fn continue_on_the_found_card_waits_for_the_list() {
+        let flow = LoginFlowModel::new(
+            LoginFlowEntry::AddAccount {
+                server: "http://one.example:8096".into(),
+                kind: ServerKind::Emby,
+            },
+            "de".into(),
+        );
+        flow.send(LoginFlowIntent::CheckedOk {
+            mark: 1,
+            kind: ServerKind::Emby,
+            name: "Kino".into(),
+            version: None,
+        });
+        let s = flow.send(LoginFlowIntent::FoundContinue);
+        assert_eq!(s.step, LoginFlowStep::Found);
+        let s = flow.send(LoginFlowIntent::UsersLoaded { users: Vec::new() });
+        assert_eq!(s.step, LoginFlowStep::Password);
     }
 }

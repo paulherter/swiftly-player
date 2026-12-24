@@ -19,9 +19,12 @@ path = "src/bin/uniffi-bindgen.rs"
 [dependencies]
 uniffi = { version = "0.32", features = ["cli"] }
 png = "0.18.1"
+# The test shop of the fixture server signs supporter keys (`fixture_shop.rs`); in the lock file already.
+ed25519-dalek = { version = "3", default-features = false }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+swiftly-support = { path = "../crates/swiftly-support", features = ["supporter-key"] }
 swiftly-test-support = { path = "../crates/swiftly-test-support" }
 
 [lints]

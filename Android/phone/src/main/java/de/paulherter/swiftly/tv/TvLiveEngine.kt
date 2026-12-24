@@ -3,16 +3,32 @@ package de.paulherter.swiftly.tv
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.SurfaceView
+import android.widget.FrameLayout
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import de.paulherter.swiftly.CaptionLayer
+import de.paulherter.swiftly.DelayAudioProcessor
+import de.paulherter.swiftly.LIVE_TRACK_BASE
+import de.paulherter.swiftly.ScreenKeep
+import de.paulherter.swiftly.SwiftlyRenderersFactory
+import de.paulherter.swiftly.channelSource
+import de.paulherter.swiftly.errorKindOf
+import de.paulherter.swiftly.ffmpegAudioDecodes
+import de.paulherter.swiftly.liveSoundRetry
+import de.paulherter.swiftly.liveTrackCodec
+import de.paulherter.swiftly.pictureAspect
 import de.paulherter.swiftly.rustcore.PlayerEngine
 import de.paulherter.swiftly.rustcore.PlayerEngineEvent
 import de.paulherter.swiftly.rustcore.PlayerEngineState
@@ -22,19 +38,39 @@ import de.paulherter.swiftly.rustcore.PlayerPip
 import de.paulherter.swiftly.rustcore.PlayerRect
 import de.paulherter.swiftly.rustcore.PlayerSubtitleRoute
 import de.paulherter.swiftly.rustcore.PlayerTrack
+import de.paulherter.swiftly.soundSelector
 
 /**
  * **The core's engine for Live TV on Android TV: Media3 behind the `PlayerEngine` seam** (the Apple twin is
  * `CoreAetherPort` + `PlayerEngineDriver`). Commands arrive on any thread and return at once; they run on the main
  * thread. Everything the engine learns goes back as `PlayerEngineEvent`s through [events]; nothing is decided here
- * (titles, retries, failure texts are the core's). Track ids are the player's own running numbers: the core's
- * `selectAudio`/`selectSubtitle` indices are the ids sent with the `Tracks` event.
+ * (titles, retries, failure texts are the core's). Track ids are the player's own running numbers from
+ * [LIVE_TRACK_BASE]: the core finds the server's track for each and sends the same ids back with `selectAudio`/`selectSubtitle`.
  */
-class TvLiveEngine(private val context: Context) : PlayerEngine {
+class TvLiveEngine(private val context: Context,
+                   /** "Mehrkanal-Ton (5.1)", asked before every load: off sends stereo out. */
+                   private val multichannel: () -> Boolean) : PlayerEngine {
     /** Receives every event (set once, before the first load). */
     @Volatile var events: (PlayerEngineEvent) -> Unit = {}
-    /** The picture surface: the screen puts this view into the layout. */
+    /** The picture surface, inside [frame]. */
     val surface = SurfaceView(context)
+    /** The channel's own shape in the middle of the screen (tvOS `resizeAspect`, the film player's frame): the screen puts this view into the layout. */
+    private val pictureFrame = AspectRatioFrameLayout(context).also { it.addView(surface, fullFrame()) }
+    val frame = FrameLayout(context).also { it.addView(pictureFrame, fullFrame()) }
+    private var captionFrame: AspectRatioFrameLayout? = null
+    private var aspect: Float? = null
+    private var fill = false
+    /** Draws the subtitles: the screen creates it and stacks it between the scrim and the controls. */
+    var captions: CaptionLayer? = null
+        private set
+    private var cues: List<Cue> = emptyList()
+    private val audioDelay = DelayAudioProcessor()
+    private var renderers: SwiftlyRenderersFactory? = null
+    private var subtitleDelayMs = 0
+    /** The device's sound decoder failed on this channel: FFmpeg takes the sound (read on the playback thread). */
+    @Volatile private var ffmpegSoundFirst = false
+    /** The screensaver stays away while a channel runs. */
+    private val screen = ScreenKeep { on -> surface.keepScreenOn = on }
 
     private val main = Handler(Looper.getMainLooper())
     private var exo: ExoPlayer? = null
@@ -50,8 +86,35 @@ class TvLiveEngine(private val context: Context) : PlayerEngine {
         events(e)
     }
 
+    private fun fullFrame() = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER)
+
+    private fun shapeApply() {
+        val mode = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        listOfNotNull(pictureFrame, captionFrame).forEach { f -> f.resizeMode = mode; aspect?.let { f.setAspectRatio(it) } }
+    }
+
+    /** The subtitles in the picture's own frame, so they keep to the picture as in the film player. */
+    fun captionsMake(context: Context): FrameLayout {
+        val layer = CaptionLayer(context)
+        captions = layer
+        layer.setCues(cues)
+        val shaped = AspectRatioFrameLayout(context).also { it.addView(layer, fullFrame()); captionFrame = it }
+        shapeApply()
+        return FrameLayout(context).also { it.addView(shaped, fullFrame()) }
+    }
+
+    fun captionsDrop() { captions = null; captionFrame = null }
+
+    private fun cuesSet(shown: List<Cue>) { cues = shown; captions?.setCues(shown) }
+    private fun wakeUpdate() { val e = exo; screen.playing(e != null && liveKeepsAwake(e.playWhenReady, e.playbackState)) }
+
     private val listener = object : Player.Listener {
+        override fun onCues(cueGroup: CueGroup) = cuesSet(cueGroup.cues)
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = wakeUpdate()
+
         override fun onPlaybackStateChanged(state: Int) {
+            wakeUpdate()
             when (state) {
                 Player.STATE_BUFFERING -> emit(PlayerEngineEvent.State(PlayerEngineState.Loading))
                 Player.STATE_READY -> emit(PlayerEngineEvent.State(if (exo?.isPlaying == true) PlayerEngineState.Playing else PlayerEngineState.Paused))
@@ -77,11 +140,21 @@ class TvLiveEngine(private val context: Context) : PlayerEngine {
         }
 
         override fun onVideoSizeChanged(size: androidx.media3.common.VideoSize) {
+            pictureAspect(size.width, size.height, size.pixelWidthHeightRatio)?.let { aspect = it; shapeApply() }
             emit(PlayerEngineEvent.VideoSize(size.width * size.pixelWidthHeightRatio.toDouble(), size.height.toDouble()))
         }
 
         override fun onPlayerError(error: PlaybackException) {
             de.paulherter.swiftly.AppLog.writeOut("[LiveTV] player error ${error.errorCodeName}")
+            val p = exo
+            if (p != null && liveSoundRetry(errorKindOf(error), ffmpegSoundFirst, ::ffmpegAudioDecodes)) {
+                de.paulherter.swiftly.AppLog.writeOut("[LiveTV] sound decoder failed, FFmpeg takes the sound")
+                ffmpegSoundFirst = true
+                p.seekToDefaultPosition()
+                p.prepare()
+                return
+            }
+            screen.failed()
             emit(PlayerEngineEvent.LoadFailed(attempt.toUInt(), error.message ?: error.errorCodeName, error.errorCodeName))
         }
 
@@ -89,13 +162,13 @@ class TvLiveEngine(private val context: Context) : PlayerEngine {
             groups.clear()
             val audio = mutableListOf<PlayerTrack>(); val subs = mutableListOf<PlayerTrack>()
             var activeAudio: Long? = null; var activeSub: Long? = null
-            var next = 0L
+            var next = LIVE_TRACK_BASE
             for (g in tracks.groups) {
                 if (g.type != C.TRACK_TYPE_AUDIO && g.type != C.TRACK_TYPE_TEXT) continue
                 val f = g.getTrackFormat(0)
                 val id = next++
                 groups[id] = g
-                val t = PlayerTrack(id, f.sampleMimeType ?: "", f.language, f.label ?: "", f.channelCount.coerceAtLeast(0).toLong(),
+                val t = PlayerTrack(id, liveTrackCodec(f.sampleMimeType, f.codecs), f.language?.takeIf { it != C.LANGUAGE_UNDETERMINED }, f.label ?: "", f.channelCount.coerceAtLeast(0).toLong(),
                     f.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0, f.selectionFlags and C.SELECTION_FLAG_FORCED != 0)
                 if (g.type == C.TRACK_TYPE_AUDIO) { audio += t; if (g.isSelected) activeAudio = id } else { subs += t; if (g.isSelected) activeSub = id }
             }
@@ -103,7 +176,22 @@ class TvLiveEngine(private val context: Context) : PlayerEngine {
         }
     }
 
-    private fun player(): ExoPlayer = exo ?: ExoPlayer.Builder(context).setMediaSourceFactory(DefaultMediaSourceFactory(context)).build().also { p ->
+    /** The sound output is fixed when the player is built: a changed setting builds a new one with the next channel. */
+    private var multichannelBuilt = false
+    private fun soundApply() {
+        val wanted = multichannel()
+        if (wanted != multichannelBuilt) playerDown()
+        multichannelBuilt = wanted
+    }
+
+    private fun playerDown() { tick?.let { main.removeCallbacks(it) }; tick = null; exo?.release(); exo = null; renderers = null; groups.clear() }
+
+    private fun renderersMake() = SwiftlyRenderersFactory(context, audioDelay, "auto", stereoDownmix = !multichannelBuilt).also {
+        it.subtitleDelayMs = subtitleDelayMs; renderers = it
+        it.setMediaCodecSelector(soundSelector({ ffmpegSoundFirst }))
+    }
+
+    private fun player(): ExoPlayer = exo ?: ExoPlayer.Builder(context, renderersMake()).setMediaSourceFactory(DefaultMediaSourceFactory(context)).build().also { p ->
         p.addListener(listener)
         p.setVideoSurfaceView(surface)
         exo = p
@@ -118,14 +206,17 @@ class TvLiveEngine(private val context: Context) : PlayerEngine {
 
     override fun load(request: PlayerLoad) = post {
         // The same address again (a retry) keeps the attempt counter level with the core's; a new address starts at 1.
-        if (openedUrl != request.url) { attempt = 0; openedUrl = request.url }
+        if (openedUrl != request.url) { attempt = 0; openedUrl = request.url; ffmpegSoundFirst = false }
         attempt += 1
         first = false
+        cuesSet(emptyList())
         de.paulherter.swiftly.AppLog.writeOut("[LiveTV] engine load attempt=$attempt live=${request.live != null} at=${android.net.Uri.parse(request.url).let { it.host + ":" + it.port + it.path }}")
+        soundApply()
         val p = player()
         val headers = request.headers.associate { it.name to it.value }
         val http = DefaultHttpDataSource.Factory().setUserAgent("Swiftly").setAllowCrossProtocolRedirects(true).setDefaultRequestProperties(headers)
-        p.setMediaSource(DefaultMediaSourceFactory(context).setDataSourceFactory(http).createMediaSource(MediaItem.fromUri(request.url)))
+        val item = MediaItem.fromUri(request.url)
+        p.setMediaSource(channelSource(http, item) ?: DefaultMediaSourceFactory(context).setDataSourceFactory(http).createMediaSource(item))
         p.prepare()
         p.playWhenReady = true
         emit(PlayerEngineEvent.State(PlayerEngineState.Loading))
@@ -138,12 +229,10 @@ class TvLiveEngine(private val context: Context) : PlayerEngine {
     override fun seek(seconds: Double) = post { exo?.seekTo((seconds * 1000).toLong()) }
     override fun setRate(tempo: Float) = post { exo?.setPlaybackSpeed(tempo) }
     override fun setVolume(percent: UByte) = post { exo?.volume = percent.toInt() / 100f }
-    override fun setAudioDelay(milliseconds: Int) {}
-    override fun setSubtitleDelay(milliseconds: Int) {}
-    override fun setFill(on: Boolean) = post {
-        exo?.videoScalingMode = if (on) C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING else C.VIDEO_SCALING_MODE_SCALE_TO_FIT
-    }
-    /** Zoom (cutting burnt-in bars) is not on Android yet: only the fill mode crops. */
+    override fun setAudioDelay(milliseconds: Int) { audioDelay.wantedMs = milliseconds }
+    override fun setSubtitleDelay(milliseconds: Int) = post { subtitleDelayMs = milliseconds; renderers?.subtitleDelayMs = milliseconds }
+    override fun setFill(on: Boolean) = post { fill = on; shapeApply() }
+    /** Zoom shows the whole picture here: on a 16:9 screen the sides of a film with burnt-in bars already touch the edge (scale 1). */
     override fun setPicture(mode: PlayerPictureMode) = setFill(mode == PlayerPictureMode.FILL)
     override fun place(rect: PlayerRect) {}
     override fun pip(command: PlayerPip) {}
@@ -167,8 +256,8 @@ class TvLiveEngine(private val context: Context) : PlayerEngine {
         return PlayerSubtitleRoute.CUES
     }
 
-    override fun stop(resetDisplay: Boolean) = post { exo?.stop(); openedUrl = null }
+    override fun stop(resetDisplay: Boolean) = post { exo?.stop(); openedUrl = null; cuesSet(emptyList()); screen.failed() }
 
     /** Ends the player for good (the screen is gone). */
-    fun release() = post { tick?.let { main.removeCallbacks(it) }; exo?.release(); exo = null }
+    fun release() = post { playerDown(); cuesSet(emptyList()); screen.failed() }
 }

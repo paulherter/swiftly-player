@@ -2,9 +2,9 @@
 
 use crate::anim::{Animated, Motion};
 use crate::cx::TextSystem;
-use crate::interact::{Interact, PressStyle};
+use crate::interact::{Interact, PressStyle, Tones};
 use crate::tuning;
-use crate::view::{FocusItem, Gestures, Key, LazyItems, Node, Paint, ScrollSpec};
+use crate::view::{FadeRole, FocusItem, Gestures, Key, LazyItems, Node, Paint, ScrollSpec};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use swiftly_layout::{Alignment, Axis, Kind, LazyPlan, Placed, Point, Rect, Size};
@@ -51,10 +51,18 @@ pub(crate) struct NodeState {
     pub press_surface: Animated,
     /// 1 while the node is selected (toggle curve).
     pub sel_t: Animated,
+    /// 0 to 1: how far the node counts as chosen for the [`Tones`] inside it (`Node::chosen`).
+    pub on_t: Animated,
+    /// 1 while the node is held: the pressed tone of the [`Tones`] inside it.
+    pub held_t: Animated,
+    /// Reduce Motion is on: a press and the pointer change colours, never the size.
+    pub reduce: bool,
     /// How this node shows a press.
     pub press_style: PressStyle,
     /// Greyed out.
     pub disabled: bool,
+    /// The way to a new place in the parent (`Node::glides`).
+    pub glide: crate::glide::Glide,
     offset_seen: bool,
     frame_seen: bool,
 }
@@ -80,20 +88,39 @@ impl NodeState {
             hover_gain: 0.0,
             press_surface: Animated::new(0.0),
             sel_t: Animated::new(0.0),
+            on_t: Animated::new(0.0),
+            held_t: Animated::new(0.0),
+            reduce: false,
             press_style: PressStyle::Button,
             disabled: false,
+            glide: crate::glide::Glide::default(),
             offset_seen: false,
             frame_seen: false,
         }
     }
-    /// The strongest of hover, keyboard focus, held row and selected: how much of the node's surface shows.
+    /// The strongest of hover, keyboard focus, held row and selected, 0 to 1: how far the node's content is lit.
     pub fn highlight(&self) -> f32 {
+        self.surface_gain().min(1.0)
+    }
+    /// How strong the node's surface is: 1 under the pointer, focused or selected, more while a row is held
+    /// ([`crate::feel::PRESS_ROW_GAIN`]).
+    pub fn surface_gain(&self) -> f32 {
         self.focus_t
             .value()
             .max(self.hover_t.value())
             .max(self.press_surface.value())
             .max(self.sel_t.value())
-            .clamp(0.0, 1.0) as f32
+            .max(0.0) as f32
+    }
+    /// The alpha of the node's surface whose full strength is `alpha`. A held row of a settings list ends at
+    /// [`crate::feel::PRESS_LIST_ROW_ALPHA`], whatever it shows under the pointer.
+    pub fn surface_alpha(&self, alpha: f32) -> f32 {
+        let lit = alpha * self.surface_gain();
+        if self.press_style == PressStyle::ListRow {
+            lit.max(crate::feel::PRESS_LIST_ROW_ALPHA * self.press_surface.value() as f32)
+        } else {
+            lit
+        }
     }
     pub fn busy(&self) -> bool {
         self.press != Press::Idle
@@ -109,6 +136,9 @@ impl NodeState {
             || self.hover_t.is_active()
             || self.press_surface.is_active()
             || self.sel_t.is_active()
+            || self.glide.is_active()
+            || self.on_t.is_active()
+            || self.held_t.is_active()
             || self.scroll.as_ref().is_some_and(|s| s.needs_frames())
     }
     pub fn scale(&self) -> f64 {
@@ -147,6 +177,8 @@ pub(crate) struct RNode {
     pub scroll: Option<ScrollSpec>,
     pub clip: bool,
     pub clip_radius: f32,
+    pub fade_top_right: bool,
+    pub scroll_fade: Option<crate::view::ScrollFade>,
     pub children: Vec<RNode>,
     pub frame: Rect,
     pub content: Option<Size>,
@@ -156,11 +188,17 @@ pub(crate) struct RNode {
     pub scope: Option<crate::focus::ScopeSpec>,
     pub interact: Interact,
     pub scale_anchor: Option<(f32, f32)>,
+    pub fade_role: FadeRole,
     pub a11y: Option<Box<crate::a11y::A11yNode>>,
     /// Where the node animates to when it is removed, and how.
     pub exit: Option<(f32, f32)>,
+    pub exit_motion: Option<Motion>,
     pub exit_offset: Option<(f32, f32)>,
     pub motion: Motion,
+    pub glide: Option<Motion>,
+    pub with_parent: bool,
+    /// The colours the node's paint moves between.
+    pub tones: Option<Tones>,
     /// Placed at draw time by a page stack (`nav::NavDrive`): where it sits, how strongly it shows.
     pub drive: Option<std::rc::Rc<dyn crate::drive::DrawDrive>>,
 }
@@ -213,9 +251,15 @@ pub(crate) struct Rec<'a> {
     pub seen: &'a mut HashSet<u64>,
     pub now: f64,
     pub reduce: bool,
+    /// The window's height and what floats over its foot ([`crate::Env::foot`]).
+    pub window: (f32, f32),
     pub scroll: swiftly_motion::ScrollTuning,
     /// The first build of the tree: `appear_skip_first` nodes do not animate in.
     pub first: bool,
+    /// Only the window over a lazy list moved: what it builds now was there before.
+    pub scrolling: bool,
+    /// The drives of the parts the walk over the lazy lists left out because they did not show.
+    pub parked: Vec<std::rc::Rc<dyn crate::drive::DrawDrive>>,
 }
 
 fn mix(a: u64, b: u64) -> u64 {
@@ -256,6 +300,7 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
     }
     n.press_feedback = n.press_feedback && n.interact.press != PressStyle::None;
     let motion = n.motion.resolved(rec.reduce);
+    let chosen = n.interact.chosen;
     let st = rec.states.entry(id).or_insert_with(|| {
         // Under Reduce Motion only the fade remains (the Mac's `expand` is plain `.opacity` then).
         let (s0, o0) = n
@@ -264,7 +309,12 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
             .map_or((n.scale, n.opacity), |(s, o)| {
                 (if rec.reduce { n.scale } else { s }, o)
             });
-        NodeState::new(f64::from(s0), f64::from(o0))
+        let mut st = NodeState::new(f64::from(s0), f64::from(o0));
+        // What is chosen when it first appears simply is.
+        if chosen.is_some_and(|(on, _)| on) {
+            st.on_t = Animated::new(1.0);
+        }
+        st
     });
     if !st.offset_seen {
         st.offset_seen = true;
@@ -314,9 +364,19 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
         .focus
         .and_then(|f| f.look)
         .map_or(0.0, |l| f64::from(l.scale) - 1.0);
-    st.hover_gain = n.interact.hover_scale.map_or(0.0, |s| f64::from(s) - 1.0);
+    st.hover_gain = n
+        .interact
+        .hover_scale
+        .filter(|_| !rec.reduce)
+        .map_or(0.0, |s| f64::from(s) - 1.0);
+    st.reduce = rec.reduce;
+    if let Some((on, m)) = chosen {
+        let to = if on { 1.0 } else { 0.0 };
+        st.on_t.set_target(to, rec.now, m.resolved(rec.reduce));
+    }
     st.press_style = n.interact.press;
     st.disabled = n.interact.disabled;
+    let stands = st.glide.stands();
     let toggle = crate::feel::toggle().resolved(rec.reduce);
     st.sel_t
         .set_target(if n.interact.selected { 1.0 } else { 0.0 }, rec.now, toggle);
@@ -324,7 +384,10 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
         .children
         .into_iter()
         .enumerate()
-        .map(|(i, c)| {
+        .map(|(i, mut c)| {
+            if c.with_parent && !stands {
+                c.stand_still();
+            }
             let cid = child_id(id, c.key, i, c.name);
             reconcile(rec, c, cid)
         })
@@ -341,6 +404,8 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
         scroll: n.scroll,
         clip: n.clip,
         clip_radius: n.clip_radius,
+        fade_top_right: n.fade_top_right,
+        scroll_fade: n.scroll_fade,
         children,
         frame: Rect::ZERO,
         content: None,
@@ -349,11 +414,16 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
         scope: n.scope,
         interact: n.interact,
         scale_anchor: n.scale_anchor,
+        fade_role: n.fade_role,
         a11y: n.a11y,
         exit: n.exit,
+        exit_motion: n.exit_motion,
         exit_offset: n.exit_offset,
+        tones: n.tones,
         drive: n.drive,
         motion: n.motion,
+        glide: n.glide,
+        with_parent: n.with_parent,
         lazy: n.lazy.map(|build| LazyRt {
             build,
             plan: None,
@@ -370,6 +440,18 @@ pub(crate) fn mirror(n: &RNode) -> swiftly_layout::Node {
     l
 }
 
+/// How much further a scroll view with `content` in `viewport` goes for what floats over the foot of the `window` (its
+/// height, the room taken): only the page itself, as high as the window, and not one that fills it exactly (a status page).
+fn foot_room(axis: Axis, content: f64, viewport: f64, window: (f32, f32)) -> f64 {
+    let (high, foot) = (f64::from(window.0), f64::from(window.1));
+    let page = axis == Axis::Vertical && viewport >= high * 0.9;
+    if page && content > viewport - foot && (content - viewport).abs() > 0.5 {
+        foot
+    } else {
+        0.0
+    }
+}
+
 /// Writes the frames of a layout pass into the tree and updates scroll metrics.
 pub(crate) fn apply(n: &mut RNode, p: &Placed, rec: &mut Rec) {
     n.frame = p.frame;
@@ -383,7 +465,7 @@ pub(crate) fn apply(n: &mut RNode, p: &Placed, rec: &mut Rec) {
             f64::from(content.along(spec.axis)),
             f64::from(p.frame.size().along(spec.axis)),
         );
-        let metrics = ScrollMetrics::new(c, v);
+        let metrics = ScrollMetrics::new(c + foot_room(spec.axis, c, v, rec.window), v);
         if let Some(st) = rec.states.get_mut(&n.id) {
             match st.scroll.as_mut() {
                 Some(b) => b.metrics = metrics,
@@ -412,6 +494,9 @@ pub(crate) struct Win {
 /// Builds the items of lazy lists that are near the visible window, keeps those still inside, drops the others.
 pub(crate) fn materialize(n: &mut RNode, origin: Point, win: Win, rec: &mut Rec) {
     if n.skipped() {
+        if let Some(d) = n.drive.as_ref().filter(|_| !n.hidden) {
+            rec.parked.push(std::rc::Rc::clone(d));
+        }
         return;
     }
     let at = Point::new(origin.x + n.frame.x + n.shift(), origin.y + n.frame.y);
@@ -496,8 +581,16 @@ fn sync_items(n: &mut RNode, axis: Axis, at: Point, win: Win, rec: &mut Rec) {
 }
 
 fn build_item(build: &LazyItems, plan: &LazyPlan, lazy_id: u64, i: usize, rec: &mut Rec) -> RNode {
-    let node = (build.build)(i);
-    let id = mix(lazy_id, 0x1_0000 + i as u64);
+    let mut node = (build.build)(i);
+    // A gliding item is known by its key: at another index it is still the same one.
+    let id = match node.key.filter(|_| node.glide.is_some()) {
+        Some(key) => child_id(lazy_id, Some(key), i, node.name),
+        None => mix(lazy_id, 0x1_0000 + i as u64),
+    };
+    let stands = rec.states.get(&lazy_id).is_some_and(|s| s.glide.stands());
+    if node.with_parent && (rec.scrolling || !stands) {
+        node.stand_still();
+    }
     let mut r = reconcile(rec, node, id);
     let slot = plan.item_frame(i);
     let placed = swiftly_layout::layout_aligned(&mirror(&r), slot.size(), Alignment::TOP_LEADING);
@@ -593,6 +686,20 @@ pub(crate) struct PEntry {
     pub rect: Rect,
 }
 
+/// Whether the node or anything in it draws a word: such a button already says its name and gets no tooltip.
+fn shows_text(n: &RNode) -> bool {
+    if n.skipped() {
+        return false;
+    }
+    let own = n.paint.iter().any(|p| {
+        matches!(p, Paint::Text { text, .. } | Paint::FocusText { text, .. } if !text.trim().is_empty())
+    });
+    own || n.children.iter().any(shows_text)
+        || n.lazy
+            .as_ref()
+            .is_some_and(|l| l.items.iter().any(shows_text))
+}
+
 /// Collects the pointer-relevant nodes under `p` (in the parent's coordinates); `origin` is where the parent's content
 /// starts in window points.
 pub(crate) fn pointer_hit(
@@ -614,9 +721,13 @@ pub(crate) fn pointer_hit(
     let mark = out.len();
     let i = &n.interact;
     if i.tracks_hover() || i.cursor.is_some() || i.tooltip.is_some() || i.secondary.is_some() {
+        let mut interact = i.clone();
+        if interact.tooltip.is_some() && !interact.explains && shows_text(n) {
+            interact.tooltip = None;
+        }
         out.push(PEntry {
             id: n.id,
-            interact: i.clone(),
+            interact,
             rect,
         });
     }
@@ -678,11 +789,24 @@ impl Xf {
     }
 }
 
+thread_local! {
+    /// The product of the opacity groups being painted (the draw list's own stack is private). The renderers' glass pass ignores a
+    /// quad's group opacity, so a faded-out control kept its dark glass; [`paint_one`] scales the glass by this share instead.
+    static GROUP_FADE: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn group_fade() -> f32 {
+    GROUP_FADE.with(|f| f.borrow().last().copied().unwrap_or(1.0))
+}
+
 /// Painting context of one frame.
 pub(crate) struct PaintCx<'a> {
     pub list: &'a mut DrawList,
     pub text: &'a mut TextSystem,
     pub states: &'a HashMap<u64, NodeState>,
+    /// How far the nearest node with `Node::chosen` is chosen, and the nearest pressable is held.
+    pub on: f32,
+    pub held: f32,
 }
 
 /// Emits the quads of `n` and its children, in painter's order.
@@ -705,6 +829,10 @@ pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bo
     } else {
         op
     };
+    let op = match n.fade_role {
+        FadeRole::Plain => op,
+        FadeRole::Veil => 1.0 - (1.0 - op.clamp(0.0, 1.0)).powi(2),
+    };
     let mut xf2 = xf;
     if (sc - 1.0).abs() > 1e-4 {
         let (ax, ay) = n.scale_anchor.unwrap_or((0.5, 0.5));
@@ -716,7 +844,8 @@ pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bo
         };
     }
     if let Some(s) = st {
-        let (dx, dy) = (s.decl_dx.value() as f32, s.decl_dy.value() as f32);
+        let (gx, gy) = s.glide.offset();
+        let (dx, dy) = (s.decl_dx.value() as f32 + gx, s.decl_dy.value() as f32 + gy);
         if dx != 0.0 || dy != 0.0 {
             xf2.tx += xf.s * dx;
             xf2.ty += xf.s * dy;
@@ -729,9 +858,15 @@ pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bo
     if !root && pc.list.clip().intersection(screen).h <= 0.0 {
         return;
     }
+    let first_quad = pc.list.quads().len();
     let faded = op < 0.999;
     if faded {
         pc.list.push_opacity(op);
+        GROUP_FADE.with(|f| {
+            let mut f = f.borrow_mut();
+            let share = f.last().copied().unwrap_or(1.0);
+            f.push(share * op.clamp(0.0, 1.0));
+        });
     }
     if n.clip {
         if n.clip_radius > 0.0 {
@@ -743,16 +878,33 @@ pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bo
     let interactive = n.focus.is_some()
         || n.interact.tracks_hover()
         || n.interact.selected
-        || (n.interact.press == PressStyle::Row && n.press_feedback);
+        || (matches!(
+            n.interact.press,
+            PressStyle::Row | PressStyle::ListRow | PressStyle::Side
+        ) && n.press_feedback);
     let fk = if interactive {
         st.map_or(0.0, |s| s.highlight())
     } else {
         fk
     };
+    let outer = (pc.on, pc.held);
+    if let Some(s) = st {
+        if n.interact.chosen.is_some() {
+            pc.on = s.on_t.value().clamp(0.0, 1.0) as f32;
+        }
+        if n.press_feedback {
+            pc.held = s.held_t.value().clamp(0.0, 1.0) as f32;
+        }
+    }
     if let Some(sf) = n.interact.surface
         && fk > 0.0
     {
-        let c = Color::new(sf.color.r, sf.color.g, sf.color.b, sf.color.a * fk);
+        let alpha = if interactive {
+            st.map_or(0.0, |s| s.surface_alpha(sf.color.a))
+        } else {
+            sf.color.a * fk
+        };
+        let c = Color::new(sf.color.r, sf.color.g, sf.color.b, alpha);
         pc.list.fill(screen, c, sf.radius * xf2.s);
     }
     let look = n.focus.and_then(|f| f.look).zip(st);
@@ -774,8 +926,12 @@ pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bo
     } else {
         screen
     };
+    let tone = n.tones.map(|t| t.at(fk, pc.on, pc.held));
     for p in &n.paint {
-        paint_one(p, r, paint_rect, xf2, pc, fk);
+        match tone {
+            Some(c) => paint_one(&p.recoloured(c), r, paint_rect, xf2, pc, fk),
+            None => paint_one(p, r, paint_rect, xf2, pc, fk),
+        }
     }
     let mut child_origin = Point::new(r.x, r.y);
     if let (Some(spec), Some(s)) = (n.scroll, st) {
@@ -810,13 +966,40 @@ pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bo
         && let Some(b) = &s.scroll
     {
         let v = Rect::new(screen.x, screen.y, screen.w, screen.h);
+        if let Some(f) = n.scroll_fade {
+            let (top, bottom) = f.ends(s.scroll_pos, b.metrics.max);
+            let h = (f.depth * xf2.s).min(v.h / 2.0);
+            let ground = |k: f32| Color::new(f.ground.r, f.ground.g, f.ground.b, f.ground.a * k);
+            let bare = f.ground.a <= 0.0;
+            if bare && (top > 0.0 || bottom > 0.0) {
+                let frame = swiftly_render::Rect::new(v.x, v.y, v.w, v.h);
+                pc.list.fade_ends(first_quad, frame, h, (top, bottom));
+            }
+            if !bare && top > 0.0 {
+                let band = swiftly_render::Rect::new(v.x, v.y, v.w, h);
+                let stops = [(0.0, ground(top)), (1.0, ground(0.0))];
+                pc.list.fill_stops(band, true, &stops, 0.0);
+            }
+            if !bare && bottom > 0.0 {
+                let band = swiftly_render::Rect::new(v.x, v.y + v.h - h, v.w, h);
+                let stops = [(0.0, ground(0.0)), (1.0, ground(bottom))];
+                pc.list.fill_stops(band, true, &stops, 0.0);
+            }
+        }
         crate::scrollbar::paint(pc.list, v, s.scroll_pos, b.metrics, &s.bar, xf2.s);
+    }
+    (pc.on, pc.held) = outer;
+    if n.fade_top_right {
+        pc.list.fade_top_right(first_quad, screen);
     }
     if n.clip {
         pc.list.pop_clip();
     }
     if faded {
         pc.list.pop_opacity();
+        GROUP_FADE.with(|f| {
+            f.borrow_mut().pop();
+        });
     }
 }
 
@@ -911,6 +1094,34 @@ fn paint_one(p: &Paint, r: Rect, screen: swiftly_render::Rect, xf: Xf, pc: &mut 
             paint_one(&plain, r, screen, xf, pc, fk);
         }
         Paint::Fill { color, radius } => pc.list.fill(screen, *color, radius * xf.s),
+        Paint::Cells(cells) => {
+            // Two cells that meet inside a device pixel cover it by a part each and the ground shows through as a dark line
+            // (F-79). So a cell reaches one pixel under the next one, which is drawn over it, and lies on nothing but that one: its
+            // own start colour below it would show through on the shared pixel, darker or brighter than the row. The edges are not rounded to
+            // the grid instead: the window moves a finished page by its strip's height, which is no whole number of pixels.
+            let px = 1.0 / (pc.list.scale() * xf.s.max(0.01));
+            for ([x, y, w, h], gradient) in cells.iter() {
+                let opaque = gradient.start.a >= 1.0 && gradient.end.a >= 1.0;
+                let under = |end: f32, all: f32| {
+                    if opaque && end < all - 0.01 { px } else { 0.0 }
+                };
+                let (wide, high) = (w + under(x + w, r.w), h + under(y + h, r.h));
+                let cell = xf.rect(Rect::new(r.x + x, r.y + y, wide, high));
+                let seen = pc.list.clip().intersection(cell);
+                if seen.w > 0.0 && seen.h > 0.0 {
+                    let (kx, ky) = (w / wide, h / high);
+                    let gradient = swiftly_render::LinearGradient {
+                        from: [gradient.from[0] * kx, gradient.from[1] * ky],
+                        to: [gradient.to[0] * kx, gradient.to[1] * ky],
+                        ..*gradient
+                    };
+                    if !opaque {
+                        pc.list.fill(cell, gradient.start, 0.0);
+                    }
+                    pc.list.fill(cell, gradient, 0.0);
+                }
+            }
+        }
         Paint::Linear { gradient, radius } => pc.list.fill(screen, *gradient, radius * xf.s),
         Paint::Stops {
             stops,
@@ -931,8 +1142,71 @@ fn paint_one(p: &Paint, r: Rect, screen: swiftly_render::Rect, xf: Xf, pc: &mut 
             stops,
         ),
         Paint::Blur { blur, tint, radius } => {
+            // Inside a faded group the glass fades with it (nothing of it is left once the group is gone).
+            let k = group_fade();
+            if k < 0.01 {
+                return;
+            }
+            let tint = Color::new(tint.r, tint.g, tint.b, tint.a * k);
+            let first = pc.list.quads().len();
             pc.list
-                .backdrop_blur(screen, blur * xf.s, *tint, radius * xf.s)
+                .backdrop_blur(screen, blur * xf.s, tint, radius * xf.s);
+            pc.list.share_blur(first, k);
+        }
+        Paint::BlurSaturated {
+            blur,
+            saturation,
+            tint,
+            radius,
+        } => {
+            let k = group_fade();
+            if k < 0.01 {
+                return;
+            }
+            let tint = Color::new(tint.r, tint.g, tint.b, tint.a * k);
+            let first = pc.list.quads().len();
+            pc.list.backdrop_blur_saturated(
+                screen,
+                blur * xf.s,
+                1.0 + (saturation - 1.0) * k,
+                tint,
+                radius * xf.s,
+            );
+            pc.list.share_blur(first, k);
+        }
+        Paint::Glass {
+            blur,
+            tint,
+            tone,
+            radius,
+        } => {
+            // Every layer fades with its group, down to the bare backdrop; the blur by its share, not by its radius.
+            let k = group_fade();
+            if k < 0.01 {
+                return;
+            }
+            let to = |v: f32, none: f32| none + (v - none) * k;
+            let tone = swiftly_render::GlassTone {
+                multiply: to(tone.multiply, 1.0),
+                bright_scale: tone.bright_scale * k,
+                bright_knee: 0.5 * (1.0 - tone.bright_scale * k),
+                cap: tone.cap.map(|c| to(c, 1.0)),
+                lift: tone.lift * k,
+            };
+            let tint = Color::new(tint.r, tint.g, tint.b, tint.a * k);
+            let first = pc.list.quads().len();
+            pc.list
+                .backdrop_glass(screen, blur * xf.s, 1.0, tint, &tone, radius * xf.s);
+            pc.list.share_blur(first, k);
+        }
+        Paint::BlurFade { blur, full, end } => {
+            let k = group_fade();
+            if k < 0.01 {
+                return;
+            }
+            let first = pc.list.quads().len();
+            pc.list.backdrop_blur_fade(screen, blur * xf.s, *full, *end);
+            pc.list.share_blur(first, k);
         }
         Paint::Stroke {
             color,
@@ -981,6 +1255,7 @@ fn paint_one(p: &Paint, r: Rect, screen: swiftly_render::Rect, xf: Xf, pc: &mut 
             lines,
             align,
         } => {
+            crate::probe::drew(text);
             let l = pc.text.layout(text, style, Some(r.w + 0.5), *lines, *align);
             let (x, y) = (screen.x, screen.y);
             pc.text.atlas.draw(&l, pc.list, x, y, *color);
@@ -990,6 +1265,9 @@ fn paint_one(p: &Paint, r: Rect, screen: swiftly_render::Rect, xf: Xf, pc: &mut 
 
 /// Finds the first node with `key` (paint order, lazy items included).
 pub(crate) fn find_key(n: &RNode, key: Key) -> Option<u64> {
+    if n.hidden {
+        return None;
+    }
     if n.key == Some(key) {
         return Some(n.id);
     }
@@ -1010,6 +1288,10 @@ pub(crate) fn frame_of_key(
     states: &HashMap<u64, NodeState>,
     key: Key,
 ) -> Option<[f32; 4]> {
+    // The versions a `ViewThatFits` did not choose carry the same keys and stand nowhere.
+    if n.hidden {
+        return None;
+    }
     let r = Rect::new(
         origin.x + n.frame.x + n.shift(),
         origin.y + n.frame.y,
@@ -1058,6 +1340,8 @@ pub(crate) struct FocusNode {
     pub rect: Rect,
     pub tap: Option<crate::view::Action>,
     pub long: Option<crate::view::Action>,
+    /// The secondary click of the node or of the nearest one around it (a tile's picture has the focus, the tile the menu).
+    pub secondary: Option<crate::view::Action>,
     /// Enclosing scroll views, innermost last: node id, axis and viewport in screen points.
     pub scrolls: Vec<(u64, Axis, Rect)>,
     pub parent_scope: Option<crate::focus::FocusId>,
@@ -1071,11 +1355,13 @@ pub(crate) fn focus_nodes(
     states: &HashMap<u64, NodeState>,
     scrolls: &mut Vec<(u64, Axis, Rect)>,
     scope: Option<crate::focus::FocusId>,
+    around: Option<crate::view::Action>,
     out: &mut Vec<FocusNode>,
 ) {
     if n.skipped() {
         return;
     }
+    let secondary = n.interact.secondary.or(around);
     let r = Rect::new(
         origin.x + n.frame.x + n.shift(),
         origin.y + n.frame.y,
@@ -1091,6 +1377,7 @@ pub(crate) fn focus_nodes(
             rect: r,
             tap: None,
             long: None,
+            secondary: None,
             scrolls: scrolls.clone(),
             parent_scope: scope,
         });
@@ -1104,6 +1391,7 @@ pub(crate) fn focus_nodes(
             rect: r,
             tap: n.gestures.tap,
             long: n.gestures.long_press,
+            secondary,
             scrolls: scrolls.clone(),
             parent_scope: inner,
         });
@@ -1120,11 +1408,11 @@ pub(crate) fn focus_nodes(
     }
     if let Some(l) = &n.lazy {
         for it in &l.items {
-            focus_nodes(it, child_origin, states, scrolls, inner, out);
+            focus_nodes(it, child_origin, states, scrolls, inner, secondary, out);
         }
     }
     for c in &n.children {
-        focus_nodes(c, child_origin, states, scrolls, inner, out);
+        focus_nodes(c, child_origin, states, scrolls, inner, secondary, out);
     }
     if pushed {
         scrolls.pop();
@@ -1280,18 +1568,30 @@ pub(crate) struct Ghost {
     pub node: RNode,
     /// Window position of the parent's content origin (where `node.frame` is relative to).
     pub origin: Point,
+    /// What the views around it cut it to (window points): it leaves inside its list, not over the page around it.
+    pub clip: Option<swiftly_render::Rect>,
 }
 
 /// Moves every node with an exit transition that is not in `seen` out of `old` (the previous tree). Nodes inside an
-/// extracted node are not looked at.
+/// extracted node are not looked at. `clip` is what the views around `old` cut it to.
 pub(crate) fn extract_exits(
     old: &mut RNode,
     origin: Point,
+    clip: Option<swiftly_render::Rect>,
     states: &HashMap<u64, NodeState>,
     seen: &HashSet<u64>,
     out: &mut Vec<Ghost>,
 ) {
     let mut child_origin = Point::new(origin.x + old.frame.x, origin.y + old.frame.y);
+    let clip = if old.clip {
+        let own =
+            swiftly_render::Rect::new(child_origin.x, child_origin.y, old.frame.w, old.frame.h);
+        Some(clip.map_or(own, |c| c.intersection(own)))
+    } else {
+        clip
+    };
+    let stays = seen.contains(&old.id);
+    let leaves = |c: &RNode| c.exit.is_some() && !seen.contains(&c.id) && (stays || !c.with_parent);
     if let Some(spec) = old.scroll {
         let off = states.get(&old.id).map_or(0.0, |s| s.scroll_pos as f32);
         match spec.axis {
@@ -1301,20 +1601,29 @@ pub(crate) fn extract_exits(
     }
     let mut i = 0;
     while i < old.children.len() {
-        let c = &old.children[i];
-        if c.exit.is_some() && !seen.contains(&c.id) {
+        if leaves(&old.children[i]) {
             out.push(Ghost {
                 node: old.children.remove(i),
                 origin: child_origin,
+                clip,
             });
         } else {
-            extract_exits(&mut old.children[i], child_origin, states, seen, out);
+            let c = &mut old.children[i];
+            extract_exits(c, child_origin, clip, states, seen, out);
             i += 1;
         }
     }
     if let Some(l) = old.lazy.as_mut() {
-        for it in &mut l.items {
-            extract_exits(it, child_origin, states, seen, out);
+        for mut it in std::mem::take(&mut l.items) {
+            if leaves(&it) {
+                out.push(Ghost {
+                    node: it,
+                    origin: child_origin,
+                    clip,
+                });
+            } else {
+                extract_exits(&mut it, child_origin, clip, states, seen, out);
+            }
         }
     }
 }
@@ -1329,5 +1638,28 @@ pub(crate) fn collect_ids(n: &RNode, out: &mut HashSet<u64>) {
         for it in &l.items {
             collect_ids(it, out);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A held row of a settings list shows two layers of the pointer's surface, whether it shows one or two of them under
+    /// the pointer; any other row gets stronger from what it shows.
+    #[test]
+    fn a_held_list_row_ends_at_two_layers() {
+        let two = crate::feel::PRESS_LIST_ROW_ALPHA;
+        assert!((two - 0.1164).abs() < 1e-6);
+        let mut row = NodeState::new(1.0, 1.0);
+        row.press_style = PressStyle::ListRow;
+        row.hover_t = Animated::new(1.0);
+        assert_eq!(row.surface_alpha(0.06), 0.06);
+        row.press_surface = Animated::new(1.0);
+        assert_eq!(row.surface_alpha(0.06), two);
+        assert_eq!(row.surface_alpha(two), two);
+        row.press_style = PressStyle::Row;
+        row.press_surface = Animated::new(crate::feel::PRESS_ROW_GAIN);
+        assert!((row.surface_alpha(0.06) - 0.096).abs() < 1e-6);
     }
 }

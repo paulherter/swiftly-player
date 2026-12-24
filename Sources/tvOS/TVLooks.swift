@@ -57,6 +57,7 @@ private struct TVGiftPresentation: ViewModifier {
                 #if DEBUG
                 GiftFlow.debugLaunch()
                 #endif
+                LookStore.shared.endSeasonIfOver()
                 await LookIcon.restore()
             }
     }
@@ -130,7 +131,7 @@ private struct TVGiftOffer: View {
     var body: some View {
         VStack(spacing: 0) {
             SwiftlyLookCard(look: look, size: 200)
-            Text("Ein Look für dich 🎃")
+            (LookEffects.kind(of: look) == .snow ? Text("Ein Look für dich ❄️") : Text("Ein Look für dich 🎃"))
                 .font(Theme.titleLarge)
                 .foregroundStyle(Theme.font)
                 .padding(.top, SwiftlyTokens.TV.Spacing.lg)
@@ -141,7 +142,7 @@ private struct TVGiftOffer: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 1100)
                 .padding(.top, SwiftlyTokens.TV.Spacing.sm)
-            Text("Bleibt für immer in deiner Sammlung.")
+            LookClock.giftNote(for: look, permanent: Text("Bleibt für immer in deiner Sammlung."))
                 .font(Theme.small)
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .padding(.top, SwiftlyTokens.TV.Spacing.xs)
@@ -178,7 +179,7 @@ private struct TVGiftClaiming: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
-            withAnimation(Theme.motionReduced ? Theme.fadeReduced : SwiftlyMotion.spring(SwiftlyTokens.Motion.emphasized)) { ring = true }
+            withAnimation(Theme.motionReduced ? Theme.fadeReduced : SwiftlyMotion.emphasized) { ring = true }
         }
         .accessibilityElement()
         .accessibilityLabel(Text("\(look.name) gehört dir."))
@@ -221,7 +222,7 @@ private struct TVWhatsNew: View {
                         Text(verbatim: gift.name)
                             .font(Theme.button)
                             .foregroundStyle(Theme.font)
-                        Text("Geschenk, bleibt für immer in deiner Sammlung")
+                        LookClock.giftNote(for: gift, permanent: Text("Geschenk, bleibt für immer in deiner Sammlung"))
                             .font(Theme.small)
                             .foregroundStyle(Theme.fontQuiet)
                     }
@@ -307,7 +308,7 @@ private struct TVLooksPage: View {
     @FocusState private var focus: Target?
 
     private enum Target: Hashable {
-        case look(String), glowChoice(String), accent(String), accentRow, use
+        case look(String), glowChoice(String), accent(String), accentRow, use, effects
     }
 
     private var store: LookStore { .shared }
@@ -439,7 +440,8 @@ private struct TVLooksPage: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
-            .frame(width: 164)
+            // Ten looks at 164 were wider than the page: each takes its share, 164 at most.
+            .frame(maxWidth: 164)
         }
         .buttonStyle(TileStyle(lifts: true))
         .focused($focus, equals: .look(item.id))
@@ -481,6 +483,11 @@ private struct TVLooksPage: View {
     /// be worn yet shows them dimmed.
     private func settings(_ selection: LookSelection, look: Look, wearable: Bool) -> some View {
         VStack(spacing: 0) {
+            // The season's extra (Winter: Schneefall) can be switched, as on the other devices: text left, state right.
+            if look.availability.flatMap({ $0.isActive(at: LookClock.now) ? $0 : nil }) != nil {
+                effectsRow(look: look)
+                Rectangle().fill(Theme.line).frame(height: 1)
+            }
             glowRow(selection, look: look)
             Rectangle().fill(Theme.line).frame(height: 1)
             accentRow(selection, look: look, wearable: wearable)
@@ -491,6 +498,21 @@ private struct TVLooksPage: View {
         // The focus section spans the page, so Down from any look finds it (the box is narrower than the row of looks).
         .frame(maxWidth: .infinity)
         .focusSection()
+    }
+
+    private func effectsRow(look: Look) -> some View {
+        Button { store.effectsOn.toggle() } label: {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
+                LookEffects.switchTitle(look)
+                Spacer(minLength: 40)
+                Text(store.effectsOn ? "Ein" : "Aus")
+                    .foregroundStyle(focus == .effects ? Theme.reason.opacity(0.7) : Theme.fontQuiet)
+            }
+        }
+        .buttonStyle(.tvRow())
+        .focused($focus, equals: .effects)
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityValue(Text(store.effectsOn ? "Ein" : "Aus"))
     }
 
     /// **The glow of the start page: Aus, Dynamisch, Farbe**, three pills in one row, the chosen one filled. Every pill
@@ -627,20 +649,20 @@ struct TVLookEntryItem: View {
                     SwiftlyLookCard(look: saved, size: 52)
                     Text(saved.name)
                     Spacer(minLength: 40)
-                    Text("Ändern").foregroundStyle(Theme.accent)
+                    Text("Ändern").tvRowInk(Theme.accent)
                 case .teaser:
                     SwiftlyLookCard(look: saved, size: 52)
                     VStack(alignment: .leading, spacing: 0) {
                         Text("Wähl deinen Look")
                         Text("Looks und Icons für alle, die Swiftly am Laufen halten.")
                             .font(Theme.small)
-                            .foregroundStyle(Theme.fontQuiet)
+                            .tvRowInk(Theme.fontQuiet, quiet: true)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 40)
                     Image(icon: "chevron.right")
                         .font(.app(size: 24, weight: .semibold))  // lint-components: allow tv type role pending (Design)
-                        .foregroundStyle(Theme.fontVeryQuiet)
+                        .tvRowInk(Theme.fontVeryQuiet, quiet: true)
                         .accessibilityHidden(true)
                 case .none:
                     SwiftlyLookCard(look: saved, size: 52)
@@ -648,7 +670,7 @@ struct TVLookEntryItem: View {
                     Spacer(minLength: 40)
                     Image(icon: "chevron.right")
                         .font(.app(size: 24, weight: .semibold))  // lint-components: allow tv type role pending (Design)
-                        .foregroundStyle(Theme.fontVeryQuiet)
+                        .tvRowInk(Theme.fontVeryQuiet, quiet: true)
                         .accessibilityHidden(true)
                 }
             }

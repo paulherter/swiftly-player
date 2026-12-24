@@ -182,7 +182,8 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
     /// One run that also carries the Seerr connection: `local` are the current local values (synced name, text),
     /// `local_changed` when they last changed (`None` = never synced), `remote_seen` the server's change time at the
     /// last run, `other_account` whether the last sync was for another account, `now` seconds since 1970, `seerr`
-    /// this server's connection as stored (JSON, `None` = none) and `seerr_changed` when it last changed here.
+    /// this server's connection as stored (JSON, `None` = none) and `seerr_changed` when it last changed here
+    /// (below zero: the device's own doing, see `SettingsSync::seerr_step`).
     #[allow(clippy::too_many_arguments)]
     pub async fn round(
         &self,
@@ -443,6 +444,8 @@ pub mod keys {
     pub const SYNCED: &str = "einstellungenSyncAbgeglichen";
     /// The account key of the account the waiting (not yet synced) change was made on.
     pub const SET_BY: &str = "einstellungenSyncVorKonto";
+    /// The account key of the account whose change time and server time [`TIME`] and [`REMOTE`] hold.
+    pub const BOOK: &str = "einstellungenSyncStandVon";
 }
 
 /// What a store run did (for the log and the tests).
@@ -499,24 +502,147 @@ pub fn stamp_change(store: &dyn KeyValueStore, now_seconds: f64) {
 }
 
 /// [`stamp_change`] for a change made while `account_key` was signed in: the change waits for that account's sync and is
-/// never written into another account's server copy (u4-13).
-pub fn stamp_change_for(store: &dyn KeyValueStore, account_key: &str, now_seconds: f64) {
-    let _ = store.set(
-        keys::SET_BY,
-        swiftly_settings::Value::Str(account_key.to_owned()),
+/// never written into another account's server copy (u4-13). When another account is in front by now, its own change time
+/// stays as it is (F-405).
+pub fn stamp_change_for(store: &Arc<dyn KeyValueStore>, account_key: &str, now_seconds: f64) {
+    {
+        let _slots = slots_lock();
+        if book_holder(&**store).is_none_or(|h| h == account_key) {
+            let _ = store.set(
+                keys::SET_BY,
+                swiftly_settings::Value::Str(account_key.to_owned()),
+            );
+        }
+    }
+    stamp_change(
+        &ProfileStore::new(Arc::clone(store), "", account_key),
+        now_seconds,
     );
-    stamp_change(store, now_seconds);
 }
 
-/// Where the change stamp of the waiting change of `owner` is parked while another account is signed in.
-fn parked_time_key(owner: &str) -> String {
-    format!("{}Parked|{owner}", keys::TIME)
+/// Where a time of the sync (`TIME`, `REMOTE`) of `owner` is parked while another account is in front.
+fn parked_book_key(name: &str, owner: &str) -> String {
+    format!("{name}Parked|{owner}")
+}
+
+/// The account the sync's times belong to; versions before [`keys::BOOK`] noted who made the waiting change or who synced
+/// last.
+fn book_holder(store: &dyn KeyValueStore) -> Option<String> {
+    [keys::SET_BY, keys::BOOK, keys::ACCOUNT]
+        .iter()
+        .find_map(|key| store.get_string(key).filter(|v| !v.is_empty()))
+}
+
+/// Held while values move between the profiles and while a [`ProfileStore`] looks up where one of them is: the pages switch the
+/// profile on their own thread, in the middle of a sync run.
+static SLOTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn slots_lock() -> std::sync::MutexGuard<'static, ()> {
+    SLOTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The settings of one profile, wherever the device keeps them at the moment: in the slots the pages read while the profile
+/// is in front, else parked under its key. So a sync run reads and writes only what belongs to its account, also when
+/// another profile comes to the front before the server has answered (F-405).
+///
+/// Covers the synced settings, the Seerr session and the times of the sync; every other key is the device's.
+pub struct ProfileStore {
+    store: Arc<dyn KeyValueStore>,
+    suffix: String,
+    account_key: String,
+}
+
+impl ProfileStore {
+    /// The settings of `account_key`, whose per-server keys carry `suffix`.
+    pub fn new(store: Arc<dyn KeyValueStore>, suffix: &str, account_key: &str) -> Self {
+        Self {
+            store,
+            suffix: suffix.to_owned(),
+            account_key: account_key.to_owned(),
+        }
+    }
+
+    /// Where `key` is now; `None`: it describes the account in front only, and that is another one. Hold [`SLOTS`].
+    fn place(&self, key: &str) -> Option<String> {
+        let store = &*self.store;
+        let front =
+            |holder: Option<String>| holder.is_none_or(|h| h.is_empty() || h == self.account_key);
+        let here = key.to_owned();
+        if key == keys::TIME || key == keys::REMOTE {
+            return Some(if front(book_holder(store)) {
+                here
+            } else {
+                parked_book_key(key, &self.account_key)
+            });
+        }
+        if key == keys::SYNCED || key == keys::ACCOUNT {
+            return front(book_holder(store)).then_some(here);
+        }
+        let seerr = [seerr_key(&self.suffix), seerr_time_key(&self.suffix)];
+        if let Some(at) = seerr.iter().position(|k| k == key) {
+            let (session, time) = seerr_parked_keys(&self.suffix, &self.account_key);
+            return Some(if front(store.get_string(&seerr_owner_key(&self.suffix))) {
+                here
+            } else if at == 0 {
+                session
+            } else {
+                time
+            });
+        }
+        let entry = swiftly_settings::sync::ENTRIES.iter().find(|e| {
+            e.owner == swiftly_settings::sync::Owner::Profile
+                && if e.per_server {
+                    swiftly_settings::server_key(e.name, &self.suffix) == key
+                } else {
+                    e.name == key
+                }
+        });
+        let Some(entry) = entry else {
+            return Some(here);
+        };
+        let group = if entry.per_server { &*self.suffix } else { "" };
+        Some(if front(store.get_string(&slots_owner_key(group))) {
+            here
+        } else {
+            parked_key(entry.name, group, &self.account_key)
+        })
+    }
+}
+
+impl KeyValueStore for ProfileStore {
+    fn get(&self, key: &str) -> Option<swiftly_settings::Value> {
+        let _slots = slots_lock();
+        self.store.get(&self.place(key)?)
+    }
+    fn set(
+        &self,
+        key: &str,
+        value: swiftly_settings::Value,
+    ) -> Result<(), swiftly_settings::StoreError> {
+        let _slots = slots_lock();
+        match self.place(key) {
+            Some(at) => self.store.set(&at, value),
+            None => Ok(()),
+        }
+    }
+    fn remove(&self, key: &str) -> Result<(), swiftly_settings::StoreError> {
+        let _slots = slots_lock();
+        match self.place(key) {
+            Some(at) => self.store.remove(&at),
+            None => Ok(()),
+        }
+    }
+    fn keys(&self) -> Vec<String> {
+        self.store.keys()
+    }
 }
 
 /// Gives a change that waits to sync back to the account it was made on (u4-13), like `scope_seerr` does for the Seerr
 /// session. A foreign waiting change has its stamp parked and, before the profile slots are scoped, its values assigned
 /// to its account, so `scope_profile_slots` parks them too. This account's own parked stamp comes back. Call before
-/// `scope_profile_slots`.
+/// `scope_profile_slots`. For the cloud run, whose hosts keep the other times themselves; `scope_sync_times` does the whole of it.
 pub(crate) fn scope_waiting_change(store: &dyn KeyValueStore, suffix: &str, account_key: &str) {
     if let Some(by) = store
         .get_string(keys::SET_BY)
@@ -532,14 +658,67 @@ pub(crate) fn scope_waiting_change(store: &dyn KeyValueStore, suffix: &str, acco
                 let _ = store.set(&owner_key, swiftly_settings::Value::Str(by.clone()));
             }
         }
-        move_value(store, keys::TIME, &parked_time_key(&by));
+        move_value(store, keys::TIME, &parked_book_key(keys::TIME, &by));
         let _ = store.remove(keys::SET_BY);
     }
-    let parked = parked_time_key(account_key);
+    let parked = parked_book_key(keys::TIME, account_key);
     if store.get(keys::TIME).is_none() && store.get(&parked).is_some() {
         move_value(store, &parked, keys::TIME);
         let _ = store.set(
             keys::SET_BY,
+            swiftly_settings::Value::Str(account_key.to_owned()),
+        );
+    }
+}
+
+/// Makes the times of the sync the ones of `account_key` (u4-13, F-405), like `scope_seerr` does for the Seerr session: the
+/// times of the account before are parked under its own key, so a change of it that still waits is sent when it is back, and
+/// this account's parked ones come back. Values without an owner go to the account before first, so they are parked
+/// too: call it before `scope_profile_slots`. Only for a host that syncs with [`StoreSync`]; the others keep these times
+/// themselves.
+pub fn scope_sync_times(store: &dyn KeyValueStore, suffix: &str, account_key: &str) {
+    let _slots = slots_lock();
+    // Up to 1.1.1 the server time was the one of the account that synced last, also when the change that waits is another's.
+    let synced = store
+        .get_string(keys::ACCOUNT)
+        .filter(|last| !last.is_empty());
+    if let (None, Some(last), Some(by)) = (
+        store.get_string(keys::BOOK),
+        synced,
+        store.get_string(keys::SET_BY).filter(|b| !b.is_empty()),
+    ) && last != by
+        && store.get(keys::REMOTE).is_some()
+    {
+        move_value(store, keys::REMOTE, &parked_book_key(keys::REMOTE, &last));
+        let _ = store.set(keys::REMOTE, swiftly_settings::Value::Double(0.0));
+    }
+    let holder = book_holder(store).or_else(|| store.get_string(&slots_owner_key("")));
+    if let Some(by) = holder.filter(|h| !h.is_empty() && h != account_key) {
+        let mut groups = vec![""];
+        if !suffix.is_empty() {
+            groups.push(suffix);
+        }
+        for group in groups {
+            let owner_key = slots_owner_key(group);
+            if store.get_string(&owner_key).is_none() {
+                let _ = store.set(&owner_key, swiftly_settings::Value::Str(by.clone()));
+            }
+        }
+        let met = store.get(keys::REMOTE).is_some();
+        for name in [keys::TIME, keys::REMOTE] {
+            move_value(store, name, &parked_book_key(name, &by));
+            move_value(store, &parked_book_key(name, account_key), name);
+        }
+        // The device met a server copy, only not this account's: what it holds is not from before the first sync.
+        if met && store.get(keys::REMOTE).is_none() {
+            let _ = store.set(keys::REMOTE, swiftly_settings::Value::Double(0.0));
+        }
+        let _ = store.remove(keys::SET_BY);
+        let _ = store.remove(keys::SYNCED);
+    }
+    if store.get_string(keys::BOOK).as_deref() != Some(account_key) {
+        let _ = store.set(
+            keys::BOOK,
             swiftly_settings::Value::Str(account_key.to_owned()),
         );
     }
@@ -574,6 +753,7 @@ fn seerr_parked_keys(suffix: &str, owner: &str) -> (String, String) {
 /// other profile's cookie. A slot without an owner (a value from before profiles were told apart) goes to the profile
 /// signed in at the first start after the update. Idempotent; call it before every read or write of the slot.
 pub fn scope_seerr(store: &dyn KeyValueStore, suffix: &str, account_key: &str) {
+    let _slots = slots_lock();
     let owner_key = seerr_owner_key(suffix);
     let owner = store.get_string(&owner_key);
     if owner.as_deref() == Some(account_key) {
@@ -600,28 +780,116 @@ fn slots_owner_key(suffix: &str) -> String {
     format!("profileSlotsOwner{suffix}")
 }
 
+/// The store keys of one group of profile slots, for the profile `account_key`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotKeys {
+    /// Whose values the slots hold.
+    pub owner: String,
+    /// Set once the values from before the update are kept ([`SlotPlan::copies`]).
+    pub kept: String,
+    /// Set once this profile had the slots: from then on a missing value is its own choice (a reset).
+    pub begun: String,
+}
+
+/// See [`SlotKeys`].
+pub fn profile_slot_keys(suffix: &str, account_key: &str) -> SlotKeys {
+    SlotKeys {
+        owner: slots_owner_key(suffix),
+        kept: format!("profileSlotsKept{suffix}"),
+        begun: format!("profileSlotsBegun{suffix}|{account_key}"),
+    }
+}
+
+/// One move of a value to another key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotMove {
+    /// The key to take the value from.
+    pub from: String,
+    /// The key to put it under.
+    pub to: String,
+    /// `from` holds nothing: copy the value of this key. Nothing there either: `to` is cleared.
+    pub otherwise: Option<String>,
+}
+
+/// What to do to the slots of one group, in this order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SlotPlan {
+    /// Values to copy (`from` keeps its value; one without a value is skipped).
+    pub copies: Vec<(String, String)>,
+    /// Values to move.
+    pub moves: Vec<SlotMove>,
+    /// The owner to write (`None` = already the owner).
+    pub owner: Option<String>,
+    /// Keys to set to `"1"`.
+    pub marks: Vec<String>,
+}
+
+/// Where a profile's value waits while another profile is in front.
+fn parked_key(name: &str, suffix: &str, account_key: &str) -> String {
+    format!("{name}Parked{suffix}|{account_key}")
+}
+
+/// Where the value from before the update is kept for the profiles that have none of their own.
+fn kept_key(name: &str, suffix: &str) -> String {
+    format!("{name}Kept{suffix}")
+}
+
 /// What it takes to make `account_key` the owner of the profile slots of one group: `suffix` empty = the device-wide
 /// profile settings (taste: languages, subtitle style, next-up, rating display ...), else the per-server ones of that
-/// server. Returns `(from, to)` moves (a `from` without a value clears `to`) and the owner to write (`None` = already the
-/// owner). A slot without an owner (a value from before profiles were told apart) goes to the first profile that asks.
+/// server. A slot without an owner (a value from before profiles were told apart) goes to the first profile that asks.
 /// Device-owned entries (`Owner::Device`) are in no group: they keep one owner key, the device.
+///
+/// `kept` and `begun`: whether the keys of [`profile_slot_keys`] are set. The first run after the update keeps the values
+/// that applied to everybody until then (`FORMERLY_SHARED`); a profile that never had the slots starts with them. That is the
+/// way for a host that did not name its accounts first ([`inherit_profile_slots`], which sets `kept`).
 pub fn profile_slot_plan(
     suffix: &str,
     owner: Option<&str>,
     account_key: &str,
-) -> (Vec<(String, String)>, Option<String>) {
-    if owner == Some(account_key) {
-        return (Vec::new(), None);
-    }
-    let mut moves = Vec::new();
-    if let Some(previous) = owner.filter(|o| !o.is_empty()) {
-        for name in swiftly_settings::sync::profile_names(!suffix.is_empty()) {
-            let slot = format!("{name}{suffix}");
-            moves.push((slot.clone(), format!("{name}Parked{suffix}|{previous}")));
-            moves.push((format!("{name}Parked{suffix}|{account_key}"), slot));
+    kept: bool,
+    begun: bool,
+) -> SlotPlan {
+    use swiftly_settings::sync::{FORMERLY_SHARED, profile_names};
+    let previous = owner.filter(|o| !o.is_empty());
+    let names = profile_names(!suffix.is_empty());
+    let mut plan = SlotPlan::default();
+    if !kept {
+        plan.copies = names
+            .iter()
+            .filter(|name| FORMERLY_SHARED.contains(name))
+            .map(|name| (format!("{name}{suffix}"), kept_key(name, suffix)))
+            .collect();
+        plan.marks.push(profile_slot_keys(suffix, account_key).kept);
+        let holder = previous.unwrap_or(account_key);
+        if holder != account_key {
+            plan.marks.push(profile_slot_keys(suffix, holder).begun);
         }
     }
-    (moves, Some(account_key.to_owned()))
+    if !begun {
+        plan.marks
+            .push(profile_slot_keys(suffix, account_key).begun);
+    }
+    if owner == Some(account_key) {
+        return plan;
+    }
+    if let Some(previous) = previous {
+        for name in names {
+            let slot = format!("{name}{suffix}");
+            plan.moves.push(SlotMove {
+                from: slot.clone(),
+                to: parked_key(name, suffix, previous),
+                otherwise: None,
+            });
+            plan.moves.push(SlotMove {
+                from: parked_key(name, suffix, account_key),
+                to: slot,
+                otherwise: (!begun && FORMERLY_SHARED.contains(&name))
+                    .then(|| kept_key(name, suffix)),
+            });
+        }
+    }
+    plan.owner = Some(account_key.to_owned());
+    plan
 }
 
 /// Makes the profile-owned settings the ones of the profile `account_key`, the way `scope_seerr` does for the Seerr
@@ -629,19 +897,144 @@ pub fn profile_slot_plan(
 /// groups (device-wide and, with a non-empty `suffix`, the server's). Idempotent; call it before every read or write of
 /// these keys (the sync run does).
 pub fn scope_profile_slots(store: &dyn KeyValueStore, suffix: &str, account_key: &str) {
+    let _slots = slots_lock();
     let mut groups = vec![""];
     if !suffix.is_empty() {
         groups.push(suffix);
     }
     for group in groups {
-        let owner_key = slots_owner_key(group);
-        let owner = store.get_string(&owner_key);
-        let (moves, next) = profile_slot_plan(group, owner.as_deref(), account_key);
-        for (from, to) in moves {
-            move_value(store, &from, &to);
+        let keys = profile_slot_keys(group, account_key);
+        let owner = store.get_string(&keys.owner);
+        let plan = profile_slot_plan(
+            group,
+            owner.as_deref(),
+            account_key,
+            store.get(&keys.kept).is_some(),
+            store.get(&keys.begun).is_some(),
+        );
+        for (from, to) in plan.copies {
+            if let Some(v) = store.get(&from) {
+                let _ = store.set(&to, v);
+            }
         }
-        if let Some(next) = next {
-            let _ = store.set(&owner_key, swiftly_settings::Value::Str(next));
+        for m in plan.moves {
+            let instead = m.otherwise.and_then(|k| store.get(&k));
+            match instead {
+                Some(v) if store.get(&m.from).is_none() => {
+                    let _ = store.set(&m.to, v);
+                }
+                _ => move_value(store, &m.from, &m.to),
+            }
+        }
+        if let Some(next) = plan.owner {
+            let _ = store.set(&keys.owner, swiftly_settings::Value::Str(next));
+        }
+        for mark in plan.marks {
+            let _ = store.set(&mark, swiftly_settings::Value::Str("1".into()));
+        }
+    }
+}
+
+/// An account that is signed in on this device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotAccount {
+    /// Its account key, as [`scope_profile_slots`] gets it.
+    pub key: String,
+    /// The suffix of its server's settings, `|<server>`.
+    pub suffix: String,
+}
+
+/// The settings of one group (`suffix` as in [`profile_slot_plan`]) and the accounts they belong to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InheritGroup {
+    /// The group: empty for the device-wide settings, else `|<server>`.
+    pub suffix: String,
+    /// The signed-in accounts of the group; the first one holds the slots when nobody is noted as their owner.
+    pub accounts: Vec<String>,
+}
+
+/// The groups to settle at the start of the app: the device-wide settings and those of every server somebody is signed in on.
+/// `active` is the account in front. No accounts (they could not be read): nothing, a later start does it.
+pub fn inherit_groups(active: &str, accounts: &[SlotAccount]) -> Vec<InheritGroup> {
+    let mut out: Vec<InheritGroup> = Vec::new();
+    let in_front_first = accounts
+        .iter()
+        .filter(|a| a.key == active)
+        .chain(accounts.iter().filter(|a| a.key != active));
+    for a in in_front_first {
+        for suffix in ["", a.suffix.as_str()] {
+            let at = out.iter().position(|g| g.suffix == suffix);
+            let at = at.unwrap_or_else(|| {
+                out.push(InheritGroup {
+                    suffix: suffix.to_owned(),
+                    accounts: Vec::new(),
+                });
+                out.len() - 1
+            });
+            if !out[at].accounts.contains(&a.key) {
+                out[at].accounts.push(a.key.clone());
+            }
+        }
+    }
+    out
+}
+
+/// What the first start after an update does to one group, once (`kept` of [`profile_slot_keys`] is not set yet): the
+/// signed-in profiles get a parked copy of what applied to all of them until then. Without an owner (1.1.0 and older) that is
+/// every setting, else only `FORMERLY_SHARED`; `NEVER_INHERITED` stays with the owner in both cases. **A copy never replaces
+/// a value**: what a profile holds is its own. A profile that signs in later is not among the `accounts` and inherits nothing.
+///
+/// The copies carry no change time: at the profile's next sync its server's values go before them.
+pub fn inherit_plan(suffix: &str, owner: Option<&str>, accounts: &[String]) -> SlotPlan {
+    use swiftly_settings::sync::{FORMERLY_SHARED, NEVER_INHERITED, profile_names};
+    let noted = owner.filter(|o| !o.is_empty());
+    let Some(holder) = noted.or(accounts.first().map(String::as_str)) else {
+        return SlotPlan::default();
+    };
+    let names: Vec<&str> = profile_names(!suffix.is_empty())
+        .into_iter()
+        .filter(|name| !NEVER_INHERITED.contains(name))
+        .filter(|name| noted.is_none() || FORMERLY_SHARED.contains(name))
+        .collect();
+    SlotPlan {
+        copies: accounts
+            .iter()
+            .filter(|a| a.as_str() != holder)
+            .flat_map(|a| {
+                names
+                    .iter()
+                    .map(move |name| (format!("{name}{suffix}"), parked_key(name, suffix, a)))
+            })
+            .collect(),
+        moves: Vec::new(),
+        owner: noted.is_none().then(|| holder.to_owned()),
+        marks: vec![profile_slot_keys(suffix, holder).kept],
+    }
+}
+
+/// Carries out [`inherit_plan`] for every group that was not settled yet. Call it at the start of the app with all signed-in
+/// accounts, before the first [`scope_profile_slots`] (F-395).
+pub fn inherit_profile_slots(store: &dyn KeyValueStore, active: &str, accounts: &[SlotAccount]) {
+    let _slots = slots_lock();
+    for group in inherit_groups(active, accounts) {
+        let keys = profile_slot_keys(&group.suffix, active);
+        if store.get(&keys.kept).is_some() {
+            continue;
+        }
+        let owner = store.get_string(&keys.owner);
+        let plan = inherit_plan(&group.suffix, owner.as_deref(), &group.accounts);
+        for (from, to) in plan.copies {
+            if store.get(&to).is_none()
+                && let Some(v) = store.get(&from)
+            {
+                let _ = store.set(&to, v);
+            }
+        }
+        if let Some(next) = plan.owner {
+            let _ = store.set(&keys.owner, swiftly_settings::Value::Str(next));
+        }
+        for mark in plan.marks {
+            let _ = store.set(&mark, swiftly_settings::Value::Str("1".into()));
         }
     }
 }
@@ -688,6 +1081,34 @@ pub fn store_seerr(
         &seerr_time_key(suffix),
         swiftly_settings::Value::Double((now_seconds * 1000.0).round()),
     );
+}
+
+/// Drops a server's Seerr session on this device only: the app gave it up by itself (an address the automatic mode does not
+/// use any more), nobody signed out. The change time stays with a minus sign, so the sync does not tell the other devices
+/// (a disconnect also deletes the stored password there), even when the session never got to them; a newer sign-in or a real
+/// disconnect there still arrives here.
+pub fn drop_seerr(store: &dyn KeyValueStore, suffix: &str) {
+    let _ = store.remove(&seerr_key(suffix));
+    seerr_own_doing(store, suffix);
+}
+
+/// Keeps a server's Seerr session after the silent move to https. Every device moves by itself, so the sync is not told: the
+/// others would take the address without a cookie and lose the session they have.
+pub fn move_seerr(store: &dyn KeyValueStore, suffix: &str, access: &swiftly_seerr::SeerrAccess) {
+    if let Ok(data) = serde_json::to_vec(access) {
+        let _ = store.set(&seerr_key(suffix), swiftly_settings::Value::Data(data));
+        seerr_own_doing(store, suffix);
+    }
+}
+
+/// The change time below zero: what the device holds now is its own doing (`SettingsSync::seerr_step`).
+fn seerr_own_doing(store: &dyn KeyValueStore, suffix: &str) {
+    if let Some(changed) = millis(store, &seerr_time_key(suffix)) {
+        let _ = store.set(
+            &seerr_time_key(suffix),
+            swiftly_settings::Value::Double(-changed.abs()),
+        );
+    }
 }
 
 /// The store key of the Seerr cookie of one profile on one server, in the secret store (never in the key-value store).
@@ -737,6 +1158,7 @@ pub struct StoreSync<T: HttpTransport> {
     store: Arc<dyn KeyValueStore>,
     suffix: String,
     account_key: String,
+    takes_the_slots: bool,
 }
 
 /// Records that a sync run ended well at `now` (seconds since 1970).
@@ -786,28 +1208,39 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
             store,
             suffix: suffix.to_owned(),
             account_key: account_key.to_owned(),
+            takes_the_slots: true,
         }
+    }
+
+    /// The sync of an account that may not be in front (any more): a run leaves the slots to the profile that has them and
+    /// works on the account's own values, see [`ProfileStore`]. For a host that brings the profile to the front itself.
+    pub fn in_place(mut self) -> Self {
+        self.takes_the_slots = false;
+        self
+    }
+
+    /// The account's own settings, wherever they are.
+    fn mine(&self) -> ProfileStore {
+        ProfileStore::new(Arc::clone(&self.store), &self.suffix, &self.account_key)
     }
 
     /// One run; `now` is seconds since 1970.
     pub async fn run(&self, now: f64) -> Ran {
-        let store = &*self.store;
+        let store = &self.mine();
         if store.get_bool(keys::ON) == Some(false) {
             return Ran::Off;
         }
-        let other = store.get_string(keys::ACCOUNT).as_deref() != Some(self.account_key.as_str());
-        // The stamp belongs to the account that left: this account starts without a change of its own.
-        if account_switched(
-            store.get_string(keys::ACCOUNT).as_deref(),
-            &self.account_key,
-        ) {
-            let _ = store.remove(keys::TIME);
-            let _ = store.remove(keys::SYNCED);
+        if self.takes_the_slots {
+            scope_seerr(&*self.store, &self.suffix, &self.account_key);
+            scope_sync_times(&*self.store, &self.suffix, &self.account_key);
+            scope_profile_slots(&*self.store, &self.suffix, &self.account_key);
         }
-        scope_waiting_change(store, &self.suffix, &self.account_key);
         let started = millis(store, keys::TIME);
-        scope_seerr(store, &self.suffix, &self.account_key);
-        scope_profile_slots(store, &self.suffix, &self.account_key);
+        let remote_seen = millis(store, keys::REMOTE);
+        // The times are the account's own: one that synced here before is no other account when it is back.
+        let other = self.store.get_string(keys::ACCOUNT).as_deref()
+            != Some(self.account_key.as_str())
+            && remote_seen.is_none_or(|ms| ms <= 0.0);
         let local_before = synced_values(store, &self.suffix);
         // The Seerr session of this server travels with the settings: taken over from the server's other devices,
         // written when this one connected last.
@@ -821,7 +1254,7 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
             .round(
                 &synced_values(store, &self.suffix),
                 started.map(|ms| ms / 1000.0),
-                millis(store, keys::REMOTE).map(|ms| ms / 1000.0),
+                remote_seen.map(|ms| ms / 1000.0),
                 other,
                 now,
                 seerr_json.as_deref(),
@@ -913,7 +1346,7 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
 
     /// Carries out what [`settle`] decided.
     fn remember(&self, step: &Settle, now: f64) {
-        let store = &*self.store;
+        let store = &self.mine();
         note_synced(store, now);
         if let Some(ms) = step.write_time {
             let _ = store.set(keys::TIME, swiftly_settings::Value::Double(ms));
@@ -1419,6 +1852,124 @@ mod tests {
         futures_executor::block_on(desktop_run.run(2001.0));
         futures_executor::block_on(phone_run.run(2100.0));
         assert!(stored_seerr(&*phone, suffix).is_none());
+    }
+
+    /// Red: `cargo test -p swiftly-vm a_dropped_seerr_session` with `store_seerr(&*desktop, suffix, None, 2000.0)` in place of
+    /// `drop_seerr(&*desktop, suffix)`.
+    #[test]
+    fn a_dropped_seerr_session_does_not_sign_the_other_devices_out() {
+        let server = Arc::new(Server(Mutex::new(br#"{"CustomPrefs":{}}"#.to_vec())));
+        let (phone, phone_run) = device(&server);
+        let (desktop, desktop_run) = device(&server);
+        let suffix = "https://server.test";
+        let old = session("http://seerr.test");
+        store_seerr(&*phone, suffix, Some(&old), 1000.0);
+        futures_executor::block_on(phone_run.run(1001.0));
+        futures_executor::block_on(desktop_run.run(1100.0));
+        assert!(stored_seerr(&*desktop, suffix).is_some());
+
+        drop_seerr(&*desktop, suffix);
+        futures_executor::block_on(desktop_run.run(2001.0));
+        futures_executor::block_on(phone_run.run(2100.0));
+        assert_eq!(stored_seerr(&*phone, suffix), Some(old));
+        assert!(
+            stored_seerr(&*desktop, suffix).is_none(),
+            "it stays dropped"
+        );
+
+        // A sign-in on the other device still arrives, and so does a real disconnect.
+        store_seerr(
+            &*phone,
+            suffix,
+            Some(&session("https://seerr.test")),
+            3000.0,
+        );
+        futures_executor::block_on(phone_run.run(3001.0));
+        futures_executor::block_on(desktop_run.run(3100.0));
+        let taken = stored_seerr(&*desktop, suffix).expect("taken over");
+        assert_eq!(taken.address, "https://seerr.test");
+        store_seerr(&*phone, suffix, None, 4000.0);
+        futures_executor::block_on(phone_run.run(4001.0));
+        futures_executor::block_on(desktop_run.run(4100.0));
+        assert!(stored_seerr(&*desktop, suffix).is_none());
+    }
+
+    /// The sign-in was newer than what the server holds and never got there before the app gave it up.
+    /// Red: `cargo test -p swiftly-vm a_never_synced_seerr_session` with the call of `seerr_own_doing` in `drop_seerr`
+    /// deleted.
+    #[test]
+    fn a_never_synced_seerr_session_dropped_by_the_app_signs_no_other_device_out() {
+        let server = Arc::new(Server(Mutex::new(br#"{"CustomPrefs":{}}"#.to_vec())));
+        let (phone, phone_run) = device(&server);
+        let (desktop, desktop_run) = device(&server);
+        let suffix = "https://server.test";
+        let on_the_phone = session("https://seerr.test");
+        store_seerr(&*phone, suffix, Some(&on_the_phone), 1000.0);
+        futures_executor::block_on(phone_run.run(1001.0));
+
+        store_seerr(
+            &*desktop,
+            suffix,
+            Some(&session("http://seerr.test")),
+            2000.0,
+        );
+        drop_seerr(&*desktop, suffix);
+        // Dropped twice is dropped once.
+        drop_seerr(&*desktop, suffix);
+        for now in [2001.0, 2002.0] {
+            futures_executor::block_on(desktop_run.run(now));
+        }
+        futures_executor::block_on(phone_run.run(2100.0));
+        assert_eq!(stored_seerr(&*phone, suffix), Some(on_the_phone));
+
+        // Signed in and disconnected by hand afterwards: that does reach the phone.
+        store_seerr(
+            &*desktop,
+            suffix,
+            Some(&session("https://seerr.test")),
+            3000.0,
+        );
+        store_seerr(&*desktop, suffix, None, 3001.0);
+        futures_executor::block_on(desktop_run.run(3002.0));
+        futures_executor::block_on(phone_run.run(3100.0));
+        assert!(stored_seerr(&*phone, suffix).is_none());
+    }
+
+    /// One device moves its session to https; the other has a running one on http. With a sign-in that had reached the server
+    /// and with one that had not.
+    /// Red: `cargo test -p swiftly-vm a_silent_seerr_move` with `store_seerr(&*phone, suffix, Some(&moved), 3000.0)` in place of
+    /// `move_seerr(&*phone, suffix, &moved)`.
+    #[test]
+    fn a_silent_seerr_move_leaves_the_other_devices_session_alone() {
+        for synced in [true, false] {
+            let server = Arc::new(Server(Mutex::new(br#"{"CustomPrefs":{}}"#.to_vec())));
+            let (phone, phone_run) = device(&server);
+            let (desktop, desktop_run) = device(&server);
+            let suffix = "https://server.test";
+            let running = session("http://seerr.test");
+            store_seerr(&*desktop, suffix, Some(&running), 1000.0);
+            futures_executor::block_on(desktop_run.run(1001.0));
+            futures_executor::block_on(phone_run.run(1002.0));
+            store_seerr(&*phone, suffix, Some(&running), 2000.0);
+            if synced {
+                futures_executor::block_on(phone_run.run(2001.0));
+                futures_executor::block_on(desktop_run.run(2002.0));
+            }
+
+            let moved = session("https://seerr.test");
+            move_seerr(&*phone, suffix, &moved);
+            futures_executor::block_on(phone_run.run(3001.0));
+            futures_executor::block_on(desktop_run.run(3002.0));
+            futures_executor::block_on(phone_run.run(3003.0));
+            assert_eq!(stored_seerr(&*desktop, suffix), Some(running), "{synced}");
+            assert_eq!(stored_seerr(&*phone, suffix), Some(moved), "{synced}");
+
+            // A disconnect by hand on either side still arrives.
+            store_seerr(&*desktop, suffix, None, 4000.0);
+            futures_executor::block_on(desktop_run.run(4001.0));
+            futures_executor::block_on(phone_run.run(4002.0));
+            assert!(stored_seerr(&*phone, suffix).is_none());
+        }
     }
 
     #[test]

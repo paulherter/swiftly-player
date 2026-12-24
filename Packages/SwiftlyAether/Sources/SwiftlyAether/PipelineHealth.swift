@@ -20,6 +20,9 @@ public struct PipelineHealth: Equatable, Sendable {
     private var entered: Date?
     private var carried = false
     private var anchor: Double?
+    /// When the playhead last moved: the producer was alive then, also in the background.
+    private var moved: Date?
+    private var playhead: Double?
 
     public init() {}
 
@@ -34,8 +37,21 @@ public struct PipelineHealth: Equatable, Sendable {
     @discardableResult
     public mutating func returned(at date: Date) -> Bool {
         defer { entered = nil }
-        if let entered, !carried, date.timeIntervalSince(entered) >= Self.grace { stale = true }
+        if restedTooLong(at: date) { stale = true }
         return stale
+    }
+
+    /// Away for the grace window with nothing running. The clock counts from the last movement of the playhead, so a title that
+    /// played on while the app was away (Play on the lock screen, a window the system opened late) is not rebuilt.
+    private func restedTooLong(at date: Date) -> Bool {
+        guard let entered, !carried else { return false }
+        return date.timeIntervalSince(max(entered, moved ?? entered)) >= Self.grace
+    }
+
+    /// Play is pressed while the app is still away (lock screen, headphones): `returned` has not run yet, so the long rest is
+    /// judged here. In front (nothing entered) this does nothing.
+    public mutating func playPressed(at date: Date) {
+        if restedTooLong(at: date) { stale = true }
     }
 
     /// Something outside the glue knows the pipeline is dead (a forced teardown in a live run).
@@ -58,7 +74,10 @@ public struct PipelineHealth: Equatable, Sendable {
     }
 
     /// The playhead moved: two seconds past the rebuild's start the pipeline proved itself.
-    public mutating func progressed(to position: Double) {
+    public mutating func progressed(to position: Double, at date: Date = Date()) {
+        // The clock also reports a standing position (paused, a wake-up): that proves nothing.
+        if let playhead, playhead != position { moved = date }
+        playhead = position
         guard let anchor, position > anchor + 2 else { return }
         self.anchor = nil
         autoRebuilds = 0

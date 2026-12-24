@@ -37,6 +37,7 @@ mod fixture_big;
 mod fixture_emby_prefs;
 mod fixture_extreme;
 mod fixture_hls;
+mod fixture_libraries;
 mod fixture_livetv;
 mod fixture_media;
 mod fixture_modes;
@@ -46,7 +47,9 @@ mod fixture_push;
 mod fixture_seerr;
 mod fixture_server;
 mod fixture_sessions;
+mod fixture_shop;
 mod fixture_syncplay;
+mod fixture_walk;
 mod hardening;
 mod ios;
 mod parity;
@@ -178,7 +181,7 @@ fn main() -> ExitCode {
         Some("security") => root().and_then(|r| security::run(&r, &args[1..])),
         Some("check-all") => root().and_then(|r| check::check_all(&r, &args[1..])),
         _ => Err(
-            "usage: cargo run -p xtask -- apple [--core music] [--tvos-build-std <toolchain>] [--debug] [--bindings-only] | swift-bindings [--core music] --check|--write [--release] | apple-ui [ios|tvos] | android [--release] | compare-png <a> <b> | swiftui-parity [--no-render] | android-smoke <tv|phone> [--start-emulator] | windows-smoke [--window] [--hidden] | linux-smoke [--window] | package-desktop | hardening [--quick] [--regen-oracle] [--perf] | security | check-all [--remote] [--start-emulator]"
+            "usage: cargo run -p xtask -- apple [--core music] [--tvos-build-std <toolchain>] [--debug] [--bindings-only] | swift-bindings [--core music] --check|--write [--release] | apple-ui [ios|tvos] | android [--release] | compare-png <a> <b> | swiftui-parity [--no-render] | android-smoke <tv|phone> [--start-emulator] | windows-smoke [--window] [--hidden] | linux-smoke [--window] | package-desktop --beta <n>|--final | hardening [--quick] [--regen-oracle] [--perf] | security | check-all [--remote] [--start-emulator]"
                 .to_owned(),
         ),
     };
@@ -272,11 +275,7 @@ fn swift_bindings(args: &[String]) -> Result<(), Fail> {
     );
     run(&mut build)?;
     // Library mode reads the UniFFI metadata from the static library (the same kind the Apple slices use).
-    // CI builders set CARGO_TARGET_DIR; fall back to the workspace's own `target`.
-    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .map(|d| if d.is_absolute() { d } else { root.join(d) })
-        .unwrap_or_else(|| root.join("target"));
+    let target_dir = cargo_target_dir(&root);
     let lib = target_dir.join(profile).join(spec.lib);
     let generated = target_dir.join("uniffi-swift-host");
     let _ = fs::remove_dir_all(&generated);
@@ -386,12 +385,10 @@ fn apple(args: &[String]) -> Result<(), Fail> {
         eprintln!("xtask: building {} ({})", slice.name, slice.triple);
         run(&mut cmd)?;
     }
-    let lib = |slice: &Slice| {
-        root.join("target")
-            .join(slice.triple)
-            .join(profile)
-            .join(spec.lib)
-    };
+    // The slices are read from where cargo wrote them: CARGO_TARGET_DIR when set (build lanes, the shared core
+    // target of Werkzeuge/rust-kern.sh), otherwise the workspace's own `target`.
+    let target_dir = cargo_target_dir(&root);
+    let lib = |slice: &Slice| target_dir.join(slice.triple).join(profile).join(spec.lib);
 
     // Swift bindings, library mode, from the macOS slice (the metadata is the same in all).
     let package = root.join("Packages").join(spec.package);
@@ -696,6 +693,14 @@ fn patch_foreign_futures(source: &str) -> String {
         "    nonisolated(unsafe) let unsafe_handleError = handleError\n    nonisolated(unsafe) let unsafe_lowerError = lowerError\n    let task = Task {\n        // See the note",
     );
     format!("{}{}{}", &source[..a], section, &source[b..])
+}
+
+/// The folder cargo builds into: `CARGO_TARGET_DIR` when set (relative to the workspace root), otherwise `target`.
+fn cargo_target_dir(root: &Path) -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .map(|d| if d.is_absolute() { d } else { root.join(d) })
+        .unwrap_or_else(|| root.join("target"))
 }
 
 #[cfg(test)]

@@ -80,11 +80,11 @@ struct RailAllScreen: View {
                     SwiftlySkeleton(corner: Theme.cornerTile, fill: Theme.area).frame(height: kind == .genres ? StartMetric.genreHeight : side)
                 }
             }
-            ForEach(tiles, id: \.id) { tile in
+            ForEach(tiles, id: \.rowKey) { tile in
                 tileView(tile)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .onAppear {
-                        guard end.wantsMore, let at = tiles.firstIndex(where: { $0.id == tile.id }), at >= tiles.count - 6 else { return }   // token-lint: allow paging window
+                        guard end.wantsMore, let at = tiles.firstIndex(where: { $0.rowKey == tile.rowKey }), at >= tiles.count - 6 else { return }   // token-lint: allow paging window
                         model?.loadMore()
                     }
             }

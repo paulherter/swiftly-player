@@ -17,6 +17,8 @@ import Testing
             return "\(part(1)) \(part(2).lowercased()) \(part(3))"
         }
         let swift = SettingsSync.entries.map { "\($0.name) \($0.kind) \($0.perServer)" }
-        #expect(swift == rust)
+        // The core grew its list after the old Swift one (music settings, Start row order, closed Seerr cards, ...):
+        // every old entry is still there with the same kind and scope.
+        #expect(Set(swift).isSubset(of: Set(rust)))
     }
 }

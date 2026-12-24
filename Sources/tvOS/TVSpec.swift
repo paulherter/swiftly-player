@@ -23,6 +23,7 @@ enum TVSpec {
     static let headerProfileRingGap: CGFloat = 4
     static let headerProfileRingWidth: CGFloat = 4
     static let accountStripCircle: CGFloat = 60
+    static let castWidth: CGFloat = 132
     static let pickerRingGap: CGFloat = 8
     static let pickerRingWidth: CGFloat = 6
     static let accountAvatar: CGFloat = 84
@@ -72,10 +73,6 @@ enum TVSpec {
     static let onboardingFormTop: CGFloat = 24
     static let onboardingButtonSpacing: CGFloat = 24
     static let iconButtonHeight: CGFloat = 56
-    static let pickerSizeFew: CGFloat = 280
-    static let pickerSizeMany: CGFloat = 220
-    static let pickerGapFew: CGFloat = 80
-    static let pickerGapMany: CGFloat = 64
     static let pickerServerOffset: CGFloat = 4
     static let valueIcon: CGFloat = 26
     static let supporterGapStart: CGFloat = 12
@@ -114,6 +111,15 @@ enum TVSpec {
     static let plexCodeSpacing: CGFloat = 20
     static let plexCodeFont: CGFloat = 92
     static let plexCodeWidth: CGFloat = 120
+    static let plexLinkGap: CGFloat = 120
+    static let plexTitleTop: CGFloat = 28
+    static let plexBlockTop: CGFloat = 40
+    static let plexStatusTop: CGFloat = 32
+    static let plexQrFrame: CGFloat = 80
+    static let plexSectionTop: CGFloat = 44
+    static let plexPinProfile: CGFloat = 160
+    static let plexMessageHeight: CGFloat = 40
+    static let plexNoticeButtonSpacing: CGFloat = 28
     static let plexCodeHeight: CGFloat = 160
     static let subtitlePreviewHeight: CGFloat = 1080
     static let subtitleLeftWidth: CGFloat = 1000
@@ -142,11 +148,13 @@ enum TVSpec {
     static let focusMagnifier: CGFloat = 1.06
     static let focusMagnifierWide: CGFloat = 1.03
     static let focusMagnifierTile: CGFloat = 1.1
+    static let focusPillMagnifier: CGFloat = 1
     static let tileTiltDegrees: CGFloat = 4.5
     static let pressScale: CGFloat = 0.97
     static let valueDimmedAlpha: CGFloat = 0.5
 
     static let focusAreaOpacity: Double = 0.12
+    static let focusPillWhiteOpacity: Double = 1
     static let focusRimTopOpacity: Double = 0.55
     static let focusRimBottomOpacity: Double = 0.12
     static let tileRimTopOpacity: Double = 0.08

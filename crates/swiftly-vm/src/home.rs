@@ -25,7 +25,7 @@ use swiftly_library::home_state::{Fixed, HomeFinish, HomeRun, Step};
 use swiftly_library::{
     HomeCommand, HomeLoader, HomeState, HomeStore, ListRules, LoadRequest, StartRail,
 };
-use swiftly_model::Item;
+use swiftly_model::{Item, ItemKind};
 use swiftly_net::{ErrorKind, HttpTransport, Priority, RequestOptions, scoped};
 
 use crate::account::AccountRef;
@@ -39,8 +39,8 @@ use crate::parts::{
     HomeIntent, ImageKind, ImageRef, NoticePart, Rail, RailKind, RailsPart, Status, StatusPart,
     Tile,
 };
-use crate::plex::{Plex, build_plex_client, is_plex};
-use crate::tile::{Words, kind_of, tile_at};
+use crate::plex::{ImageAddresses, Plex, build_plex_client, is_plex};
+use crate::tile::{Words, episode_line, kind_of, tile_at};
 use crate::unique_keys;
 use swiftly_images::{ImageAddress, ImageSelection};
 use swiftly_library::home::HomePageSource;
@@ -79,11 +79,26 @@ impl<T: HttpTransport + 'static> Source<T> {
             Self::Jellyfin(c) | Self::Engine(c, _) => c.current_session().map(|s| {
                 ImageAddress::new(c.base_url().clone(), Some(s.access_token), c.server_kind())
             }),
-            Self::Plex(c) => Some(ImageAddress::new(
-                c.base_url(),
-                Some(c.access_token()),
-                swiftly_jellyfin::ServerKind::Plex,
-            )),
+            Self::Plex(c) => Some(ImageAddresses::of_plex(Arc::clone(c)).now()),
+        }
+    }
+
+    /// The same, made anew at every use, for a page that keeps them. `None` without a session.
+    pub(crate) fn image_addresses(&self) -> Option<ImageAddresses> {
+        match self {
+            Self::Plex(c) => Some(ImageAddresses::of_plex(Arc::clone(c))),
+            _ => self.addresses().map(ImageAddresses::fixed),
+        }
+    }
+
+    /// Waits until it is decided where a Plex server is asked; nothing to wait for elsewhere.
+    pub(crate) async fn settle(&self) -> Result<(), ErrorKind> {
+        match self {
+            Self::Plex(c) => c
+                .settle_route()
+                .await
+                .map_err(swiftly_plex::PlexError::into_kind),
+            _ => Ok(()),
         }
     }
 }
@@ -235,8 +250,16 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
             .map(|i| crate::tile_details::details_of(&text, i))
             .collect();
         // Kept for the next start: the TV header has its facts in the first frame, before the server answers.
+        // Facts kept before stay behind the new ones: a title's own page asks for one id and must not empty the rows'.
+        let mut kept = details.clone();
+        kept.extend(
+            self.cached_tile_details()
+                .into_iter()
+                .filter(|old| !details.iter().any(|new| new.id == old.id)),
+        );
+        kept.truncate(TILE_DETAILS_KEPT);
         if let Some(account) = self.inner.live().account.as_ref().map(|a| a.key())
-            && let Ok(bytes) = serde_json::to_vec(&details)
+            && let Ok(bytes) = serde_json::to_vec(&kept)
         {
             self.inner
                 .host
@@ -246,7 +269,7 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
         details
     }
 
-    /// The details the last [`tile_details_many`](Self::tile_details_many) of this account answered, read from the
+    /// The details [`tile_details_many`](Self::tile_details_many) answered for this account, the last answer first, read from the
     /// store without the network: the header's facts for the first frame after a start. Empty without an account or
     /// a stored answer.
     pub fn cached_tile_details(&self) -> Vec<crate::tile_details::TileDetails> {
@@ -389,6 +412,7 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
         }
         let vm = Self { inner };
         vm.watch_cache();
+        vm.watch_switches();
         Ok(vm)
     }
 
@@ -419,6 +443,18 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
                 }
             }
             true
+        });
+    }
+
+    /// A switch for lists changed (F-426). "Folgenbild in Listen": the loaded rows get their tiles anew, without asking the
+    /// server. "Leere Serien ausblenden": the page loads again and keeps its rows meanwhile.
+    fn watch_switches(&self) {
+        use swiftly_model::switches::{ListSwitch, watch_lists};
+        watch_lists(Arc::downgrade(&self.inner), |inner, switch| match switch {
+            ListSwitch::EpisodeImages => inner.publish(&mut inner.live()),
+            ListSwitch::HollowSeries => Inner::start(inner, true),
+            // A series page, and the collection cards of the hosts (`StaleLists`).
+            ListSwitch::MissingEpisodes | ListSwitch::LandscapeCollections => {}
         });
     }
 
@@ -489,7 +525,7 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
             .take(count)
             .map(|(i, key)| Tile {
                 row_key: key,
-                ..tile_at(i, kind, client.addresses(), &self.inner.words)
+                ..rail_tile(rail, i, kind, client.addresses(), &self.inner.words)
             })
             .collect()
     }
@@ -544,6 +580,22 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
     }
 }
 
+/// The tile of a title in a row of the page. "Geladen" is a poster row like a library, but a tap plays the file: its episodes
+/// say which one they are, as in "Weiterschauen" (F-437).
+fn rail_tile(
+    rail: &str,
+    item: &Item,
+    kind: RailKind,
+    addresses: Option<ImageAddress>,
+    words: &Words,
+) -> Tile {
+    let mut tile = tile_at(item, kind, addresses, words);
+    if rail == DOWNLOADED_RAIL && item.kind() == ItemKind::Episode {
+        tile.subtitle = Some(episode_line(item, words));
+    }
+    tile
+}
+
 /// The rail ids and items as the current state has them (the same rule as [`Inner::publish`]).
 fn rail_items<'a, T: HttpTransport + 'static>(
     live: &'a Live<T>,
@@ -564,6 +616,19 @@ pub(crate) const ANIME_TITLE: &str = "Zuletzt hinzugefügte Anime";
 
 type RailSource<'a> = (String, &'static str, String, RailKind, Cow<'a, [Item]>);
 
+/// The page's limit is for the automatic rows only: at most `max` of them, from the front. A row the user chose (a genre,
+/// a library, a collection) always shows and never counts.
+fn limit_automatic(rails: &mut Vec<RailSource<'_>>, max: usize) {
+    let mut automatic = 0;
+    rails.retain(|r| {
+        if r.0.starts_with("genre:") || r.0.starts_with("library:") {
+            return true;
+        }
+        automatic += 1;
+        automatic <= max
+    });
+}
+
 /// Every non-empty rail: id, title key, title text (server names only), kind, items.
 fn all_rails<'a, T: HttpTransport + 'static>(
     live: &'a Live<T>,
@@ -573,6 +638,10 @@ fn all_rails<'a, T: HttpTransport + 'static>(
         return Vec::new();
     }
     let s = &live.state;
+    // Refused: no rows, the downloads neither, so every host shows its whole-page words as without a remembered page.
+    if s.refused() {
+        return Vec::new();
+    }
     // "Weiterschauen" and "Nächste Folge" are personal: shown whenever they have a title, never folded away.
     // Only the discovery rows (recent, new movies, new series) follow the three-title rule and, on a small server,
     // fold into one row; thin rows with the same few titles would only repeat them.
@@ -657,7 +726,7 @@ fn all_rails<'a, T: HttpTransport + 'static>(
     let scope = swiftly_library::LibraryScope::from_off(&live.views, &live.libraries_off);
     for lib in s.library_rails_for(&live.libraries) {
         // A pinned library that is switched off is hidden; it stays stored and comes back when switched on.
-        if swiftly_library::rail_shows(lib.items.len()) && scope.shows(&lib.id) {
+        if swiftly_library::chosen_rail_shows(lib.items.len()) && scope.shows(&lib.id) {
             rails.push((
                 format!("library:{}", lib.id),
                 "",
@@ -688,7 +757,7 @@ fn all_rails<'a, T: HttpTransport + 'static>(
         for genre in s
             .genre_rails
             .iter()
-            .filter(|g| swiftly_library::rail_shows(g.items.len()))
+            .filter(|g| swiftly_library::chosen_rail_shows(g.items.len()))
         {
             rails.push((
                 format!("genre:{}", genre.name),
@@ -699,8 +768,7 @@ fn all_rails<'a, T: HttpTransport + 'static>(
             ));
         }
     }
-    // At most this many rows; the chosen ones come first, so the automatic tail is what gets cut.
-    rails.truncate(swiftly_library::MAX_RAILS);
+    limit_automatic(&mut rails, swiftly_library::MAX_RAILS);
     // No connection: the downloaded titles come first, they are the ones that play now.
     if s.disrupted && !live.downloaded.is_empty() {
         rails.insert(
@@ -746,7 +814,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                             .take(window)
                             .map(|(i, key)| Tile {
                                 row_key: key,
-                                ..tile_at(i, kind, client.addresses(), &self.words)
+                                ..rail_tile(&id, i, kind, client.addresses(), &self.words)
                             })
                             .collect()
                     },
@@ -1321,5 +1389,7 @@ pub fn account_client<T: HttpTransport + 'static>(
     build_client(transport, host, account)
 }
 
-/// Where [`HomeVm::tile_details_many`] keeps its last answer for the next start.
+/// Where [`HomeVm::tile_details_many`] keeps its answers for the next start.
 const TILE_DETAILS_FILE: &str = "tile-details.json";
+/// How many titles stay in that file, the newest answers first (the rows of one Home page and their series).
+const TILE_DETAILS_KEPT: usize = 400;

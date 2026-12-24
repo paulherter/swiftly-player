@@ -232,9 +232,7 @@ final class GiftFlow {
             try? await Task.sleep(for: .milliseconds(giftClaimMs()))
             guard stage == .claiming(look) else { return }
             land()
-            #if os(iOS)
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-            #endif
+            SwiftlyHaptics.success()
         }
     }
 
@@ -463,6 +461,7 @@ private struct GiftSheetPresenter: ViewModifier {
     func body(content: Content) -> some View {
         #if os(iOS)
         content
+            // lint-components: allow this is the app's own sheet host (`sheet(opened:)`), not a new sheet
             .sheet(opened: Binding(get: { flow.presented && !flow.showsPreviewBar },
                                    set: { if !$0 { flow.close() } }),
                    dimmed: !flow.looksOpen,
@@ -629,7 +628,7 @@ private struct GiftOffer: View {
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, SwiftlyLookMetric.giftTextTop)
-            Text("Bleibt für immer in deiner Sammlung.")
+            LookClock.giftNote(for: look, permanent: Text("Bleibt für immer in deiner Sammlung."))
                 .giftFont(13)
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .padding(.top, SwiftlyLookMetric.giftNoteTop)
@@ -649,7 +648,7 @@ private struct GiftOffer: View {
 
 // MARK: G2: picking it up
 
-/// **0.9 s: the icon springs to the middle, a thin ring runs out, a bat crosses the light.**
+/// **0.9 s: the icon springs to the middle, a thin ring runs out, and for the Halloween look a bat crosses the light.**
 /// The app under the sheet turns to the look at the same time (`LookStore`, 0.45 s).
 private struct GiftClaiming: View {
     let look: Look
@@ -668,19 +667,22 @@ private struct GiftClaiming: View {
                 .accessibilityHidden(true)
             SwiftlyLookCard(look: look, size: SwiftlyLookMetric.giftClaimIcon)
                 .matchedGeometryEffect(id: "gift", in: icon)
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: batDone)) { timeline in
-                Canvas { context, size in
-                    let progress = timeline.date.timeIntervalSince(batStart) / 0.85
-                    guard progress >= 0, progress <= 1 else { return }
-                    BatShape.draw(in: &context,
-                                  at: CGPoint(x: -20 + (size.width + 40) * progress,
-                                              y: 50 + sin(progress * .pi * 2) * 8),
-                                  span: 22, beat: cos(timeline.date.timeIntervalSince(batStart) / 0.32 * .pi * 2),
-                                  facingRight: true)
+            // The bat is Halloween's: a snow look (Winter) shows only the ring.
+            if LookEffects.kind(of: look) != .snow {
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: batDone)) { timeline in
+                    Canvas { context, size in
+                        let progress = timeline.date.timeIntervalSince(batStart) / 0.85
+                        guard progress >= 0, progress <= 1 else { return }
+                        BatShape.draw(in: &context,
+                                      at: CGPoint(x: -20 + (size.width + 40) * progress,
+                                                  y: 50 + sin(progress * .pi * 2) * 8),
+                                      span: 22, beat: cos(timeline.date.timeIntervalSince(batStart) / 0.32 * .pi * 2),
+                                      facingRight: true)
+                    }
                 }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
@@ -691,7 +693,7 @@ private struct GiftClaiming: View {
         .onAppear {
             batStart = .now
             batDone = false
-            withAnimation(Theme.motionReduced ? Theme.fadeReduced : .easeOut(duration: SwiftlyLookMetric.giftRingSpan)) { ring = true }
+            withAnimation(Theme.motionReduced ? Theme.fadeReduced : SwiftlyMotion.easeOut(SwiftlyLookMetric.giftRingSpan)) { ring = true }
         }
         .task {
             try? await Task.sleep(for: .seconds(1))
@@ -917,14 +919,6 @@ struct LooksPanel: View {
         SwiftlyLookRow(title, enabled: enabled, colors: .app, trailing: trailing)
     }
 
-    /// "2 Nov": the last day of the window this year.
-    static func end(of season: LookSeason, now: Date = LookClock.now) -> String {
-        let calendar = Calendar.current
-        var year = calendar.component(.year, from: now)
-        if season.crossesNewYear, calendar.component(.month, from: now) >= season.from.month { year += 1 }
-        let date = calendar.date(from: DateComponents(year: year, month: season.to.month, day: season.to.day)) ?? now
-        return date.formatted(.dateTime.day().month(.abbreviated))
-    }
 }
 
 /// **One look in the row: its icon, its name.** The chosen one gets a white ring; a look
@@ -987,6 +981,13 @@ extension SwiftlyLookColors {
     }
 }
 
+extension SwiftlyLookStack {
+    /// "Swiftly unterstützen" on every device: the app's icon with two look icons.
+    static var support: SwiftlyLookStack {
+        SwiftlyLookStack(icons: ["LookFan-Sunset", "LookIcon-Original", "LookIcon-NeonNight"].map { Image($0) })
+    }
+}
+
 extension SwiftlyLookCard {
     /// The look's icon as a tile, rounded like an app icon.
     init(look: Look, size: CGFloat) {
@@ -1031,22 +1032,6 @@ extension View {
 }
 
 // MARK: - The profile's look line
-
-/// **"Your look: Halloween · Change"**, a quiet card at the top of the profile for anyone
-/// who has a look to choose. During the season a web hangs in its corner.
-struct CurrentLook: View {
-    let playing: Bool
-    let action: () -> Void
-
-    var body: some View {
-        let look = LookStore.shared.palette.look
-        let details = LookEffects.details(on: .profile, .current(playing: playing))
-        SwiftlyLookCard(current: SwiftlyLookCard(look: look, size: SwiftlyLookMetric.currentIcon),
-                        caption: Text("Dein Look"), name: look.name, actionTitle: Text("Ändern"), reserve: details,
-                        decoration: AnyView(Color.clear.seasonWeb(cornerRadius: Theme.cornerArea, shown: details)),
-                        accessibility: Text("Dein Look: \(look.name)"), colors: .app, action: action)
-    }
-}
 
 #endif
 

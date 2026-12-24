@@ -20,6 +20,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
+use swiftly_l10n::Translator;
 use swiftly_livetv::favourites::FavouriteStore;
 use swiftly_livetv::live_session::Phase;
 use swiftly_livetv::{ChannelId, EndFailure, HolderCandidate, LiveTvProvider, TuneFailure};
@@ -30,6 +31,7 @@ use crate::bell::{Bell, Changed};
 use crate::channels_vm::{ChannelList, ChannelsInput, ChannelsIntent, ChannelsVm, Effect};
 use crate::guide_vm::{Activation, GuideIntent, GuideOut, GuideVm};
 use crate::host::Host;
+use crate::live_failure_text::{self, TuneFailureText};
 use crate::live_session_vm::{LiveIntent, LiveSessionVm};
 use crate::{PlayerVm, Reporter};
 
@@ -51,7 +53,7 @@ pub struct BusyPart {
     pub candidates: Vec<HolderCandidate>,
     /// Ending the chosen session is running.
     pub ending: bool,
-    /// Why the last end did not work (shown once, until the next end).
+    /// Why the last end did not work (shown until the next end or the next tune).
     pub failure: Option<EndFailure>,
 }
 
@@ -244,7 +246,7 @@ impl<
 
     /// Tunes a channel.
     pub fn select(&self, channel: ChannelId) {
-        self.inner.session.send(LiveIntent::Select(channel));
+        self.send_session(LiveIntent::Select(channel));
     }
 
     /// Channel up (`delta` -1) or down (`delta` +1): tunes the neighbour of the channel in view in
@@ -268,8 +270,19 @@ impl<
         }
     }
 
+    /// The words for a failed tune, with the server's refusal to end the other stream when that was tried
+    /// ([`Self::end_session`]). Every shell shows the failure through this.
+    #[must_use]
+    pub fn tune_failure_text(&self, t: &Translator, failure: &TuneFailure) -> TuneFailureText {
+        let refused = self.inner.state().busy.as_ref().and_then(|b| b.failure);
+        live_failure_text::tune_failure_text_after_end(t, failure, refused)
+    }
+
     /// An intent of the session (retry, stop, visibility, engine events).
     pub fn send_session(&self, intent: LiveIntent) {
+        if matches!(intent, LiveIntent::Retry | LiveIntent::Select(_)) {
+            self.inner.forget_refusal();
+        }
         self.inner.session.send(intent);
     }
 
@@ -382,6 +395,17 @@ impl<
         }
     }
 
+    /// A new tune starts: why the last end was refused is no news any more.
+    fn forget_refusal(&self) {
+        let had = {
+            let mut s = self.state();
+            s.busy.as_mut().is_some_and(|b| b.failure.take().is_some())
+        };
+        if had {
+            self.bump(part::BUSY);
+        }
+    }
+
     /// The session changed: tell the list and the guide what plays, look for a busy tuner.
     fn on_session(this: &Arc<Self>) {
         let st = this.session.state();
@@ -432,7 +456,9 @@ impl<
                     }));
                 }
             }
-            Phase::Failed { .. } | Phase::Selecting { .. } | Phase::Opening { .. } => {}
+            // A tune that came another way (a typed number, a guide cell).
+            Phase::Selecting { .. } | Phase::Opening { .. } => this.forget_refusal(),
+            Phase::Failed { .. } => {}
             _ => {
                 // Playing, stopped or idle: whatever was busy is over.
                 let cleared = {

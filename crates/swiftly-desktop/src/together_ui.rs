@@ -8,13 +8,11 @@
 use crate::browse::wide;
 use crate::home::{fill_frame, ins, rgba, text};
 use swiftly_design::TextStyle;
-use swiftly_design::tokens::desktop;
-use swiftly_design::tokens_generated::color;
-use swiftly_design::tokens_generated::desktop as dsk;
+use swiftly_design::tokens_generated::{color, touch};
 use swiftly_layout::{Align, Alignment, EdgeInsets};
 use swiftly_playback::handoff_card::{
-    AT_MOST_WAIT, BLACK_DURATION, CARDS_START, Direction, END, EXIT_START, FADE, FADE_OUT,
-    LOADING_BAR_OUT, LOADING_BAR_TICK, MAC, Status, cards_coverage, corner, exit, exit_out,
+    AT_MOST_WAIT, BLACK_DURATION, CARDS_START, Direction, END, EXIT_START, FADE, FADE_OUT, IPAD,
+    LOADING_BAR_OUT, LOADING_BAR_TICK, Status, cards_coverage, corner, exit, exit_out,
     exit_rows_coverage, fullscreen, idle_status, load_line, momentum, pages_coverage,
     rows_coverage, rows_top, stage_coverage, wait, zoom, zoom_start,
 };
@@ -24,8 +22,11 @@ use swiftly_text::{Clipboard, TextEditor, TextInputEvent};
 use swiftly_ui::components::color;
 use swiftly_ui::field::{FieldLook, FieldState, FieldView};
 use swiftly_ui::icons::Icons;
-use swiftly_ui::{Action, Cx, Env, Node, Paint, Ui, UiEvent};
+use swiftly_ui::{Action, Cx, Env, Node, Ui, UiEvent};
 use swiftly_vm::GroupRow;
+
+/// `sheetTitleLift`: how far the line under a sheet's title moves up to it.
+const TITLE_LIFT: f32 = 10.0;
 
 /// The name a new group starts with (`Filmabend`).
 pub const DEFAULT_NAME: &str = "Filmabend";
@@ -230,7 +231,7 @@ impl ExitPlan {
         let pages = if pages > 0.0 { pages } else { 16.0 / 9.0 };
         // Where the video stood: fitted to the picture itself, centred in the window.
         let full = Status::new(w / 2.0, h / 2.0, w.min(h * pages));
-        let card = idle_status(w, h, MAC);
+        let card = idle_status(w, h, IPAD);
         let bearing = if top {
             Direction::TOP
         } else {
@@ -288,8 +289,8 @@ impl ExitPlan {
             y: at.y,
             width: at.width,
             height: at.width / self.pages,
-            corner: corner(at, MAC, self.full),
-            rows_top: rows_top(at, MAC),
+            corner: corner(at, IPAD, self.full),
+            rows_top: rows_top(at, IPAD),
             rows: exit_rows_coverage(t),
             black: 1.0 - ((t - EXIT_START) / BLACK_DURATION).clamp(0.0, 1.0),
             picture: 1.0,
@@ -340,14 +341,14 @@ pub struct ReceivePlan {
     reduced: bool,
 }
 
-/// How wide the card is at the badge when it opens (`HandoffStyle.badgeWidth` on the Mac).
-const BADGE_WIDTH: f64 = 32.0;
+/// How wide the card is at the badge when it opens (`HandoffStyle.badgeWidth`).
+const BADGE_WIDTH: f64 = 44.0;
 
 impl ReceivePlan {
     /// `window` in points, `badge` the middle of the sidebar row the tap came from.
     pub fn new(window: (f32, f32), badge: (f32, f32), reduced: bool) -> ReceivePlan {
         let (w, h) = (f64::from(window.0), f64::from(window.1));
-        let idle = idle_status(w, h, MAC);
+        let idle = idle_status(w, h, IPAD);
         let from = if reduced {
             idle
         } else {
@@ -387,8 +388,8 @@ impl ReceivePlan {
                 y: self.idle.y,
                 width: self.idle.width,
                 height: self.idle.height(),
-                corner: MAC.corner,
-                rows_top: rows_top(self.idle, MAC),
+                corner: IPAD.corner,
+                rows_top: rows_top(self.idle, IPAD),
                 rows: fade(CARDS_START),
                 card: fade(CARDS_START),
                 ground: fade(0.0),
@@ -423,8 +424,8 @@ impl ReceivePlan {
             y: at.y,
             width: at.width,
             height: at.height(),
-            corner: corner(at, MAC, self.full),
-            rows_top: rows_top(at, MAC),
+            corner: corner(at, IPAD, self.full),
+            rows_top: rows_top(at, IPAD),
             rows,
             card: cards_coverage(t),
             ground: pages_coverage(t),
@@ -490,6 +491,7 @@ struct Parts {
     field: FieldView,
     works: bool,
     origin: (f32, f32),
+    click: Option<(f32, f32)>,
     exit: Option<ExitFrame>,
     receive: Option<ReceiveFrame>,
 }
@@ -503,6 +505,8 @@ pub struct TogetherUi {
     clip: Box<dyn Clipboard>,
     works: bool,
     origin: (f32, f32),
+    /// The click the box of create and join hangs at.
+    click: Option<(f32, f32)>,
     acts: Vec<Act>,
     now: f64,
     run: Option<ExitRun>,
@@ -548,88 +552,81 @@ fn st(size: f32, weight: u16) -> TextStyle {
 
 fn look() -> FieldLook {
     FieldLook {
-        style: swiftly_text::TextStyle::from(st(14.0, 400)),
+        style: swiftly_text::TextStyle::from(TextStyle {
+            tracking: 0.02,
+            ..st(17.0, 400)
+        }),
         text: color(color::TEXT_PRIMARY),
         placeholder: color(color::TEXT_TERTIARY),
         caret: color(crate::look_glow::accent()),
         selection: color(crate::look_glow::accent()).with_alpha(0.30),
-        caret_height: Some(18.0),
+        caret_height: Some(21.0),
     }
 }
 
 fn line(w: f32) -> Node {
-    Node::rect(color(color::BORDER_HAIRLINE), 0.0).frame(Some(w), Some(1.0), Alignment::CENTER)
+    // `color.separator`.
+    Node::rect(Color::new(1.0, 1.0, 1.0, 0.06), 0.0).frame(Some(w), Some(1.0), Alignment::CENTER)
 }
 
-fn heading(cx: &Cx, s: &str) -> Node {
-    wide(
-        text(
-            cx,
-            s,
-            st(17.0, 600),
-            color::TEXT_PRIMARY,
-            Some(1),
-            swiftly_text::Align::Start,
-        ),
-        Alignment::LEADING,
-    )
-    .padding(ins(20.0, 20.0, 12.0, 20.0))
-    .a11y(swiftly_ui::a11y::A11yNode::new(
+/// `SwiftlySheetTitle`: in the box at the click as every sheet has it, on a card of its own 20 above and 14 below.
+fn heading(cx: &Cx, s: &str, boxed: bool) -> Node {
+    let title = if boxed {
+        crate::load_panel::sheet_title(cx, s)
+    } else {
+        let style = TextStyle {
+            tracking: -0.4,
+            ..st(20.0, 600)
+        };
+        let start = swiftly_text::Align::Start;
+        wide(
+            text(cx, s, style, color::TEXT_PRIMARY, Some(1), start),
+            Alignment::LEADING,
+        )
+        .padding(ins(20.0, 20.0, 14.0, 20.0))
+    };
+    title.a11y(swiftly_ui::a11y::A11yNode::new(
         "",
         swiftly_ui::a11y::Role::Heading,
         s,
     ))
 }
 
-fn primary(cx: &Cx, icons: &Icons, key: &str, label: &str, symbol: &str, enabled: bool) -> Node {
-    let inner = Node::hstack(
-        Align::Center,
-        Some(8.0),
-        vec![
-            icons
-                .node(symbol, 16.0, false, color(color::SURFACE_BASE))
-                .a11y_hidden(),
-            text(
-                cx,
-                label,
-                st(17.0, 600),
-                color::SURFACE_BASE,
-                Some(1),
-                swiftly_text::Align::Center,
-            ),
-        ],
+/// The white button; while the group is asked for, it is the locked one on `Theme.raised`.
+fn primary(cx: &Cx, env: &Env, icons: &Icons, key: &str, label: &str, enabled: bool) -> Node {
+    use crate::forms::mac;
+    if enabled {
+        let f = crate::forms::fm(env);
+        return crate::load_panel::sheet_button(cx, icons, &f, key, label, true);
+    }
+    let (high, corner) = mac::PRIMARY;
+    let word = text(
+        cx,
+        label,
+        mac::style(mac::BUTTON_PRIMARY),
+        color::TEXT_TERTIARY,
+        Some(1),
+        swiftly_text::Align::Center,
     );
-    let n = wide(inner, Alignment::CENTER)
-        .frame(None, Some(48.0), Alignment::CENTER)
+    wide(word, Alignment::CENTER)
+        .frame(None, Some(high), Alignment::CENTER)
         .background(
-            Node::rect(color(color::TEXT_PRIMARY), 10.0),
+            Node::rect(color(color::SURFACE_RAISED), corner),
             Alignment::CENTER,
         )
-        .hover_surface(Color::new(0.0, 0.0, 0.0, 0.12), 10.0)
         .a11y(swiftly_ui::a11y::A11yNode::new(
             "",
             swiftly_ui::a11y::Role::Button,
             label,
-        ));
-    if enabled {
-        n.key(key).on_tap(Action::from(key))
-    } else {
-        n.key(key)
-            .disabled(true)
-            .opacity(0.5, swiftly_ui::feel::hover())
-    }
+        ))
+        .key(key)
+        .disabled(true)
 }
 
 fn body(cx: &Cx, s: &str, size: f32, c: swiftly_design::Colour, lines: usize) -> Node {
+    let start = swiftly_text::Align::Start;
     wide(
-        text(
-            cx,
-            s,
-            st(size, 400),
-            c,
-            Some(lines),
-            swiftly_text::Align::Start,
-        ),
+        crate::forms::text_ct(cx, s, st(size, 400), c, Some(lines), start),
         Alignment::LEADING,
     )
 }
@@ -649,12 +646,12 @@ fn pick_row(cx: &Cx, icons: &Icons, i: usize, r: &PickRow) -> Node {
                 .frame(Some(26.0), None, Alignment::CENTER),
             Node::vstack(
                 Align::Start,
-                Some(1.0),
+                Some(0.0),
                 vec![
                     text(
                         cx,
                         &r.title,
-                        st(14.0, 600),
+                        st(15.0, 600),
                         color::TEXT_PRIMARY,
                         Some(1),
                         swiftly_text::Align::Start,
@@ -662,7 +659,7 @@ fn pick_row(cx: &Cx, icons: &Icons, i: usize, r: &PickRow) -> Node {
                     text(
                         cx,
                         &r.under,
-                        st(12.0, 400),
+                        st(13.0, 400),
                         color::TEXT_SECONDARY,
                         Some(1),
                         swiftly_text::Align::Start,
@@ -674,7 +671,7 @@ fn pick_row(cx: &Cx, icons: &Icons, i: usize, r: &PickRow) -> Node {
             text(
                 cx,
                 action,
-                st(14.0, 600),
+                st(15.0, 600),
                 crate::look_glow::accent(),
                 Some(1),
                 swiftly_text::Align::End,
@@ -697,19 +694,6 @@ fn pick_row(cx: &Cx, icons: &Icons, i: usize, r: &PickRow) -> Node {
         ))
         .key(key.as_str())
         .on_tap(Action::from(key.as_str()))
-}
-
-/// How high the card is (for the point the picker grows from).
-fn card_height(p: &Parts) -> f32 {
-    let inner = match &p.mode {
-        Mode::Closed => 0.0,
-        Mode::Create { .. } => 52.0 + 48.0 + 14.0 + 17.0 + 40.0 + 60.0 + 18.0 + 48.0 + 20.0,
-        Mode::Join(_) => 52.0 + 60.0 + 48.0 + 20.0,
-        Mode::Pick => 52.0 + 59.0 * p.rows.len() as f32,
-        Mode::Failed(_) => 52.0 + 60.0 + 20.0,
-        Mode::Exit { .. } | Mode::Receive { .. } => 0.0,
-    };
-    inner + 51.0
 }
 
 /// One frame of the exit: the look and the picture's place in the image page.
@@ -740,13 +724,11 @@ fn exit_view(
         Node::rect(Color::new(0.0, 0.0, 0.0, 1.0), 0.0).opacity(l.black as f32, Motion::Instant);
     let picture = match frame.image {
         Some(id) => Node::image(id, w, h, l.corner as f32),
-        None => Node::rect(color(color::SURFACE_CONTROL), l.corner as f32)
-            .paint(Paint::Stroke {
-                color: color(color::BORDER_HAIRLINE),
-                width: 1.0,
-                radius: l.corner as f32,
-            })
-            .frame(Some(w), Some(h), Alignment::CENTER),
+        None => Node::rect(color(color::SURFACE_CONTROL), l.corner as f32).frame(
+            Some(w),
+            Some(h),
+            Alignment::CENTER,
+        ),
     }
     .opacity(l.picture as f32, Motion::Instant)
     .offset(x - ww / 2.0, y - wh / 2.0, Motion::Instant);
@@ -757,7 +739,7 @@ fn exit_view(
     ];
     if l.rows > 0.0 {
         // Left-aligned at the card's width, centred under the card; 3 pt between the lines (`rowsView`).
-        let metrics = MAC;
+        let metrics = IPAD;
         let mut lines = vec![text(
             cx,
             title,
@@ -810,11 +792,6 @@ fn receive_view(cx: &Cx, env: &Env, title: &str, episode: &str, frame: &ReceiveF
     let black = Node::rect(Color::new(0.0, 0.0, 0.0, 1.0), 0.0)
         .opacity((l.black * l.stage) as f32, Motion::Instant);
     let card = Node::rect(color(color::SURFACE_CONTROL), l.corner as f32)
-        .paint(Paint::Stroke {
-            color: color(color::BORDER_HAIRLINE),
-            width: 1.0,
-            radius: l.corner as f32,
-        })
         .frame(Some(w), Some(h), Alignment::CENTER)
         .opacity((l.card * l.stage) as f32, Motion::Instant)
         .offset(
@@ -829,7 +806,7 @@ fn receive_view(cx: &Cx, env: &Env, title: &str, episode: &str, frame: &ReceiveF
     ];
     let lines_opacity = (l.rows * l.stage) as f32;
     if lines_opacity > 0.0 {
-        let metrics = MAC;
+        let metrics = IPAD;
         let mut lines = vec![text(
             cx,
             title,
@@ -921,37 +898,52 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
             None => Node::fixed(0.0, 0.0),
         };
     }
-    let w = dsk::SIZE_FORM_WIDTH;
+    // Create and join stand in the app's box at the click (`swiftlySheet`), the picker is a card of its own.
+    let boxed = matches!(p.mode, Mode::Create { .. } | Mode::Join(_));
+    let w = if boxed {
+        crate::load_panel::CLICK_W
+    } else {
+        touch::SIZE_FORM_WIDTH
+    };
     let mut col: Vec<Node> = Vec::new();
     match &p.mode {
         Mode::Closed | Mode::Exit { .. } | Mode::Receive { .. } => {}
         Mode::Create { line: what, .. } => {
-            col.push(heading(cx, swiftly_l10n::tr("Gemeinsam schauen")));
+            col.push(heading(cx, swiftly_l10n::tr("Gemeinsam schauen"), true));
             let mut c = vec![
-                body(cx, what, 14.0, color::TEXT_SECONDARY, 2).padding(ins(0.0, 0.0, 16.0, 0.0)),
+                body(cx, what, 15.0, color::TEXT_SECONDARY, 2).padding(ins(
+                    -TITLE_LIFT,
+                    0.0,
+                    16.0,
+                    0.0,
+                )),
                 body(
                     cx,
                     swiftly_l10n::tr("Name der Gruppe"),
-                    12.0,
+                    13.0,
                     color::TEXT_TERTIARY,
                     1,
                 )
-                .padding(ins(0.0, 0.0, 6.0, 0.0)),
+                .padding(ins(0.0, 0.0, 4.0, 0.0)),
             ];
             let field = Node::hstack(
                 Align::Center,
                 Some(0.0),
                 vec![
                     swiftly_ui::field::field_content(cx, &p.field, &look()),
-                    Node::spacer(),
+                    Node::rest(),
                 ],
             )
-            .padding(EdgeInsets::symmetric(12.0, 0.0))
-            .frame(None, Some(desktop::BUTTON_FIELD), Alignment::LEADING);
+            .padding(EdgeInsets::symmetric(14.0, 0.0))
+            .frame(None, Some(touch::SIZE_CONTROL_HEIGHT), Alignment::LEADING);
             c.push(
                 wide(field, Alignment::LEADING)
                     .background(
-                        Node::rect(color(color::SURFACE_RAISED), dsk::RADIUS_FIELD),
+                        // `radius.field`: half the field's height.
+                        Node::rect(
+                            color(color::SURFACE_RAISED),
+                            touch::SIZE_CONTROL_HEIGHT / 2.0,
+                        ),
                         Alignment::CENTER,
                     )
                     .a11y(swiftly_ui::a11y::A11yNode::new(
@@ -964,36 +956,43 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
                 body(
                     cx,
                     swiftly_l10n::tr("Alle auf deinem Server sehen die Gruppe und können mit einsteigen. Pause und Springen gelten dann für alle."),
-                    14.0,
+                    15.0,
                     color::TEXT_SECONDARY,
-                    4,
+                    6,
                 )
                 .padding(ins(14.0, 0.0, 18.0, 0.0)),
             );
             c.push(primary(
                 cx,
+                env,
                 icons,
                 "tg:open",
                 swiftly_l10n::tr("Gruppe öffnen"),
-                "users.fill",
                 !p.works,
             ));
-            col.push(Node::vstack(Align::Start, Some(0.0), c).padding(ins(0.0, 20.0, 20.0, 20.0)));
+            col.push(Node::vstack(Align::Start, Some(0.0), c).padding(ins(0.0, 20.0, 12.0, 20.0)));
         }
         Mode::Join(g) => {
-            col.push(heading(cx, &g.name));
-            let mut c = vec![body(cx, &g.who, 14.0, color::TEXT_SECONDARY, 2)];
+            col.push(heading(cx, &g.name, true));
+            let mut c = vec![
+                body(cx, &g.who, 15.0, color::TEXT_SECONDARY, 2).padding(ins(
+                    -TITLE_LIFT,
+                    0.0,
+                    0.0,
+                    0.0,
+                )),
+            ];
             if let Some(state) = &g.state_text {
                 c.push(
-                    body(cx, state, 12.0, crate::look_glow::accent(), 1)
-                        .padding(ins(6.0, 0.0, 0.0, 0.0)),
+                    body(cx, state, 13.0, crate::look_glow::accent(), 1)
+                        .padding(ins(4.0, 0.0, 0.0, 0.0)),
                 );
             }
             c.push(
                 body(
                     cx,
                     swiftly_l10n::tr("Pause und Springen gelten für alle."),
-                    12.0,
+                    13.0,
                     color::TEXT_TERTIARY,
                     2,
                 )
@@ -1001,25 +1000,25 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
             );
             c.push(primary(
                 cx,
+                env,
                 icons,
                 "tg:join",
                 swiftly_l10n::tr("Beitreten"),
-                "users.fill",
                 !p.works,
             ));
-            col.push(Node::vstack(Align::Start, Some(0.0), c).padding(ins(0.0, 20.0, 20.0, 20.0)));
+            col.push(Node::vstack(Align::Start, Some(0.0), c).padding(ins(0.0, 20.0, 12.0, 20.0)));
         }
         Mode::Pick => {
-            col.push(heading(cx, swiftly_l10n::tr("Läuft gerade")));
+            col.push(heading(cx, swiftly_l10n::tr("Läuft gerade"), false));
             for (i, r) in p.rows.iter().enumerate() {
                 col.push(line(w));
                 col.push(pick_row(cx, icons, i, r));
             }
         }
         Mode::Failed(message) => {
-            col.push(heading(cx, swiftly_l10n::tr("Weiterschauen")));
+            col.push(heading(cx, swiftly_l10n::tr("Weiterschauen"), false));
             col.push(
-                body(cx, message, 14.0, color::TEXT_SECONDARY, 4)
+                body(cx, message, 15.0, color::TEXT_SECONDARY, 4)
                     .padding(ins(0.0, 20.0, 20.0, 20.0)),
             );
         }
@@ -1030,14 +1029,18 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
             text(
                 cx,
                 swiftly_l10n::tr("Abbrechen"),
-                st(14.0, 400),
-                color::TEXT_SECONDARY,
+                TextStyle {
+                    tracking: 0.14,
+                    ..st(15.0, 600)
+                },
+                color::TEXT_PRIMARY,
                 Some(1),
                 swiftly_text::Align::Center,
             ),
             Alignment::CENTER,
         )
-        .frame(None, Some(50.0), Alignment::CENTER)
+        // `size.row-pick`.
+        .frame(None, Some(52.0), Alignment::CENTER)
         .hover_surface(
             Color::new(1.0, 1.0, 1.0, swiftly_ui::feel::PRESS_ROW_ALPHA),
             0.0,
@@ -1051,14 +1054,20 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
         .key("tg:cancel")
         .on_tap(Action::from("tg:cancel")),
     );
-    let card = Node::vstack(Align::Start, Some(0.0), col)
+    let body = Node::vstack(Align::Start, Some(0.0), col);
+    let h = body.fitted_height(w);
+    if boxed {
+        let title = match &p.mode {
+            Mode::Join(g) => g.name.as_str(),
+            _ => swiftly_l10n::tr("Gemeinsam schauen"),
+        };
+        let card = crate::load_panel::raised_card(body, w, title);
+        return crate::load_panel::at_click(card, (w, h), p.click, env, "tg:cancel");
+    }
+    let card = body
         .frame(Some(w), None, Alignment::TOP_LEADING)
         .background(
-            Node::rect(color(color::SURFACE_CONTROL), dsk::RADIUS_AREA).paint(Paint::Stroke {
-                color: color(color::BORDER_HAIRLINE),
-                width: 1.0,
-                radius: dsk::RADIUS_AREA,
-            }),
+            Node::rect(color(color::SURFACE_CONTROL), touch::RADIUS_AREA),
             Alignment::CENTER,
         )
         // The card swallows taps on its own face; as a plain group its buttons stay reachable by name (a tappable
@@ -1069,19 +1078,18 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
             "",
         ))
         .on_tap_silent(Action::from("tg:nop"));
-    // The picker grows out of the sidebar row (the spring); create and join fade in at 0.97 (the leap).
+    // The picker grows out of the sidebar row; a failure fades in at 0.97.
     let pick = p.mode == Mode::Pick;
     let (motion, from) = if pick {
         (swiftly_ui::feel::default_spring(), 0.5)
     } else {
         (swiftly_ui::feel::leap(), 0.97)
     };
-    let card_x = ((env.size.w - w) / 2.0).max(0.0);
-    let card_y = ((env.size.h - card_height(p)) / 2.0).max(0.0);
     let pivot = if pick {
-        (p.origin.0 - card_x, p.origin.1 - card_y)
+        let (x, y) = ((env.size.w - w) / 2.0, (env.size.h - h) / 2.0);
+        (p.origin.0 - x.max(0.0), p.origin.1 - y.max(0.0))
     } else {
-        (w / 2.0, card_height(p) / 2.0)
+        (w / 2.0, h / 2.0)
     };
     let card = card
         .scaled(1.0, motion)
@@ -1116,6 +1124,7 @@ impl TogetherUi {
             field: field.view(swiftly_l10n::tr(DEFAULT_NAME), false, 0.0),
             works: false,
             origin: (0.0, 0.0),
+            click: None,
             exit: None,
             receive: None,
         };
@@ -1133,6 +1142,7 @@ impl TogetherUi {
             clip: Box::new(crate::field_book::SystemClipboard),
             works: false,
             origin: (0.0, 0.0),
+            click: None,
             acts: Vec::new(),
             now: 0.0,
             run: None,
@@ -1295,6 +1305,11 @@ impl TogetherUi {
         self.origin = (x, y);
     }
 
+    /// Where the last click before the panel was: the box of create and join opens there.
+    pub fn clicked(&mut self, x: f32, y: f32) {
+        self.click = Some((x, y));
+    }
+
     /// What the user chose since the last call.
     pub fn take_acts(&mut self) -> Vec<Act> {
         std::mem::take(&mut self.acts)
@@ -1309,6 +1324,7 @@ impl TogetherUi {
                 .view(swiftly_l10n::tr(DEFAULT_NAME), false, self.now),
             works: self.works,
             origin: self.origin,
+            click: self.click,
             exit: self.run.as_ref().and_then(|r| {
                 let t = (self.now - r.since?) / 1000.0;
                 Some(ExitFrame {

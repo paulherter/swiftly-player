@@ -159,3 +159,106 @@ fn a_device_clock_far_outside_every_program_clamps_and_shows_nothing_airing() {
         }
     }
 }
+
+/// The programs of the cells as `(id, start, end)` in minutes from the window's origin; `None` is a gap.
+fn spans(programs: &[Program]) -> Vec<(Option<String>, i64, i64)> {
+    let w = window();
+    cells(programs, &w, 5)
+        .iter()
+        .filter(|c| c.start < w.origin + 4 * H)
+        .map(|c| {
+            let id = match &c.kind {
+                CellKind::Program(id) => Some(id.0.clone()),
+                CellKind::Gap => None,
+                CellKind::Block(ids) => panic!("no block expected: {ids:?}"),
+            };
+            let min = |t: i64| (t - w.origin) / M;
+            (id, min(c.start), min(c.end).min(240))
+        })
+        .collect()
+}
+
+fn span(id: &str, start: i64, end: i64) -> (Option<String>, i64, i64) {
+    ((!id.is_empty()).then(|| id.to_owned()), start, end)
+}
+
+/// Minutes from the window's origin.
+fn at(id: &str, start: i64, end: i64) -> Program {
+    prog(id, 10 * H + start * M, 10 * H + end * M)
+}
+
+/// F-214, channel 103 of the test server: 01:30 to 02:00 and 01:50 to 02:30. The second one was missing from the grid while the
+/// first one's cell showed its time left.
+#[test]
+fn a_program_that_starts_before_the_last_one_ends_gets_its_cell() {
+    let ps = [at("13", 0, 30), at("14", 20, 60), at("15", 60, 240)];
+    assert_eq!(
+        spans(&ps),
+        [span("13", 0, 20), span("14", 20, 60), span("15", 60, 240)]
+    );
+    // The channel list says the same: what is on, until when, and what comes next.
+    let r = nn(&ps, 10 * H + 10 * M);
+    let (now, next) = (r.now.expect("now"), r.next.expect("next"));
+    assert_eq!((now.id.0.as_str(), now.end), ("13", 10 * H + 20 * M));
+    assert_eq!((next.id.0.as_str(), next.start), ("14", 10 * H + 20 * M));
+    assert_eq!(r.progress, Some(0.5));
+    let r = nn(&ps, 10 * H + 25 * M);
+    assert_eq!(r.now.expect("now").id.0, "14");
+    assert_eq!(r.next.expect("next").id.0, "15");
+}
+
+#[test]
+fn a_program_inside_a_longer_one_interrupts_it() {
+    let ps = [at("long", 0, 240), at("in", 60, 90)];
+    assert_eq!(
+        spans(&ps),
+        [
+            span("long", 0, 60),
+            span("in", 60, 90),
+            span("long", 90, 240)
+        ]
+    );
+    let r = nn(&ps, 10 * H + 70 * M);
+    let next = r.next.expect("next");
+    assert_eq!((next.id.0.as_str(), next.start), ("long", 10 * H + 90 * M));
+}
+
+#[test]
+fn of_programs_with_the_same_start_the_shorter_comes_first() {
+    for ps in [
+        [at("long", 0, 240), at("short", 0, 30)],
+        [at("short", 0, 30), at("long", 0, 240)],
+    ] {
+        assert_eq!(spans(&ps), [span("short", 0, 30), span("long", 30, 240)]);
+        assert_eq!(nn(&ps, 10 * H + 5 * M).now.expect("now").id.0, "short");
+    }
+}
+
+#[test]
+fn the_same_time_twice_is_one_cell_whatever_the_order() {
+    for ps in [
+        [at("a", 0, 240), at("b", 0, 240)],
+        [at("b", 0, 240), at("a", 0, 240)],
+    ] {
+        assert_eq!(spans(&ps), [span("a", 0, 240)]);
+        assert_eq!(nn(&ps, 10 * H + 5 * M).now.expect("now").id.0, "a");
+    }
+}
+
+#[test]
+fn an_overlap_leaves_no_sliver() {
+    let s = 1_000;
+    // The first one is there for 20 seconds, the outer one comes back for 30.
+    let ps = [
+        prog("a", 10 * H, 12 * H + 30 * s),
+        prog("b", 10 * H + 20 * s, 12 * H),
+        prog("c", 12 * H + 30 * s, 24 * H),
+    ];
+    assert_eq!(
+        spans(&ps),
+        [span("b", 0, 120), span("c", 120, 240)],
+        "no cell under a minute"
+    );
+    assert_eq!(nn(&ps, 10 * H + 10 * s).now.expect("now").id.0, "b");
+    assert_eq!(nn(&ps, 12 * H + 10 * s).now.expect("now").id.0, "b");
+}

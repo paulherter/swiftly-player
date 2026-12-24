@@ -8,11 +8,15 @@ use parley::{FontContext, LayoutContext};
 /// Inter 4.1 variable font (weight and optical-size axes), SIL OFL 1.1, licence in `fonts/OFL.txt`.
 pub static INTER_VARIABLE: &[u8] = include_bytes!("../fonts/InterVariable.ttf");
 
+/// Onest variable font (weight axis), SIL OFL 1.1, licence in `fonts/OFL-Onest.txt`: the Mac's `.swiftly(token)` text.
+pub static ONEST_VARIABLE: &[u8] = include_bytes!("../fonts/Onest-Variable.ttf");
+
 /// The font database and the shaping scratch space. Keep one per UI thread and reuse it.
 pub struct FontSystem {
     pub(crate) font_cx: FontContext,
     pub(crate) layout_cx: LayoutContext<()>,
     pub(crate) primary: String,
+    pub(crate) onest: String,
 }
 
 impl FontSystem {
@@ -40,10 +44,17 @@ impl FontSystem {
             .first()
             .and_then(|(id, _)| font_cx.collection.family_name(*id).map(str::to_owned))
             .unwrap_or_else(|| "Inter Variable".to_owned());
+        let onest = font_cx
+            .collection
+            .register_fonts(Blob::new(Arc::new(ONEST_VARIABLE)), None)
+            .first()
+            .and_then(|(id, _)| font_cx.collection.family_name(*id).map(str::to_owned))
+            .unwrap_or_else(|| swiftly_design::look_generated::font::FAMILY.to_owned());
         FontSystem {
             font_cx,
             layout_cx: LayoutContext::new(),
             primary,
+            onest,
         }
     }
 

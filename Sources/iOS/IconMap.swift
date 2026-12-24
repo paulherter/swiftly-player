@@ -19,6 +19,8 @@ enum IconMap {
         "heart": "icon.heart",
         "line.3.horizontal": "icon.menu",
         "person.crop.circle": "icon.circle-user",
+        "photo": "icon.image",
+        "rectangle.dashed": "icon.square-dashed",
         "rectangle.stack.badge.minus": "icon.layers-minus",
         "server.rack": "icon.hard-drives",
         "trash.slash": "icon.trash-off",
@@ -186,6 +188,7 @@ enum IconMap {
 
     /// Assets that also come as `.light` (34 pt and up) and `.w28` (16 pt and below) strokes.
     static let outlined: Set<String> = [
+        "icon.square-dashed",
         "icon.space",
         "icon.airplay",
         "icon.app-window",
@@ -196,6 +199,7 @@ enum IconMap {
         "icon.circle-alert",
         "icon.circle-user",
         "icon.heart",
+        "icon.image",
         "icon.layers-minus",
         "icon.menu",
         "icon.message-square-warning",

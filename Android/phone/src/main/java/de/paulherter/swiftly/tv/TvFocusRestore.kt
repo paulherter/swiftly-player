@@ -1,6 +1,19 @@
 package de.paulherter.swiftly.tv
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import de.paulherter.swiftly.Rail
+
+/**
+ * **A tab press leaves the focus on the tab** (tvOS: OK on a tab opens the page and focus stays there until Down). A root page that
+ * opens this way must not claim focus for its content as it does on the first start or on the way back from a subpage. `TvMain`
+ * sets [heldByTab] on the press and clears it on Down from the bar and when a subpage opens; a page reads it once, when it is
+ * composed (`remember { TvFocusClaim.heldByTab }`), before it asks for focus.
+ */
+object TvFocusClaim {
+    var heldByTab by mutableStateOf(false)
+}
 
 /** A row's identity across reloads: its id in the core's Home order, for genre rows the raw key or the title. Never its position. */
 internal fun Rail.identity(): String = id.ifEmpty { key ?: title }

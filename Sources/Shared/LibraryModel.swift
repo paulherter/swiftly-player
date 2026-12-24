@@ -21,6 +21,9 @@ final class LibraryModel {
     private(set) var disrupted = false
     /// Why it is disrupted, for the page's own wording; `.unreachable` unless the core named another reason.
     private(set) var trouble = Trouble.unreachable
+    /// The last answer was none: the server is away and may come back, also while stored titles stand. The page then asks
+    /// again by itself (F-341).
+    private(set) var silent = false
     private var loadsPost = false
     /// The count beside the chips: only once the list is known (not while it loads, not when the server did not answer).
     var countShown: Int? { loads || disrupted || total == 0 ? nil : total }
@@ -354,6 +357,17 @@ final class LibraryModel {
     /// skeleton row stayed forever as if more were coming; the view now shows a
     /// tappable row.
     private(set) var loadMoreFailed = false
+    /// The next page is still owed, also while it is asked for again; `loadMoreFailed` is only what the row shows.
+    private var nextPage = MissingPage()
+    /// The page waits for a server that is away: for its first answer or for the next page (F-355).
+    var waitsForServer: Bool { silent || nextPage.isMissing && stillMorePresent }
+
+    /// One try the page makes by itself (`asksWhenServerSilent`): the list first, then the page that is still missing.
+    func askAgain(_ model: AppModel, from source: () -> ShelfSource?, load: () async -> Void) async {
+        if silent { await load() }
+        guard !silent, waitsForServer, let source = source() else { return }
+        await loadMore(model, from: source, quiet: true)
+    }
 
     var stillMorePresent: Bool {
         #if canImport(SwiftlyCore)
@@ -373,7 +387,25 @@ final class LibraryModel {
     /// Whether this tile triggers loading more: any of the last three rows,
     /// see `ListRules.postLoadSection`.
     func solvesLoadMoreOut(_ id: String, columns: Int) -> Bool {
-        ListRules.postLoadSection(id, in: items, columns: columns)
+        listEnd.appeared(id, columns: columns)
+        return ListRules.postLoadSection(id, in: items, columns: columns)
+    }
+
+    @ObservationIgnored private var listEnd = ListEnd()
+
+    /// **The next page after a list was taken over in place** (F-442): its tiles already stand, so none of them appears and asks.
+    /// Ends with the list, with a failure, or as soon as a page brings nothing new.
+    private func goOnByItself(_ model: AppModel, from source: ShelfSource) {
+        Task { [weak self, weak model] in
+            // Read here: the load that hands the list over names it only after this call.
+            let of = self?.loadedFor
+            while let self, let model, self.loadedFor == of, !self.loads, !self.loadsPost, !self.outdated(model) {
+                let before = self.items.map(\.id)
+                guard self.listEnd.asks(before, more: self.stillMorePresent, page: AppModel.pagesSize) else { return }
+                await self.loadMore(model, from: source, quiet: true)
+                self.listEnd.asked(before, now: self.items.map(\.id))
+            }
+        }
     }
 
     /// What `items` was loaded for: library, sort, filter, account.
@@ -382,7 +414,10 @@ final class LibraryModel {
 
     /// The same with a ready-made source: "All" across libraries, or a
     /// collection. `nil` means there is nothing in this area.
-    func load(_ model: AppModel, from source: ShelfSource?) async {
+    ///
+    /// `quiet`: a try the page makes by itself while the server is silent. What stands (the notice, stored titles) stays
+    /// until the answer is there, instead of placeholders with every try.
+    func load(_ model: AppModel, from source: ShelfSource?, quiet: Bool = false) async {
         run += 1
         let myOwn = run
         // **Empty right after an account switch.** Otherwise the previous account's
@@ -394,16 +429,22 @@ final class LibraryModel {
             filterRef = nil
             loadedFor = nil
         }
-        loads = items.isEmpty
-        disrupted = false
-        trouble = .unreachable
+        if !quiet || !silent || !model.coreServes {
+            loads = items.isEmpty
+            disrupted = false
+            trouble = .unreachable
+            silent = false
+        }
         loadMoreFailed = false
         forAccount = model.accountSwitch
+        // Another list owes nothing of the one before.
+        if source.map({ "\($0.key)|\(identifier)|\(forAccount)" }) != loadedFor { nextPage = MissingPage() }
         guard let source else {
             // Two cases look the same here: a server without a library of this type,
             // and one that did not answer at all. Tell them apart by whether any
             // libraries are known.
             disrupted = model.views.isEmpty
+            silent = disrupted
             loads = false
             return
         }
@@ -457,11 +498,13 @@ final class LibraryModel {
             // look like a silent server. The page showed "No contact with the server"
             // over the posters its successor had just loaded.
             disrupted = items.isEmpty
+            silent = true
         }
         loads = false
     }
 
-    func loadMore(_ model: AppModel, from source: ShelfSource) async {
+    /// `quiet`: a try the page makes by itself; "Erneut versuchen" stays where it is until the page is there.
+    func loadMore(_ model: AppModel, from source: ShelfSource, quiet: Bool = false) async {
         let count = AppModel.pagesSize
         // **Nothing is appended after an account switch.** What is shown belongs to
         // the previous account; the second page would come from the new one, and
@@ -474,12 +517,14 @@ final class LibraryModel {
         loadsPost = true
         defer { loadsPost = false }
         let before = loadedFor
-        loadMoreFailed = false
+        let had = items.count
+        if !quiet { loadMoreFailed = false }
         #if canImport(SwiftlyCore)
         if rustActive, let shelf = rustShelf {
             let page = await shelf.shelf.more()
             guard loadedFor == before, rustShelf?.key == shelf.key else { return }
             adoptRust(page, model)
+            nextPage.asked(failed: page.moreFailed, wentOn: items.count > had || !stillMorePresent)
             return
         }
         #endif
@@ -488,19 +533,20 @@ final class LibraryModel {
                                          since: rawOffset, first: count)
             guard loadedFor == before else { return }
             guard let (new, offset, raw) = filled else {
-                if !Task.isCancelled { loadMoreFailed = true }
+                if !Task.isCancelled { nextPageFailed() }
                 return
             }
             filterRef = s
             items = ListRules.append(new, an: items)
             rawOffset = offset
             rawTotal = raw
+            nextPageCame()
             return
         }
         guard let page = await model.items(from: source, sorting: sorting,
                                             filter: filter, since: items.count, count: count)
         else {
-            if !Task.isCancelled { loadMoreFailed = true }
+            if !Task.isCancelled { nextPageFailed() }
             return
         }
         // If it was re-sorted or filtered meanwhile, the page belongs to a different
@@ -508,6 +554,17 @@ final class LibraryModel {
         guard loadedFor == before else { return }
         items = ListRules.append(page.title, an: items)
         total = page.total
+        nextPageCame()
+    }
+
+    private func nextPageFailed() {
+        loadMoreFailed = true
+        nextPage.asked(failed: true, wentOn: false)
+    }
+
+    private func nextPageCame() {
+        loadMoreFailed = false
+        nextPage.asked(failed: false, wentOn: true)
     }
 
     // MARK: Filtered
@@ -574,6 +631,7 @@ extension LibraryModel {
         } else {
             guard let fresh = model.rustScreens.shelf(for: model.session, source: source, rememberName: rememberName) else {
                 disrupted = items.isEmpty
+                silent = false
                 return
             }
             shelf = fresh
@@ -582,21 +640,24 @@ extension LibraryModel {
             let kept = fresh.remembered
             adoptRemembered(sorting: kept.sorting, filter: kept.filter, descending: kept.descending)
         }
+        listEnd.loadedAnew()
         let page = await shelf.load(sorting: sorting, filter: filter, descending: descending)
         guard myOwn == run, !Task.isCancelled else { return }
         descendingShown = page.descending
         if page.signedOut {
             rustShelf = nil
             disrupted = items.isEmpty
+            silent = false
             return
         }
-        adoptRust(page, model, held: true)
+        adoptRust(page, model, inPlace: source)
         // The strip stored with the cached page comes in the same update as the tiles; `loadAlphabet` refreshes it.
         if model.alphabetShown, alphabetFor != "\(source.key)|\(identifier)|\(model.accountSwitch)",
            let known = shelf.alphabetNow(), known.sorting == sorting { alphabet = known }
         loadedFor = "\(source.key)|\(identifier)|\(forAccount)"
         disrupted = page.offline && items.isEmpty
         trouble = disrupted ? page.trouble : .unreachable
+        silent = page.offline && page.trouble.mayPass
         // **A load the core starts by itself is taken over too** (a delete from the server, another device, the socket
         // marking the lists stale): the tiles followed only this page's own loads before, so a deleted series stayed in
         // the list. While a load or a next page of this page runs, that one adopts.
@@ -605,20 +666,25 @@ extension LibraryModel {
             await shelf.follow { page in
                 guard let self, let model, !self.loads, !self.loadsPost, self.loadedFor == loaded,
                       !page.signedOut, !page.offline else { return }
-                self.adoptRust(page, model, held: true)
+                // An answer that got through ends the notice, whoever asked for it.
+                self.disrupted = false
+                self.trouble = .unreachable
+                self.silent = false
+                self.adoptRust(page, model, inPlace: source)
             }
         })
     }
 
-    /// `held`: a swap of tiles already on screen waits for a free moment (`StartApplyGate`, as Start's rows do), so no
+    /// `inPlace`: a swap of tiles already on screen waits for a free moment (`StartApplyGate`, as Start's rows do), so no
     /// tile moves under a finger or inside the player's closing slide. Appending a next page does not shift tiles and
     /// never waits.
-    fileprivate func adoptRust(_ page: RustShelf.Page, _ model: AppModel, held: Bool = false) {
-        guard held, !items.isEmpty else { applyRust(page, model); return }
+    fileprivate func adoptRust(_ page: RustShelf.Page, _ model: AppModel, inPlace source: ShelfSource? = nil) {
+        guard let source, !items.isEmpty else { applyRust(page, model); return }
         let mine = run
         StartApplyGate.shared.run(key: "grid-\(ObjectIdentifier(self).hashValue)") { [weak self] in
             guard let self, self.run == mine else { return }
             self.applyRust(page, model)
+            self.goOnByItself(model, from: source)
         }
     }
 
@@ -637,9 +703,9 @@ extension LibraryModel {
 #if DEBUG
 extension LibraryModel {
     /// Snapshot tests only (`Tests/SwiftUIParity`): fills the shelf without a server.
-    func seedForSnapshot(_ items: [Item]) {
+    func seedForSnapshot(_ items: [Item], total: Int? = nil) {
         self.items = items
-        total = items.count
+        self.total = total ?? items.count
         loads = false
     }
 }

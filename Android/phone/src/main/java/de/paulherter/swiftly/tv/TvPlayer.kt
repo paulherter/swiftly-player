@@ -2,6 +2,7 @@ package de.paulherter.swiftly.tv
 
 import de.paulherter.swiftly.rustcore.host.CoreWords
 import de.paulherter.swiftly.rustcore.PlayerStartVeil
+import de.paulherter.swiftly.rustcore.playerMidFailure
 import de.paulherter.swiftly.rustcore.playerStartFailure
 import de.paulherter.swiftly.rustcore.AppLifecycle
 import de.paulherter.swiftly.rustcore.LifecycleDecision
@@ -27,17 +28,14 @@ import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
-import coil3.compose.AsyncImage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
@@ -82,6 +80,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -89,10 +88,11 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -120,6 +120,7 @@ import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.design.SwiftlyFadeLayer
 import de.paulherter.swiftly.shared.translated
 import de.paulherter.swiftly.KernRules
+import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.measureControlsTop
 import de.paulherter.swiftly.seriesRead
 import de.paulherter.swiftly.selectionRead
@@ -178,9 +179,15 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
             // **Home means pause.** A TV has no small window for the player to retreat to; without this VLC
             // kept playing behind the home screen, audible only. The core machine (`AppLifecycle`, the same as
             // iOS and tvOS) decides pause and the resume on return; this shell only reports facts and acts.
-            // The pause is reported through VLC's `Paused`; in a group the request goes to everyone (`toggle`).
+            // The pause is reported through VLC's `Paused`.
             if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
                 val kept = activity?.isChangingConfigurations == true || activity?.isInPictureInPictureMode == true
+                // **Watching together, leaving the app leaves the group** (tvOS `leave()`): a pause sent from here stopped everyone else's film.
+                if (!kept && mediaWork.inGroup) {
+                    AppLog.writeOut("[Player] verlassen: aus der Gruppe")
+                    mediaWork.finish(close)
+                    return@LifecycleEventObserver
+                }
                 val answer = lifecycle.enteredBackground(mediaWork.player.isPlaying, false, kept, lifecycleWallNow())
                 if (answer is LifecycleDecision.Pause) {
                     AppLog.writeOut("[Player] verlassen: anhalten")
@@ -255,10 +262,12 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     val layerOpen = openLayer != null || folgenShown
 
     LaunchedEffect(visible) { mediaWork.controlsChanged(visible) }
+    // A title that stands at its end (broken off, or a group that still picks): the controls come up over the last frame, as on the phone.
+    LaunchedEffect(mediaWork.endShown) { if (mediaWork.endShown) visible = true }
     LaunchedEffect(visible, mediaWork.running, openLayer, touched, menuSession.kind) {
-        if (visible && mediaWork.running && openLayer == null && menuSession.kind == null) { delay(4000); visible = false }
+        if (visible && mediaWork.running && openLayer == null && menuSession.kind == null) { delay(TvPlayerRules.CONTROLS_STAY_MS); visible = false }
     }
-    de.paulherter.swiftly.HintTimer(mediaWork.hint, mediaWork.hintStays || mediaWork.chainHeld) { mediaWork.hint = null }
+    de.paulherter.swiftly.HintTimer(mediaWork.hint, mediaWork.hintStays || mediaWork.chainHeld, TvPlayerRules.HINT_MS) { mediaWork.hint = null }
     LaunchedEffect(mediaWork.holdReleasedCount) { if (mediaWork.holdReleasedCount > 0) { visible = true; touched++ } }
 
     fun showItem() { visible = true; touched++ }
@@ -291,6 +300,12 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         collector = run.launch { delay(350); seekTarget?.let { mediaWork.vault(it) }; seekTarget = null }
     }
 
+    val remoteHandset = remember { FocusRequester() }
+    /** After pause and play the bar has the focus again (tvOS), unless something open holds it. */
+    fun barTake() {
+        if (!layerOpen && !menuSession.isOpen && !seasonSession.isOpen && app.sheet.value == null) runCatching { remoteHandset.requestFocus() }
+    }
+
     fun runSet(should: Boolean, source: String) {
         // **In a group this is a request** (iOS `ausfuehren`/`togglePlaying`): the button flips only when
         // the command comes back, then for everyone at once.
@@ -299,6 +314,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
             if (should != mediaWork.running) app.rk.syncPlayPleaseToggle(mediaWork.running)
             AppLog.writeOut("[Taste] $source: Bitte an die Gruppe")
             showItem()
+            barTake()
             return
         }
         wanted[0] = should
@@ -309,6 +325,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         if (should) { mediaWork.playPressed(); mediaWork.resume() } else mediaWork.halt()
         AppLog.writeOut("[Taste] $source: ${if (should) "abspielen" else "anhalten"}")
         showItem()
+        barTake()
     }
     fun toggle(source: String) { lifecycle.userChose(); runSet(if (mediaWork.inGroup) !mediaWork.running else !wanted[0], source) }
 
@@ -319,8 +336,12 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     val holding = remember { booleanArrayOf(false) }
     val holdRan = remember { booleanArrayOf(false) }
     val holdTimes = remember { longArrayOf(0L, 0L) }
-    fun holdStep(direction: Int) {
+    /** When the first picture came, on the key events' clock. */
+    val pictureAt = remember { arrayOfNulls<Long>(1) }
+    LaunchedEffect(mediaWork.imageFree) { pictureAt[0] = if (mediaWork.imageFree) SystemClock.uptimeMillis() else null }
+    fun holdStep(direction: Int, pressedAt: Long) {
         if (mediaWork.duration <= 0) return
+        if (!holding[0] && !TvPlayerRules.holdMaySeek(pressedAt, pictureAt[0])) return
         val now = SystemClock.elapsedRealtime()
         if (!holding[0]) {
             val base = seekTarget ?: mediaWork.position
@@ -352,11 +373,16 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     // **Holding OK** (mirrors the phone's hold on the picture, `PlayItem.holdStart`/`holdEnd`, one engine path for both):
     // with the controls hidden and the film playing, OK held for about half a second runs the engine at 2x until the key
     // is released. The chosen speed is never touched. So that a hold cannot pause first, a short press acts on the
-    // release (as the phone acts on the tap that ends); a hold swallows its release (no pause, no controls).
+    // release (as the phone acts on the tap that ends); a hold swallows its release. The short press only brings
+    // the controls (tvOS); the film plays on.
     val okTimer = remember { arrayOfNulls<Job>(1) }
     val okIsDown = remember { booleanArrayOf(false) }
     val okRuns = remember { booleanArrayOf(false) }
     fun okForget() { okIsDown[0] = false; okRuns[0] = false; okTimer[0]?.cancel(); okTimer[0] = null }
+    // The end of the title does not close the player under an open menu or while a marker stands on the bar.
+    androidx.compose.runtime.SideEffect {
+        mediaWork.keepOpen(layerOpen || menuSession.isOpen || seasonSession.isOpen || app.sheet.value != null || seekTarget != null || holding[0])
+    }
     val holdWhy = if (layerOpen || menuSession.isOpen || seasonSession.isOpen || seekTarget != null || holding[0] || !mediaWork.running)
         "layer=$layerOpen menu=${menuSession.isOpen} season=${seasonSession.isOpen} marker=${seekTarget != null} run=${holding[0]} running=${mediaWork.running}" else null
     val holdWhyNow by rememberUpdatedState(holdWhy)
@@ -383,11 +409,10 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         if (!okIsDown[0]) return false
         val held = okRuns[0]
         okForget()
-        if (held) mediaWork.holdEnd() else toggle("Klick")
+        if (held) mediaWork.holdEnd() else showItem()
         return true
     }
 
-    val remoteHandset = remember { FocusRequester() }
     // The core holds the chain ("Schaust du noch?"): the controls show and focus lands on Play (the idle surface, OK plays).
     LaunchedEffect(mediaWork.chainHeldCount) { if (mediaWork.chainHeldCount > 0) { visible = true; touched++; runCatching { remoteHandset.requestFocus() } } }
     val buttonTracks = remember { FocusRequester() }
@@ -414,7 +439,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     // Under the full-screen sheets (Untertitel & Ton, Einstellungen) the controls yield (tvOS `controlsPresent`): the sheet carries
     // its own title, and bar, title and meta line showed through its glass.
     val sheetOpen = menuSession.isOpen && (menuSession.kind == de.paulherter.swiftly.MenuKind.Tracks || menuSession.kind == de.paulherter.swiftly.MenuKind.Settings)
-    val controlsTarget = visible && mediaWork.imageFree && !layerOpen && !sheetOpen
+    val controlsTarget = visible && mediaWork.imageFree && !layerOpen && !sheetOpen && !mediaWork.midFailed
     // Reduce Motion: the controls leave by the same short crossfade in which the sheet arrives (never a cut with an empty frame).
     val reducedMotion = de.paulherter.swiftly.shared.motionReduced()
     val coverage by de.paulherter.swiftly.design.animateAlphaAsState(
@@ -424,7 +449,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         reducedMotion, "steuerung")
     // The captions stand above the bar while the controls show (the core's rule, as on the phone).
     val barTop = remember { de.paulherter.swiftly.ControlsTop() }
-    de.paulherter.swiftly.SubtitleClearanceEffect(mediaWork.player, controlsTarget, barTop)
+    de.paulherter.swiftly.SubtitleClearanceEffect(mediaWork.player, controlsTarget, barTop, tv = true)
     // While a layer is open the controls stay attached (invisible): the button that opened the layer
     // must be able to take focus on close, **before** the layer goes away.
     // **Also in the frame after closing:** `coverage` is still 0 there and the fade-in only starts.
@@ -443,14 +468,13 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
 
     // The subtitle search closes into the "Untertitel & Ton" sheet (not into the controls): its glass waits for the sheet.
     var searchHandover by remember { mutableStateOf(false) }
-    // The picture under the subtitle search's glass: taken when it opens.
-    var searchPicture by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-    // The same for the Folgen sheet (tvOS: its own full-screen glass): a still of the picture, taken when it opens, blurred under the tint.
-    var folgenPicture by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    // The running picture under the subtitle search's glass.
+    val searchPicture = remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    // The same for the Folgen sheet (tvOS: its own full-screen glass): the running picture, blurred under the tint.
+    val folgenPicture = remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     fun unfoldLayer(which: String) {
         searchHandover = false
         AppLog.writeOut("[Ebene] auf $which")
-        if (which == "suche") mediaWork.player.snapshot { b -> searchPicture = b?.asImageBitmap() }
         layersOutput[0] = false
         seasonChosen = null
         openLayer = which
@@ -487,7 +511,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     // **The overlay** without controls (mirrors `cardPresent`/`offeringLayer`): while shown, it holds focus.
     // Afterwards focus goes to the remote surface, not to a button, also when "Skip intro" hides
     // itself after six seconds.
-    val cardPresent = mediaWork.overlay != CoreWords.Einblendung.NOTHING && mediaWork.imageFree && !controlsTarget && !layerOpen && !mediaWork.switches
+    val cardPresent = mediaWork.overlay != CoreWords.Einblendung.NOTHING && mediaWork.imageFree && !controlsTarget && !layerOpen && !mediaWork.switches && !mediaWork.midFailed
     // **The next-episode card** (`TVEpisodesCard`): the overlay's countdown case, or while it zooms.
     // With controls open it waits (`OfferingLayer.cardWaitsControls`).
     val episodesCardPresent = mediaWork.cardsSwitch != null || (cardPresent && mediaWork.overlay == CoreWords.Einblendung.CARD)
@@ -514,9 +538,12 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     }
 
     // While seeking, the pill makes way for the preview above the bar.
-    val offeringPresent = mediaWork.offeringArt != CoreWords.Angebot.NOBODY && mediaWork.offerText.isNotEmpty() && mediaWork.imageFree && !layerOpen
+    val offeringPresent = mediaWork.offeringArt != CoreWords.Angebot.NOBODY && mediaWork.offerText.isNotEmpty() && mediaWork.imageFree && !mediaWork.midFailed && !layerOpen
         && !mediaWork.switches && seekTarget == null
         && (mediaWork.overlay != CoreWords.Einblendung.NOTHING || (controlsTarget && mediaWork.offeringArt == CoreWords.Angebot.NEXT && !app.settings.hideNextButton))
+
+    /** The offer button is on screen: not while the next-episode card is there. */
+    val offerShown = offeringPresent && mediaWork.overlay != CoreWords.Einblendung.CARD && mediaWork.cardsSwitch == null
 
     // If the pill disappears under focus (pressed, section over, seeking), focus moves to the surface,
     // otherwise it would be left on nothing.
@@ -565,15 +592,17 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                 if (target != null) { showItem(); markDiscard(); mediaWork.vault(target) }
                 // Playing with the controls hidden: the press waits for the release, a hold of half a second is the 2x hold.
                 else if (!controlsTarget && mediaWork.running) okDown()
+                // With the controls hidden OK only brings them, it never pauses or plays.
+                else if (!controlsTarget) showItem()
                 else toggle("Klick")
             }
-            Key.DirectionLeft -> if (e.nativeKeyEvent.repeatCount > 0) holdStep(-1) else scrub(-mediaWork.backS)
-            Key.DirectionRight -> if (e.nativeKeyEvent.repeatCount > 0) holdStep(1) else scrub(mediaWork.preS)
+            Key.DirectionLeft -> if (e.nativeKeyEvent.repeatCount > 0) holdStep(-1, e.nativeKeyEvent.downTime) else scrub(-mediaWork.backS)
+            Key.DirectionRight -> if (e.nativeKeyEvent.repeatCount > 0) holdStep(1, e.nativeKeyEvent.downTime) else scrub(mediaWork.preS)
             Key.MediaRewind -> scrub(-mediaWork.backS)
             Key.MediaFastForward -> scrub(mediaWork.preS)
             Key.MediaNext -> if (mediaWork.hasNext) run.launch { mediaWork.nextEpisode() }
-            // **Up reaches the offer pill above the bar** when there is one; otherwise it only brings the controls.
-            Key.DirectionUp -> if (visible && offeringPresent) runCatching { offeringFocus.requestFocus() } else showItem()
+            // **With the controls hidden Up goes to the first button, like Down** (tvOS); from the bar there is nothing above.
+            Key.DirectionUp -> if (!controlsTarget) toTop() else showItem()
             Key.Menu -> if (mediaWork.imageFree && e.nativeKeyEvent.repeatCount == 0) { showItem(); menuSession.open(de.paulherter.swiftly.MenuKind.Settings) }
             // **Down goes to the pill row under the bar**, also on the first press while the controls are still hidden (tvOS:
             // the row lies under the bar; remaining time or end is the shared setting, not a remote gesture).
@@ -608,8 +637,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                     modifier = Modifier.fillMaxSize())
 
         // **The "2×" pill while OK is held**: the phone's pill (`HoldPill`) at the top centre, TV sizes.
-        de.paulherter.swiftly.HoldPill(mediaWork.holdBoost, Modifier.align(Alignment.TopCenter).zIndex(4f).padding(top = TvTheme.edgeTop),
-            icon = TvPlayerMetric.holdIcon, text = TvPlayerMetric.previewTime, sidePad = TvPlayerMetric.holdSide, topPad = TvPlayerMetric.holdTop)
+        de.paulherter.swiftly.HoldPill(mediaWork.holdBoost, Modifier.align(Alignment.TopCenter).zIndex(4f).padding(top = TvTheme.edgeTop)) { TvHoldLabel() }
 
         if (!mediaWork.imageFree && mediaWork.cardsSwitch == null) {
             Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
@@ -622,15 +650,18 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                     TvEmpty(translated(failure.header), translated(failure.text), symbol = Glyph.Warning,
                             button = translated(failure.primary) to { mediaWork.startAgain() },
                             buttonModifier = Modifier.focusRequester(retryFocus),
-                            quietButton = translated(failure.quiet) to { mediaWork.finish(close) }, top = 0.dp)
-                } else if (mediaWork.hint == null) TvLoader(size = 64.dp)
+                            quietButton = translated(failure.quiet) to { mediaWork.finish(close) }, top = 0.dp, disc = false)
+                } else TvLoader(size = 34.dp)
             }
         }
 
         // **Only the ring, no pause glyph**: when paused the bar shows it. Also while the stream is rebuilt
         // after a drop (tvOS: `timeStands || restoring`).
-        if (mediaWork.imageFree && mediaWork.cardsSwitch == null && (mediaWork.switches || mediaWork.restoring || (mediaWork.running && mediaWork.buffers))) {
-            Box(Modifier.align(Alignment.Center)) { TvLoader(size = 64.dp) }
+        val stalled = !mediaWork.midFailed && (mediaWork.restoring || (mediaWork.running && (mediaWork.buffers || mediaWork.pictureMissing)))
+        var stallShown by remember { mutableStateOf(false) }
+        LaunchedEffect(stalled) { if (stalled) { delay(TvPlayerRules.STALL_MS); stallShown = true } else stallShown = false }
+        if (mediaWork.imageFree && mediaWork.cardsSwitch == null && (mediaWork.switches || (stalled && stallShown))) {
+            Box(Modifier.align(Alignment.Center)) { TvLoader(size = 43.dp) }
         }
 
         // **With the card up, the scrim dims the picture** as with open controls, and the card sits in front.
@@ -660,10 +691,12 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         if (itemWitnessPresent) {
             // The design's one gradient over the whole picture (mirrors `scrim`): .65 black at the top, clear from
             // 32 % to 62 %, .8 black at the bottom.
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = coverage }.background(PlayerScrim))
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = de.paulherter.swiftly.design.parts.SwiftlyVeilCurve.veil(coverage) }.background(PlayerScrim))
         }
         // **The captions above the gradient, below the controls** (r12-r8): inside the video frame they lay under it and came out grey.
         de.paulherter.swiftly.CaptionHost(mediaWork.player, captionArea)
+        // Title and episode line together, in px (0 until they stood once); the tech badge starts below them.
+        var titleHeight by remember { mutableIntStateOf(0) }
         if (itemWitnessPresent) {
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = coverage }
                     .padding(start = TvTheme.edgePage, end = TvTheme.edgePage, top = TvTheme.edgeTop, bottom = TvPlayerPillMetric.bottom)) {
@@ -675,7 +708,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                     if (reducedMotion) de.paulherter.swiftly.shared.Motion.fadeReduced() else tween(140, easing = Motion.soft), reducedMotion, "pillenreihe")
                 // Room on the left for the title (drawn by `stehender Title`) and the meta line below.
                 Row(Modifier.fillMaxWidth().align(Alignment.TopStart), verticalAlignment = Alignment.Top) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(TvPlayerMetric.titleSpacing)) {
+                    Column(Modifier.weight(1f).onSizeChanged { titleHeight = it.height }, verticalArrangement = Arrangement.spacedBy(TvPlayerMetric.titleSpacing)) {
                         Text(title, style = TvPlayerMetric.title, maxLines = 1, modifier = Modifier.alpha(0f))
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             // **In a group the group is shown here**: state, so accent color.
@@ -698,7 +731,8 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                             stateDescription = timeText(mediaWork.position) + " / " + timeText(mediaWork.duration) +
                                 (if (mediaWork.chapterCount > 0) app.rk.chapterName(mediaWork.position).let { if (it.isEmpty()) "" else ", $it" } else "")
                         }) {
-                    TvTimeBar(app, { mediaWork.position }, mediaWork.duration, seekTarget, mediaWork.running, asEnd, mediaWork.chapterCount) { mediaWork.trickplayImage(it) }
+                    TvTimeBar(app, { mediaWork.position }, mediaWork.duration, seekTarget, mediaWork.running, barFocus && controlsTarget, asEnd, mediaWork.chapterCount,
+                        mediaWork.trickplayDetail != null, mediaWork.plan?.marks.orEmpty()) { mediaWork.trickplayImage(it) }
                 }
                 // **The row of labelled pills under the bar** (tvOS `buttonRow`): Folgen (a series or a film with chapters),
                 // Untertitel & Ton, Einstellungen, from the left. No X: Back closes. They make way while seeking; under an open
@@ -719,7 +753,9 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                                 Key.DirectionDown -> true
                                 else -> false
                             }
-                        })
+                        },
+                    // Right of the last pill lies the offer button, while there is one.
+                    end = if (offerShown) offeringFocus else null)
                 }
                 LaunchedEffect(Unit) {
                     if (topRequest[0]) {
@@ -731,9 +767,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
             }
         }
 
-        // **The offer button**, right above the bar, in the same place with and without controls.
-        // Not while the card is there.
-        val offerShown = offeringPresent && mediaWork.overlay != CoreWords.Einblendung.CARD && mediaWork.cardsSwitch == null
+        // **The offer button** at the right end of the button row, in the same place with and without controls (tvOS `offeringLayer`).
         // Reduce Motion: the plain `AnimatedVisibility` takes the system's zero duration scale and cuts; the fade layer does not.
         val offerHost: @Composable (@Composable () -> Unit) -> Unit = { body ->
             if (reducedMotion) SwiftlyFadeLayer(offerShown, Modifier.align(Alignment.BottomEnd), de.paulherter.swiftly.shared.Motion.fadeReduced()) { body() }
@@ -741,8 +775,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                 enter = fadeIn(tween(180, easing = Motion.soft)), exit = fadeOut(tween(340, easing = Motion.soft))) { body() }
         }
         offerHost {
-            Box(Modifier.padding(end = TvTheme.edgePage, bottom = TvPlayerPillMetric.bottom + TvPlayerPillMetric.height + TvPlayerPillMetric.top +
-                    TvPlayerMetric.bar + TvPlayerMetric.overBar)
+            Box(Modifier.padding(end = TvTheme.edgePage, bottom = TvPlayerPillMetric.bottom)
                     .onFocusChanged { pillHasFocus = it.hasFocus }
                     .onPreviewKeyEvent { e ->
                         val bearing = e.key == Key.DirectionUp || e.key == Key.DirectionDown || e.key == Key.DirectionLeft || e.key == Key.DirectionRight
@@ -753,8 +786,10 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                             // stays.
                             AppLog.writeOut("Angebot: Richtungstaste holt die Steuerung")
                             showItem()
+                            runCatching { remoteHandset.requestFocus() }
                         } else when (e.key) {
-                            Key.DirectionDown -> runCatching { remoteHandset.requestFocus() }
+                            Key.DirectionUp -> { showItem(); runCatching { remoteHandset.requestFocus() } }
+                            Key.DirectionLeft -> { showItem(); runCatching { buttonSettings.requestFocus() } }
                             else -> {}
                         }
                         true
@@ -787,7 +822,10 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
 
         mediaWork.hint?.let {
             Text(it, style = TvTheme.body.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center), color = Theme.font,
-                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 90.dp, start = 96.dp, end = 96.dp))
+                 // Above the bar, so it never covers the button row.
+                 modifier = Modifier.align(Alignment.BottomCenter).padding(start = 96.dp, end = 96.dp, bottom = TvPlayerPillMetric.bottom + TvPlayerPillMetric.height +
+                         TvPlayerPillMetric.top + TvPlayerMetric.bar + TvPlayerMetric.overBar)
+                     .background(Color.Black.copy(alpha = 0.6f), CircleShape).padding(horizontal = 14.dp, vertical = 8.dp))
         }
 
         // **The tech badge**: takes neither focus nor input. It starts below the title line and **slides
@@ -797,30 +835,52 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
             val reduced = motionReduced()
             val up by animateFloatAsState(if (controlsTarget) 0f else 1f,
                 if (reduced) snap() else tween(200, easing = EaseInOut), label = "technikschild")
-            val distance = with(LocalDensity.current) { (TvPlayerMetric.button + TvTheme.tileSpacing).toPx() }
+            val top = tvTechTop(with(LocalDensity.current) { titleHeight.toDp() })
+            val distance = with(LocalDensity.current) { (top - TvTheme.edgeTop).toPx() }
             TechBadge(mediaWork.techFixed, mediaWork.techLive, { mediaWork.position }, mediaWork.duration,
                 app.settings.techBadgeMeasure, far = true,
                 Modifier.align(Alignment.TopStart)
-                    .padding(start = TvTheme.edgePage, top = TvTheme.edgeTop + TvPlayerMetric.button + TvTheme.tileSpacing)
+                    .padding(start = TvTheme.edgePage, top = top)
                     .offset { IntOffset(0, -(up * distance).roundToInt()) })
+        }
+
+        // **The stream broke off** (tvOS `midFailure`): the core's words over the dimmed last picture, focus on "Erneut versuchen". Back closes.
+        if (mediaWork.midFailed && mediaWork.imageFree) {
+            val failure = remember { playerMidFailure() }
+            val retryFocus = remember { FocusRequester() }
+            var retryHas by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
+                if (menuSession.isOpen) menuSession.close()
+                if (openLayer != null) layerClose()
+                if (seekTarget != null) markDiscard()
+                visible = false
+                // The controls that just left hand the focus to the picture once more: ask again until the button has it.
+                for (wait in listOf(80L, 250L, 600L)) { delay(wait); if (!retryHas) runCatching { retryFocus.requestFocus() } }
+            }
+            Box(Modifier.fillMaxSize().background(PlayerScrim), contentAlignment = Alignment.Center) {
+                TvEmpty(translated(failure.header), translated(failure.text), symbol = Glyph.Warning,
+                        button = translated(failure.primary) to { runCatching { remoteHandset.requestFocus() }; mediaWork.midAgain() },
+                        buttonModifier = Modifier.focusRequester(retryFocus).onFocusChanged { retryHas = it.hasFocus },
+                        quietButton = translated(failure.quiet) to { mediaWork.finish(close) }, top = 0.dp, disc = false)
+            }
         }
 
         // **The menus**: the core builds every level; the box takes the capsule's place (the season box hangs under the pill).
         TvPlayerMenuLayer(menuSession, { de.paulherter.swiftly.playerMenus(app, mediaWork, menuSession, emptyList(), seasonList, seasonShown) },
-            snapshot = { mediaWork.player.snapshot(it) },
+            playing = { mediaWork.player.isPlaying }, copy = { first -> mediaWork.player.sheetPicture(first) },
             press = { a ->
-                // **"Gemeinsam schauen" from the player** (tvOS `.startTogether`): the menu closes and the create card lies over
-                // the player; the player takes no focus meanwhile (the panel holds it and answers Back).
-                if (a is de.paulherter.swiftly.rustcore.PlayerMenuAction.StartTogether) {
-                    togetherOpen[0] = true
-                    menuSession.close()
-                    mediaWork.plan?.let { p -> tvCreateOpen(app, p.itemId, p.headerLine?.takeIf { it.isNotEmpty() } ?: p.title) }
-                } else de.paulherter.swiftly.playerMenuPress(app, mediaWork, menuSession, run, close, emptyList(), { seasonChosen = it },
-                    { unfoldLayer("suche") }, {}, a)
+                de.paulherter.swiftly.playerMenuPress(app, mediaWork, menuSession, run, close, emptyList(), { seasonChosen = it },
+                    { unfoldLayer("suche") }, {}, a,
+                    // **"Gemeinsam schauen" from the player** (tvOS `.startTogether`): the menu closes and the create card lies over
+                    // the player; the player takes no focus meanwhile (the panel holds it and answers Back).
+                    together = {
+                        togetherOpen[0] = true
+                        mediaWork.plan?.let { p -> tvCreateOpen(app, p.itemId, p.headerLine?.takeIf { it.isNotEmpty() } ?: p.title) }
+                    })
             })
         TvPlayerMenuLayer(seasonSession, { de.paulherter.swiftly.playerMenus(app, mediaWork, seasonSession, emptyList(), seasonList, seasonShown) },
             press = { a -> de.paulherter.swiftly.playerMenuPress(app, mediaWork, seasonSession, run, close, emptyList(), { seasonChosen = it },
-                { unfoldLayer("suche") }, {}, a) })
+                { unfoldLayer("suche") }, {}, a, together = {}) })
         val lastKind = remember { arrayOfNulls<de.paulherter.swiftly.MenuKind>(1) }
         LaunchedEffect(menuSession.isOpen, menuSession.kind) {
             val k = menuSession.kind
@@ -852,10 +912,8 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         // **The layers**: full screen over the picture, closed focus group: focus stays inside until
         // Back closes it.
         var lastLayer by remember { mutableStateOf("folgen") }
-        LaunchedEffect(folgenShown) {
-            if (folgenShown) { if (folgenPicture == null) mediaWork.player.snapshot { b -> folgenPicture = b?.asImageBitmap() } }
-            else { delay(600); folgenPicture = null }
-        }
+        de.paulherter.swiftly.design.parts.RunPlayerBackdrop(folgenShown, folgenPicture, { mediaWork.player.isPlaying }) { first -> mediaWork.player.sheetPicture(first) }
+        de.paulherter.swiftly.design.parts.RunPlayerBackdrop(openLayer == "suche", searchPicture, { mediaWork.player.isPlaying }) { first -> mediaWork.player.sheetPicture(first) }
         LaunchedEffect(openLayer, folgenShown) { if (openLayer != null) lastLayer = openLayer!! else if (folgenShown) lastLayer = "folgen" }
         // The Folgen box opens and closes with the motion of the other menu boxes; the search layer keeps its plain fade.
         // **The search glass is the card, the sheet crossfades over it.** Back from the subtitle search hands over to "Untertitel & Ton"
@@ -915,20 +973,31 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     }
 }
 
+/** The word of the "2×" pill at the TV's sizes. */
+@Composable
+private fun TvHoldLabel() {
+    Row(Modifier.clip(CircleShape).background(Theme.reason.copy(alpha = 0.82f)).padding(horizontal = TvPlayerMetric.holdSide, vertical = TvPlayerMetric.holdTop),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {   // token-lint: allow icon-to-text gap of the 2x pill, no token has 5
+        Symbol(Glyph.DoubleSpeed, TvPlayerMetric.holdIcon, color = Theme.font, filled = true)
+        Text("2×", style = Theme.tile.copy(fontSize = TvPlayerMetric.previewTime, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+             color = Theme.font, maxLines = 1)
+    }
+}
+
 /**
  * Player dimensions on TV: `Playermass` in `Sources/tvOS/PlayerLayers.swift`, halved
  * (tvOS works in 1920 pt width, Android TV in 960 dp).
  */
 private object TvPlayerMetric {
-    val title = TvTheme.titleLarge
+    val title = TvTheme.titleLarge.copy(letterSpacing = (-0.6).sp)
     val meta = TvTheme.small
-    val time = 13.sp
+    /** The row's times and the chapter's name: 26 pt regular in the app's face, tabular (tvOS `timeToken`). */
+    val time = TvTheme.tileCaption.copy(letterSpacing = 0.sp, fontFeatureSettings = "tnum")
     val previewTime = 15.sp
     /** The "2×" pill of the OK hold: the phone's capsule, one step larger for three meters. */
     val holdIcon = 14.dp
     val holdSide = 14.dp
     val holdTop = 7.dp
-    val barReason = Color.White.copy(alpha = 0.25f)
     val titleSpacing = 5.dp
     val button = 44.dp
     val buttonSpacing = 4.dp
@@ -955,13 +1024,16 @@ private object TvPlayerMetric {
 /** Loading ring for the TV picture: larger than on the phone, read from three meters. */
 @Composable
 private fun TvLoader(size: androidx.compose.ui.unit.Dp) {
-    de.paulherter.swiftly.Spinner(size, Theme.font)
+    de.paulherter.swiftly.Loader(size = size, strength = if (size > 40.dp) 3.5.dp else 3.dp)
 }
+
+/** The countdown line of the skip pill. */
+private val offerLine = Color(16, 16, 16).copy(alpha = 0.35f)
 
 /**
  * **The skip pill** (`PillsStyle` on tvOS): at rest a dark surface with white text, focused a white
- * surface with dark text and magnifier, like the icon buttons. The countdown fills it from the left;
- * in the player the accent color belongs only to the bar's handle.
+ * surface with dark text and magnifier, like the icon buttons. The countdown is a line along its bottom
+ * edge; in the player the accent color belongs only to the bar's handle.
  */
 @Composable
 private fun TvOfferingPill(text: String, share: Double?, seconds: Int?, running: Boolean, length: Double,
@@ -971,48 +1043,62 @@ private fun TvOfferingPill(text: String, share: Double?, seconds: Int?, running:
     val form = androidx.compose.foundation.shape.CircleShape
     FocusArea(modifier = modifier.semantics(mergeDescendants = true) {
         if (seconds != null) stateDescription = translated("Startet in %lld Sekunden", seconds)
-    }, magnifier = TvTheme.focusMagnifier, perform = perform) { focus ->
+    }, magnifier = TvTheme.focusPillMagnifier, perform = perform) { focus ->
         // **No shadows**, also not under the skip pill: a soft shadow turns to mud at three
-        // meters, and it would be the only platform with shadows. Focus is expressed by size and surface.
+        // meters, and it would be the only platform with shadows. Focus is the white surface alone, it does not grow (16.12.).
         val font = if (focus) Theme.reason else Theme.font
         Row(Modifier.height(36.dp).clip(form).background(if (focus) Theme.font else Color.Black.copy(alpha = 0.55f))
                 .drawBehind {
-                    if (share != null) drawRect(font.copy(alpha = 0.16f), size = size.copy(width = size.width * fillContent))
+                    val line = 3.dp.toPx()
+                    if (share != null) drawRect(offerLine, topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - line),
+                        size = androidx.compose.ui.geometry.Size(size.width * fillContent, line))
                 }
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Symbol(Glyph.Skip, 15.dp, color = font, strength = Strength.Semibold)
-            Text(text, style = TvTheme.button, color = font, maxLines = 1)
+                .padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Symbol(Glyph.Skip, 14.dp, color = font, strength = Strength.Semibold)
+            Text(text, style = de.paulherter.swiftly.design.parts.partFont(de.paulherter.swiftly.design.SwiftlyPending.tvSkipLabel), color = font, maxLines = 1)
         }
     }
+}
+
+// Clamp with the sheet width even while fetching a new sheet. Only the time is drawn on a miss.
+internal fun tvPreviewCenter(target: Int, track: Int, contentWidth: Int, reservedWidth: Int): Int {
+    val half = maxOf(contentWidth, reservedWidth) / 2
+    return target.coerceIn(half, maxOf(track - half, half))
 }
 
 /**
  * Time, bar, time left; mirrors `TimeBar` in `Sources/tvOS/PlayerScreen.swift`. **Not a focus
  * target**: the remote is evaluated on the surface, the bar only draws the state. When paused the
- * pause glyph precedes the time. While seeking the bar thickens, the handle appears in accent color,
+ * pause glyph stands beside the bar; it and both times keep their room, so the bar never moves. While seeking the bar thickens, the handle appears in accent color,
  * above it the trickplay image with the target time (without trickplay only the time).
  */
 @Composable
-private fun TvTimeBar(app: SwiftlyApplication, position: () -> Double, duration: Double, mark: Double?, running: Boolean, asEnd: Boolean,
-                         chapterCount: Int, preview: (Double) -> android.graphics.Bitmap?) {
+private fun TvTimeBar(app: SwiftlyApplication, position: () -> Double, duration: Double, mark: Double?, running: Boolean, focused: Boolean, asEnd: Boolean,
+                         chapterCount: Int, hasTrickplay: Boolean, marks: List<Double> = emptyList(),
+                         preview: (Double) -> android.graphics.Bitmap?) {
     val seeks = mark != null
     // `position` is a lambda: it is read here, not on every tick in the whole player.
     val now = position()
     val shown = mark ?: now
     fun share(s: Double): Float = if (duration > 0) (s / duration).coerceIn(0.0, 1.0).toFloat() else 0f
-    val handleScale by animateFloatAsState(if (seeks) 1f else 0.4f, tween(180), label = "griffSkala")
-    val handleCoverage by animateFloatAsState(if (seeks) 1f else 0f, tween(180), label = "griffDeckung")
-    val digits = TextStyle(fontSize = TvPlayerMetric.time, fontFeatureSettings = "tnum")
+    val ride = tvTween<Float>(TV_SELECT_MS)
+    val handleScale by animateFloatAsState(if (seeks) 1f else 0.4f, ride, label = "griffSkala")
+    val handleCoverage by animateFloatAsState(if (seeks) 1f else 0f, ride, label = "griffDeckung")
+    val digits = TvPlayerMetric.time
 
     Row(Modifier.fillMaxWidth().height(TvPlayerMetric.bar), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        // The room of the longest time (the title's own length, digits as 8) and of the pause glyph is kept from the first second to
+        // the last: on pause and play only the glyph fades, times and bar stand still (tvOS `SwiftlyPlayerTimeRow`).
+        val widest = remember(duration) { timeText(duration).map { if (it.isDigit()) '8' else it }.joinToString("") }
+        val signShown by animateFloatAsState(if (running) 0f else 1f, ride, label = "pausezeichen")
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AnimatedVisibility(visible = !running, enter = fadeIn(tween(180)) + expandHorizontally(tween(180)),
-                               exit = fadeOut(tween(180)) + shrinkHorizontally(tween(180))) {
-                Symbol(Glyph.Pause, 12.dp, Modifier.padding(end = 8.dp), color = Theme.font, strength = Strength.Medium)
+            Box {
+                Text(widest, Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics {}, style = digits, maxLines = 1)
+                Text(timeText(now), style = digits, color = Theme.font, maxLines = 1)
             }
-            Text(timeText(now), style = digits, color = Theme.fontQuiet)
+            Symbol(Glyph.Pause, 13.dp, Modifier.padding(start = 8.dp).graphicsLayer { alpha = signShown }, color = Theme.font, strength = Strength.Medium)
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
             val width = maxWidth
@@ -1025,13 +1111,15 @@ private fun TvTimeBar(app: SwiftlyApplication, position: () -> Double, duration:
             val bar = remember(chapterCount, duration, width) {
                 chapterBarRead(app.rk.chapterBar(duration, width.value.toDouble(), ChapterMass.minWidth, ChapterMass.gap))
             }
-            val elevated = if (seeks) app.rk.chapterPiece(target.toDouble(), duration, width.value.toDouble(), ChapterMass.minWidth).toInt() else -1
+            // Under the focus the piece that plays stands up too, and the track is a step lighter (tvOS `SwiftlyProgressTrack`).
+            val elevated = TvPlayerRules.pieceRaised(seeks, focused) { app.rk.chapterPiece(target.toDouble(), duration, width.value.toDouble(), ChapterMass.minWidth).toInt() }
+            val lighter = if (focused || seeks) SwiftlyTokens.Colors.trackQuiet.color else Color.Transparent
             val fromState = width * minOf(state, target)
             bar.pieces.forEachIndexed { i, piece ->
                 key(i) {
-                    val stripe by animateDpAsState(if (i == elevated) 7.dp else 5.dp, tween(180), label = "balken")
+                    val stripe by animateDpAsState(if (i == elevated) 7.dp else 5.dp, tvTween(TV_SELECT_MS), label = "balken")
                     Box(Modifier.offset(x = piece.x.dp).width(piece.width.dp).height(stripe)
-                        .clip(CircleShape).background(TvPlayerMetric.barReason)) {
+                        .clip(CircleShape).background(SwiftlyTokens.Colors.playerTrack.color).background(lighter)) {
                         // Up to the actual position: that part has been seen.
                         Box(Modifier.width((fromState - piece.x.dp).coerceIn(0.dp, piece.width.dp)).fillMaxHeight().background(Theme.font))
                         // The span between position and target: how far from here the seek lands.
@@ -1040,39 +1128,47 @@ private fun TvTimeBar(app: SwiftlyApplication, position: () -> Double, duration:
                     }
                 }
             }
+            // **Section boundaries as notches** (tvOS `sectionLimits`): where the intro ends and the outro begins. Dark, so
+            // they show on the light track and the white bar alike; none right at an edge, it would read as fraying.
+            if (duration > 0) marks.map { it / duration }.filter { it > 0.01 && it < 0.99 }.forEach { spot ->
+                val notch = (de.paulherter.swiftly.design.parts.SwiftlyProgressTheme.notchWidth * de.paulherter.swiftly.design.SwiftlyTokens.TV.factor).dp
+                Box(Modifier.offset(x = width * spot.toFloat() - notch / 2).width(notch).height(9.dp)
+                    .background(de.paulherter.swiftly.design.SwiftlyTokens.Colors.surfaceBase.color))
+            }
             Box(Modifier.offset(x = width * target - 9.dp).size(18.dp)
                     .graphicsLayer { scaleX = handleScale; scaleY = handleScale; alpha = handleCoverage }
                     .background(Theme.accent, CircleShape))
             if (seeks) {
                 val image = preview(shown)
+                val imageWidth = 200.dp
                 // Bottom edge just above the bar, horizontally above the handle; at the edges the box stays
                 // fully on the bar.
                 Column(Modifier.align(Alignment.TopStart).layout { measurable, _ ->
                         val p = measurable.measure(Constraints())
                         layout(0, 0) {
                             val total = width.roundToPx()
-                            val half = p.width / 2
-                            val x = (total * target).roundToInt().coerceIn(half, maxOf(total - half, half)) - half
+                            val reserved = if (hasTrickplay) imageWidth.roundToPx() else 0
+                            val x = tvPreviewCenter((total * target).roundToInt(), total, p.width, reserved) - p.width / 2
                             p.place(x, -p.height - 4.dp.roundToPx())
                         }
                     },
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    val previewShape = smoothRoundedShape(tvDp(SwiftlyTokens.Radius.control))
                     image?.let {
                         Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(200.dp, 112.5.dp).clip(smoothRoundedShape(TvTheme.corner))
-                                .border(1.dp, Color.White.copy(alpha = 0.35f), smoothRoundedShape(TvTheme.corner)))
+                            modifier = Modifier.size(imageWidth, 112.5.dp).clip(previewShape)
+                                .border(TvSpec.hairline / 2, SwiftlyTokens.Colors.glassEdge.color, previewShape))
                     }
                     // **With a chapter its name precedes the time**, on one line and at most as wide as the thumbnail;
                     // a long name is truncated, never the time.
                     val name = if (chapterCount > 0) app.rk.chapterName(shown) else ""
-                    Row(Modifier.widthIn(max = 200.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+                    Row(Modifier.widthIn(max = imageWidth).background(SwiftlyTokens.Colors.playerLabelSurface.color, CircleShape).padding(horizontal = 4.dp, vertical = 1.5.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)) {
                         if (name.isNotEmpty()) {
-                            Text(name, style = TextStyle(fontSize = TvPlayerMetric.previewTime), color = Theme.font, maxLines = 1,
+                            Text(name, style = TvPlayerMetric.time.copy(fontFeatureSettings = null), color = Theme.font, maxLines = 1,
                                  overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                         }
-                        Text(timeText(shown), style = TextStyle(fontSize = TvPlayerMetric.previewTime, fontWeight = FontWeight.SemiBold,
-                             fontFeatureSettings = "tnum"), color = Theme.font, maxLines = 1)
+                        Text(timeText(shown), style = TvPlayerMetric.time.copy(fontSize = TvPlayerMetric.previewTime, fontWeight = FontWeight.SemiBold), color = Theme.font, maxLines = 1)
                     }
                 }
             }
@@ -1082,7 +1178,15 @@ private fun TvTimeBar(app: SwiftlyApplication, position: () -> Double, duration:
         val text = if (asEnd) translated("Endet um %@",
             android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(System.currentTimeMillis() + (rest * 1000).toLong())))
             else "−" + timeText(rest)
-        Text(text, style = digits, color = Theme.fontQuiet, maxLines = 1)
+        val widestRest = remember(widest, asEnd) {
+            if (asEnd) translated("Endet um %@", android.text.format.DateFormat.getTimeFormat(context)
+                .format(java.util.GregorianCalendar(2000, 0, 1, 22, 58).time).map { if (it.isDigit()) '8' else it }.joinToString(""))
+            else "−$widest"
+        }
+        Box(contentAlignment = Alignment.CenterEnd) {
+            Text(widestRest, Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics {}, style = digits, maxLines = 1)
+            Text(text, style = digits, color = Theme.font, maxLines = 1)
+        }
     }
 }
 
@@ -1144,7 +1248,7 @@ private fun SelectionColumn(title: String, list: LazyListState, content: LazyLis
  */
 @Composable
 private fun LayersRow(text: String, selected: Boolean, modifier: Modifier = Modifier, perform: () -> Unit) {
-    FocusArea(modifier.fillMaxWidth().semantics { this.selected = selected }, magnifier = TvTheme.focusMagnifierWide,
+    FocusArea(modifier.fillMaxWidth().semantics { this.selected = selected }, magnifier = TvTheme.focusPillMagnifier,
               lift = true, liftCorner = TvTheme.corner, perform = perform) { focus ->
         Row(Modifier.fillMaxWidth().height(TvPlayerMetric.rowHeight)
                 .background(if (focus) Color.White else Color.Transparent, smoothRoundedShape(TvTheme.corner))
@@ -1174,7 +1278,7 @@ private fun LayersRow(text: String, selected: Boolean, modifier: Modifier = Modi
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes: Boolean, title: String,
-                            picture: androidx.compose.ui.graphics.ImageBitmap?, open: Boolean, reduce: Boolean, session: de.paulherter.swiftly.PlayerMenuSession, chosen: String?,
+                            picture: androidx.compose.runtime.State<androidx.compose.ui.graphics.ImageBitmap?>, open: Boolean, reduce: Boolean, session: de.paulherter.swiftly.PlayerMenuSession, chosen: String?,
                             onSeasons: (List<Season>, String?) -> Unit, chapters: de.paulherter.swiftly.ChapterList, preview: (Double) -> android.graphics.Bitmap?,
                             jump: (Double) -> Unit, start: (Episode) -> Unit) {
     // Series: Folgen (+ Kapitel when the file has chapters); film: Kapitel only (the core's `PanelTab` rule).
@@ -1217,20 +1321,25 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
         } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
 
-    LaunchedEffect(seriesIdentifier) {
-        if (!hasEpisodes) return@LaunchedEffect
+    /** The list could not be loaded and there is none to show: why, in the core's word. */
+    var failed by remember(seriesIdentifier) { mutableStateOf(false) }
+    var cause by remember(seriesIdentifier) { mutableStateOf<String?>(null) }
+    suspend fun load() {
+        if (!hasEpisodes) return
+        failed = false
         try {
             val s = seriesRead(withContext(Dispatchers.IO) { app.rk.series(seriesIdentifier).await() })
             app.seriesCache[seriesIdentifier] = s
             seasons = s.seasons
             if (selected == null || seasons.none { it.id == selected }) selected = matching(seasons, s.selected)
-            val g = selected ?: return@LaunchedEffect
+            val g = selected ?: return
             if (episodes.isEmpty()) de.paulherter.swiftly.playerStrip(app.episodesCache[g])?.let { episodes = it }
             val f = episodesRead(withContext(Dispatchers.IO) { app.rk.playerEpisodes(seriesIdentifier, g).await() })
             // If another season has been chosen in the meantime, its episodes are used.
             if (selected == g) episodes = f
-        } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { cause = de.paulherter.swiftly.failureWord(e); failed = true }
     }
+    LaunchedEffect(seriesIdentifier) { load() }
 
     // Focus on the running episode once the row is there, but not if it is already on the pill.
     LaunchedEffect(episodes.isNotEmpty(), tab) {
@@ -1251,6 +1360,7 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
     fun seasonSelect(s: Season) {
         if (s.id == selected) return
         selected = s.id
+        failed = false
         run.launch {
             reveal.snapTo(0f)
             val remembered = de.paulherter.swiftly.playerStrip(app.episodesCache[s.id])
@@ -1258,7 +1368,10 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
             try {
                 val f = if (remembered != null) remembered else episodesRead(withContext(Dispatchers.IO) { app.rk.playerEpisodes(seriesIdentifier, s.id).await() })
                 if (selected == s.id) episodes = f
-            } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                // The chosen season has no list: never the last season's episodes under its name.
+                if (selected == s.id) { episodes = emptyList(); cause = de.paulherter.swiftly.failureWord(e); failed = true }
+            }
             strip.scrollToItem(approach(episodes))
             reveal.animateTo(1f, tween(250, easing = EaseOut))
             // Fresh from the server in case the cache was old.
@@ -1288,8 +1401,7 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
     val contentScale by animateFloatAsState(if (reduce || (open && entered)) 1f else (de.paulherter.swiftly.design.SwiftlyTokens.Motion.menu.scale ?: 1f),
         de.paulherter.swiftly.design.motion<Float>(de.paulherter.swiftly.design.SwiftlyMotion.Role.Sheet, exit = !open), label = "folgenScale")
     Box(Modifier.fillMaxSize()) {
-        if (picture != null) de.paulherter.swiftly.design.parts.SwiftlyPlayerGlassBackdrop(picture, wide = true)
-        else Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f)))
+        de.paulherter.swiftly.design.parts.SwiftlyPlayerGlassBackdrop(picture, wide = true)
         Column(Modifier.align(Alignment.CenterStart).fillMaxWidth().graphicsLayer { scaleX = contentScale; scaleY = contentScale },
                verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(translated(if (hasEpisodes) "Folgen" else "Kapitel"), style = TvTheme.titleLarge, color = Theme.font,
@@ -1312,14 +1424,13 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
                         Modifier.focusRequester(chapterTab)) { tab = de.paulherter.swiftly.FolgenTab.Chapters }
             }
             if (tab == de.paulherter.swiftly.FolgenTab.Chapters) {
-                Column(Modifier.padding(start = TvTheme.edgePage - 6.dp).width(TvFolgenMetric.width)) {
+                Column(Modifier.padding(start = TvTheme.edgePage).width(TvFolgenMetric.width)) {
                     val now = chapters.rows.indexOfFirst { it.current }.coerceAtLeast(0)
                     LazyColumn(Modifier.heightIn(max = TvFolgenMetric.listMax), state = rememberLazyListState(now)) {
                         itemsIndexed(chapters.rows, key = { _, c -> c.index }) { i, c ->
                             val bitmap = preview(c.start)
-                            FolgenRow(if (i == now) Modifier.focusRequester(chapterFocus) else Modifier, { jump(c.start) }, bitmap, null,
-                                      c.heading(chapters.numberTitle), if (c.current) "${translated("Läuft")} · ${c.startText}" else c.startText,
-                                      false, c.current, null, null)
+                            FolgenChapterRow(if (i == now) Modifier.focusRequester(chapterFocus) else Modifier, bitmap, c.heading(chapters.numberTitle),
+                                             if (c.current) "${translated("Läuft")} · ${c.startText}" else c.startText, c.current) { jump(c.start) }
                         }
                     }
                 }
@@ -1343,7 +1454,7 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
                         }
                     }
                 }
-            }
+            } else if (failed) TvDisruption(app, cause, top = TvTheme.titleSpacing, retry = { runCatching { pill.requestFocus() }; run.launch { load() } })
         }
     }
 }
@@ -1356,14 +1467,19 @@ internal object TvFolgenAnchor {
 /** Sizes of the Folgen box (tvOS `TVFolgenMetric`, 860 pt halved); the season box hangs from it (`TvPlayerMenuLayer`). */
 internal object TvFolgenMetric {
     val width = 430.dp
-    val listMax = 300.dp
+    val listMax = 350.dp
     val row = 36.dp
-    val boxPad = 6.dp
-    /** Same as the menu box (`TvMenuMetric`): card corner, rows and tabs `radius.small` (concentric with the 6 dp pad), the still a tile at 8 % of its width = `radius.small`. */
-    val radius = TvTheme.cornerArea
-    val rowRadius = TvTheme.cornerSmall
-    val stillRadius = TvTheme.cornerSmall
-    val still = androidx.compose.ui.unit.DpSize(88.dp, 50.dp)
+    /** A tab and a row (tvOS `SwiftlyMenuMetric.TV.rowRadius` and `pad`: 16 and 24 pt). */
+    val rowRadius = 8.dp
+    val rowPad = 12.dp
+    /** The chapter row (tvOS `ChapterRowLook.tv`: 160 x 90 pt frame, corner 8, gaps 20 and 4, 12 above and below, tick 30 in 32). */
+    val still = androidx.compose.ui.unit.DpSize(80.dp, 45.dp)
+    val stillRadius = 4.dp
+    val rowGap = 10.dp
+    val textGap = 2.dp
+    val rowVertical = 6.dp
+    val check = 15.dp
+    val checkSlot = 16.dp
 }
 
 /** A tab of the Folgen box's header: white with dark text on focus, the open one carries a line under its label. */
@@ -1374,7 +1490,7 @@ private fun FolgenTabButton(text: String, on: Boolean, chevron: Boolean, modifie
         // The open tab in full white, the other quiet; no line under it (tvOS `tabButton`).
         // tvOS `tabButton` = `SwiftlyMenuTVButton`: the menu row's measures (72 pt high = 36 dp, 24 pt padding = 12 dp, radius 16 pt = 8 dp), label 30 pt.
         Row(Modifier.heightIn(min = TvFolgenMetric.row).clip(smoothRoundedShape(TvFolgenMetric.rowRadius)).background(if (lit) TvTheme.focusWhite else Color.Transparent)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = TvFolgenMetric.rowPad),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(text, style = Theme.listTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = ink, maxLines = 1)
             if (chevron) Symbol(Glyph.AngleDown, 12.dp, color = ink, strength = Strength.Semibold)
@@ -1382,28 +1498,25 @@ private fun FolgenTabButton(text: String, on: Boolean, chevron: Boolean, modifie
     }
 }
 
-/** One row of the Folgen box: still (episode picture or chapter frame), "F2 · Title", runtime and progress; focus white with dark text. */
+/** One chapter of the Folgen sheet (tvOS `ChapterRowContent`, `.tv`): tick, frame, name, start; focus white with dark text. */
 @Composable
-private fun FolgenRow(modifier: Modifier, perform: () -> Unit, bitmap: android.graphics.Bitmap?, image: String?, title: String, subline: String?,
-                      watched: Boolean, now: Boolean, progress: Double?, lengthy: (() -> Unit)?) {
-    FocusArea(modifier.fillMaxWidth().semantics(mergeDescendants = true) { selected = now; contentDescription = title }, magnifier = 1f, lengthy = lengthy, perform = perform) { lit ->
-        Row(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvFolgenMetric.rowRadius)).background(if (lit) Color.White else Color.Transparent).padding(horizontal = 6.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+private fun FolgenChapterRow(modifier: Modifier, bitmap: android.graphics.Bitmap?, title: String, subline: String, now: Boolean, perform: () -> Unit) {
+    FocusArea(modifier.fillMaxWidth().semantics(mergeDescendants = true) { selected = now; contentDescription = title }, magnifier = 1f, perform = perform) { lit ->
+        val ink = if (lit) Theme.reason else if (now) Theme.font else Theme.fontQuiet
+        Row(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvFolgenMetric.rowRadius)).background(if (lit) TvTheme.focusWhite else Color.Transparent)
+                .padding(horizontal = TvFolgenMetric.rowPad, vertical = TvFolgenMetric.rowVertical),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvFolgenMetric.rowGap)) {
+            Box(Modifier.width(TvFolgenMetric.checkSlot), contentAlignment = Alignment.Center) {
+                if (now) Symbol(Glyph.Checkmark, TvFolgenMetric.check, color = ink, strength = Strength.Semibold)
+            }
             Box(Modifier.size(TvFolgenMetric.still.width, TvFolgenMetric.still.height).clip(smoothRoundedShape(TvFolgenMetric.stillRadius)).background(Theme.area)) {
                 if (bitmap != null) Image(bitmap.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                else AsyncImage(model = image, contentDescription = null, contentScale = ContentScale.Crop,
-                                colorFilter = if (watched) de.paulherter.swiftly.WATCHED_DIM else null, modifier = Modifier.fillMaxSize())
-                progress?.takeIf { it > 0 && it < 1 }?.let { a ->
-                    Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = 0.22f))) {
-                        Box(Modifier.fillMaxWidth(a.toFloat().coerceIn(0f, 1f)).fillMaxHeight().background(Theme.accent))
-                    }
-                }
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, style = Theme.listTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold), color = if (lit) Theme.reason else if (watched) Theme.fontQuiet else Theme.font,
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(TvFolgenMetric.textGap)) {
+                Text(title, style = Theme.listTitle.copy(fontSize = 15.sp, fontWeight = if (now) FontWeight.SemiBold else FontWeight.Normal), color = ink,
                      maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (!subline.isNullOrEmpty()) Text(subline, style = Theme.listTitle.copy(fontSize = 12.sp, fontWeight = FontWeight.Normal),
-                     color = if (lit) Theme.reason.copy(alpha = 0.7f) else if (now) Theme.accent else Theme.fontVeryQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subline, style = Theme.listTitle.copy(fontSize = 12.sp, fontWeight = FontWeight.Normal),
+                     color = ink.copy(alpha = ink.alpha * 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -1415,11 +1528,10 @@ internal val PlayerScrim = androidx.compose.ui.graphics.Brush.verticalGradient(
 
 /** The core's subtitle search in place of the layer (opened by the menu's "Untertitel suchen …"). */
 @Composable
-private fun TvSearchLayer(mediaWork: PlayItem, picture: androidx.compose.ui.graphics.ImageBitmap?, close: () -> Unit) {
+private fun TvSearchLayer(mediaWork: PlayItem, picture: androidx.compose.runtime.State<androidx.compose.ui.graphics.ImageBitmap?>, close: () -> Unit) {
     val vm = remember { mediaWork.subtitleSearchVm() } ?: return
     // The page of "Untertitel & Ton" on the same full-screen glass, its head where the sheet's head stands.
-    if (picture != null) de.paulherter.swiftly.design.parts.SwiftlyPlayerGlassBackdrop(picture, wide = true)
-    else Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f)))
+    de.paulherter.swiftly.design.parts.SwiftlyPlayerGlassBackdrop(picture, wide = true)
     TvSubtitleSearch(vm) { index -> mediaWork.subtitleAdded(index); close() }
 }
 
@@ -1442,7 +1554,7 @@ private fun TvSubtitleSearch(vm: SubtitleSearchVm, added: (Long?) -> Unit) {
     LaunchedEffect(Unit) { focusPut(first) }
     Column(Modifier.fillMaxSize().padding(top = TvSearchMetric.top, start = TvSearchMetric.side, end = TvSearchMetric.side)) {
         Box(Modifier.fillMaxWidth().height(TvSearchMetric.header), contentAlignment = Alignment.CenterStart) {
-            Text(part.title, style = de.paulherter.swiftly.design.parts.partFont(de.paulherter.swiftly.design.SwiftlyPending.playerSheetTitle),
+            Text(part.title, style = TvTheme.titleLarge,
                  color = Theme.font, maxLines = 1, modifier = Modifier.semantics { heading() })
         }
         Spacer(Modifier.height(TvSearchMetric.headerGap))
@@ -1471,6 +1583,13 @@ private fun TvSubtitleSearch(vm: SubtitleSearchVm, added: (Long?) -> Unit) {
         }
     }
 }
+
+/**
+ * Where the tech badge starts while the controls are up: below the title row as on Apple TV (100 dp). A large system font makes title and
+ * episode line taller than that ([titleHeight], both lines together); then it moves down with them, 8 dp below.
+ */
+internal fun tvTechTop(titleHeight: Dp): Dp =
+    maxOf(TvTheme.edgeTop + TvPlayerMetric.button + TvTheme.tileSpacing, TvTheme.edgeTop + titleHeight + 8.dp)
 
 /**
  * The 10-foot player header of a numbered episode: the core's season and episode line (catalog key `S%lld · F%lld`, "S1 · E4" in

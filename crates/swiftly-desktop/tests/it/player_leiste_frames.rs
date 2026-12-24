@@ -55,101 +55,68 @@ fn volume_calls(s: &PlayerScreen) -> Vec<String> {
         .collect()
 }
 
+/// Reference is now Catalyst build 61 (`catalyst-player.png`, `PlayerBar.swift`): the top right holds glass circles of 40 (full
+/// screen, X) 8 apart, 20 from the edge, centred 52 under the top; the pills (Untertitel & Ton, Einstellungen) stand 8 apart from the
+/// left margin 20, 40 high, ending 32 over the bottom edge. There is no capsule and no speaker.
 #[test]
-fn fullscreen_and_close_share_one_capsule_and_the_speaker_sits_in_the_menu_capsule() {
+fn circles_at_the_top_right_and_pills_at_the_bottom_left() {
     let mut s = screen(1920.0, 1080.0);
     let mut now = run(&mut s, 0.0, 120);
     s.pointer_move(960.0, 600.0, now);
     now = run(&mut s, now, 30);
     shot(&mut s, "01-leiste", now);
     let f = |k: &str| s.frame_of(k).unwrap_or_else(|| panic!("no node {k}"));
-    let (tracks, settings, mute) = (f("tracks"), f("settings"), f("mute"));
+    let (tracks, settings) = (f("tracks"), f("settings"));
     let (full, close) = (f("fullscreen"), f("close"));
-    // One height for every half of both capsules.
-    for h in [tracks, settings, mute, full, close] {
-        assert_eq!(h[3], tracks[3], "same height");
-        assert_eq!(h[1], tracks[1], "same row");
+    for c in [full, close] {
+        assert_eq!((c[2], c[3]), (40.0, 40.0), "a circle is 40 across");
+        assert_eq!(c[1] + c[3] / 2.0, 52.0, "centred 52 under the top");
     }
-    // Menu capsule: the halves run on without a gap and the speaker is the last one.
-    assert!((tracks[0] + tracks[2] - settings[0]).abs() < 0.5);
-    // (Übergeben, when offered, sits between Einstellungen and the speaker.)
+    assert!((full[0] + full[2] + 8.0 - close[0]).abs() < 0.5, "8 apart");
     assert!(
-        settings[0] + settings[2] <= mute[0] + 0.5,
-        "speaker right of Einstellungen"
+        (close[0] + close[2] - (1920.0 - 20.0)).abs() < 0.5,
+        "20 from the edge"
     );
-    // Window capsule: fullscreen and close touch, a gap separates them from the menu capsule.
+    for p in [tracks, settings] {
+        assert_eq!(p[3], 40.0, "a pill is 40 high");
+        assert!(
+            (p[1] + p[3] - (1080.0 - 32.0)).abs() < 0.5,
+            "pill ends 32 over the bottom"
+        );
+    }
+    // A title with episodes or chapters starts the row with its Folgen pill.
+    let first = s.frame_of("folgen").unwrap_or(tracks);
     assert!(
-        (full[0] + full[2] - close[0]).abs() < 0.5,
-        "fullscreen and close in one capsule"
+        (first[0] - 20.0).abs() < 0.5,
+        "first pill at the margin: {first:?}"
     );
-    let gap = full[0] - (mute[0] + mute[2]);
-    assert!((gap - 8.0).abs() < 0.5, "gap between the capsules: {gap}");
-    assert!(close[0] + close[2] < 1920.0, "inside the window");
+    if first != tracks {
+        assert!(
+            (first[0] + first[2] + 8.0 - tracks[0]).abs() < 0.5,
+            "8 apart"
+        );
+    }
+    assert!(
+        (tracks[0] + tracks[2] + 8.0 - settings[0]).abs() < 0.5,
+        "8 apart"
+    );
+    assert!(
+        s.frame_of("mute").is_none(),
+        "no speaker button on Catalyst"
+    );
 }
 
+/// Reference is now Catalyst build 61: there is no volume compartment (the system sets the volume); a hover where the speaker used
+/// to be draws nothing and the wheel over that spot is not taken.
 #[test]
-fn the_volume_drops_down_from_the_speaker_and_follows_drag_wheel_and_leaving() {
+fn there_is_no_volume_drop_down() {
     let mut s = screen(1920.0, 1080.0);
     let mut now = run(&mut s, 0.0, 120);
-    s.pointer_move(960.0, 600.0, now);
-    now = run(&mut s, now, 30);
-    let mute = s.frame_of("mute").unwrap();
-    let (mx, my) = (mute[0] + mute[2] / 2.0, mute[1] + mute[3] / 2.0);
-    // Out of the zone below the speaker the panel is not there: a press there sets nothing.
-    s.touch_down(mx, mute[1] + mute[3] + 30.0, now);
-    s.touch_up(mx, mute[1] + mute[3] + 30.0, now + 30.0);
-    assert!(volume_calls(&s).is_empty());
-    // Hover opens it downward.
-    s.pointer_move(mx, my, now);
+    s.pointer_move(1700.0, 52.0, now);
     now = run(&mut s, now, 40);
-    let panel = s.frame_of("vol-slider").expect("the drop-down exists");
-    assert!(
-        panel[1] >= mute[1] + mute[3],
-        "hangs below the capsule: {panel:?}"
-    );
-    assert!(
-        (panel[0] - mute[0]).abs() < 0.5 && (panel[2] - mute[2]).abs() < 0.5,
-        "as wide as the speaker half"
-    );
-    now = shot(&mut s, "02-lautstaerke", now);
-    // The pointer travels down through the gap into the panel and the panel stays.
-    s.pointer_move(mx, panel[1] - 2.0, now);
-    s.pointer_move(mx, panel[1] + 40.0, now + 20.0);
-    now = run(&mut s, now + 20.0, 30);
-    // Drag: the top of the track is 100 %, the bottom 0 %, outside the panel it clamps.
-    let top = panel[1] + 10.0 + 6.0;
-    s.touch_down(mx, top - 4.0, now);
-    assert_eq!(
-        volume_calls(&s).last().map(String::as_str),
-        Some("volume 100")
-    );
-    s.touch_move(mx + 200.0, top + 88.0 - 12.0 + 40.0, now + 20.0);
-    assert_eq!(
-        volume_calls(&s).last().map(String::as_str),
-        Some("volume 0")
-    );
-    s.touch_move(mx, top + (88.0 - 12.0) / 2.0, now + 40.0);
-    assert_eq!(
-        volume_calls(&s).last().map(String::as_str),
-        Some("volume 50")
-    );
-    s.touch_up(mx, top + (88.0 - 12.0) / 2.0, now + 60.0);
-    now = run(&mut s, now + 60.0, 10);
-    // The wheel over the speaker changes the volume (a notch = 5 %).
-    let before = volume_calls(&s).len();
-    assert!(s.volume_wheel(mx, my, -1.0, false, now));
-    assert_eq!(volume_calls(&s).len(), before + 1);
-    // Leaving collapses it: a press where the panel was sets nothing any more.
-    s.pointer_move(960.0, 700.0, now + 20.0);
-    now = run(&mut s, now + 20.0, 90);
-    let n = volume_calls(&s).len();
-    s.touch_down(mx, panel[1] + 40.0, now);
-    s.touch_up(mx, panel[1] + 40.0, now + 30.0);
-    assert_eq!(
-        volume_calls(&s).len(),
-        n,
-        "the panel is gone after the pointer left"
-    );
+    assert!(s.frame_of("vol-slider").is_none(), "no drop-down");
+    assert!(!s.volume_wheel(1700.0, 52.0, -1.0, false, now));
+    assert!(volume_calls(&s).is_empty());
 }
 
 #[test]
@@ -179,8 +146,9 @@ fn a_long_subtitle_title_uses_the_width_of_its_row() {
             );
             widest = widest.max(t[2]);
         }
-        // Before the fix the longest title was offered 136 pt of a 328 pt row.
-        assert!(widest > 300.0, "the long title keeps its width: {widest}");
+        // Before the fix the longest title was offered 136 pt of a 328 pt row. In Onest, the default face since 18.12., the
+        // longest sample title is 250 pt wide (over 300 in Inter), so the bar sits at 200: still above what the bug gave.
+        assert!(widest > 200.0, "the long title keeps its width: {widest}");
         assert!(bw > 340.0, "the box grows for a long title: {bw}");
     }
 }

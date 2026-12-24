@@ -84,9 +84,9 @@ private struct LetterLabel: View {
             .foregroundStyle(isFocused ? Theme.font : current ? Theme.accent : Theme.fontVeryQuiet)
             .frame(width: 40, height: 40)
             .background(Circle().fill(isFocused ? Theme.accent : .clear))
-            .scaleEffect(isFocused ? 1.15 : 1)
+            .scaleEffect(isFocused ? Theme.focusMagnifierSmall : 1)
             .frame(width: TVAlphabetRail.width, height: height)
-            .animation(Motion.select, value: isFocused)
+            .animation(Theme.focusAnimation, value: isFocused)
             .animation(Motion.select, value: current)
     }
 }

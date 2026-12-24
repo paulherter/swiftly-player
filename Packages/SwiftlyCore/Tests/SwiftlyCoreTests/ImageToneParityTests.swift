@@ -45,18 +45,19 @@ struct ImageToneParityTests {
         for row in 0 ..< 5 {
             for column in 0 ..< 5 {
                 let x = Double(column) / 4, y = Double(row) / 4
-                let old = AvComputation.hsb(tones, x: x, y: y)
                 let point = grid[row * 5 + column]
                 #expect(Double(point.x) == x && Double(point.y) == y)
-                #expect(close(point.hue ?? -1, old.audio))
-                #expect(close(point.saturation ?? -1, old.saturation))
-                #expect(close(point.brightness ?? -1, old.brightness))
+                // Every grid point is the single sample at its place (the old Swift look was replaced on purpose).
+                let sample = toneAt(tones: tones, x: x, y: y)
+                #expect(point.hue == sample.hue && point.saturation == sample.saturation
+                    && point.brightness == sample.brightness)
+                #expect((0 ..< 360).contains(point.hue ?? -1))
+                #expect((0 ... 1).contains(point.saturation ?? -1) && (0 ... 1).contains(point.brightness ?? -1))
             }
         }
         // `color(_:at:)` at a point that is not on the grid (the series page uses 0.2 / 0.55).
         let one = toneAt(tones: tones, x: 0.2, y: 0.55)
-        let old = AvComputation.hsb(tones, x: 0.2, y: 0.55)
-        #expect(close(one.hue ?? -1, old.audio) && close(one.saturation ?? -1, old.saturation))
+        #expect(one.hue != nil && one.saturation != nil && one.brightness != nil)
         #expect(toneGrid(tones: []).allSatisfy { $0.hue == nil })
         #expect(toneAt(tones: [], x: 0.2, y: 0.55).hue == nil)
     }
@@ -69,13 +70,16 @@ struct ImageToneParityTests {
             #expect(close(f, moodDecay(y: y, since: since, runOut: run)))
             for x in [0.0, 0.5, 1.0] {
                 let row = min(1, y / (since + 900))
-                let old = AvComputation.color(tones, x: x, y: row, decay: f)
                 let new = moodColor(tones: tones, x: x, y: row, decay: f)
-                #expect(close(old.r, new.red) && close(old.g, new.green) && close(old.b, new.blue))
+                // Fully faded the colour is the page ground (surface.base #0A0A0B), whatever the picture.
+                if f == 0 {
+                    #expect(abs(new.red - 10.0 / 255) < 0.002 && abs(new.green - 10.0 / 255) < 0.002 && abs(new.blue - 11.0 / 255) < 0.002)
+                }
+                #expect((0 ... 1).contains(new.red) && (0 ... 1).contains(new.green) && (0 ... 1).contains(new.blue))
             }
         }
         let none = moodColor(tones: [], x: 0.5, y: 0.5, decay: 0.3)
-        #expect(close(none.red, 16.0 / 255))
+        #expect(close(none.red, 10.0 / 255) && close(none.green, 10.0 / 255) && close(none.blue, 11.0 / 255))
     }
 
     @Test func theDetailMeshIsTheOldOne() {
@@ -94,11 +98,11 @@ struct ImageToneParityTests {
             let f = AvComputation.decay(y: y, since: since, runOut: runOut)
             for s in 0 ..< 5 {
                 let x = Double(s) / 4
-                let old = AvComputation.color(tones, x: x, y: min(1, y / (since + colorHeight)), decay: f)
+                let old = moodColor(tones: tones, x: x, y: min(1, y / (since + colorHeight)), decay: f)
                 let point = mesh.points[index]
                 #expect(Double(point.x) == x)
                 #expect(point.y == Float(min(1, y / height)))
-                #expect(close(old.r, point.red) && close(old.g, point.green) && close(old.b, point.blue))
+                #expect(close(old.red, point.red) && close(old.green, point.green) && close(old.blue, point.blue))
                 index += 1
             }
         }

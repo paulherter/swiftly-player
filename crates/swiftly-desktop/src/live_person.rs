@@ -11,16 +11,21 @@ use swiftly_model::Item;
 use swiftly_net::HttpTransport;
 use swiftly_vm::{AccountRef, ImageRef, PERSON_PAGE_SIZE, PersonDetail};
 
-/// Height of the portrait in pixels (`personImage(_, maxHeight: 300)`).
-const PORTRAIT_HEIGHT: i64 = 300;
+/// Height of the portrait in pixels (`personImage(_, maxHeight: 900)`).
+const PORTRAIT_HEIGHT: i64 = 900;
+
+/// A page of the filmography and the server's total (`None`: the request failed).
+pub type Page = Option<(Vec<Item>, i64)>;
 
 /// What the two requests brought.
 #[derive(Debug, Clone, Default)]
 pub struct Loaded {
     /// The person's own entry (`None`: the request failed).
     pub detail: Option<PersonDetail>,
-    /// The first page of the filmography and the server's total (`None`: the request failed).
-    pub page: Option<(Vec<Item>, i64)>,
+    /// The filmography from its start and the server's total (`None`: the request failed).
+    pub page: Page,
+    /// How many entries of it were asked for (`PersonVm::load_size`).
+    pub size: i64,
     /// The tag of the person's picture, for the sharp portrait.
     pub tag: Option<String>,
 }
@@ -74,9 +79,10 @@ async fn filmography<T: HttpTransport>(
     client: &JellyfinClient<T>,
     id: &str,
     since: i64,
-) -> Option<(Vec<Item>, i64)> {
+    limit: i64,
+) -> Page {
     let q = ItemsQuery {
-        limit: PERSON_PAGE_SIZE,
+        limit,
         start_index: since,
         sort_by: "ProductionYear,SortName".into(),
         sort_order: "Descending".into(),
@@ -92,14 +98,15 @@ async fn filmography<T: HttpTransport>(
     ))
 }
 
-/// Loads the person and the filmography together (`PersonModel.load`).
+/// Loads the person and the first `size` entries of the filmography together (`PersonModel.load`).
 pub async fn load<T: HttpTransport>(
     client: &JellyfinClient<T>,
     id: &str,
+    size: i64,
     locale: &Locale,
 ) -> Loaded {
     let (item, page) =
-        futures_util::future::join(client.item(id), filmography(client, id, 0)).await;
+        futures_util::future::join(client.item(id), filmography(client, id, 0, size)).await;
     let item = item.ok();
     Loaded {
         tag: item
@@ -120,11 +127,18 @@ pub async fn load<T: HttpTransport>(
                 .and_then(|t| t.parse().ok()),
         }),
         page,
+        size,
     }
 }
 
-/// Starts the load of `id` on the network runtime; the answer arrives in the `Pending`.
-pub fn start(core: &crate::live::Core, account: &AccountRef, id: &str) -> Option<Pending<Loaded>> {
+/// Starts the load of `id` with `size` entries of the filmography ([`swiftly_vm::PersonVm::load_size`]) on the network runtime; the
+/// answer arrives in the `Pending`.
+pub fn start(
+    core: &crate::live::Core,
+    account: &AccountRef,
+    id: &str,
+    size: i64,
+) -> Option<Pending<Loaded>> {
     let client = core.client_for(account).ok()?;
     let (tx, rx) = Pending::channel();
     if id.is_empty() {
@@ -134,9 +148,53 @@ pub fn start(core: &crate::live::Core, account: &AccountRef, id: &str) -> Option
     }
     let (id, locale) = (id.to_owned(), core.host().locale);
     core.spawn(async move {
-        let _ = tx.send(load(&client, &id, &locale).await);
+        let _ = tx.send(load(&client, &id, size, &locale).await);
     });
     Some(rx)
+}
+
+/// Loads the page of the filmography that begins at `since`; the answer arrives in the `Pending`.
+pub fn start_more(
+    core: &crate::live::Core,
+    account: &AccountRef,
+    id: &str,
+    since: i64,
+) -> Option<Pending<Page>> {
+    let client = core.client_for(account).ok()?;
+    let (tx, rx) = Pending::channel();
+    let id = id.to_owned();
+    core.spawn(async move {
+        let _ = tx.send(filmography(&client, &id, since, PERSON_PAGE_SIZE).await);
+    });
+    Some(rx)
+}
+
+/// The picture of a cast tile, asked for at the photo's height. An address without that measure (Seerr's) stays as it is.
+#[must_use]
+pub fn sharp(tile: &ImageRef) -> ImageRef {
+    let mut out = tile.clone();
+    let Ok(mut url) = swiftly_images::Url::parse(&tile.address) else {
+        return out;
+    };
+    if !url.query_pairs().any(|(k, _)| k == "maxHeight") {
+        return out;
+    }
+    let pairs: Vec<(String, String)> = url
+        .query_pairs()
+        .map(|(k, v)| {
+            let v = if k == "maxHeight" {
+                PORTRAIT_HEIGHT.to_string()
+            } else {
+                v.into_owned()
+            };
+            (k.into_owned(), v)
+        })
+        .collect();
+    url.query_pairs_mut().clear().extend_pairs(pairs);
+    out.address = url.into();
+    out.wanted_width = PORTRAIT_HEIGHT as u32;
+    out.wanted_height = PORTRAIT_HEIGHT as u32;
+    out
 }
 
 fn addresses<T: HttpTransport>(client: &JellyfinClient<T>) -> Option<ImageAddress> {
@@ -148,7 +206,7 @@ fn addresses<T: HttpTransport>(client: &JellyfinClient<T>) -> Option<ImageAddres
     ))
 }
 
-/// The sharp portrait (`personImage(_, maxHeight: 300)`); `None` without a picture tag.
+/// The sharp portrait (`personImage(_, maxHeight: 900)`); `None` without a picture tag.
 pub fn portrait<T: HttpTransport>(
     client: &JellyfinClient<T>,
     id: &str,
@@ -190,8 +248,12 @@ mod tests {
     use swiftly_vm::Shared;
 
     fn client(mock: MockTransport) -> JellyfinClient<Shared<AppTransport>> {
+        client_over(Arc::new(AppTransport::Mock(mock)))
+    }
+
+    fn client_over(net: Arc<AppTransport>) -> JellyfinClient<Shared<AppTransport>> {
         let c = JellyfinClient::new(
-            Shared(Arc::new(AppTransport::Mock(mock))),
+            Shared(net),
             "http://fixture.test",
             ClientConfig::new("dev", "Test", "0"),
         )
@@ -232,7 +294,7 @@ mod tests {
                 r#"{"Items":[{"Id":"m1","Name":"Nordlicht","Type":"Movie","ProductionYear":2021},{"Id":"s1","Name":"Hafen","Type":"Series","ProductionYear":2019}],"TotalRecordCount":2}"#,
             );
         let c = client(mock);
-        let got = futures_executor::block_on(load(&c, "p1", &Locale::parse("de")));
+        let got = futures_executor::block_on(load(&c, "p1", 60, &Locale::parse("de")));
         let d = got.detail.expect("person answered");
         assert_eq!(d.born.as_deref(), Some("12. März 1984"));
         assert_eq!(d.places, ["Kiel"]);
@@ -245,10 +307,40 @@ mod tests {
             .address;
         assert!(url.contains("Items/p1/Images/Primary"), "{url}");
         assert!(
-            url.contains("maxHeight=300") || url.contains("fillHeight=300"),
+            url.contains("maxHeight=900") || url.contains("fillHeight=900"),
             "{url}"
         );
         assert!(url.contains("tagp"), "{url}");
         assert!(portrait(&c, "p1", None).is_none());
+        // The cast tile's small picture becomes the very address of the sharp one, so it is loaded once.
+        let tile = ImageRef {
+            address: url.replace("maxHeight=900", "maxHeight=220"),
+            kind: swiftly_vm::ImageKind::Poster,
+            wanted_width: 220,
+            wanted_height: 220,
+        };
+        assert_eq!(sharp(&tile).address, url);
+    }
+    #[test]
+    fn a_reload_asks_for_as_many_as_are_shown() {
+        let mock = MockTransport::new().route("/Items/p1", 200, PERSON).route(
+            "/Items",
+            200,
+            r#"{"Items":[],"TotalRecordCount":0}"#,
+        );
+        let net = Arc::new(AppTransport::Mock(mock));
+        let c = client_over(Arc::clone(&net));
+        let got = futures_executor::block_on(load(&c, "p1", 120, &Locale::parse("de")));
+        assert_eq!(got.size, 120);
+        let AppTransport::Mock(mock) = &*net else {
+            panic!("the mock")
+        };
+        let asked = mock.requests();
+        assert!(
+            asked
+                .iter()
+                .any(|r| r.url.as_str().to_lowercase().contains("limit=120")),
+            "{asked:?}"
+        );
     }
 }

@@ -1,0 +1,41 @@
+[package]
+name = "swiftly-licence"
+description = "Sharing the support with one's own devices: device key, signed requests, bound licence, the two sides of connecting"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# What a build cannot do is not compiled into it (no hidden function in a store build). Nothing is on by default.
+# This device can connect others: look at a code, confirm it, list and remove devices.
+give = []
+# This device can be connected: show a code, keep and check the bound licence.
+receive = []
+# Purchases of the website count: as a proof (`give`) and as the source of a licence (`receive`).
+web-purchase = []
+
+[dependencies]
+ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
+getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.11", default-features = false }
+zeroize = "1"
+swiftly-accounts = { path = "../swiftly-accounts" }
+swiftly-net = { path = "../swiftly-net", default-features = false }
+swiftly-support = { path = "../swiftly-support" }
+swiftly-runtime = { path = "../swiftly-runtime" }
+workspace-hack = { version = "0.1", path = "../../workspace-hack" }
+
+[dev-dependencies]
+futures-executor = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "std"] }
+
+[[test]]
+name = "it"
+required-features = ["give", "receive", "web-purchase"]
+
+[lints]
+workspace = true

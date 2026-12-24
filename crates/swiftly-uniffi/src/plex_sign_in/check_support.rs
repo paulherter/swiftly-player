@@ -43,8 +43,9 @@ impl SecretStore for Secrets {
         self.0.lock().unwrap().insert(name, value);
         Ok(())
     }
-    fn remove(&self, name: String) {
+    fn remove(&self, name: String) -> Result<(), SecretError> {
         self.0.lock().unwrap().remove(&name);
+        Ok(())
     }
 }
 

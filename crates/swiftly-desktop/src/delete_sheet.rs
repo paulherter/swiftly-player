@@ -1,26 +1,28 @@
-//! "Vom Server löschen" (the Mac's `DeleteFlowSheet`): one card over a scrim like "Problem melden". Confirm lists the
+//! "Vom Server löschen" (`DeleteFlowSheet`): the box at the click like "Problem melden". Confirm lists the
 //! versions to delete (tick, size) with "Löschen"; then the core's steps (files, Seerr, library, check) each with its
-//! state; a step that hangs says why and "Nochmal versuchen" resumes there. The state, the steps, the rules (one
+//! state; a step that hangs says why and "Erneut versuchen" resumes there. The state, the steps, the rules (one
 //! version at least, the device's delete lock, resume at the failed step) and every text of the flow are the core's
 //! (`swiftly_vm::SeerrDeleteScreen`); this is the presentation plus the click and key routing.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::browse::wide;
-use crate::home::{fill_frame, ins, rgba, text};
+use crate::home::{fill_frame, ins, text};
+use crate::load_panel::{CLICK_EDGE, CLICK_ROW, ClickSheet, press_row};
 use crate::player_glyphs::Glyphs;
-use crate::report_sheet::{CARD_W, button, held, rule, st};
+use crate::report_sheet::{held, st};
 use crate::seerr_desk::Desk;
-use swiftly_design::tokens_generated::{color, desktop as dtok};
+use swiftly_design::tokens_generated::color;
 use swiftly_layout::{Align, Alignment};
-use swiftly_render::{Color, DrawList};
+use swiftly_render::DrawList;
 use swiftly_ui::components::color;
 use swiftly_ui::icons::Icons;
-use swiftly_ui::{Action, Cx, Env, Node, Paint, Ui, UiEvent};
+use swiftly_ui::{Action, Cx, Env, Node, Ui, UiEvent};
 use swiftly_vm::{DeleteLibrary, DeletePhase, SeerrDeleteInfo, SeerrDeleteScreen, StepState};
 
-type Screen = SeerrDeleteScreen<crate::seerr_link::Shared, swiftly_seerr::NoCookies>;
+type Screen = SeerrDeleteScreen<crate::seerr_start::Seated, swiftly_seerr::NoCookies>;
 
 /// One turn of the loader in milliseconds (the Mac's `Components.swift:104`), 12 steps.
 const TURN_MS: f64 = 700.0;
@@ -31,6 +33,8 @@ struct Parts {
     info: Option<SeerrDeleteInfo>,
     /// The loader's step (0..12) while a step runs.
     tick: u8,
+    /// Where the click was that opened it.
+    at: Option<(f32, f32)>,
 }
 
 fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons, glyphs: &Glyphs) -> Node {
@@ -41,200 +45,134 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons, glyphs: &Glyphs) -> Node {
         );
     };
     let accent = crate::look_glow::accent();
-    let line = |s: &str, style, tone, lines| {
-        wide(
-            text(cx, s, style, tone, Some(lines), swiftly_text::Align::Start),
-            Alignment::LEADING,
-        )
-    };
-    let heading = if info.phase == DeletePhase::Confirm {
-        swiftly_l10n::t("Vom Server löschen")
-    } else {
-        info.headline.clone().unwrap_or_else(|| info.title.clone())
-    };
-    let mut kids: Vec<Node> = vec![
-        line(&heading, st(13.0, 600), color::TEXT_TERTIARY, 1)
-            .a11y(swiftly_ui::a11y::A11yNode::new(
-                "",
-                swiftly_ui::a11y::Role::Heading,
-                &heading,
-            ))
-            .padding(ins(0.0, 24.0, 8.0, 24.0)),
-    ];
+    let f = crate::forms::fm(env);
+    let edge = ins(0.0, CLICK_EDGE, 0.0, CLICK_EDGE);
+    let line = |s: &str, style, tone| text(cx, s, style, tone, Some(1), swiftly_text::Align::Start);
     if info.phase == DeletePhase::Confirm {
-        kids.push(
-            line(&info.title, st(15.0, 600), color::TEXT_PRIMARY, 2)
-                .padding(ins(0.0, 24.0, 0.0, 24.0)),
-        );
-        kids.push(
-            line(
-                &swiftly_l10n::t("Die Dateien werden gelöscht. Das lässt sich nicht zurücknehmen."),
-                st(13.0, 400),
-                color::TEXT_SECONDARY,
-                3,
-            )
-            .padding(ins(4.0, 24.0, 10.0, 24.0)),
+        let mut sheet =
+            ClickSheet::new(cx, swiftly_l10n::tr("Vom Server löschen")).closing("dl:close");
+        sheet.name(cx, &info.title, 2);
+        sheet.gap(4.0);
+        sheet.note(
+            cx,
+            swiftly_l10n::tr("Die Dateien werden gelöscht. Das lässt sich nicht zurücknehmen."),
+            8.0,
         );
         for v in &info.versions {
-            let key = format!("dl:ver:{}", u8::from(v.is4k));
+            let (glyph, tone) = if v.chosen {
+                ("check-square.fill", accent)
+            } else {
+                ("square", color::TEXT_TERTIARY)
+            };
             let mut cells = vec![
-                icons
-                    .node(
-                        if v.chosen {
-                            "check-square.fill"
-                        } else {
-                            "square"
-                        },
-                        17.0,
-                        true,
-                        color(if v.chosen {
-                            accent
-                        } else {
-                            color::TEXT_TERTIARY
-                        }),
-                    )
-                    .a11y_hidden(),
-                line(&v.label, st(15.0, 400), color::TEXT_PRIMARY, 1),
+                icons.node(glyph, 17.0, true, color(tone)).a11y_hidden(),
+                line(&v.label, st(15.0, 400), color::TEXT_PRIMARY),
+                Node::rest(),
             ];
             if let Some(size) = &v.size {
-                cells.push(text(
-                    cx,
-                    size,
-                    st(13.0, 400),
-                    color::TEXT_TERTIARY,
-                    Some(1),
-                    swiftly_text::Align::End,
-                ));
+                cells.push(line(size, st(13.0, 400), color::TEXT_TERTIARY).layout_priority(1.0));
             }
-            kids.push(
-                Node::hstack(Align::Center, Some(10.0), cells)
-                    .padding(ins(0.0, 24.0, 0.0, 24.0))
-                    .frame(None, Some(50.0), Alignment::LEADING)
-                    .hover_surface(
-                        Color::new(1.0, 1.0, 1.0, swiftly_ui::feel::HOVER_SURFACE_ALPHA),
-                        0.0,
-                    )
-                    .a11y(swiftly_ui::a11y::A11yNode::new(
+            sheet.push(
+                press_row(
+                    Node::hstack(Align::Center, Some(8.0), cells).padding(edge),
+                    Alignment::LEADING,
+                    50.0,
+                    &f,
+                    &format!("dl:ver:{}", u8::from(v.is4k)),
+                    &v.label,
+                )
+                .a11y(
+                    swiftly_ui::a11y::A11yNode::new(
                         format!("delete-version-{}", v.label),
                         swiftly_ui::a11y::Role::Button,
                         &v.label,
-                    ))
-                    .key(key.as_str())
-                    .on_tap(Action::from(key.as_str())),
+                    )
+                    .with_selected(v.chosen),
+                ),
             );
         }
-        kids.push(rule());
-        let any = info.versions.iter().any(|v| v.chosen);
-        let (tone, key) = if any {
-            (color::STATE_WARNING, "dl:run")
+        sheet.line();
+        let (key, tone) = if info.versions.iter().any(|v| v.chosen) {
+            (Some("dl:run"), crate::look_glow::warning())
         } else {
-            (color::TEXT_TERTIARY, "dl:none")
+            (None, color::TEXT_TERTIARY)
         };
-        kids.push(button(cx, &swiftly_l10n::t("Löschen"), key, tone));
-        kids.push(rule());
-        kids.push(button(
-            cx,
-            &swiftly_l10n::t("Abbrechen"),
-            "dl:close",
-            color::TEXT_SECONDARY,
-        ));
-    } else {
-        for (i, step) in info.steps.iter().enumerate() {
-            let mark = match step.state {
-                StepState::Done => icons.node("check-circle.fill", 19.0, true, color(accent)),
-                StepState::Running => glyphs.arc(p.tick, 19.0, color(accent)),
-                StepState::Failed => {
-                    icons.node("warning.fill", 18.0, true, color(color::STATE_WARNING))
-                }
-                StepState::Pending => icons.node("circle", 17.0, true, color(color::TEXT_TERTIARY)),
-            };
-            let tone = if step.state == StepState::Pending {
-                color::TEXT_TERTIARY
-            } else {
-                color::TEXT_PRIMARY
-            };
-            let word = match step.state {
-                StepState::Done => "done",
-                StepState::Running => "running",
-                StepState::Failed => "failed",
-                StepState::Pending => "pending",
-            };
-            kids.push(
-                Node::hstack(
-                    Align::Center,
-                    Some(12.0),
-                    vec![
-                        mark.frame(Some(22.0), Some(22.0), Alignment::CENTER)
-                            .a11y_hidden(),
-                        line(&step.label, st(15.0, 400), tone, 1),
-                    ],
-                )
-                .padding(ins(0.0, 24.0, 0.0, 24.0))
-                .frame(None, Some(46.0), Alignment::LEADING)
-                .a11y(swiftly_ui::a11y::A11yNode::new(
-                    format!("delete-step-{i}-{word}"),
-                    swiftly_ui::a11y::Role::Text,
-                    &step.label,
-                )),
-            );
-        }
-        if let Some(error) = &info.error {
-            kids.push(
-                line(error, st(13.0, 400), color::STATE_WARNING, 4)
-                    .padding(ins(10.0, 24.0, 10.0, 24.0))
-                    .a11y(swiftly_ui::a11y::A11yNode::new(
-                        "delete-error",
-                        swiftly_ui::a11y::Role::Text,
-                        error,
-                    )),
-            );
-        }
-        if info.phase != DeletePhase::Running {
-            kids.push(rule());
-            if info.can_retry {
-                kids.push(button(
-                    cx,
-                    &swiftly_l10n::t("Nochmal versuchen"),
-                    "dl:retry",
-                    accent,
-                ));
-                kids.push(rule());
-            }
-            kids.push(button(
-                cx,
-                &swiftly_l10n::t("Schließen"),
-                "dl:close",
-                color::TEXT_SECONDARY,
-            ));
-        }
+        let label = swiftly_l10n::tr("Löschen (Titel vom Server)");
+        sheet.word(cx, &f, key, label, tone, CLICK_ROW);
+        sheet.line();
+        sheet.cancel(cx, &f, "dl:close", swiftly_l10n::tr("Abbrechen"));
+        return sheet.node(env, p.at);
     }
-    let card = Node::vstack(Align::Start, Some(0.0), kids)
-        .padding(ins(22.0, 0.0, 0.0, 0.0))
-        .frame(Some(CARD_W), None, Alignment::TOP_LEADING)
-        .background(
-            Node::rect(color(color::SURFACE_RAISED), 16.0).paint(Paint::Stroke {
-                color: color(color::SURFACE_FOCUS),
-                width: 1.0,
-                radius: dtok::RADIUS_BUTTON,
-            }),
-            Alignment::CENTER,
-        )
-        .appear_from(0.97, 0.0)
-        .exit_to(0.97, 0.0)
-        .opacity(1.0, swiftly_ui::feel::leap())
-        .key("dl:card");
-    let scrim = Node::rect(rgba(color::SURFACE_BASE, 0.62), 0.0)
-        .opacity(1.0, swiftly_ui::feel::leap())
-        .key("dl:scrim");
-    Node::zstack(
-        Alignment::CENTER,
-        vec![
-            fill_frame(scrim, Alignment::CENTER),
-            fill_frame(card, Alignment::CENTER),
-        ],
-    )
-    .frame(Some(env.size.w), Some(env.size.h), Alignment::CENTER)
-    .key("dl:panel")
+    let heading = info.headline.as_deref().unwrap_or(&info.title);
+    let mut sheet = ClickSheet::new(cx, heading).closing("dl:close");
+    for (i, step) in info.steps.iter().enumerate() {
+        let mark = match step.state {
+            StepState::Done => icons.node("check-circle.fill", 19.0, true, color(accent)),
+            StepState::Running => glyphs.arc(p.tick, 19.0, color(accent)),
+            StepState::Failed => icons.node(
+                "warning.fill",
+                18.0,
+                true,
+                color(crate::look_glow::warning()),
+            ),
+            StepState::Pending => icons.node("circle", 17.0, true, color(color::TEXT_TERTIARY)),
+        };
+        let tone = if step.state == StepState::Pending {
+            color::TEXT_TERTIARY
+        } else {
+            color::TEXT_PRIMARY
+        };
+        let word = match step.state {
+            StepState::Done => "done",
+            StepState::Running => "running",
+            StepState::Failed => "failed",
+            StepState::Pending => "pending",
+        };
+        let cells = vec![
+            mark.frame(Some(22.0), Some(22.0), Alignment::CENTER)
+                .a11y_hidden(),
+            line(&step.label, st(15.0, 400), tone),
+        ];
+        sheet.push(
+            wide(
+                Node::hstack(Align::Center, Some(12.0), cells).padding(edge),
+                Alignment::LEADING,
+            )
+            .frame(None, Some(46.0), Alignment::LEADING)
+            .a11y(swiftly_ui::a11y::A11yNode::new(
+                format!("delete-step-{i}-{word}"),
+                swiftly_ui::a11y::Role::Text,
+                &step.label,
+            )),
+        );
+    }
+    if let Some(error) = &info.error {
+        sheet.text(
+            cx,
+            error,
+            st(13.0, 400),
+            crate::look_glow::warning(),
+            (8.0, 8.0),
+        );
+    }
+    if info.phase != DeletePhase::Running {
+        sheet.line();
+        if info.can_retry {
+            let label = swiftly_l10n::tr("Erneut versuchen");
+            sheet.word(cx, &f, Some("dl:retry"), label, accent, CLICK_ROW);
+            sheet.line();
+        }
+        let label = swiftly_l10n::tr("Schließen");
+        sheet.word(
+            cx,
+            &f,
+            Some("dl:close"),
+            label,
+            color::TEXT_SECONDARY,
+            CLICK_ROW,
+        );
+    }
+    sheet.node(env, p.at)
 }
 
 /// What reading the title for the sheet found.
@@ -248,6 +186,26 @@ enum Prepared {
 }
 
 type Pending = Arc<Mutex<Option<Prepared>>>;
+
+/// One delete: the library item, the core's flow and whether its steps are out. The steps belong to the flow, not to the sheet:
+/// closing the sheet leaves them running.
+struct Work {
+    item: String,
+    screen: Arc<Screen>,
+    busy: Arc<AtomicBool>,
+}
+
+impl Work {
+    /// Takes the right to start the steps; `None` while they are out, so no second click starts them again.
+    fn claim(&self) -> Option<(Arc<Screen>, Arc<AtomicBool>)> {
+        (!self.busy.swap(true, Ordering::SeqCst))
+            .then(|| (Arc::clone(&self.screen), Arc::clone(&self.busy)))
+    }
+
+    fn busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
+    }
+}
 
 /// The host's media server for the steps "Jellyfin liest neu ein" and "Prüfen": this account's library.
 fn library_of(
@@ -275,7 +233,11 @@ fn library_of(
 /// The sheet: closed or open, it takes every click and key while it is open.
 pub struct DeleteSheet {
     ui: Ui<Parts>,
-    screen: Option<Arc<Screen>>,
+    work: Option<Work>,
+    /// Deletes whose sheet was closed while their steps ran.
+    behind: Vec<Work>,
+    /// The item the sheet that is about to open belongs to.
+    item: String,
     desk: Option<Desk>,
     parts: Parts,
     pending: Option<Pending>,
@@ -285,6 +247,9 @@ pub struct DeleteSheet {
     went: bool,
     now: f64,
     notes: Vec<String>,
+    /// The last press on the window while the sheet was closed, and the one it opened under.
+    click: Option<(f32, f32)>,
+    at: Option<(f32, f32)>,
 }
 
 impl DeleteSheet {
@@ -295,6 +260,7 @@ impl DeleteSheet {
         let parts = Parts {
             info: None,
             tick: 0,
+            at: None,
         };
         let ui = Ui::new(
             move |p: &Parts, env: &Env, cx: &Cx| view(p, env, cx, &icons, &glyphs),
@@ -304,7 +270,9 @@ impl DeleteSheet {
         );
         DeleteSheet {
             ui,
-            screen: None,
+            work: None,
+            behind: Vec::new(),
+            item: String::new(),
             desk: None,
             parts,
             pending: None,
@@ -312,7 +280,14 @@ impl DeleteSheet {
             went: false,
             now: 0.0,
             notes: Vec::new(),
+            click: None,
+            at: None,
         }
+    }
+
+    /// A press on the window while the sheet is closed: it opens under the last one.
+    pub fn clicked(&mut self, x: f32, y: f32) {
+        self.click = Some((x, y));
     }
 
     /// A new window size.
@@ -343,6 +318,11 @@ impl DeleteSheet {
         if self.open() || self.pending.is_some() {
             return;
         }
+        // Its steps still run: the sheet comes back on them instead of asking for a second delete.
+        if self.resume(item_id) {
+            self.back_when_done = back;
+            return;
+        }
         let Ok(client) = core.client_for(account) else {
             return;
         };
@@ -352,6 +332,7 @@ impl DeleteSheet {
         let language = swiftly_l10n::current_locale().language().to_owned();
         let screen = SeerrDeleteScreen::new(Arc::clone(desk.hub()), library_of(core, account));
         self.desk = Some(desk.clone());
+        item_id.clone_into(&mut self.item);
         self.back_when_done = back;
         desk.run(async move {
             let found = swiftly_vm::delete_place_of_item(&client, &id, &language).await;
@@ -372,9 +353,35 @@ impl DeleteSheet {
         self.pending = Some(slot);
     }
 
+    /// Opens the sheet again on the delete of `item_id` that still runs behind it; `false` when there is none.
+    fn resume(&mut self, item_id: &str) -> bool {
+        let Some(n) = self.behind.iter().position(|w| w.item == item_id) else {
+            return false;
+        };
+        self.work = Some(self.behind.remove(n));
+        self.at = self.click;
+        self.sync();
+        true
+    }
+
+    /// Lets go of the closed deletes whose steps are over; a finished one took its title from the lists.
+    fn settle_behind(&mut self) {
+        self.behind.retain(|w| {
+            if w.busy() {
+                return true;
+            }
+            if w.screen.info().phase == DeletePhase::Done {
+                crate::desk::note_list_change();
+            }
+            w.screen.close();
+            false
+        });
+    }
+
     /// Opens the sheet when the answer came in (once per request); call every frame.
     pub fn poll(&mut self, now: f64) {
         self.now = now;
+        self.settle_behind();
         let Some(slot) = &self.pending else { return };
         let Some(answer) = held(slot).take() else {
             return;
@@ -388,7 +395,12 @@ impl DeleteSheet {
                 .notes
                 .push(swiftly_l10n::t("Seerr kennt diesen Titel nicht.")),
             Prepared::Ready(screen) => {
-                self.screen = Some(screen);
+                self.work = Some(Work {
+                    item: std::mem::take(&mut self.item),
+                    screen,
+                    busy: Arc::default(),
+                });
+                self.at = self.click;
                 self.sync();
             }
         }
@@ -404,14 +416,17 @@ impl DeleteSheet {
         std::mem::take(&mut self.went)
     }
 
-    /// Closes the sheet (Escape, "Abbrechen", "Schließen"); after a finished delete the page behind goes back.
+    /// Closes the sheet (Escape, "Abbrechen", "Schließen", a click beside it). Steps under way run on; after a finished delete
+    /// the page behind goes back.
     pub fn close(&mut self) {
         let done = self
-            .screen
+            .work
             .as_ref()
-            .is_some_and(|s| s.info().phase == DeletePhase::Done);
-        if let Some(screen) = self.screen.take() {
-            screen.close();
+            .is_some_and(|w| w.screen.info().phase == DeletePhase::Done);
+        match self.work.take() {
+            Some(w) if w.busy() && !done => self.behind.push(w),
+            Some(w) => w.screen.close(),
+            None => {}
         }
         self.went = done && self.back_when_done;
         if done {
@@ -421,6 +436,7 @@ impl DeleteSheet {
         self.parts = Parts {
             info: None,
             tick: 0,
+            at: None,
         };
         self.ui.set_parts(self.parts.clone());
     }
@@ -434,8 +450,8 @@ impl DeleteSheet {
 
     /// Pulls the core's state into what is drawn.
     fn sync(&mut self) {
-        let Some(screen) = &self.screen else { return };
-        let info = screen.info();
+        let Some(work) = &self.work else { return };
+        let info = work.screen.info();
         let tick = if info.phase == DeletePhase::Running {
             ((self.now / (TURN_MS / 12.0)) as u64 % 12) as u8
         } else {
@@ -444,6 +460,7 @@ impl DeleteSheet {
         let parts = Parts {
             info: Some(info),
             tick,
+            at: self.at,
         };
         if parts != self.parts {
             self.parts = parts;
@@ -452,21 +469,29 @@ impl DeleteSheet {
     }
 
     fn run(&mut self) {
-        let (Some(screen), Some(desk)) = (self.screen.clone(), self.desk.clone()) else {
+        let Some(desk) = self.desk.clone() else {
+            return;
+        };
+        let Some((screen, busy)) = self.work.as_ref().and_then(Work::claim) else {
             return;
         };
         desk.run(async move {
             let _ = screen.run_chosen().await;
+            busy.store(false, Ordering::SeqCst);
         });
         // The flow marks its first step at once, so the next sync draws the steps.
     }
 
     fn retry(&mut self) {
-        let (Some(screen), Some(desk)) = (self.screen.clone(), self.desk.clone()) else {
+        let Some(desk) = self.desk.clone() else {
+            return;
+        };
+        let Some((screen, busy)) = self.work.as_ref().and_then(Work::claim) else {
             return;
         };
         desk.run(async move {
             let _ = screen.retry().await;
+            busy.store(false, Ordering::SeqCst);
         });
     }
 
@@ -474,8 +499,7 @@ impl DeleteSheet {
         for ev in self.ui.take_events() {
             let UiEvent::Tap(a) = ev else { continue };
             let is = |s: &str| a == Action::from(s);
-            // While the steps run the sheet cannot be left: the delete is under way.
-            if is("dl:close") && !self.running() {
+            if is("dl:close") {
                 self.close();
                 return;
             }
@@ -483,7 +507,7 @@ impl DeleteSheet {
                 self.run();
             } else if is("dl:retry") {
                 self.retry();
-            } else if let Some(screen) = &self.screen {
+            } else if let Some(Work { screen, .. }) = &self.work {
                 for is4k in [false, true] {
                     if is(&format!("dl:ver:{}", u8::from(is4k))) {
                         screen.toggle(is4k);
@@ -519,11 +543,9 @@ impl DeleteSheet {
         self.ui.pointer_move(x, y, now);
     }
 
-    /// Escape: the confirm sheet goes, so does a finished or failed one; a delete under way stays.
+    /// Escape closes the sheet; a delete under way runs on without it.
     pub fn escape(&mut self) {
-        if !self.running() {
-            self.close();
-        }
+        self.close();
     }
 
     /// Return: "Löschen" is not the default (nothing is deleted by an accidental key); on a finished sheet it closes.
@@ -558,6 +580,63 @@ impl DeleteSheet {
     /// The sheet's state (tests).
     #[doc(hidden)]
     pub fn state(&self) -> Option<SeerrDeleteInfo> {
-        self.screen.as_ref().map(|s| s.info())
+        self.work.as_ref().map(|w| w.screen.info())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn work(item: &str, busy: bool) -> Work {
+        let hub = swiftly_vm::SeerrHub::new(None, "de".to_owned());
+        Work {
+            item: item.to_owned(),
+            screen: SeerrDeleteScreen::new(hub, None),
+            busy: Arc::new(AtomicBool::new(busy)),
+        }
+    }
+
+    fn sheet() -> DeleteSheet {
+        let env = Env::new(
+            swiftly_layout::Size::new(1280.0, 800.0),
+            1.0,
+            swiftly_ui::Idiom::Desktop,
+        );
+        DeleteSheet::new(env, Cx::deterministic())
+    }
+
+    #[test]
+    fn closing_during_the_steps_keeps_them_and_the_same_title_comes_back_to_them() {
+        let mut s = sheet();
+        s.work = Some(work("film", true));
+        let busy = Arc::clone(&s.work.as_ref().expect("the delete").busy);
+        s.sync();
+        assert!(s.open());
+        s.escape();
+        assert!(!s.open(), "the sheet goes at once");
+        s.poll(0.0);
+        assert_eq!(s.behind.len(), 1, "its steps are still out");
+        assert!(!s.take_went(), "the page behind stays");
+        assert!(!s.resume("another"), "another title asks anew");
+        assert!(s.resume("film") && s.open() && s.behind.is_empty());
+        assert!(Arc::ptr_eq(
+            &busy,
+            &s.work.as_ref().expect("the same delete").busy
+        ));
+        // Closed again and over: nothing is kept.
+        s.close();
+        busy.store(false, Ordering::SeqCst);
+        s.poll(1.0);
+        assert!(s.behind.is_empty());
+    }
+
+    #[test]
+    fn the_steps_start_once() {
+        let w = work("film", false);
+        let (_, busy) = w.claim().expect("the first click starts them");
+        assert!(w.claim().is_none(), "a second one does not");
+        busy.store(false, Ordering::SeqCst);
+        assert!(w.claim().is_some(), "after a failed step they may go on");
     }
 }

@@ -4,9 +4,7 @@ import android.app.Activity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -31,27 +29,23 @@ import de.paulherter.swiftly.pressText
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.InputField
 import de.paulherter.swiftly.shared.PrimaryButton
-import de.paulherter.swiftly.shared.SecondaryButton
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
 import de.paulherter.swiftly.tv.TvButton
 import de.paulherter.swiftly.tv.TvField
 import de.paulherter.swiftly.tv.TvTheme
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
- * **The direct build (APK from GitHub): no store in between, so the app may point to the website.**
- * "Support on the website" opens the supporter page; the key from its thank-you page or email is
- * checked offline here (`SupporterKeyCheck`). No Billing library, no BILLING permission.
+ * **The direct build (APK from GitHub) sells nothing and leads to no shop.** Whoever has a supporter
+ * key enters it here; it is checked offline (`SupporterKeyCheck`) and a monthly one keeps renewing
+ * itself (`SupporterKeyKeeper`). No Billing library, no BILLING permission.
  *
- * Address and contact come from `DirectSupport` in the package's SupportKeyKit; the test
- * `SupporterKeyCheckTest` compares them.
+ * The contact comes from `DirectSupport` in the package's SupportKeyKit; the test
+ * `SupporterKeyCheckTest` compares it.
  */
 object FlavorSupport {
-    /** `DirectSupport.websiteURL` (with the trailing slash the website serves). */
-    const val WEBSITE = "https://swiftlyplayer.com/supporter/"
     /** `DirectSupport.contactEmail`. */
     const val CONTACT = "info@swiftlyplayer.com"
 
@@ -70,9 +64,14 @@ object FlavorSupport {
                 val status = legacySupportKeyStatus(license.issuedAtMs)
                 main.post { support.becameSupporter(status, fresh = fresh, plan = license.plan) }
             }
-            override fun withdraw() { main.post { support.keyStatusGone() } }
+            override fun withdraw() { main.post { if (!de.paulherter.swiftly.share.Share.holds(app)) support.keyStatusGone() } }
             override fun mayTouchStatus(): Boolean = support.source.value.let { it.isEmpty() || it == "key" }
         })
+
+    /** The stored key while it counts (`Share`: this device connects others with it). */
+    fun countingKey(app: SwiftlyApplication): String? = (app.support.channel as? DirectChannel)?.keeper?.let { keeper ->
+        keeper.storedKey?.takeIf { keeper.license?.isActive(System.currentTimeMillis()) == true }
+    }
 
     /** Checks a key; on success stores it, the status and the plan, and asks for the thanks. */
     private fun activate(app: SwiftlyApplication, text: String): Boolean {
@@ -84,14 +83,9 @@ object FlavorSupport {
         return true
     }
 
+    /** The key field in a plain sheet; the sheet's heading is the entry's title. */
     @Composable
     fun PhoneSheetBody(app: SwiftlyApplication, close: () -> Unit) {
-        val context = LocalContext.current
-        GrowDirectBody(app, close, website = { app.addressOpen(context, WEBSITE) }) { done -> KeyEntry(app, done) }
-    }
-
-    @Composable
-    private fun KeyEntry(app: SwiftlyApplication, close: () -> Unit) {
         var key by remember { mutableStateOf("") }
         var refused by remember { mutableStateOf(false) }
         var checking by remember { mutableStateOf(false) }
@@ -105,9 +99,8 @@ object FlavorSupport {
         }
         var go by remember { mutableStateOf(0) }
         LaunchedEffect(go) { if (go > 0) check() }
-        SheetText(translated("Unterstützer-Schlüssel"), quiet = false)
-        SheetText(translated("Den Schlüssel bekommst du, nachdem du uns auf der Website unterstützt hast: auf der Danke-Seite und per E-Mail."), top = 4.dp)
-        Column(Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(top = 16.dp),
+        de.paulherter.swiftly.share.Share.ReceiveRow(app, close)
+        Column(Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(bottom = 12.dp),
                verticalArrangement = Arrangement.spacedBy(10.dp)) {
             InputField(key, { key = it; refused = false }, Glyph.Keys, "SS2-…", completion = { go += 1 })
             if (refused) Text(translated("Dieser Schlüssel passt nicht. Prüf ihn auf Tippfehler und versuch es noch einmal."),
@@ -121,60 +114,38 @@ object FlavorSupport {
         }
     }
 
-    /**
-     * TV: most televisions have no browser, so the address is shown to type in elsewhere, and the key
-     * is entered with the remote's keyboard.
-     */
+    /** The key field on TV, typed with the remote's keyboard. */
     @Composable
     fun TvAskBody(app: SwiftlyApplication, close: () -> Unit, first: FocusRequester) {
-        var entering by remember { mutableStateOf(false) }
-        Column(Modifier.width(de.paulherter.swiftly.tv.GrowColumn)) {
-            de.paulherter.swiftly.tv.TvLooksHero(app, Modifier.fillMaxWidth().padding(top = 18.dp)) { close(); de.paulherter.swiftly.tv.tvLooksOpen(app) }
-            Column(Modifier.padding(top = 12.dp, start = 10.dp, end = 10.dp)) {
-            Text(translated("Swiftly unterstützen"), style = TvTheme.titleLarge, color = Theme.font)
-            if (!entering) {
-                Text(translated("Mit deinem Unterstützer-Schlüssel bekommst du ein Herz in „Über“ und zusätzliche App-Icons."),
-                     style = TvTheme.body, color = Theme.fontQuiet, modifier = Modifier.padding(top = 12.dp).widthIn(max = 620.dp))
-                Text(translated("Auf der Website unterstützen"), style = TvTheme.body, color = Theme.font, modifier = Modifier.padding(top = 28.dp))
-                Text("swiftlyplayer.com/supporter", style = TvTheme.titleLarge, color = Theme.font, modifier = Modifier.padding(top = 6.dp))
-                Text(translated("Alles bleibt für alle kostenlos."), style = TvTheme.body, color = Theme.fontQuiet, modifier = Modifier.padding(top = 20.dp))
-                Row(Modifier.padding(top = 28.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    TvButton(translated("Ich habe einen Unterstützer-Schlüssel"), modifier = Modifier.focusRequester(first)) { entering = true }
-                    TvButton(translated("Vielleicht später"), perform = close)
-                }
-            } else {
-                var key by remember { mutableStateOf("") }
-                var refused by remember { mutableStateOf(false) }
-                val field = remember { FocusRequester() }
-                LaunchedEffect(Unit) { delay(TvTheme.focusDeadline); runCatching { field.requestFocus() } }
-                val submit = { if (key.isNotBlank()) { if (activate(app, key)) close() else refused = true } }
-                Text(translated("Den Schlüssel bekommst du, nachdem du uns auf der Website unterstützt hast: auf der Danke-Seite und per E-Mail."),
-                     style = TvTheme.body, color = Theme.fontQuiet, modifier = Modifier.padding(top = 12.dp).widthIn(max = 620.dp))
-                TvField(key, { key = it; refused = false }, "SS2-…", Modifier.padding(top = 24.dp).widthIn(max = 620.dp).focusRequester(field),
-                        imeAction = ImeAction.Done, keyboardAction = submit)
-                if (refused) Text(translated("Dieser Schlüssel passt nicht. Prüf ihn auf Tippfehler und versuch es noch einmal."),
-                                  style = TvTheme.body, color = Theme.error, modifier = Modifier.padding(top = 10.dp))
-                Row(Modifier.padding(top = 24.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    TvButton(translated("Aktivieren"), released = key.isNotBlank(), perform = submit)
-                    TvButton(translated("Vielleicht später"), perform = close)
-                }
-                Text("${translated("Schlüssel verloren? Schreib uns an")} $CONTACT", style = TvTheme.small, color = Theme.fontVeryQuiet,
-                     modifier = Modifier.padding(top = 20.dp))
+        var key by remember { mutableStateOf("") }
+        var refused by remember { mutableStateOf(false) }
+        val submit = { if (key.isNotBlank()) { if (activate(app, key)) close() else refused = true } }
+        Column(Modifier.width(de.paulherter.swiftly.tv.GrowColumn).padding(top = 18.dp, start = 10.dp, end = 10.dp)) {
+            Text(translated("Unterstützer-Schlüssel"), style = TvTheme.titleLarge, color = Theme.font)
+            TvField(key, { key = it; refused = false }, "SS2-…", Modifier.padding(top = 24.dp).widthIn(max = 620.dp).focusRequester(first),
+                    imeAction = ImeAction.Done, keyboardAction = submit)
+            if (refused) Text(translated("Dieser Schlüssel passt nicht. Prüf ihn auf Tippfehler und versuch es noch einmal."),
+                              style = TvTheme.body, color = Theme.error, modifier = Modifier.padding(top = 10.dp))
+            Row(Modifier.padding(top = 24.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                TvButton(translated("Aktivieren"), released = key.isNotBlank(), perform = submit)
+                TvButton(translated("Abbrechen"), perform = close)
             }
-            }
+            Text("${translated("Schlüssel verloren? Schreib uns an")} $CONTACT", style = TvTheme.small, color = Theme.fontVeryQuiet,
+                 modifier = Modifier.padding(top = 20.dp))
         }
     }
 }
 
 /**
  * Always there, nothing to buy in the app. At every start and return to the front it applies the
- * stored key's expiry and, when due, asks the shop for the renewed monthly key (a background
+ * stored key's expiry and, when due, asks the licence service for the renewed monthly key (a background
  * thread; the answer is only the licence number's state).
  */
 private class DirectChannel(val keeper: SupporterKeyKeeper) : SupportChannel {
     private val yes = mutableStateOf(true)
     private val none = mutableStateOf<List<TipOffer>>(emptyList())
     override val available: State<Boolean> get() = yes
+    override val keyEntry = "Unterstützer-Schlüssel"
     override val offers: State<List<TipOffer>> get() = none
     override val plans: State<List<PlanOffer>> = androidx.compose.runtime.mutableStateOf(emptyList())
     private val main = android.os.Handler(android.os.Looper.getMainLooper())

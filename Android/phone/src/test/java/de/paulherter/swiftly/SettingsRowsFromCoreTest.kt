@@ -30,4 +30,15 @@ class SettingsRowsFromCoreTest {
         }
         assertEquals("hard-coded Darstellung wording that the core owns", emptyList<String>(), found)
     }
+
+    /**
+     * SP-074: with Plex the settings live in Apple's cloud or on the device only. The TV said the cloud was there, so its page offered
+     * "Auf allen Geräten gleich" with "In iCloud gespeichert." and nothing was synced. Without a cloud the core leaves the row out
+     * (`kind_rules` in the core's `settings_tree_snapshots.rs`).
+     */
+    @Test fun noPageClaimsACloudThatAndroidDoesNotHave() {
+        val claim = Regex("""cloudAvailable\s*=\s*([^,)\n]+)""")
+        val found = pages.flatMap { page -> claim.findAll(File(folder, page).readText()).map { "$page: ${it.groupValues[1].trim()}" } }
+        assertEquals(pages.map { "$it: false" }, found)
+    }
 }

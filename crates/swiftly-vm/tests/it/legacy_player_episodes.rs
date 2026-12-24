@@ -67,3 +67,17 @@ fn the_player_strip_drops_missing_episodes_the_page_marks_them() {
         .unwrap();
     assert!(asked.contains("isMissing=false"), "{asked}");
 }
+
+/// The time under an episode is worded by the catalogue ("41 Min."), as on every other page, never a fixed "min".
+#[test]
+fn the_time_under_an_episode_is_worded_in_the_apps_language() {
+    let net = Script::new(|r| {
+        r.url.path().ends_with("/Episodes").then(|| {
+            r#"{"Items":[{"Id":"e1","Name":"One","Type":"Episode","IndexNumber":1,"RunTimeTicks":24600000000}],"TotalRecordCount":1}"#
+                .to_owned()
+        })
+    });
+    let detail = LegacyDetail::new(&Arc::clone(&net), &host(), &account("TOKEN-A")).unwrap();
+    let answer = futures_executor::block_on(detail.episodes("s1", "se1")).unwrap();
+    assert!(answer.contains("\"41 Min.\""), "{answer}");
+}

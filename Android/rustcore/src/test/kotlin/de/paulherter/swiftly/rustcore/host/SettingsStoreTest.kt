@@ -90,6 +90,30 @@ class SettingsStoreTest {
         assertEquals("0", prefs.get("gesehenVonAn"))
     }
 
+    /** F-418: the closed arrival cards of older versions (`70,71`) become lists, each under its own profile's key, once. */
+    @Test fun oldClosedArrivalsBecomeListsWhereTheyLie() {
+        val old = mapOf("seerrArrivalDismissed" to "70,71", "seerrArrivalDismissedParked|u|http://a" to "80", "seerrArrivalDismissedKept" to "90,91,")
+        val new = mapOf("seerrArrivalDismissed" to """["70","71"]""", "seerrArrivalDismissedParked|u|http://a" to """["80"]""",
+            "seerrArrivalDismissedKept" to """["90","91"]""")
+        old.forEach { (k, v) -> prefs.put(k, v) }
+        repeat(2) {
+            AndroidSettingsStore.migrate(prefs)
+            new.forEach { (k, v) -> assertEquals(k, v, prefs.get(k)) }
+        }
+        assertEquals(SettingValue.Items(listOf("80")), store.get("seerrArrivalDismissedParked|u|http://a"))
+    }
+
+    /** The values of a profile that is not in front, and those from before the update, are what their setting is. */
+    @Test fun parkedValuesReadAsTheirSettings() {
+        prefs.put("naechsteAutoParked|u|http://a", "1"); prefs.put("startReihenParked||http://a|u|http://a", """["a"]""")
+        prefs.put("endzeitImPlayerKept", "0"); prefs.put("einstellungenSyncZeitParked|u|http://a", "5"); prefs.put("vorSekParked|u|http://a", "30")
+        assertEquals(SettingValue.Bool(true), store.get("naechsteAutoParked|u|http://a"))
+        assertEquals(SettingValue.Items(listOf("a")), store.get("startReihenParked||http://a|u|http://a"))
+        assertEquals(SettingValue.Bool(false), store.get("endzeitImPlayerKept"))
+        assertEquals(SettingValue.Double(5.0), store.get("einstellungenSyncZeitParked|u|http://a"))
+        assertEquals(SettingValue.Int(30), store.get("vorSekParked|u|http://a"))
+    }
+
     @Test fun binaryDataSurvivesARoundTrip() {
         val bytes = byteArrayOf(0, -1, -2, 5)
         store.set("letzterServer", SettingValue.Data(bytes))

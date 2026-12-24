@@ -67,6 +67,7 @@ fn check(name: &str, img: &RgbaImage) {
     );
     let (max, share) = img.diff(&golden);
     let share_ok = !cfg!(target_os = "macos") || max <= 2 || share <= MAC_PIXEL_SHARE;
+    common::keep_drawn(name, img, max);
     assert!(
         max <= TOLERANCE && share_ok,
         "golden {name} differs by {max} ({:.3} % of the pixels)",

@@ -104,9 +104,13 @@ public struct Delay: Equatable, Hashable, Sendable {
     /// ``TrackLabel/displayLocale``: on Windows `Locale.current` is English whatever the
     /// display language, so a Russian interface read "0.00 s". The unit comes from the
     /// catalog because Russian abbreviates seconds as "с".
+    ///
+    /// Only the language counts, never its region: a German interface on a Swiss device wrote
+    /// "+0.20 s" here and "+0,2 s" in the player menu, whose numbers the core writes.
     public func text(locale: Locale = TrackLabel.displayLocale) -> String {
         let magnitude = abs(milliseconds)
-        let comma = locale.decimalSeparator ?? "."
+        let language = locale.language.languageCode?.identifier ?? locale.identifier
+        let comma = Locale(identifier: language).decimalSeparator ?? "."
         let hundredths = (magnitude % 1000) / 10
         let figure = "\(magnitude / 1000)\(comma)\(hundredths < 10 ? "0" : "")\(hundredths)"
         let preCharacter = milliseconds > 0 ? "+" : (milliseconds < 0 ? "\u{2212}" : "")

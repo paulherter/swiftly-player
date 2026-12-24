@@ -20,10 +20,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
+import androidx.compose.ui.unit.sp
+import de.paulherter.swiftly.design.SwiftlyPending
+import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
@@ -36,8 +38,10 @@ import java.util.Locale
 /**
  * **Who has watched a title** (Jelly Twiggy plugin; mirrors `Watchers.swift` in the package).
  * `ring` is 0...1 and decided in the core (`Watcher.ring`); `last` is in milliseconds.
+ * [watchedCount] of [totalCount] episodes (series only); [progressText] is the core's finished "3 von 10 Folgen" or "55 %".
  */
-data class Watcher(val id: String, val name: String, val image: String?, val plays: Int, val last: Long?, val ring: Float)
+data class Watcher(val id: String, val name: String, val image: String?, val plays: Int, val last: Long?, val ring: Float,
+                   val watchedCount: Int? = null, val totalCount: Int? = null, val progressText: String? = null)
 
 /**
  * Asks the core once per title page. Nothing is requested when the setting is off or the server
@@ -58,38 +62,52 @@ suspend fun watchersLoad(app: SwiftlyApplication, id: String): List<Watcher> {
                 (0 until j.length()).map { i ->
                     val o = j.getJSONObject(i)
                     Watcher(o.getString("id"), o.optString("name"), o.fieldText("image"), o.optInt("plays"),
-                            if (o.has("last")) o.getLong("last") else null, o.optDouble("ring", 0.0).toFloat().coerceIn(0f, 1f))
+                            if (o.has("last")) o.getLong("last") else null, o.optDouble("ring", 0.0).toFloat().coerceIn(0f, 1f),
+                            if (o.has("watchedCount")) o.getInt("watchedCount") else null,
+                            if (o.has("totalCount")) o.getInt("totalCount") else null, o.fieldText("progressText"))
                 }
             }
         }
     } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
 }
 
-/** "2 × · yesterday": count and, if known, when. The only text a viewer reads besides the name. */
-fun Watcher.detail(): String {
-    val count = "${maxOf(plays, 1)} ×"
-    val whenText = last?.let {
-        DateUtils.getRelativeTimeSpanString(it, System.currentTimeMillis(), DateUtils.DAY_IN_MILLIS).toString()
-            .replaceFirstChar { c -> c.lowercase(Locale.getDefault()) }
-    }
-    return if (whenText == null) count else "$count · $whenText"
+/** Whether a title page keeps the row's place while it loads: the setting is on and the server is not known to have no plugin. */
+internal fun watchersExpected(app: SwiftlyApplication): Boolean = app.settings.watchersShow && app.settings.watchersPlugin != "0"
+
+/** "2 × · 3 von 10 Folgen · yesterday": a repeated count, how far in the core's words, when (iOS `Watcher.caption`). */
+fun Watcher.detail(whenText: String? = lastWords()): String =
+    listOfNotNull(if (plays > 1) "$plays ×" else null, progressText, whenText)
+        .joinToString(" · ")
+
+/** "yesterday", in the device's words; `null` when nobody knows. */
+private fun Watcher.lastWords(): String? = last?.let {
+    DateUtils.getRelativeTimeSpanString(it, System.currentTimeMillis(), DateUtils.DAY_IN_MILLIS).toString()
+        .replaceFirstChar { c -> c.lowercase(Locale.getDefault()) }
 }
 
+/**
+ * The TV's line under the row, in words (tvOS `Watcher.line`): "demo · 2-mal gesehen · 55 % · vor 11 Monaten". A single play says nothing, and
+ * neither does a title nobody has begun or one that is watched to the end.
+ */
+fun Watcher.line(whenText: String? = lastWords(), times: (Int) -> String = { translated("%lld-mal gesehen", it) }): String =
+    listOfNotNull(name, if (plays > 1) times(plays) else null, progressText, whenText)
+        .joinToString(" · ")
+
 /** Name and detail as one spoken line. */
-fun Watcher.spoken(): String = "$name, ${detail()}"
+fun Watcher.spoken(): String = listOf(name, detail()).filter { it.isNotEmpty() }.joinToString(", ")
 
 /**
  * **Round avatar with the progress ring** (3 dp, track white 18 %, fill in accent, from the top):
  * a full ring is watched. Without an image (or while it loads) the initial sits on the raised surface.
  */
 @Composable
-fun WatcherAvatar(w: Watcher, size: Dp, modifier: Modifier = Modifier) {
-    val ring = 3.dp
+fun WatcherAvatar(w: Watcher, size: Dp, modifier: Modifier = Modifier, ring: Dp = 3.dp) {
     val accent = Theme.accent
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(size - ring * 2 - 3.dp).clip(CircleShape).background(Theme.raised), contentAlignment = Alignment.Center) {
-            Text(w.name.trim().take(1).uppercase(), style = Theme.listTitle, color = Theme.fontQuiet)
-            if (w.image != null) AsyncImage(model = w.image, contentDescription = null,
+        val inner = size - 10.dp
+        Box(Modifier.size(inner).clip(CircleShape).background(Theme.raised), contentAlignment = Alignment.Center) {
+            Text(w.name.trim().take(1).uppercase(), style = Theme.listTitle.copy(fontSize = (inner.value * 0.42f).sp, fontWeight = FontWeight.SemiBold), color = Theme.font)
+            if (w.image != null) ServerPicture(model = w.image, contentDescription = null,
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
         Canvas(Modifier.fillMaxSize()) {
@@ -102,6 +120,9 @@ fun WatcherAvatar(w: Watcher, size: Dp, modifier: Modifier = Modifier) {
     }
 }
 
+/** A viewer's avatar in the row and its placeholder. */
+internal val WatcherSize = SwiftlyPending.skeletonWatcher.dp
+
 /**
  * The phone section "Gesehen von": one quiet row of avatars; a tap shows name, count and date as a
  * small caption under the row. Absent for an empty list, so a server without the plugin shows nothing.
@@ -111,17 +132,18 @@ fun WatchedBy(watchers: List<Watcher>) {
     if (watchers.isEmpty()) return
     var chosen by remember(watchers) { mutableStateOf<String?>(null) }
     Column(Modifier.padding(top = Theme.railsSpacing), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(translated("Gesehen von"), style = Theme.section, color = Theme.font,
-             modifier = Modifier.padding(horizontal = Theme.edgeSpacing))
-        LazyRow(contentPadding = PaddingValues(horizontal = Theme.edgeSpacing), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(watchers, key = { it.id }) { w ->
-                WatcherAvatar(w, 56.dp, Modifier.tapOn { chosen = if (chosen == w.id) null else w.id }
-                    .semantics { contentDescription = w.spoken() })
+        de.paulherter.swiftly.design.parts.SwiftlyRailHeader(translated("Gesehen von"), titleColor = Theme.font, linkColor = Theme.fontVeryQuiet, modifier = Modifier.padding(horizontal = Theme.edgeSpacing))
+        Column(verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
+            LazyRow(flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), contentPadding = PaddingValues(horizontal = Theme.edgeSpacing), horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
+                items(watchers, key = { it.id }) { w ->
+                    WatcherAvatar(w, WatcherSize, Modifier.tapOn { chosen = if (chosen == w.id) null else w.id }
+                        .semantics { contentDescription = w.spoken() })
+                }
             }
-        }
-        watchers.firstOrNull { it.id == chosen }?.let { w ->
-            Text(w.spoken(), style = Theme.small, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                 modifier = Modifier.padding(horizontal = Theme.edgeSpacing))
+            watchers.firstOrNull { it.id == chosen }?.let { w ->
+                Text(w.spoken(), style = Theme.small, color = Theme.fontQuiet,
+                     modifier = Modifier.padding(horizontal = Theme.edgeSpacing))
+            }
         }
     }
 }

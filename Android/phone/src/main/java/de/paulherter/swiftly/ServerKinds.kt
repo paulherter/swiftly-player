@@ -1,240 +1,71 @@
 package de.paulherter.swiftly
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.height
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
-import de.paulherter.swiftly.design.SwiftlyTokens
-import de.paulherter.swiftly.design.parts.SwiftlyKindChoice
-import de.paulherter.swiftly.design.parts.SwiftlyKindGrid
-import de.paulherter.swiftly.design.parts.SwiftlyLoginTitle
-import de.paulherter.swiftly.shared.Glyph
-import de.paulherter.swiftly.shared.Strength
-import de.paulherter.swiftly.shared.Symbol
-import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.motionReduced
-import de.paulherter.swiftly.design.smoothRoundRectPath
-import de.paulherter.swiftly.design.smoothRoundedShape
-import de.paulherter.swiftly.shared.translated
-import kotlin.math.cos
-import kotlin.math.sin
 
 // MARK: - How a server kind presents itself (`ServerKindLook.swift`)
 
 /**
  * The kinds of server the app talks to. `raw` is the core's name for it (`Kern.kind()`, the `art`
- * of an account card). **No foreign logos, and nothing that looks like one:** the three are named
- * as text, the marks are our own, drawn from one stroke on one grid (see [ServerKindMark]).
+ * of an account card). Their marks are the brands' own files (`brand_*`).
  */
-enum class ServerKind(val raw: String, val displayName: String, val tint: Color) {
-    Jellyfin("jellyfin", "Jellyfin", Color(0f, 0.64f, 0.86f)),
-    Plex("plex", "Plex", Color(0.90f, 0.63f, 0.05f)),
-    Emby("emby", "Emby", Color(0.32f, 0.71f, 0.29f));
+enum class ServerKind(val raw: String, val displayName: String) {
+    Jellyfin("jellyfin", "Jellyfin"),
+    Plex("plex", "Plex"),
+    Emby("emby", "Emby");
 
     /** The name where people choose or read it: Plex and Emby carry "(Beta)" until they have run long enough. */
     val shownName: String get() = if (this == Jellyfin) displayName else "$displayName (Beta)"
 
-    /** One sentence under the name: what happens next, not what the kind is. */
-    val pitch: String get() = when (this) {
-        Jellyfin -> translated("Adresse rein und anmelden, oder per Quick Connect ganz ohne Passwort.")
-        Plex -> translated("Einmal bei Plex anmelden, deine Server sucht die App dann selbst raus.")
-        Emby -> translated("Adresse von deinem Server rein, dann Name und Passwort.")
-    }
-
     companion object {
-        /** Jellyfin first: it is what the app grew up with. */
-        val pickerOrder = listOf(Jellyfin, Plex, Emby)
         fun from(raw: String?): ServerKind = entries.firstOrNull { it.raw == raw } ?: Jellyfin
     }
 }
 
-/**
- * **The mark of a server kind:** a bare stroke drawing on a 24 grid, no tile behind it. One stroke
- * weight for all three (1.8 of 24), scaled with the size. The colour is the caller's; `null` draws
- * the kind's own hue. Never the accent: the mark is an identity, not a state.
- */
+// MARK: - The flows that tie the kinds to their sign-in (`ServerFlows.swift`)
+
+/** The first page of the app, before any server is known (iOS `FirstStartView`). */
 @Composable
-fun ServerKindMark(kind: ServerKind, size: Dp = 28.dp, color: Color? = null, modifier: Modifier = Modifier) {
-    val tint = color ?: kind.tint
-    Canvas(modifier.size(size)) {
-        val u = this.size.minDimension / 24f
-        fun p(x: Float, y: Float) = Offset(x * u, y * u)
-        val stroke = Stroke(width = this.size.minDimension * 1.8f / 24f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        when (kind) {
-            ServerKind.Jellyfin -> {
-                // A bell with three strands: the half circle, its rim a straight line, the middle strand a touch longer.
-                val path = Path()
-                path.arcTo(Rect(p(4f, 4f), p(20f, 20f)), 180f, 180f, true)
-                path.close()
-                for ((x, end) in listOf(8f to 19.5f, 12f to 21f, 16f to 19.5f)) {
-                    path.moveTo(p(x, 12f).x, p(x, 12f).y)
-                    path.quadraticTo(p(x + 2, (12 + end) / 2).x, p(x + 2, (12 + end) / 2).y, p(x, end).x, p(x, end).y)
-                }
-                drawPath(path, tint, style = stroke)
-            }
-            ServerKind.Plex -> {
-                // An orbit: the ring opens where the satellite sits, so the two never touch.
-                val ring = Path()
-                ring.arcTo(Rect(p(12f - 8.5f, 12f - 8.5f), p(12f + 8.5f, 12f + 8.5f)), -18f, 306f, true)
-                drawPath(ring, tint, style = stroke)
-                drawCircle(tint, 3f * u, p(12f, 12f))
-                val angle = -Math.PI.toFloat() / 4
-                drawCircle(tint, 2.2f * u, p(12f + 8.5f * cos(angle), 12f + 8.5f * sin(angle)))
-            }
-            ServerKind.Emby -> {
-                // Two frames, one behind the other: the front one whole, the one behind only as the edge that shows.
-                val path = Path()
-                path.addPath(smoothRoundRectPath(p(3.5f, 8.5f), androidx.compose.ui.geometry.Size(12f * u, 12f * u), 3f * u))
-                path.moveTo(p(8.5f, 3.5f).x, p(8.5f, 3.5f).y)
-                path.lineTo(p(17.5f, 3.5f).x, p(17.5f, 3.5f).y)
-                path.quadraticTo(p(20.5f, 3.5f).x, p(20.5f, 3.5f).y, p(20.5f, 6.5f).x, p(20.5f, 6.5f).y)
-                path.lineTo(p(20.5f, 15.5f).x, p(20.5f, 15.5f).y)
-                drawPath(path, tint, style = stroke)
-            }
-        }
-    }
-}
-
-/** **Something is being prepared here:** the opacity breathes. Still under reduced motion. */
-@Composable
-fun Modifier.breathing(on: Boolean): Modifier {
-    if (!on || motionReduced()) return this
-    val transition = rememberInfiniteTransition(label = "atmen")
-    val level by transition.animateFloat(1f, 0.45f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "atmen")
-    return this.alpha(level)
-}
-
-// MARK: - The picker (`ServerKindPicker.swift`)
-
-enum class PickerPurpose {
-    /** First start: the app icon and the question, no way back. */
-    FirstStart,
-    /** From the profile: the subpage header with its arrow. */
-    AddServer
-}
-
-/**
- * **Which server: the first page of the app, and the first page of "Server hinzufügen".** The kinds as the welcome page's grid
- * (`SwiftlyKindGrid`, the brands' own marks), on the form frame. A tap goes straight on; there is no "Weiter", because a choice of
- * three that needs a fourth tap to confirm is a form, and this is a question. No primary button: none of the kinds is the
- * recommended one.
- */
-@Composable
-fun ServerKindPicker(app: SwiftlyApplication, purpose: PickerPurpose, pick: (ServerKind) -> Unit, back: () -> Unit = {}) {
-    val first = purpose == PickerPurpose.FirstStart
-    Subpage(app, form = if (first) null else translated("Server hinzufügen"), glow = LookGlow.Bright, back = if (first) null else back) {
-        if (first) AppIconMark(72.dp)
-        SwiftlyLoginTitle(
-            if (first) translated("Was läuft bei dir?") else null, Modifier.padding(top = SwiftlyTokens.Spacing.blockGap.dp), look = AppLogin.look,
-            line = if (first) translated("Weitere Server kannst du später dazunehmen, auch gemischt.")
-                   else translated("Du bleibst bei allen angemeldet und wechselst auf der Profilseite zwischen ihnen."))
-        SwiftlyKindGrid(ServerKind.pickerOrder.map { kind ->
-            val wordmark = kind != ServerKind.Emby
-            SwiftlyKindChoice(
-                id = kind.displayName,
-                mark = { Image(painterResource(kind.brand()), null, Modifier.height((kind.pillHeight * 1.4f).dp), contentScale = ContentScale.Fit) },
-                name = if (wordmark) null else kind.displayName,
-                label = kind.shownName, identifier = "login-kind-${kind.displayName.lowercase()}", onClick = { pick(kind) })
-        }, look = AppLogin.look)
-    }
-}
-
-// MARK: - The flows that tie the picker to the three sign-ins (`ServerFlows.swift`)
-
-/**
- * The first page of the app, before any server is known. State instead of a stack: the arrow of a
- * flow goes back to the picker. `jellyfinPage` draws the Jellyfin address page (it lives in
- * `ServerPage`), the other two kinds are finished pages of their own.
- */
-@Composable
-fun FirstStartFlow(app: SwiftlyApplication, connected: (String, String) -> Unit, finished: () -> Unit) {
+fun FirstStartFlow(app: SwiftlyApplication, finished: () -> Unit) {
+    /** The kind of an account the core could not read, picked on the welcome page: its sign-in stands instead of it. */
     var chosen by rememberSaveable { mutableStateOf<String?>(null) }
-    /** An address Emby recognised as Jellyfin: the Jellyfin page starts with it. */
-    var carried by rememberSaveable { mutableStateOf<String?>(null) }
-    BackHandler(enabled = chosen != null) { carried = null; chosen = null }
-    when (chosen?.let { ServerKind.from(it) }) {
-        null -> Box(Modifier.fillMaxSize()) {
-            // The core's sign-in flow (`LoginFlowRun`) hosts the Jellyfin steps; Plex and Emby keep their pages, as on Apple.
-            LoginFlowPage(app, de.paulherter.swiftly.rustcore.LoginFlowEntry.FirstRun, otherKind = { chosen = it.raw }, back = {}, finished = finished)
-            // Saved accounts the core could not read (u7-1b): said here too, with a row that leads to that server's sign-in.
-            Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { UnreadableAccountsAtStart(app) { kind, address, _ -> carried = address; chosen = kind.raw } }
-        }
-        ServerKind.Jellyfin -> ServerPage(app, back = { carried = null; chosen = null }, presetAddress = carried, connected = connected)
-        ServerKind.Emby -> EmbySignInPage(app, address = carried, finished = finished, back = { carried = null; chosen = null },
-            useJellyfin = { carried = it; chosen = ServerKind.Jellyfin.raw })
-        ServerKind.Plex -> PlexSignInPage(app, finished = finished, back = { chosen = null })
-    }
+    var address by rememberSaveable { mutableStateOf<String?>(null) }
+    var user by rememberSaveable { mutableStateOf<String?>(null) }
+    val kind = chosen?.let { ServerKind.from(it) }
+    if (kind != null) KnownKindFlow(app, kind, address, user, de.paulherter.swiftly.rustcore.LoginFlowEntry.FirstRun, back = { chosen = null }, finished = finished)
+    else LoginFlowPage(app, de.paulherter.swiftly.rustcore.LoginFlowEntry.FirstRun, back = {}, finished = finished,
+                       unreadable = { picked, at, who -> address = at; user = who; chosen = picked.raw })
 }
 
 /**
- * "Server hinzufügen" and the plus on a card. Without `kind` the picker comes first; with it (a
+ * "Server hinzufügen" and the plus on a card (iOS `AddServerFlow`). Without `kind` the picker comes first; with it (a
  * second account on a known server) the page goes straight to that kind's sign-in.
  */
 @Composable
 fun AddServerFlow(app: SwiftlyApplication, kind: ServerKind?, preset: String?, back: () -> Unit, presetUser: String? = null) {
-    var chosen by rememberSaveable { mutableStateOf<String?>(null) }
-    var carried by rememberSaveable { mutableStateOf<String?>(null) }
-    val current = kind ?: chosen?.let { ServerKind.from(it) }
-    /** The arrow of a flow: back to the picker, or out when there was no picker. */
-    fun step() { if (kind == null) { carried = null; chosen = null } else back() }
-    // System back from a flow goes to the picker first; at the picker (or without one) the stack handles it.
-    BackHandler(enabled = kind == null && chosen != null) { carried = null; chosen = null }
-    when (current) {
-        null -> LoginFlowPage(app, de.paulherter.swiftly.rustcore.LoginFlowEntry.AddServer, otherKind = { chosen = it.raw }, back = back, finished = {})
-        ServerKind.Jellyfin -> LoginFlowPage(app, flowEntry(preset ?: carried, presetUser), otherKind = {}, back = { step() }, finished = {})
-        ServerKind.Emby -> EmbySignInPage(app, address = preset, finished = {}, back = { step() }, userName = presetUser,
-            useJellyfin = { carried = it; chosen = ServerKind.Jellyfin.raw })
-        ServerKind.Plex -> PlexSignInPage(app, finished = {}, back = { step() })
-    }
+    val add = de.paulherter.swiftly.rustcore.LoginFlowEntry.AddServer
+    if (kind != null) KnownKindFlow(app, kind, preset, presetUser, add, back = back, finished = {})
+    else LoginFlowPage(app, add, back = back, finished = {})
 }
 
-/** The core entry for Jellyfin on a known server: sign in again (user known), a second account, or a new server. */
-private fun flowEntry(address: String?, user: String?): de.paulherter.swiftly.rustcore.LoginFlowEntry = when {
-    address != null && !user.isNullOrEmpty() ->
-        de.paulherter.swiftly.rustcore.LoginFlowEntry.SignInAgain(user, address, de.paulherter.swiftly.rustcore.ServerKind.JELLYFIN)
-    address != null -> de.paulherter.swiftly.rustcore.LoginFlowEntry.AddAccount(address)
-    else -> de.paulherter.swiftly.rustcore.LoginFlowEntry.AddServer
+/** The sign-in of one known kind in the core's flow, at its server when the address is known. */
+@Composable
+private fun KnownKindFlow(app: SwiftlyApplication, kind: ServerKind, address: String?, user: String?,
+                          without: de.paulherter.swiftly.rustcore.LoginFlowEntry, back: () -> Unit, finished: () -> Unit) {
+    val known = knownServerEntry(kind, address, user, firstStart = without == de.paulherter.swiftly.rustcore.LoginFlowEntry.FirstRun)
+    LoginFlowPage(app, known ?: without, back = back, finished = finished, startKind = if (known == null) kind.toCore() else null)
+}
+
+/**
+ * The core entry for a server whose address is known, `null` without one and for Plex, which signs in with the account and never at an
+ * address: sign in again (a kept user or the first start), else a second account.
+ */
+internal fun knownServerEntry(kind: ServerKind, address: String?, user: String?, firstStart: Boolean = false): de.paulherter.swiftly.rustcore.LoginFlowEntry? = when {
+    kind == ServerKind.Plex || address.isNullOrEmpty() -> null
+    firstStart || !user.isNullOrEmpty() ->
+        de.paulherter.swiftly.rustcore.LoginFlowEntry.SignInAgain(user.orEmpty(), address, kind.toCore())
+    else -> de.paulherter.swiftly.rustcore.LoginFlowEntry.AddAccount(address, kind.toCore())
 }

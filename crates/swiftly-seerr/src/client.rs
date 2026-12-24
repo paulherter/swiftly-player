@@ -99,15 +99,15 @@ fn legacy_text(e: ErrorKind) -> ErrorKind {
     match e {
         ErrorKind::Http {
             status: 401 | 403, ..
-        } => other(WRONG_CREDENTIALS),
-        ErrorKind::Http { status: 404, .. } => other(swiftly_l10n::tr(
+        } => transport_error(WRONG_CREDENTIALS),
+        ErrorKind::Http { status: 404, .. } => transport_error(swiftly_l10n::tr(
             "Unter dieser Adresse antwortet kein Seerr.",
         )),
         e => e,
     }
 }
 
-fn other(text: &str) -> ErrorKind {
+fn transport_error(text: &str) -> ErrorKind {
     ErrorKind::Transport(TransportReason::Other(text.to_string()))
 }
 
@@ -119,7 +119,7 @@ fn api_url(address: &str, path: &str, query: &[(&str, &str)]) -> Result<Url, Err
         text.push('=');
         text.push_str(&encode(v));
     }
-    Url::parse(&text).map_err(|_| other("Adresse unbrauchbar."))
+    Url::parse(&text).map_err(|_| transport_error(swiftly_l10n::tr("Adresse unbrauchbar.")))
 }
 
 /// The stash key of a read: the path with its query.
@@ -372,11 +372,11 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
                 .ok()
                 .and_then(|u| jar.session_cookie(&u))
         })
-        .ok_or_else(|| other(NO_SESSION))?;
+        .ok_or_else(|| transport_error(NO_SESSION))?;
         Ok(SeerrAccess::new(address, &cookie, headers))
     }
 
-    /// Tries each typed-address candidate in turn (https then http, or the reverse) and shows
+    /// Tries each typed-address candidate in turn (`Seerr::addresses`) and shows
     /// the error picked by [`error_to_show`].
     pub async fn sign_in_typed(
         transport: &T,
@@ -578,6 +578,28 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
         }
     }
 
+    /// The name Seerr shows for the account of a stored connection (`GET auth/me`); `None` when it does not answer.
+    pub async fn user_name(transport: &T, access: &SeerrAccess) -> Option<String> {
+        let mut req = HttpRequest::new(Method::Get, api_url(&access.address, "auth/me", &[]).ok()?);
+        apply_headers(&mut req, &access.headers);
+        req.set_header("Cookie", &access.cookie);
+        let answer = transport.send(req).await.ok()?;
+        if !answer.is_success() {
+            return None;
+        }
+        let me: serde_json::Value = serde_json::from_slice(&answer.body).ok()?;
+        [
+            "displayName",
+            "jellyfinUsername",
+            "plexUsername",
+            "username",
+            "email",
+        ]
+        .iter()
+        .find_map(|k| me.get(k).and_then(|v| v.as_str()).filter(|v| !v.is_empty()))
+        .map(str::to_string)
+    }
+
     /// `POST auth/logout` for a stored connection. The caller clears its own copy whatever this
     /// returns: a server that fails or never answers must not keep the user signed in here.
     ///
@@ -607,5 +629,27 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
             Ok(a) => SeerrSessionState::from_status(a.status),
             Err(_) => SeerrSessionState::Unreachable,
         }
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::{ErrorKind, TransportReason, api_url};
+
+    #[test]
+    fn an_unusable_address_is_said_in_the_apps_language() {
+        let said = |tag: &str| {
+            swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse(tag)));
+            let r = api_url("kein server", "status", &[]);
+            swiftly_l10n::set_thread_locale(None);
+            match r {
+                Err(ErrorKind::Transport(TransportReason::Other(t))) => t,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        let german = said("de");
+        assert_eq!(german, "Adresse unbrauchbar.");
+        assert_ne!(said("en"), german);
+        assert_ne!(said("ru"), german);
     }
 }

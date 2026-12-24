@@ -31,12 +31,15 @@
 "Das kann ein Plex-Server nicht." = "Das kann ein Plex-Server nicht.";
 "Datei" = "Datei";
 "Dein Server verlangt eine Zwei-Faktor-Bestätigung." = "Dein Server verlangt eine Zwei-Faktor-Bestätigung.";
+"Deine Seerr-Anmeldung gilt nicht mehr." = "Deine Seerr-Anmeldung gilt nicht mehr.";
 "Dem Zertifikat des Servers wird nicht vertraut." = "Dem Zertifikat des Servers wird nicht vertraut.";
 "Der Code ist abgelaufen oder falsch." = "Der Code ist abgelaufen oder falsch.";
 "Der Code ist abgelaufen." = "Der Code ist abgelaufen.";
+"Der Code ist zu kurz." = "Der Code ist zu kurz.";
 "Der Plex-Server antwortet unter keiner seiner Adressen." = "Der Plex-Server antwortet unter keiner seiner Adressen.";
 "Der Server findet keine Fassung für dieses Gerät." = "Der Server findet keine Fassung für dieses Gerät.";
 "Der Server hat Quick Connect abgeschaltet." = "Der Server hat Quick Connect abgeschaltet.";
+"Der Server hat die Anfrage abgelehnt" = "Der Server hat die Anfrage abgelehnt";
 "Der Server hat einen Fehler gemeldet." = "Der Server hat einen Fehler gemeldet.";
 "Der Server hat mit %lld geantwortet." = "Der Server hat mit %lld geantwortet.";
 "Der Server hat nicht geantwortet." = "Der Server hat nicht geantwortet.";
@@ -76,6 +79,7 @@
 "Folge" = "Folge";
 "Folge %lld" = "Folge %lld";
 "Fortsetzen %@" = "Fortsetzen %@";
+"Fähigkeiten konnten nicht gemeldet werden." = "Fähigkeiten konnten nicht gemeldet werden.";
 "Geht weiter" = "Geht weiter";
 "Gemeinsam schauen ist für dein Konto auf dem Server nicht freigegeben." = "Gemeinsam schauen ist für dein Konto auf dem Server nicht freigegeben.";
 "Gesprungen" = "Gesprungen";
@@ -94,6 +98,7 @@
 "Merkliste" = "Merkliste";
 "Mono" = "Mono";
 "Nach Name" = "Nach Name";
+"Name oder Passwort stimmen nicht." = "Name oder Passwort stimmen nicht.";
 "Nicht angemeldet." = "Nicht angemeldet.";
 "Noch %lld Min." = "Noch %lld Min.";
 "Noch %lld Std." = "Noch %lld Std.";
@@ -105,6 +110,8 @@
 "S%lld · F%lld" = "S%lld · F%lld";
 "S%lld • F%lld" = "S%lld • F%lld";
 "Schlechte Verbindung" = "Schlechte Verbindung";
+"Seerr antwortet gerade nicht." = "Seerr antwortet gerade nicht.";
+"Seerr hat keine Sitzung mitgegeben." = "Seerr hat keine Sitzung mitgegeben.";
 "Sehr schlechte Verbindung" = "Sehr schlechte Verbindung";
 "Serie" = "Serie";
 "Serien" = "Serien";
@@ -115,6 +122,7 @@
 "Transkodiert" = "Transkodiert";
 "Unbegrenzt" = "Unbegrenzt";
 "Ungesehen" = "Ungesehen";
+"Unter dieser Adresse antwortet kein Seerr." = "Unter dieser Adresse antwortet kein Seerr.";
 "Unter dieser Adresse ist kein Server erreichbar." = "Unter dieser Adresse ist kein Server erreichbar.";
 "Unter dieser Adresse meldet sich ein anderer Server." = "Unter dieser Adresse meldet sich ein anderer Server.";
 "Untertitel" = "Untertitel";

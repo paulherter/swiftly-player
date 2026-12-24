@@ -70,6 +70,13 @@ class SupporterKeyKeeperTest {
         assertEquals(SupporterKeyKeeper.Refresh.NotDue, k2.refreshIfDue(purchased + 5 * day))
     }
 
+    @Test fun aClockThatWasWrongOnceDoesNotStopTheRenewal() {
+        val m = Memory(); val k = keeper(m, Recorder()) { 200 to """{"state":"active","key":"$monthlyLater"}""" }
+        k.activate(monthly, purchased)
+        m.set(SupporterKeyKeeper.CHECKED, ((expires + 60 * day) / 1000).toString())
+        assertEquals(SupporterKeyKeeper.Refresh.Renewed, k.refreshIfDue(expires - 5 * day))
+    }
+
     @Test fun expiredKeyTurnsTheStatusOffAndALateRenewalBack() {
         val m = Memory(); val s = Recorder()
         val offline = keeper(m, s) { null }

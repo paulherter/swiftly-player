@@ -3,7 +3,7 @@
 //! runs) come out, [`LoginPart`] is what the view draws. The last server (`letzterServer`) and
 //! the server name cache (`serverNamenCache`) are read and written through the settings store.
 
-use crate::insecure::{choice_get, choice_put, insecure_host};
+use crate::insecure::{choice_get, choice_put, found_needs_asking, insecure_host};
 use serde::{Deserialize, Serialize};
 use swiftly_accounts::{RevokedOutcome, Session as AccountSession, SessionEvent, SignInMethod};
 use swiftly_jellyfin::discovery::{self, FoundServer};
@@ -586,6 +586,21 @@ impl<S: KeyValueStore> LoginVm<S> {
                     self.part.screen = LoginScreen::Address;
                     self.part.working = false;
                     self.checks.discard();
+                    let stored = choice_get(
+                        &self.settings.get(&keys::UNSICHERE_SERVER),
+                        &self.part.address,
+                    );
+                    if stored != Some(InsecureChoice::Allow)
+                        && let Some(bare) = found_needs_asking(&self.part.address)
+                    {
+                        let url = std::mem::replace(&mut self.part.address, bare);
+                        let host = insecure_host(&url).unwrap_or_default();
+                        self.first_error = None;
+                        self.part.insecure = Some(insecure_prompt_text(&self.translator, &host));
+                        self.part.screen = LoginScreen::InsecureServer;
+                        self.pending_http = Some(url);
+                        return Vec::new();
+                    }
                     // The Swift row fills the field and connects (`address = server.address; linkUp()`).
                     return self.connect();
                 }

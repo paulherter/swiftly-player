@@ -62,6 +62,7 @@ pub fn account(base: &str, user: &str) -> AccountRef {
         device_id: "soak-device".to_owned(),
         plex_machine_id: None,
         plex_account_token: None,
+        plex_is_local: None,
     }
 }
 

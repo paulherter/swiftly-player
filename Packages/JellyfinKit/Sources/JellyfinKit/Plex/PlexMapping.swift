@@ -3,7 +3,7 @@ import Foundation
 /// **Plex wire types into the package's own types** (``Item``, ``MediaSource``,
 /// ``MediaStream``, ``Segment``, ``Chapter``), so everything above the client stays as it is.
 ///
-/// Choices that are not obvious, all repeated in `Notizen/Mehrserver/PLEX-KERN.md`:
+/// Choices that are not obvious:
 /// - `Item.id` is the `ratingKey`.
 /// - `MediaStream.index` is the **Plex stream id**, not a running number: it is unique
 ///   per item and exactly what `PUT /library/parts/{id}?audioStreamID=` takes.

@@ -17,7 +17,7 @@ struct FirstStartView: View {
     var body: some View {
         if let again, let kind = again.kind {
             LoginFlowView(model: model,
-                          entry: .signInAgain(user: "", address: again.preset?.absoluteString ?? "", kind: Self.coreKind(kind)),
+                          entry: .signInAgain(user: again.user ?? "", address: again.preset?.absoluteString ?? "", kind: Self.coreKind(kind)),
                           close: { self.again = nil })
         } else {
             LoginFlowView(model: model, entry: .firstRun)
@@ -25,7 +25,7 @@ struct FirstStartView: View {
                 .environment(\.unreadableSignIn, { again = UnreadableAccounts.route(for: $0) })
                 #if DEBUG
                 .onReceive(NotificationCenter.default.publisher(for: .proofTapFirstRow)) { _ in
-                    if let kind = UnreadableAccounts.shared.kinds.first { again = UnreadableAccounts.route(for: kind) }
+                    if let row = UnreadableAccounts.shared.rows.first { again = UnreadableAccounts.route(for: row) }
                 }
                 #endif
         }
@@ -62,11 +62,11 @@ struct AddServerFlow: View {
         switch route.kind {
         case nil:
             LoginFlowView(model: model, entry: .addServer, close: { dismiss() }, finish: finished)
-        case .jellyfin:
-            LoginFlowView(model: model, entry: .addAccount(server: route.preset?.absoluteString ?? ""), close: { dismiss() }, finish: finished)
         case .some(let kind):
             LoginFlowView(model: model,
-                          entry: .signInAgain(user: "", address: route.preset?.absoluteString ?? "", kind: FirstStartView.coreKind(kind)),
+                          // Someone who was signed in there signs in again under that name; without one it is a new account.
+                          entry: route.user.map { .signInAgain(user: $0, address: route.preset?.absoluteString ?? "", kind: FirstStartView.coreKind(kind)) }
+                              ?? .addAccount(server: route.preset?.absoluteString ?? "", kind: FirstStartView.coreKind(kind)),
                           close: { dismiss() }, finish: finished)
         }
     }

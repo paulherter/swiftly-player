@@ -3,6 +3,7 @@ package de.paulherter.swiftly.rustcore.host
 import de.paulherter.swiftly.rustcore.AccountRef
 import de.paulherter.swiftly.rustcore.Core
 import de.paulherter.swiftly.rustcore.LegacyPlayback
+import de.paulherter.swiftly.rustcore.LegacyTickReading
 import de.paulherter.swiftly.rustcore.LegacyTracksSelect
 import de.paulherter.swiftly.rustcore.ServerKind
 import kotlinx.coroutines.runBlocking
@@ -43,11 +44,11 @@ class LegacyPlexPlaybackParityTest {
         val failures = ArrayList<String>()
         val offerCards: Map<String, Array<Triple<String, Any, Any>>> = mapOf(
             "plpx-t04" to arrayOf(Triple("einblendung", "nichts", "karte"), Triple("countdown", 0, 0.5 / 7.0)),
-            "plpx-jump" to arrayOf(), "plpx-t05-after-jump" to arrayOf(), "plpx-t06-card" to arrayOf(), "plpx-t07-end" to arrayOf(),
+            // 5a7090913: with no card on screen the controls carry the plain offer again, so from the jump on the recorded answers stand as they are.
         )
         fun same(name: String, new: String) {
             File("/tmp/andplex-new-$name.json").writeText(new)
-            val old = File(golden!!, "$name.json").readText()
+            val old = GoldenSince.old(name, File(golden!!, "$name.json").readText(), url!!)
                 .replace("\"ergebnis\":\"switched\"", "\"ergebnis\":\"gewechselt\"")
                 .replace("\"ergebnis\":\"failed\"", "\"ergebnis\":\"gescheitert\"")
                 .replace("\"ergebnis\":\"locked\"", "\"ergebnis\":\"gesperrt\"")
@@ -83,7 +84,7 @@ class LegacyPlexPlaybackParityTest {
         }
         fun fresh(): LegacyPlayback = core.legacyPlayback(account, "en").also { it.playbackSelection(true, 0) }
         fun tick(p: LegacyPlayback, name: String, d: Double, pos: Double, image: Boolean = true, audio: Boolean = true) =
-            same("plpx-$name", p.playbackTick(d, pos, image, true, audio, false, false))
+            same("plpx-$name", p.playbackTick(LegacyTickReading(d, pos, image, true, audio, false, false)))
 
         run {
             val p = fresh()
@@ -109,6 +110,8 @@ class LegacyPlexPlaybackParityTest {
             val deadline = System.nanoTime() + 5_000_000_000L
             while (reportsNow().drop(seen).none { it == "/:/timeline/paused" } && System.nanoTime() < deadline) Thread.yield()
             p.runStateReported(true, 10.7)
+            // The resume is a report of its own too, for the same reason: the end right after it must not swallow it.
+            while (reportsNow().drop(seen).dropWhile { it != "/:/timeline/paused" }.none { it == "/:/timeline/playing" } && System.nanoTime() < deadline) Thread.yield()
             tick(p, "t07-end", 12.0, 11.95)
             same("plpx-end", p.playbackEnd(11.5))
             same("plpx-end-twice", p.playbackEnd(11.5))

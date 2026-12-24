@@ -1,6 +1,6 @@
 import SwiftUI
 
-// The player's glass controls of frame A (v2 Design-Chat): a round one (hand over, close) and a pill with a name (Folgen,
+// The player's glass controls of frame A (the player menu design): a round one (hand over, close) and a pill with a name (Folgen,
 // Untertitel & Ton, Einstellungen). All 40 high, every symbol 20 (`Size.playerGlyph`), glass only through `swiftlyGlass`:
 // no shadow of their own. Closed shapes come filled (`.fill` names), open line symbols keep the stroke of the icon set.
 
@@ -26,8 +26,8 @@ private struct PlayerGlassPress<S: InsettableShape>: ButtonStyle {
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         var body: some View {
             configuration.label
-                .colorMultiply(focused ? Color(white: 0.08) : .white)
-                .background { shape.fill(Color.white).opacity(focused ? 1 : 0) }
+                .colorMultiply(focused ? Color.swiftlyGrey(SwiftlyTokens.State.focusInkGrey) : .white)
+                .background { shape.fill(SwiftlyTokens.Colors.baseWhite.color).opacity(focused ? 1 : 0) }
                 .swiftlyGlass(.knopf, in: shape, pressed: configuration.isPressed)
                 .animation(SwiftlyMotion.resolve(SwiftlyMotion.instant, reduceMotion: reduceMotion), value: focused)
         }
@@ -54,14 +54,16 @@ public struct SwiftlyPlayerCircle: View {
         Button(action: action) {
             icon(symbol, glyph)
                 .font(.system(size: glyph, weight: .medium))
-                .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
+                .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
                 .scaleEffect(optical)
                 .frame(width: glyph, height: glyph)
                 .frame(width: side, height: side)
                 .contentShape(Circle())
         }
         .buttonStyle(PlayerGlassPress(shape: Circle()))
-        .opacity(enabled ? 1 : 0.35)
+        .swiftlyFade(enabled ? 1 : 0.35)
+        // A button that joins or leaves its row.
+        .transition(.swiftlyFade)
         .accessibilityLabel(label)
     }
 }
@@ -119,15 +121,18 @@ public struct SwiftlyPlayerPill: View {
                                         lineHeight: Double(type.lineHeight) * scale))
                     .lineLimit(1)
             }
-            .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color.opacity(SwiftlyPending.playerPillOpacity))
-            .padding(.leading, (compact ? 12 : 14) * SwiftlyPending.sheetTV)
-            .padding(.trailing, (compact ? 14 : 16) * SwiftlyPending.sheetTV)
+            // Text and symbol on glass: pure white, never dimmed (`text.on-glass`).
+            .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
+            .padding(.leading, (compact ? SwiftlyTokens.Size.playerPillLeadCompact : SwiftlyTokens.Size.playerPillLead) * SwiftlyPending.sheetTV)
+            .padding(.trailing, (compact ? SwiftlyTokens.Size.playerRowTrailCompact : SwiftlyTokens.Size.playerRowTrail) * SwiftlyPending.sheetTV)
             .frame(height: height)
             .contentShape(Capsule())
         }
         .buttonStyle(PlayerGlassPress(shape: Capsule()))
         // A 40 high control: its type stops at the cap like the other fixed-height parts (Q4: the buttons grew with the system size).
         .swiftlyFixedHeightType()
-        .opacity(enabled ? 1 : 0.35)
+        .swiftlyFade(enabled ? 1 : 0.35)
+        // A button that joins or leaves its row.
+        .transition(.swiftlyFade)
     }
 }

@@ -97,6 +97,14 @@ struct EmbyTests {
         #expect(query?.contains("ApiKey=") == false)
     }
 
+    @Test("Bücher und Fotos sind keine Bibliotheken des Players, gemischte und Heimvideos schon")
+    func booksAndPhotosStayOut() async throws {
+        let c = client(kind: .jellyfin)
+        Replay.answers = ["UserViews": #"{"Items":[{"Id":"2","Name":"Mixed"},{"Id":"3","Name":"Home","CollectionType":"homevideos"},{"Id":"4","Name":"Books","CollectionType":"books"},{"Id":"5","Name":"Photos","CollectionType":"photos"}]}"#]
+        #expect(try await c.userViews().map(\.id) == ["2", "3"])
+        #expect(try await c.userViews(hidden: true).map(\.id) == ["2", "3"])
+    }
+
     @Test("Jellyfin bleibt wie es war: flache Pfade, ApiKey")
     func jellyfinUnchanged() async throws {
         let c = client(kind: .jellyfin)

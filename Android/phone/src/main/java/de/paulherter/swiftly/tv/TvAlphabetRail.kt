@@ -54,13 +54,13 @@ val TvAlphabetRailWidth = 28.dp
 /**
  * Mirrors `TVAlphabetRail` on tvOS: a column of focusable letters in the right margin beside a
  * "By name" grid. Right from the last column reaches it; up and down walk the letters and the grid
- * follows at once; OK jumps too; left goes back into the grid. **Every letter, scrolling**: a
+ * follows at once; OK ([choose]) also puts the focus on the first title of the letter; left goes back into the grid. **Every letter, scrolling**: a
  * library in two alphabets has more letters than fit at a size readable from the sofa, and the
  * column keeps the focused one in view. Without focus the current letter stays in view.
  */
 @Composable
 fun TvAlphabetRail(letters: List<LetterEntry>, current: String?, modifier: Modifier = Modifier,
-                   toGrid: FocusRequester? = null, jump: (String) -> Unit) {
+                   toGrid: FocusRequester? = null, choose: (String) -> Unit, jump: (String) -> Unit) {
     val list = rememberLazyListState()
     val manager = LocalFocusManager.current
     var focused by remember { mutableStateOf<String?>(null) }
@@ -97,16 +97,16 @@ fun TvAlphabetRail(letters: List<LetterEntry>, current: String?, modifier: Modif
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 // The next step of a scale, not focusable.
                 if (entry.gap) {
-                    Box(Modifier.height(10.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Box(Modifier.size(4.dp).clip(CircleShape).background(Theme.fontVeryQuiet))
+                    Box(Modifier.height(10.75.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(3.dp).clip(CircleShape).background(Theme.fontVeryQuiet))
                     }
                 }
-                FocusArea(Modifier.height(21.5.dp), magnifier = 1.15f,
+                FocusArea(Modifier.height(21.5.dp), magnifier = TvTheme.focusMagnifierSmall,
                           focusChanged = { inside ->
                               if (inside) focused = entry.letter
                               else if (focused == entry.letter) focused = null
                           },
-                          perform = { jump(entry.letter) }) { focus ->
+                          perform = { choose(entry.letter) }) { focus ->
                     Box(Modifier.size(20.dp).clip(CircleShape).background(if (focus) Theme.accent else Color.Transparent),
                         contentAlignment = Alignment.Center) {
                         Text(entry.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,

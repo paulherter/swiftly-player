@@ -1,8 +1,8 @@
 //! `cargo xtask hardening [--quick] [--regen-oracle] [--perf] [--soak-secs N] [--iters N] [suite ...]`
 //!
 //! One command for the machine hardening pass. One line per suite,
-//! non-zero exit when a suite fails. Suites are the `crates/swiftly-hardening/tests/<suite>_*.rs`
-//! files grouped by prefix:
+//! non-zero exit when a suite fails or has no test. Suites are the `crates/swiftly-hardening/tests/it/<suite>*.rs`
+//! modules of the one test binary, grouped by prefix:
 //!
 //! * `oracle`  Swift-vs-Rust differential tests (inputs and Swift outputs are recorded under
 //!   `crates/swiftly-hardening/oracle/`; `--regen-oracle` rebuilds both with Xcode's Swift first)
@@ -41,9 +41,9 @@ fn tail(text: &str, n: usize) -> String {
     lines.into_iter().rev().collect::<Vec<_>>().join("\n")
 }
 
-/// Test files of the suite: `tests/<suite>*.rs`, as cargo `--test` names.
+/// Test files of the suite: `tests/it/<suite>*.rs`, as module names of the test binary `it`.
 fn test_files(root: &Path, suite: &str) -> Vec<String> {
-    let dir = root.join("crates").join(CRATE).join("tests");
+    let dir = root.join("crates").join(CRATE).join("tests/it");
     let mut names: Vec<String> = fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -91,15 +91,21 @@ fn regen_oracle(root: &Path) -> Result<(), String> {
     }
 }
 
-/// Run `cargo test` for the given test files with the environment; returns (passed tests, text).
+/// Run `cargo test` for the given test modules with the environment; returns (ok, passed tests, text). A run without a
+/// single test is not ok: cargo itself is content with 0 tests.
 fn run_tests(root: &Path, files: &[String], env: &[(&str, String)]) -> (bool, usize, String) {
-    let mut args = vec!["test".to_owned(), "-p".into(), CRATE.into()];
-    for f in files {
-        args.push("--test".into());
-        args.push(f.clone());
-    }
-    args.push("--".into());
-    args.push("--test-threads=4".into());
+    let mut args: Vec<String> = [
+        "test",
+        "-p",
+        CRATE,
+        "--test",
+        "it",
+        "--",
+        "--test-threads=4",
+    ]
+    .map(str::to_owned)
+    .into();
+    args.extend(files.iter().map(|f| format!("{f}::")));
     let mut cmd = Command::new("cargo");
     cmd.args(&args).current_dir(root);
     for (k, v) in env {
@@ -117,7 +123,7 @@ fn run_tests(root: &Path, files: &[String], env: &[(&str, String)]) -> (bool, us
                 .filter_map(|l| l.strip_prefix("test result: ok. "))
                 .filter_map(|l| l.split_whitespace().next()?.parse::<usize>().ok())
                 .sum();
-            (o.status.success(), passed, text)
+            (o.status.success() && passed > 0, passed, text)
         }
         Err(e) => (false, 0, format!("cargo: {e}")),
     }
@@ -181,8 +187,8 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         if files.is_empty() {
             lines.push(Line {
                 suite: suite.into(),
-                ok: true,
-                detail: "no tests yet".into(),
+                ok: false,
+                detail: "no test files found".into(),
             });
             continue;
         }
@@ -292,9 +298,6 @@ pub fn column(root: &Path) -> (bool, String) {
     let mut ok_all = true;
     for suite in ["oracle", "props", "fuzz"] {
         let files = test_files(root, suite);
-        if files.is_empty() {
-            continue;
-        }
         let (ok, passed, _) = run_tests(root, &files, &[("HARDENING_ITERS", "100".into())]);
         ok_all &= ok;
         parts.push(format!(

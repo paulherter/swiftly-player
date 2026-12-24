@@ -18,6 +18,24 @@ struct TroubleTests {
         }
     }
 
+    @Test func a403KeepsTheLockAndOnlyLoadsAgain() {
+        for t in [Trouble.forbidden(nil), .forbidden("Zu dieser Zeit darfst du nicht auf Swiftly zugreifen.")] {
+            #expect(t.symbol == "lock")
+            let b = t.buttons(loads: false, canRetry: true, canSwitch: true)
+            #expect(b.primary == .retry)
+            #expect(b.quiet == .switchServer)
+        }
+        #expect(Trouble(CoreError.Failed(message: "verwehrt: Http { status: 403 }")).primary == .retry)
+        #expect(Trouble(LoadState.failed(kind: .forbidden)).primary == .retry)
+    }
+
+    /// F-341: the page asks again by itself only for a server that may come back, at the core's pace.
+    @Test func onlyASilentServerIsAskedAgain() {
+        #expect([Trouble.unreachable, .server].allSatisfy { $0.mayPass })
+        #expect(![Trouble.denied, .forbidden(nil), .unreadable].contains { $0.mayPass })
+        #expect((0..<6).map { serverRetryAfter(tries: $0) } == [3, 6, 12, 24, 30, 30])
+    }
+
     @Test func coreFailuresMapToTheirState() {
         #expect(Trouble(LoadFailure.offline) == .unreachable)
         #expect(Trouble(LoadFailure.failed(.denied)) == .denied)

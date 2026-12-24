@@ -132,7 +132,7 @@ public struct SwiftlyServerCard<Mark: View>: View {
             }
             .padding(.top, SwiftlyPartsTheme.loginCardNameGap * k)
             host.partText(SwiftlyTokens.TypeScale.captionDefault.scaled(k)).foregroundStyle(look.quiet).lineLimit(1)
-                .padding(.top, SwiftlyTokens.Spacing.xs / 2)
+                .padding(.top, SwiftlyTokens.Size.insetFine)
         }
         .padding(.horizontal, SwiftlyTokens.Size.serverCardPadX * k)
         .padding(.top, SwiftlyTokens.Size.serverCardPadX * k)
@@ -185,7 +185,7 @@ public struct SwiftlyCode: View {
                 Text(i < characters.count ? String(characters[i]) : " ")
                     .partText(token).monospacedDigit()
                     .foregroundStyle(dimmed ? look.quiet : look.text)
-                    .frame(width: cell.width, height: cell.height)
+                    .modifier(CodeCell(size: cell, shares: slots >= 8))
                     .background(look.cell, in: shape)
                     .overlay { shape.strokeBorder(look.text, lineWidth: active == i ? SwiftlyPartsTheme.loginPinLine : 0) }
             }
@@ -193,6 +193,22 @@ public struct SwiftlyCode: View {
         .modifier(LoginTypeface(look: look))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: characters.map(String.init).joined(separator: " ")))
+    }
+}
+
+/// The size of a code's cell. Eight cells (connecting a device) are wider than a phone, so they share its width evenly;
+/// shorter codes keep the fixed size.
+private struct CodeCell: ViewModifier {
+    let size: CGSize
+    let shares: Bool
+
+    func body(content: Content) -> some View {
+        if shares {
+            content.lineLimit(1).fixedSize()
+                .frame(minWidth: 0, idealWidth: size.width, maxWidth: size.width).frame(height: size.height)
+        } else {
+            content.frame(width: size.width, height: size.height)
+        }
     }
 }
 
@@ -253,7 +269,7 @@ public struct SwiftlyLoginAvatar: View {
 
 /// A person's picture from the server, kept in hand once it has arrived: when the avatar is built again (the greeting is
 /// drawn anew during the hand-over to Start) the picture stands in the first frame. `AsyncImage` fetched it again each
-/// time and showed the grey circle with the letter meanwhile (measured on the Mac, 12.12.).
+/// time and showed the grey circle with the letter meanwhile.
 private struct LoginFace: View {
     let url: URL
     @State private var picture: Image?
@@ -574,7 +590,7 @@ public struct SwiftlyAskDialog: View {
                 }
                 .padding(.top, SwiftlyTokens.Spacing.sm)
             }
-            .padding(SwiftlyTokens.Spacing.xl - SwiftlyTokens.Spacing.xs / 2)
+            .padding(SwiftlyTokens.Spacing.xl - SwiftlyTokens.Size.insetFine)
             .frame(maxWidth: SwiftlyTokens.Size.httpDialog)
             .background(look.card, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous))
             .padding(.horizontal, SwiftlyTokens.Spacing.xl)
@@ -602,7 +618,7 @@ private struct SwiftlyShakeOnChange: ViewModifier {
         content.modifier(SwiftlyShakeEffect(amount: amount))
             .onChange(of: count) { _, _ in
                 guard !reduceMotion else { return }
-                withAnimation(.easeOut(duration: SwiftlyTokens.Motion.shake.response)) { amount += 1 }
+                withAnimation(SwiftlyMotion.shake) { amount += 1 }
             }
     }
 }

@@ -124,6 +124,11 @@ final class ParityHttp: HttpClient, @unchecked Sendable {
         {
             decision = .nothing
         }
+        // Intended deviation (7831bcb46): a device that never met a server copy holds nothing of the profile's, so a
+        // present server copy is taken whatever the times say. The old rules compared the stamps.
+        if s.remoteSeen == nil, remote.changed != nil, !remote.values.isEmpty {
+            decision = .apply
+        }
         var out = Expected(settings: "nothing", seerr: "nothing")
         var seerrFields: [String: String] = [:]
         switch step {
@@ -194,11 +199,11 @@ final class ParityHttp: HttpClient, @unchecked Sendable {
             baseUrl: "http://sync.test", userId: "u1", token: "T", serverKind: .jellyfin, deviceId: "d")
         let model = try core.settingsSyncModel(account: account, locale: "de")
 
-        let round = try await model.runWithSeerr(
+        let round = try await model.runWithSeerr(state: SettingsSyncState(
             local: s.local.map { SyncSetting(name: $0.key, value: $0.value.encoded) },
             localChanged: s.localChanged.map { $0 / 1000 }, remoteSeen: s.remoteSeen.map { $0 / 1000 },
             otherAccount: s.other, now: s.now / 1000, seerr: Self.json(s.seerr),
-            seerrChanged: s.seerrChanged.map { $0 / 1000 })
+            seerrChanged: s.seerrChanged.map { $0 / 1000 }))
 
         switch round.settings {
         case .apply(let values, let changed):
@@ -225,7 +230,15 @@ final class ParityHttp: HttpClient, @unchecked Sendable {
         let posts = http.requests.filter { $0.method == .post }
         if let written = expected.written {
             #expect(posts.count == 1, "\(s)")
-            #expect(Self.normalised(Self.customPrefs(posts.first?.body)) == Self.normalised(written), "\(s)")
+            // The core also writes a change time per setting (`<key>.t`, the same stamp as the whole copy): check them,
+            // then compare the rest with the old fields. (Settings the server already held keep their own earlier stamps.)
+            let sentPrefs = Self.normalised(Self.customPrefs(posts.first?.body))
+            let stamps = sentPrefs.filter { $0.key.hasSuffix(".t") }
+            let settingKeys = written.keys.filter { $0.hasPrefix("swiftly.") && $0 != "swiftly.changed" && $0 != "swiftly.format" && !$0.hasPrefix("swiftly.seerr") }
+            if expected.settings == "pushed" {
+                #expect(Set(settingKeys.map { $0 + ".t" }).isSubset(of: Set(stamps.keys)), "\(s)")
+            }
+            #expect(sentPrefs.filter { !$0.key.hasSuffix(".t") } == Self.normalised(written), "\(s)")
             // The rest of the copy (the server's own fields) goes back untouched.
             let sent = try #require(posts.first?.body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
             #expect(sent["SortBy"] as? String == "SortName", "\(s)")
@@ -244,8 +257,10 @@ final class ParityHttp: HttpClient, @unchecked Sendable {
     }
 
     @Test func theEntryListIsTheOldOne() {
-        #expect(
-            settingsSyncEntries().map { "\($0.name):\($0.perServer)" }
-                == SettingsSync.entries.map { "\($0.name):\($0.perServer)" })
+        // The core grew its list after the old Swift one (music settings, Start row order, closed Seerr cards, ...):
+        // every old entry is still there, unchanged.
+        let old = SettingsSync.entries.map { "\($0.name):\($0.perServer)" }
+        let core = settingsSyncEntries().map { "\($0.name):\($0.perServer)" }
+        #expect(Set(old).isSubset(of: Set(core)))
     }
 }

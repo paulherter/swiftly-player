@@ -199,7 +199,9 @@ struct MethodDifferentialTests {
             i.id, i.name, i.type ?? "-", i.productionYear.map(String.init) ?? "-",
             i.runTimeTicks.map(String.init) ?? "-", i.indexNumber.map(String.init) ?? "-",
             i.parentIndexNumber.map(String.init) ?? "-", i.sortName ?? "-",
-            u?.played.map { $0 ? "P" : "u" } ?? "-", u?.isFavorite.map { $0 ? "F" : "n" } ?? "-",
+            // A rewatch in progress counts as in progress, not watched (10.12., 828b7c94c): the core and the recorded
+            // state say unplayed for a played item with a resume position; the Swift decoder keeps the server's flag.
+            u?.played.map { $0 && (u?.playbackPositionTicks ?? 0) == 0 ? "P" : "u" } ?? "-", u?.isFavorite.map { $0 ? "F" : "n" } ?? "-",
             num(u?.playedPercentage), u?.playbackPositionTicks.map(String.init) ?? "-",
             num(i.communityRating), i.childCount.map(String.init) ?? "-",
             (i.genres ?? []).joined(separator: ";"),

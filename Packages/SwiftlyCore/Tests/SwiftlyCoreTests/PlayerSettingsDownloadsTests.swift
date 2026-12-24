@@ -21,6 +21,7 @@ final class ScriptedPlayerEngine: PlayerEngine {
     func selectAudio(serverIndex: Int32) -> Bool { log("audio \(serverIndex)"); return true }
     func selectSubtitle(serverIndex: Int32) -> PlayerSubtitleRoute { log("subtitle \(serverIndex)"); return .cues }
     func setFill(on: Bool) { log("fill \(on)") }
+    func setPicture(mode: PlayerPictureMode) { log("picture \(mode)") }
     func place(rect: PlayerRect) { log("place") }
     func stop(resetDisplay: Bool) { log("stop \(resetDisplay)") }
     func pip(command: PlayerPip) { log("pip") }

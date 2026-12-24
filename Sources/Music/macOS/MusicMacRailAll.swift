@@ -77,13 +77,13 @@ struct MusicMacRailAll: View {
             .accessibilityHidden(true)
         case .loaded(let tiles, let end):
             LazyVGrid(columns: macAllColumns(genres: isGenres), alignment: .leading, spacing: 24) {   // token-lint: allow grid row gap
-                ForEach(tiles, id: \.id) { tile in
+                ForEach(tiles, id: \.rowKey) { tile in
                     Group {
                         if isGenres { MusicMacGenreCard(tile: tile) } else { MusicMacTile(tile: tile) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .onAppear {
-                        guard end.wantsMore, let at = tiles.firstIndex(where: { $0.id == tile.id }), at >= tiles.count - 6 else { return }   // token-lint: allow paging window
+                        guard end.wantsMore, let at = tiles.firstIndex(where: { $0.rowKey == tile.rowKey }), at >= tiles.count - 6 else { return }   // token-lint: allow paging window
                         model?.loadMore()
                     }
                 }
@@ -111,7 +111,7 @@ struct MusicMacChartsAll: View {
         #endif
         MusicMacAllFrame(title: rail?.title ?? "Charts", identifier: "music-charts-all", back: back) {
             LazyVStack(spacing: 0) {
-                ForEach(Array((rail?.tiles ?? []).enumerated()), id: \.element.id) { index, tile in
+                ForEach(Array((rail?.tiles ?? []).enumerated()), id: \.element.rowKey) { index, tile in
                     MusicMacChartRow(rank: index + 1, tile: tile)
                 }
             }

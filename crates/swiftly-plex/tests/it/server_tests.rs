@@ -726,6 +726,166 @@ fn choose_best() {
     assert_eq!(block_on(c.choose_best_connection()), Ok(false));
 }
 
+/// A stored account whose address is http and not on the home network.
+fn on_public_http(host: &str) -> PlexAccountSession {
+    let mut stored = plex_session("MACHINE1", host, "42");
+    stored.plex.as_mut().expect("plex").is_local = false;
+    stored
+}
+
+fn https_route(host: &str) -> PlexResolvedRoute {
+    let mut to = route(host, false, false);
+    to.connection.uri = format!("https://{host}:32400");
+    to
+}
+
+#[test]
+fn a_stored_public_http_address_is_chosen_anew_before_the_first_request() {
+    let stub = Stub::always(200, SECTIONS);
+    let calls = counter();
+    let c = PlexClient::from_session(
+        &on_public_http("old.test"),
+        identity(),
+        Arc::clone(&stub),
+        Some(resolver(Arc::clone(&calls), https_route("new.test"), true)),
+    )
+    .expect("client");
+    let told = counter();
+    let t = Arc::clone(&told);
+    c.on_session_change(Some(Arc::new(move |_| {
+        next(&t);
+    })));
+    // Two at once share the search, a later one does not search again.
+    block_on(async {
+        let both = futures_util::future::join(c.views(), c.views()).await;
+        assert!(both.0.is_ok() && both.1.is_ok());
+        c.views().await.expect("views");
+    });
+    assert_eq!(c.base_url().as_str(), "https://new.test:32400/");
+    assert_eq!(stub.on_host("old.test").len(), 0);
+    assert!(count(&calls) == 1 && count(&told) == 1);
+}
+
+#[test]
+fn a_stored_public_http_address_stays_when_nothing_better_is_found() {
+    let stub = Stub::always(200, SECTIONS);
+    let calls = counter();
+    let asked = Arc::clone(&calls);
+    let c = PlexClient::from_session(
+        &on_public_http("only.test"),
+        identity(),
+        Arc::clone(&stub),
+        Some(Arc::new(move |_| {
+            next(&asked);
+            Box::pin(async { Err(PlexError::ServerUnreachable) })
+        })),
+    )
+    .expect("client");
+    for _ in 0..2 {
+        assert_eq!(block_on(c.views()).expect("views").len(), 2);
+    }
+    assert_eq!(c.base_url().host_str(), Some("only.test"));
+    assert_eq!(count(&calls), 1);
+}
+
+/// What holds after the limit: the request fails, nothing went out over http, and the search is repeated to its end.
+/// Green: `cargo test -p swiftly-plex --test it slow_search_for_a_public_http_address`. Red: the same after
+/// `perl -pi -e 's/self\.leave_public_http\(\)\.await\?;/let _ = self.leave_public_http().await;/' crates/swiftly-plex/src/client.rs`.
+#[test]
+fn a_slow_search_for_a_public_http_address_does_not_let_the_request_out_over_http() {
+    use std::time::Duration;
+    for found in [true, false] {
+        let stub = Stub::always(200, SECTIONS);
+        let calls = counter();
+        let asked = Arc::clone(&calls);
+        let c = PlexClient::from_session(
+            &on_public_http("old.test"),
+            identity(),
+            Arc::clone(&stub),
+            Some(Arc::new(move |_| {
+                next(&asked);
+                Box::pin(async move {
+                    nap(Duration::from_millis(300)).await;
+                    if found {
+                        Ok(https_route("new.test"))
+                    } else {
+                        Err(PlexError::ServerUnreachable)
+                    }
+                })
+            })),
+        )
+        .expect("client")
+        .with_sleep(Arc::new(|_| nap(Duration::from_millis(20))));
+        let first = block_on(futures_util::future::join(c.views(), c.views()));
+        let timeout = PlexError::Request(ErrorKind::Network { code: -1001 });
+        assert_eq!(first.0.err(), Some(timeout.clone()));
+        assert_eq!(first.1.err(), Some(timeout));
+        assert!(stub.requests().is_empty(), "nothing went out unsearched");
+        assert_eq!(c.base_url().host_str(), Some("old.test"));
+        // Waited for to the end now: https when there is one, else the stored address as before.
+        assert_eq!(block_on(c.views()).expect("views").len(), 2);
+        assert_eq!(stub.on_host("old.test").len(), usize::from(!found));
+        assert_eq!(count(&calls), 2);
+    }
+}
+
+#[test]
+fn a_stored_address_at_home_or_on_https_is_used_at_once() {
+    let mut secure = on_public_http("s.test");
+    secure.session.server_url = "https://s.test:32400".into();
+    for stored in [plex_session("MACHINE1", "home.test", "42"), secure] {
+        let calls = counter();
+        let c = PlexClient::from_session(
+            &stored,
+            identity(),
+            Stub::always(200, SECTIONS),
+            Some(resolver(Arc::clone(&calls), https_route("new.test"), false)),
+        )
+        .expect("client");
+        block_on(c.views()).expect("views");
+        assert_eq!(count(&calls), 0);
+    }
+}
+
+/// A caller that goes away during the search counts for nothing: not as a slow search, and its search is not taken up
+/// again, where timers that ran out unseen would read as "nothing found" and let the token out over http.
+/// Green: `cargo test -p swiftly-plex --test it cancelled_search`. Red: the same after
+/// `perl -pi -e 's/ptr_eq\(&self\.search\)/ptr_eq(\&self.search) \&\& false/' crates/swiftly-plex/src/client.rs`.
+#[test]
+fn a_cancelled_search_is_neither_slow_nor_taken_up_again() {
+    use futures_util::FutureExt;
+    use std::time::Duration;
+    let stub = Stub::always(200, SECTIONS);
+    let calls = counter();
+    let asked = Arc::clone(&calls);
+    let c = PlexClient::from_session(
+        &on_public_http("old.test"),
+        identity(),
+        Arc::clone(&stub),
+        Some(Arc::new(move |_| {
+            next(&asked);
+            Box::pin(async {
+                nap(Duration::from_millis(300)).await;
+                Ok(https_route("new.test"))
+            })
+        })),
+    )
+    .expect("client")
+    .with_sleep(Arc::new(|_| nap(Duration::from_millis(20))));
+    // Asked once, then dropped.
+    assert!(c.views().now_or_never().is_none());
+    assert_eq!(count(&calls), 1);
+    // Not slow yet: this one has the whole limit, with a search of its own.
+    assert_eq!(
+        block_on(c.views()).err(),
+        Some(PlexError::Request(ErrorKind::Network { code: -1001 }))
+    );
+    assert_eq!(count(&calls), 2);
+    assert_eq!(block_on(c.views()).expect("views").len(), 2);
+    assert_eq!(count(&calls), 3);
+    assert!(stub.on_host("old.test").is_empty());
+}
+
 // Mock version of PlexRouteTests.staleRoute (:8, live in Swift): a silent stored address makes
 // the first request move over after the silence limit.
 #[test]

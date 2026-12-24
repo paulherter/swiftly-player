@@ -76,4 +76,66 @@ import Testing
         h.rebuilt(at: 10)
         #expect(!h.stale)
     }
+
+    /// SP-097: paused, screen dark for ten minutes, Play from the lock screen. The app is not active yet, so `returned` has not
+    /// run; the press must rebuild first instead of playing on a producer iOS has closed.
+    @Test func playFromTheLockScreenAfterALongPauseRebuildsFirst() {
+        var h = PipelineHealth()
+        h.progressed(to: 829, at: t0 - 6)
+        h.progressed(to: 830, at: t0 - 5)
+        h.enteredBackground(at: t0, playing: false, pictureInPicture: false, externalPlayback: false)
+        h.progressed(to: 830, at: t0 + 599)      // the clock repeats a standing position when the app wakes up
+        h.playPressed(at: t0 + 600)
+        #expect(h.stale)
+        var r = ForegroundRestore()
+        let need = PipelineHealth.needsRebuild(engineFlag: false, stale: h.stale, errored: false)
+        #expect(r.ask(engineNeedsRestore: need, thenPlay: true) == .start)
+        h.rebuilt(at: 830)
+        let play = r.finished()
+        #expect(play)
+        // It plays on the lock screen; unlocking a minute later must not rebuild it into a pause.
+        h.progressed(to: 831, at: t0 + 602)
+        h.progressed(to: 890, at: t0 + 661)
+        let staleOnReturn = h.returned(at: t0 + 662)
+        #expect(!staleOnReturn)
+    }
+
+    /// The same way with the app opened first: the return rebuilds, the press during it is kept.
+    @Test func unlockingAfterALongPauseRebuildsAndKeepsThePress() {
+        var h = PipelineHealth()
+        h.enteredBackground(at: t0, playing: false, pictureInPicture: false, externalPlayback: false)
+        h.returned(at: t0 + 600)
+        var r = ForegroundRestore()
+        let need = PipelineHealth.needsRebuild(engineFlag: false, stale: h.stale, errored: false)
+        #expect(r.ask(engineNeedsRestore: need, thenPlay: false) == .start)
+        h.rebuilt(at: 830)
+        #expect(r.ask(engineNeedsRestore: false, thenPlay: true) == .noted)
+        let play = r.finished()
+        #expect(play)
+    }
+
+    @Test func playSoonAfterLockingLeavesThePipelineAlone() {
+        var h = PipelineHealth()
+        h.enteredBackground(at: t0, playing: false, pictureInPicture: false, externalPlayback: false)
+        h.playPressed(at: t0 + 5)
+        #expect(!h.stale)
+    }
+
+    /// The system opened Picture in Picture after the app left: the title played there, a short pause is no long rest.
+    @Test func aTitleThatPlayedOnWhileAwayIsNotRebuiltOnPlay() {
+        var h = PipelineHealth()
+        h.enteredBackground(at: t0, playing: true, pictureInPicture: false, externalPlayback: false)
+        h.progressed(to: 899, at: t0 + 594)
+        h.progressed(to: 900, at: t0 + 595)
+        h.playPressed(at: t0 + 600)
+        #expect(!h.stale)
+    }
+
+    @Test func playInFrontNeverMarksThePipeline() {
+        var h = PipelineHealth()
+        h.enteredBackground(at: t0, playing: false, pictureInPicture: false, externalPlayback: false)
+        h.returned(at: t0 + 5)
+        h.playPressed(at: t0 + 600)
+        #expect(!h.stale)
+    }
 }

@@ -97,13 +97,15 @@ fn support_whats_new_and_handoff_match_swift() {
                 c.same(
                     &format!("su-decide-{i}-{j}-{tv}"),
                     legacy_support_decide(
-                        String::new(),
-                        u.clone(),
-                        history.clone(),
-                        false,
-                        120.0,
-                        tv,
-                        now,
+                        LegacySupportContext {
+                            status: String::new(),
+                            usage: u.clone(),
+                            history: history.clone(),
+                            is_playing: false,
+                            seconds_since_launch: 120.0,
+                            tv,
+                            now_ms: now,
+                        },
                         0,
                     ),
                 );
@@ -112,60 +114,75 @@ fn support_whats_new_and_handoff_match_swift() {
         c.same(
             &format!("su-decide-playing-{i}"),
             legacy_support_decide(
-                String::new(),
-                uw.clone(),
-                history.clone(),
-                true,
-                120.0,
-                false,
-                now,
+                LegacySupportContext {
+                    status: String::new(),
+                    usage: uw.clone(),
+                    history: history.clone(),
+                    is_playing: true,
+                    seconds_since_launch: 120.0,
+                    tv: false,
+                    now_ms: now,
+                },
                 0,
             ),
         );
         c.same(
             &format!("su-decide-quiet-{i}"),
             legacy_support_decide(
-                String::new(),
-                uw.clone(),
-                history.clone(),
-                false,
-                10.0,
-                false,
-                now,
+                LegacySupportContext {
+                    status: String::new(),
+                    usage: uw.clone(),
+                    history: history.clone(),
+                    is_playing: false,
+                    seconds_since_launch: 10.0,
+                    tv: false,
+                    now_ms: now,
+                },
                 0,
             ),
         );
         c.same(
             &format!("su-decide-supporter-{i}"),
             legacy_support_decide(
-                store.clone(),
-                uw.clone(),
-                history.clone(),
-                false,
-                120.0,
-                false,
-                now,
+                LegacySupportContext {
+                    status: store.clone(),
+                    usage: uw.clone(),
+                    history: history.clone(),
+                    is_playing: false,
+                    seconds_since_launch: 120.0,
+                    tv: false,
+                    now_ms: now,
+                },
                 0,
             ),
         );
     }
-    for (i, a) in ["snooze", "dismiss", "sheetShown", "bogus", "sheetShown"]
-        .into_iter()
-        .enumerate()
+    // Never shown, once, twice, three and four times: the answer, its day, and the day the notice is asked for again
+    // (59 or 60 days and more after the last time). The values are worked out by hand: launch + day * 86 400.
+    for (i, (a, at, ask)) in [
+        ("bogus", 13, 14),
+        ("shown", 14, 73),
+        ("shown", 74, 134),
+        ("shown", 134, 193),
+        ("shown", 200, 260),
+    ]
+    .into_iter()
+    .enumerate()
     {
-        let i = i as i64;
-        history = legacy_support_history_after(history, a.into(), launch + (8 + i) * day);
+        history = legacy_support_history_after(history, a.into(), launch + at * day);
         c.same(&format!("su-history-{i}"), history.clone());
         c.same(
             &format!("su-decide-after-{i}"),
             legacy_support_decide(
-                String::new(),
-                uw.clone(),
-                history.clone(),
-                false,
-                120.0,
-                false,
-                launch + (9 + i) * day,
+                LegacySupportContext {
+                    status: String::new(),
+                    usage: uw.clone(),
+                    history: history.clone(),
+                    is_playing: false,
+                    seconds_since_launch: 120.0,
+                    tv: false,
+                    now_ms: launch + ask * day,
+                },
                 0,
             ),
         );
@@ -282,4 +299,41 @@ fn support_whats_new_and_handoff_match_swift() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+/// The answers of older versions (`snooze`, `dismiss`, `sheetShown`) change nothing any more, and a record an older version
+/// stored reads whole: its "Don't show again" still holds, its dates count as earlier notices.
+#[test]
+fn the_old_answers_are_passed_over_and_an_old_record_reads_whole() {
+    let (launch, day) = (1_700_000_000_000_i64, 86_400_000_i64);
+    let old = r#"{"cardDismissed":true,"cardSnoozedUntil":1703283200,"cardSnoozes":1,"sheetShownAt":[1700864000]}"#;
+    let shown = r#"{"cardDismissed":false,"cardSnoozes":0,"sheetShownAt":[1701209600]}"#;
+    for word in ["snooze", "dismiss", "sheetShown"] {
+        for stored in [old, shown] {
+            assert_eq!(
+                legacy_support_history_after(stored.into(), word.into(), launch + 30 * day),
+                stored,
+                "{word}"
+            );
+        }
+    }
+    let card = |history: &str| {
+        let usage = legacy_support_record_launch(String::new(), launch);
+        let at = launch + 400 * day;
+        let answer = legacy_support_decide(
+            LegacySupportContext {
+                status: String::new(),
+                usage,
+                history: history.into(),
+                is_playing: false,
+                seconds_since_launch: 120.0,
+                tv: false,
+                now_ms: at,
+            },
+            0,
+        );
+        serde_json::from_str::<Value>(&answer).unwrap()["showsCard"] == true
+    };
+    assert!(!card(old), "\"Don't show again\" of an older version holds");
+    assert!(card(shown), "the last notice is long ago");
 }

@@ -1,6 +1,7 @@
 //! The page below stays drawn while a page is pushed or popped, at every depth (the Mac's navigation stack): a cast
 //! tile on a title page pushes the person page over the title page, not over the tab; the account pages are pushed over
-//! the profile page, and back leads to it without a slide from the tab.
+//! the profile page, and back leads to it, not to the tab. No page travels: it stands whole when it comes and fades out where
+//! it stands (`ZoomTransition.swift` `SwiftlyMacPush`).
 #![allow(clippy::unwrap_used)]
 
 use swiftly_desktop::suite::Suite;
@@ -37,12 +38,11 @@ fn keep(frames: &[RgbaImage], what: &str) {
 }
 
 /// A pixel counts as uncovered when one channel differs from the page in front by more than this. The calmer palette
-/// brought the grounds of the pages closer together (about 6 to 12 per channel), so 12 no longer saw them; the slide
-/// itself is unchanged: 12 of the 17 frames in the push window and 18 of 18 in the pop window uncover enough to be judged.
+/// brought the grounds of the pages closer together (about 6 to 12 per channel), so 12 no longer saw them.
 const UNCOVERED_DELTA: u8 = 6;
 
 /// Mean absolute difference of the content column over the pixels that differ from `front` (the page in front at
-/// rest): what a page sliding in or out has uncovered. `None` while it uncovers (almost) nothing.
+/// rest): what a page on its way out has uncovered. `None` while it uncovers (almost) nothing.
 fn uncovered(img: &RgbaImage, front: &RgbaImage, reference: &RgbaImage) -> Option<f64> {
     let (mut sum, mut n, mut all) = (0.0, 0.0, 0.0);
     for y in (80..760).step_by(4) {
@@ -67,9 +67,46 @@ fn record(s: &mut Suite, now: &mut f64, ms: f64) -> Vec<RgbaImage> {
     frames
 }
 
-/// During a push or pop the pixels the page in front leaves free show the page below, never the tab. The page below
-/// moves back and dims while the page slides in, so only the frames where it is (nearly) at rest are compared with its
-/// resting picture: the first ones of a push, the last ones of a pop.
+/// Mean absolute difference of the content column.
+fn distance(img: &RgbaImage, reference: &RgbaImage) -> f64 {
+    let (mut sum, mut n) = (0.0, 0.0);
+    for y in (80..760).step_by(4) {
+        for x in (320..1260).step_by(4) {
+            let (p, r) = (img.pixel(x, y), reference.pixel(x, y));
+            sum += (0..3).map(|i| f64::from(p[i].abs_diff(r[i]))).sum::<f64>();
+            n += 3.0;
+        }
+    }
+    sum / n
+}
+
+/// Frames a click may take until its page is in front.
+const OPENING_FRAMES: usize = 3;
+
+/// A page that is pushed stands at once: from the first frames on the picture is the page in front, never the page below
+/// and never the tab.
+fn assert_stands(
+    frames: &[RgbaImage],
+    front: &RgbaImage,
+    below: &RgbaImage,
+    tab: &RgbaImage,
+    what: &str,
+) {
+    for (i, img) in frames.iter().enumerate().skip(OPENING_FRAMES) {
+        let (own, to_below, to_tab) = (
+            distance(img, front),
+            distance(img, below),
+            distance(img, tab),
+        );
+        assert!(
+            own < to_below && own < to_tab,
+            "{what} frame {i}: page {own:.1}, page below {to_below:.1}, tab {to_tab:.1}"
+        );
+    }
+}
+
+/// While a page leaves, what it uncovers shows the page below, never the tab. The page fades as a whole, so only the last
+/// frames, where the page below is (nearly) at rest, are compared with its resting picture.
 fn assert_below(
     frames: &[RgbaImage],
     front: &RgbaImage,
@@ -78,12 +115,7 @@ fn assert_below(
     what: &str,
 ) {
     let mut judged = 0;
-    let (from, to) = if what == "push" {
-        (0, frames.len() * 2 / 5)
-    } else {
-        (frames.len() * 3 / 5, frames.len())
-    };
-    for (i, img) in frames.iter().enumerate().take(to).skip(from) {
+    for (i, img) in frames.iter().enumerate().skip(frames.len() * 3 / 5) {
         if let (Some(to_below), Some(to_tab)) =
             (uncovered(img, front, below), uncovered(img, front, tab))
         {
@@ -132,7 +164,7 @@ fn tap(s: &mut Suite, now: &mut f64, f: [f32; 4]) {
 }
 
 #[test]
-fn a_person_page_slides_over_the_title_page_and_back_shows_it_again() {
+fn a_person_page_stands_over_the_title_page_and_back_shows_it_again() {
     let env = Env::new(Size::new(SIZE.0, SIZE.1), 1.0, Idiom::Desktop);
     let mut s = Suite::new(env, Cx::deterministic());
     let mut now = 0.0;
@@ -148,7 +180,7 @@ fn a_person_page_slides_over_the_title_page_and_back_shows_it_again() {
     run_for(&mut s, &mut now, 500.0);
     assert_eq!(s.top_kind(), Some("page"));
     let person = shot(&mut s, &mut now);
-    assert_below(&push, &person, &title, &tab, "push");
+    assert_stands(&push, &person, &title, &tab, "push");
 
     assert!(s.back(now));
     let pop = record(&mut s, &mut now, 700.0);
@@ -163,7 +195,7 @@ fn a_person_page_slides_over_the_title_page_and_back_shows_it_again() {
 }
 
 #[test]
-fn the_account_pages_slide_over_the_profile_page_and_back_shows_it_again() {
+fn the_account_pages_stand_over_the_profile_page_and_back_shows_it_again() {
     let env = Env::new(Size::new(SIZE.0, SIZE.1), 1.0, Idiom::Desktop);
     let mut s = Suite::new(env, Cx::deterministic());
     let mut now = 0.0;
@@ -180,7 +212,7 @@ fn the_account_pages_slide_over_the_profile_page_and_back_shows_it_again() {
     run_for(&mut s, &mut now, 500.0);
     assert_eq!(s.form_open(), Some("login"));
     let login = shot(&mut s, &mut now);
-    assert_below(&push, &login, &profile, &tab, "push");
+    assert_stands(&push, &login, &profile, &tab, "push");
 
     assert!(s.back(now));
     let pop = record(&mut s, &mut now, 700.0);

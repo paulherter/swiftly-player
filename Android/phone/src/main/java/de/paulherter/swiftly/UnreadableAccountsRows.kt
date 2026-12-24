@@ -32,22 +32,22 @@ internal fun rememberUnreadableAccounts(app: SwiftlyApplication): UnreadableAcco
         found = try { withContext(Dispatchers.IO) { app.rk.unreadableAccounts() } }
         catch (e: CancellationException) { throw e } catch (_: Exception) { null }
     }
-    return found?.takeIf { it.kinds.isNotEmpty() }
+    return found?.takeIf { it.rows.isNotEmpty() }
 }
 
 /**
  * Phone: the notice, then one greyed row per server; a tap opens that server's sign-in. Stateless: `found` is the core's
- * answer (`needsSignIn`, `unreadableNotice`, `needsSignInLabel`). The notice stays while the rows do (u7-1b: it was
+ * answer (`signInRows`, `unreadableNotice`). The notice stays while the rows do (u7-1b: it was
  * hidden for good after the first tap on a row, although nothing was resolved).
  */
 @Composable
 fun UnreadableAccountsList(found: UnreadableAccounts, signIn: (ServerKind, String?, String?) -> Unit) {
     Column(Modifier.padding(horizontal = Theme.edgeSpacing).padding(bottom = DesignTokens.Touch.SPACE_MD.dp)) {
         found.notice?.let { Text(it, style = Theme.small, color = Theme.fontQuiet, modifier = Modifier.padding(bottom = DesignTokens.Touch.SPACE_SM.dp)) }
-        found.kinds.forEach { raw ->
-            val kind = ServerKind.from(raw)
+        found.rows.forEach { row ->
+            val kind = ServerKind.from(row.kind)
             Box(Modifier.alpha(0.55f)) {
-                ProfileRow(Glyph.Server, kind.displayName, found.label) { signIn(kind, found.addressFor(raw), found.userNameFor(raw)) }
+                ProfileRow(Glyph.Server, kind.displayName, row.under) { signIn(kind, row.address, row.user) }
             }
         }
     }

@@ -138,7 +138,10 @@ fn plex_versions_previews_card_picture_download_and_offline() {
         let out = std::process::Command::new(me)
             .args([
                 "--exact",
-                "plex_versions_previews_card_picture_download_and_offline",
+                &swiftly_test_support::test_name(
+                    module_path!(),
+                    "plex_versions_previews_card_picture_download_and_offline",
+                ),
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -146,6 +149,7 @@ fn plex_versions_previews_card_picture_download_and_offline() {
             .output()
             .expect("child");
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         assert!(
             out.status.success(),
             "{}{}",
@@ -202,6 +206,9 @@ fn plex_versions_previews_card_picture_download_and_offline() {
         ready.trickplay().is_none(),
         "version 2 has no preview index"
     );
+
+    // Plex names no right to convert: like on Apple there is no quality choice in the player.
+    assert_eq!(ready.extra().convert_allowed, Some(false));
 
     // Previews: the first version has a BIF; one picture per sheet number, nothing past the end.
     let first = prepare(PlayRequest {

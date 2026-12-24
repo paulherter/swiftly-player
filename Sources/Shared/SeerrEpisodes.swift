@@ -138,7 +138,7 @@ private struct SeerrEpisodeRow: View {
         #if os(tvOS)
         // **Focusable so the remote can walk down the list** (and the page scrolls with it); a row has no action.
         Button {} label: { content }
-            .buttonStyle(.tvRow(quiet: true))
+            .buttonStyle(.tvRow(quiet: true, tall: true))
             .padding(.horizontal, margin - Look.rowPadding)
             .accessibilityElement(children: .combine)
         #elseif os(macOS)
@@ -169,12 +169,12 @@ private struct SeerrEpisodeRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                 Text(verbatim: "\(episode.number). \(episode.title)")
-                    .font(Look.titleFont).foregroundStyle(Theme.font).lineLimit(2)
+                    .font(Look.titleFont).episodeInk(Theme.font).lineLimit(2)
                 if !episode.meta.isEmpty {
-                    Text(verbatim: episode.meta).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet)
+                    Text(verbatim: episode.meta).font(Theme.small).episodeInk(Theme.fontVeryQuiet, quiet: true)
                 }
                 if let story = episode.overview {
-                    Text(verbatim: story).font(Theme.small).foregroundStyle(Theme.fontQuiet)
+                    Text(verbatim: story).font(Theme.small).episodeInk(Theme.fontQuiet, quiet: true)
                         .lineLimit(Look.storyLines)
                 }
             }
@@ -194,3 +194,13 @@ private struct SeerrEpisodeRow: View {
     }
 }
 
+private extension View {
+    /// The TV's focused row is white, so its words turn dark; elsewhere the row never changes its surface that far.
+    func episodeInk(_ rest: Color, quiet: Bool = false) -> some View {
+        #if os(tvOS)
+        tvRowInk(rest, quiet: quiet)
+        #else
+        foregroundStyle(rest)
+        #endif
+    }
+}

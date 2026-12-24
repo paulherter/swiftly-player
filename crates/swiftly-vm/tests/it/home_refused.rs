@@ -150,6 +150,33 @@ fn a_refused_server_over_stored_rows_ends_in_offline_with_the_rows_still_there()
     assert_eq!(repeated(&sent), Vec::<String>::new(), "retried: {sent:?}");
 }
 
+/// F-341: the page asks again while its notice stands. The try that finds the server ends the notice and fills the page.
+#[test]
+fn the_try_after_the_server_came_back_ends_offline_and_fills_the_page() {
+    let net = Net::new(true);
+    net.offline.store(true, std::sync::atomic::Ordering::SeqCst);
+    let vm = vm(&net, &Arc::new(MemoryStore::new()), false);
+    // The first load and one try of the schedule find nobody.
+    for _ in 0..2 {
+        let before = net.requests();
+        vm.send(HomeIntent::Load);
+        wait("Offline", || {
+            let s = vm.status();
+            net.requests() > before && s.status == Status::Offline && !s.refreshing
+        });
+        assert!(vm.rails().rails.is_empty());
+    }
+
+    net.offline
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    vm.send(HomeIntent::Load);
+    wait("Ready", || {
+        let s = vm.status();
+        s.status == Status::Ready && !s.preview && !s.refreshing
+    });
+    assert!(!vm.rails().rails.is_empty(), "the page is filled");
+}
+
 /// B23: without a connection the titles on this device are the first row, so the page still has something to play;
 /// with a connection that row is not there (the download page lists them).
 #[test]
@@ -188,6 +215,35 @@ fn without_a_connection_the_downloaded_titles_are_the_first_row() {
             .all(|r| r.id != swiftly_vm::DOWNLOADED_RAIL),
         "no download row with a connection"
     );
+}
+
+/// F-53: the server goes away while Start stands loaded. The rows stay as they are until the page asks again (as on the
+/// Mac: nothing polls the server); then the notice's status comes and the downloaded titles lead the rows, and with the
+/// server back they are gone again.
+#[test]
+fn a_server_that_goes_away_later_brings_the_downloaded_row_with_the_next_load() {
+    let net = Net::new(true);
+    let vm = vm(&net, &Arc::new(MemoryStore::new()), false);
+    let film = serde_json::json!({"Id": "d1", "Name": "d1", "Type": "Movie"});
+    vm.set_downloaded(vec![serde_json::from_value(film).unwrap()]);
+    let settled = |want: Status| {
+        vm.send(HomeIntent::Load);
+        wait("the load has ended", || {
+            let s = vm.status();
+            s.status == want && !s.preview && !s.refreshing
+        });
+        vm.rails().rails.iter().map(|r| r.id.clone()).collect()
+    };
+    let before: Vec<String> = settled(Status::Ready);
+    assert!(!before.is_empty());
+    net.offline.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(vm.status().status, Status::Ready, "nothing asked yet");
+    let away: Vec<String> = settled(Status::Offline);
+    assert_eq!(away[0], swiftly_vm::DOWNLOADED_RAIL);
+    assert_eq!(away[1..], before[..], "the loaded rows stay under it");
+    net.offline
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(settled(Status::Ready), before);
 }
 
 /// B23 on Android (`Kern.home` reads the legacy answer): without a connection the downloaded titles lead the rows as
@@ -244,4 +300,58 @@ fn the_legacy_home_answer_leads_with_the_downloaded_titles_offline() {
 
     let without = ask(Vec::new());
     assert!(without["reihen"].as_array().unwrap().is_empty());
+}
+
+/// F-437: three downloaded episodes of one series say which episode a tap plays, in the words of "Weiterschauen"; films and the
+/// picture's shape stay as they are.
+#[test]
+fn the_downloaded_row_names_its_episodes_like_continue_watching() {
+    let film =
+        serde_json::json!({"Id": "f", "Name": "Film", "Type": "Movie", "ProductionYear": 2019});
+    let mut titles: Vec<swiftly_model::Item> = (1..4).map(stored_episode).collect();
+    titles.push(serde_json::from_value(film).unwrap());
+
+    let (transport, _) = refused_server();
+    let vm = vm(&transport, &Arc::new(MemoryStore::new()), false);
+    vm.set_downloaded(titles);
+    vm.send(HomeIntent::Load);
+    wait("Offline", || {
+        let s = vm.status();
+        s.status == Status::Offline && !s.refreshing
+    });
+    let lines = |tiles: &[swiftly_vm::Tile]| -> Vec<(String, Option<String>)> {
+        tiles
+            .iter()
+            .map(|t| (t.title.clone(), t.subtitle.clone()))
+            .collect()
+    };
+    let one = |title: &str, line: &str| (title.to_owned(), Some(line.to_owned()));
+    let want = vec![
+        one("Küstenwache", "S2 · F1"),
+        one("Küstenwache", "S2 · F2"),
+        one("Küstenwache", "S2 · F3"),
+        one("Film", "2019"),
+    ];
+    let rails = vm.rails();
+    assert_eq!(rails.rails[0].id, swiftly_vm::DOWNLOADED_RAIL);
+    assert_eq!(
+        rails.rails[0].kind,
+        swiftly_vm::RailKind::Genre,
+        "a poster row"
+    );
+    assert_eq!(lines(&rails.rails[0].tiles), want);
+    assert_eq!(
+        lines(&vm.tiles(swiftly_vm::DOWNLOADED_RAIL, 0, 4)),
+        want,
+        "beyond the window too"
+    );
+}
+
+/// An episode as a host hands it over from its stored download.
+fn stored_episode(n: i64) -> swiftly_model::Item {
+    serde_json::from_value(
+        serde_json::json!({"Id": format!("e{n}"), "Name": format!("Folge {n}"), "Type": "Episode",
+        "SeriesName": "Küstenwache", "SeriesId": "ser", "ParentIndexNumber": 2, "IndexNumber": n}),
+    )
+    .unwrap()
 }

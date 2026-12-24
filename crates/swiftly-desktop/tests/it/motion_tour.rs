@@ -141,8 +141,8 @@ fn start_loading_tour_pulses_the_placeholders() {
     let mut s = HomeScreen::new(env(), Cx::deterministic(), Scenario::Loading);
     let (mut now, mut changed, mut last) = (0.0_f64, 0_usize, 0.0_f64);
     run!(s, now, changed, last, 2000.0);
-    // The placeholders pulse: the picture changes for as long as the page waits.
-    verdict("start loading", changed, &[Id::Pulse]);
+    // The placeholders breathe on the Mac skeleton's 1.4 s period: the picture changes for as long as the page waits.
+    verdict("start loading", changed, &[Id::Skeleton]);
 }
 
 #[test]
@@ -167,7 +167,16 @@ fn library_tour() {
 
 #[test]
 fn detail_tour() {
-    let mut s = DetailScreen::new(env(), Cx::deterministic(), Scenario::Ready);
+    // The Catalyst page (the port) keeps its first rails of tiles low (the hero's title column, the 52 pt play row and the
+    // description come first), below the pointer walk's reach in a 800 pt window: the tour walks a taller window, as it would
+    // after the page was scrolled.
+    const SIZE: (f32, f32) = (1280.0, 1500.0);
+    let mut s = DetailScreen::new(
+        Env::new(Size::new(SIZE.0, SIZE.1), 1.0, Idiom::Desktop),
+        Cx::deterministic(),
+        Scenario::Ready,
+    );
+    s.open(0.0);
     content_tour!(
         "detail",
         s,
@@ -182,7 +191,16 @@ fn detail_tour() {
 
 #[test]
 fn series_tour() {
-    let mut s = SeriesScreen::new(env(), Cx::deterministic(), Scenario::Ready);
+    // The Catalyst page (the port) keeps its first rails of tiles low (the hero's title column, the 52 pt play row and the
+    // description come first), below the pointer walk's reach in a 800 pt window: the tour walks a taller window, as it would
+    // after the page was scrolled.
+    const SIZE: (f32, f32) = (1280.0, 1500.0);
+    let mut s = SeriesScreen::new(
+        Env::new(Size::new(SIZE.0, SIZE.1), 1.0, Idiom::Desktop),
+        Cx::deterministic(),
+        Scenario::Ready,
+    );
+    s.open(0.0);
     content_tour!(
         "series",
         s,
@@ -215,7 +233,7 @@ fn settings_tour_includes_choice_list_and_the_confirmation_sheet() {
     }
     s.pointer_leave(now);
     run!(s, now, changed, last, 300.0);
-    // A choice list opens and closes (the dropdown panel, `leap`).
+    // A choice list opens and closes (the list under its row, `leap`).
     s.open_page("playback");
     run!(s, now, changed, last, 500.0);
     // The Wiedergabe page draws the core tree: its first row is the Qualität choice.
@@ -224,7 +242,7 @@ fn settings_tour_includes_choice_list_and_the_confirmation_sheet() {
     run!(s, now, changed, last, 600.0);
     s.back(now);
     run!(s, now, changed, last, 600.0);
-    // Turning downloads off asks first: the sheet slides down, a choice slides it back up.
+    // Turning downloads off asks first: the question is the app's box, it grows with `menu` (`MenuHost.swift`).
     s.open_page("general");
     run!(s, now, changed, last, 500.0);
     let key = s
@@ -248,7 +266,7 @@ fn settings_tour_includes_choice_list_and_the_confirmation_sheet() {
         .send(SettingsIntent::ConfirmDisableDownloads { delete: false })
         .unwrap_or_default();
     run!(s, now, changed, last, 700.0);
-    verdict("settings", changed, &[Id::Float, Id::SheetNative, Id::Leap]);
+    verdict("settings", changed, &[Id::Float, Id::Menu, Id::Leap]);
 }
 
 #[test]
@@ -257,7 +275,7 @@ fn player_tour() {
     let mut s = PlayerScreen::new(env(), Cx::deterministic(), PlayerScenario::Playing, 0.0);
     let (mut now, mut changed, mut last) = (0.0_f64, 0_usize, 0.0_f64);
     run!(s, now, changed, last, 1000.0);
-    // The controls come with the pointer and go after 4 s idle (fade in easeOut 0.18, out easeInOut 0.34).
+    // The controls come with the pointer (`motion.select`) and go after 4 s idle (`motion.emphasized`).
     s.pointer_move(SIZE.0 * 0.5, SIZE.1 * 0.5, now);
     run!(s, now, changed, last, 600.0);
     for i in 0..10 {
@@ -265,12 +283,12 @@ fn player_tour() {
         run!(s, now, changed, last, 100.0);
     }
     run!(s, now, changed, last, 5500.0);
-    // The rail buttons light up under the pointer (`timeFloat`).
+    // Along the top right buttons: they keep their size and glass, only their tips show.
     for i in 0..14 {
         s.pointer_move(SIZE.0 - 60.0 - 40.0 * i as f32, 44.0, now);
         run!(s, now, changed, last, 120.0);
     }
-    // Skip indicator, volume, mute, pause, fullscreen, layers.
+    // The jump mark and the bar (`motion.toggle`), volume, mute, pause, fullscreen.
     s.pointer_move(SIZE.0 * 0.5, SIZE.1 * 0.5, now);
     run!(s, now, changed, last, 400.0);
     for key in [
@@ -289,13 +307,19 @@ fn player_tour() {
         let _ = s.key(key, now);
         run!(s, now, changed, last, 350.0);
     }
-    // The volume compartment: the wheel over the speaker opens it (width 0 to 96), it closes on its own.
+    // The wheel over the speaker.
     s.volume_wheel(SIZE.0 - 330.0, 44.0, -3.0, false, now);
     run!(s, now, changed, last, 600.0);
     run!(s, now, changed, last, 2500.0);
-    // Layers: the track list opens and closes (easeInOut 0.2).
+    // The full-screen menu comes on `motion.sheet` and leaves on its exit; a row lights up under the pointer
+    // (`motion.quick`).
     let _ = s.key(PlayerKey::Char('t'), now);
     run!(s, now, changed, last, 600.0);
+    let [x, y, w, h] = s.frame_of("pm:0").expect("the menu's first entry");
+    s.pointer_move(x + w / 2.0, y + h / 2.0, now);
+    run!(s, now, changed, last, 300.0);
+    s.pointer_move(4.0, SIZE.1 - 4.0, now);
+    run!(s, now, changed, last, 300.0);
     let _ = s.key(PlayerKey::Escape, now);
     run!(s, now, changed, last, 600.0);
     verdict(
@@ -304,9 +328,9 @@ fn player_tour() {
         &[
             Id::ControlsIn,
             Id::ControlsOut,
-            Id::SkipDisplay,
-            Id::VolumeOpen,
-            Id::PlayerLayer,
+            Id::Toggle,
+            Id::Sheet,
+            Id::SheetExit,
             Id::Float,
         ],
     );

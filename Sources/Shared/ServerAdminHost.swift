@@ -83,6 +83,7 @@ final class ManagementEntryFlow {
             if let key, scoped.store(nil, for: key, current: model.session?.accountKey) { Self.remembered[key] = nil; Self.store(nil, key) }
             return
         }
+        await model.seerr.start.wait()
         let hub = model.seerr.hub
         if await SeerrConnectionLists.ready(model, hub: hub) { _ = try? await hub.refreshCounts() }
         let next = hub.profileEntry(serverKind: account.serverKind, isAdministrator: administrator)
@@ -90,6 +91,35 @@ final class ManagementEntryFlow {
         guard let key, scoped.store(next, for: key, current: model.session?.accountKey) else { return }
         Self.remembered[key] = next
         Self.store(next, key)
+    }
+
+    /// Keeps the row's number current while the page is on screen (after ``load``).
+    func follow(_ model: AppModel) async {
+        guard let key = model.session?.accountKey else { return }
+        await Self.changes(model) { next in
+            guard self.scoped.store(next, for: key, current: model.session?.accountKey) else { return }
+            Self.remembered[key] = next
+            Self.store(next, key)
+        }
+    }
+
+    /// Hands over the core's entry now and after every change of its counts or rights (a verdict, a withdrawal, a new
+    /// request), until the task is cancelled or the account or the connection is another one.
+    static func changes(_ model: AppModel, _ apply: (SwiftlyCore.ProfileEntry) -> Void) async {
+        guard let account = AppCore.shared.account(model.session) else { return }
+        let key = model.session?.accountKey
+        let administrator = await ServerAdminAccess.shared.resolve(model.session)
+        await model.seerr.start.wait()
+        let hub = model.seerr.hub
+        while !Task.isCancelled, model.session?.accountKey == key, hub === model.seerr.hub {
+            // Version first, entry second: a change between the two is not missed.
+            let seen = hub.version()
+            // A connection that is not signed in would take the Seerr sections away: what stands stays.
+            if hub.available(), let next = hub.profileEntry(serverKind: account.serverKind, isAdministrator: administrator) {
+                apply(next)
+            }
+            guard (try? await hub.changed(seen: seen)) != nil else { return }
+        }
     }
 }
 

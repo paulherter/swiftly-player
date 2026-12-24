@@ -43,6 +43,7 @@ object TvImageTick {
         val rate = raw ?: return null
         if (rate <= 1 || rate >= 250) return null
         measured = rate
+        de.paulherter.swiftly.AppLog.writeOut("[Bildrate] TV: Datei ${"%.3f".format(rate)} fps (Versuch $attempts)")
         return rate
     }
 
@@ -97,6 +98,7 @@ object TvImageTick {
         window.attributes = parameter
         setMode = target.modeId
         demanded = rate
+        de.paulherter.swiftly.AppLog.writeOut("[Bildrate] TV: Anzeigemodus ${target.modeId} (${target.refreshRate} Hz) fuer ${"%.3f".format(rate)} fps")
     }
 
     /** Back to the mode used for the UI; only if something was actually set. */

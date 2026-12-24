@@ -4,6 +4,7 @@
 
 use crate::home::{self, Form};
 use crate::tile_menu::{self, Cx as TCx, Entry};
+use std::rc::Rc;
 use swiftly_design::tokens_generated::color;
 use swiftly_layout::{Align, Alignment, EdgeInsets, Point};
 use swiftly_motion::Os;
@@ -58,14 +59,14 @@ pub fn hint_for(os: Os, key: &str, shift: bool) -> String {
 const ROW: &str = "ctxm.";
 const DEVICE_ROW: &str = "ctxd.";
 
-/// The open tile context menu of one screen: the entries come from [`tile_menu::entries`] (the Mac's eleven), drawn as a
-/// small anchored panel with the Mac's shortcuts.
+/// The open tile context menu of one screen: the entries come from [`tile_menu::entries`], drawn as a small
+/// anchored panel.
 #[derive(Clone, Default, PartialEq)]
 pub struct TileMenu {
     ctl: MenuController,
     id: Option<String>,
     entries: Vec<Entry>,
-    /// Whether the title was on the watchlist when the menu opened (the row said "Nicht mehr merken").
+    /// Whether the title was on the watchlist when the menu opened (the row said "Gemerkt").
     favourite: bool,
     /// The devices of an open "Abspielen auf \u{2026}" list: id and name, in row order.
     devices: Vec<(String, String)>,
@@ -116,16 +117,7 @@ impl TileMenu {
         p: Point,
         keyboard: bool,
     ) {
-        let rows = devices
-            .iter()
-            .enumerate()
-            .map(|(i, (_, name))| {
-                popover::MenuEntry::Item(popover::MenuItem::new(
-                    Action::from(format!("{DEVICE_ROW}{i}").as_str()),
-                    name.clone(),
-                ))
-            })
-            .collect();
+        let rows = device_menu(devices, DEVICE_ROW);
         self.ctl.open(rows, Anchor::Pointer(p), 0.0, keyboard);
         self.id = Some(title.to_owned());
         self.entries = Vec::new();
@@ -214,15 +206,24 @@ impl TileMenu {
     }
 }
 
-/// The two history arrows (`NavArrows`, Mac `MacComponents.swift:888`): two 30 x 28 buttons 2 apart at the left edge (20),
-/// vertically centred in the 52 pt strip, chevrons 16/500, hover surface radius 6, disabled ones at 35 %.
+/// Whether the two history arrows are drawn. The Catalyst Mac app has none (a page has its own back button on its top row), so
+/// they stay off; the key and mouse-button history still works.
+pub const ARROWS_SHOWN: bool = false;
+
+/// The two history arrows (`NavArrows`, Mac `MacComponents.swift:888`): two 30 x 28 buttons side by side (`HStack(spacing: 0)`,
+/// `MacComponents.swift:197`) at the left edge (20), vertically centred in the 52 pt strip, chevrons 16/500, hover surface
+/// radius 6, disabled ones at 35 %.
 pub struct NavArrows {
-    ui: Ui<(bool, bool)>,
+    ui: Ui<(bool, bool, u32)>,
 }
 
-/// Where the arrows sit: `(x, y, w, h)` in window points (`MainView.swift:154`: the content column starts after the 220 pt sidebar and its 1 pt edge, the pair sits 20 pt in and is
-/// centred in the 52 pt row: 241, 12).
-pub const ARROWS_RECT: [f32; 4] = [241.0, 12.0, 62.0, 28.0];
+/// Where the arrows sit: `(x, y, w, h)` in window points (`MainView.swift:173-204`: the content column starts right after the
+/// sidebar (no edge column), the pair sits `Spacing.page` = 20 pt in and is centred in the 52 pt row: 240, 12 with the open
+/// 220 pt sidebar). The column moves with the sidebar when it is folded away ([`crate::sidebar_width`]); the Mac's extra 78 pt
+/// for the traffic lights do not exist here (the window buttons stand at the right edge).
+pub fn arrows_rect() -> [f32; 4] {
+    [crate::sidebar_width::width() + 20.0, 12.0, 60.0, 28.0]
+}
 
 fn arrow(
     icons: &swiftly_ui::icons::Icons,
@@ -231,7 +232,8 @@ fn arrow(
     key: &str,
     enabled: bool,
 ) -> Node {
-    let c = Color::new(1.0, 1.0, 1.0, 1.0);
+    // `Theme.font` (`MacComponents.swift:219`): text.primary (245, 245, 247), not pure white; the disabled one is it at 35 %.
+    let c = swiftly_ui::components::color(swiftly_design::tokens_generated::color::TEXT_PRIMARY);
     let hover = Color::new(1.0, 1.0, 1.0, feel::HOVER_SURFACE_ALPHA);
     let n = icons
         .node(name, 16.0, true, c)
@@ -256,10 +258,10 @@ impl NavArrows {
     pub fn new(env: Env, cx: Cx) -> NavArrows {
         let icons = swiftly_ui::icons::Icons::new(&cx, env.scale);
         let ui = Ui::new(
-            move |p: &(bool, bool), _env: &Env, _cx: &Cx| {
+            move |p: &(bool, bool, u32), _env: &Env, _cx: &Cx| {
                 let row = Node::hstack(
                     Align::Center,
-                    Some(2.0),
+                    Some(0.0),
                     vec![
                         arrow(
                             &icons,
@@ -278,11 +280,11 @@ impl NavArrows {
                     ],
                 );
                 home::fill_frame(
-                    row.padding(home::ins(ARROWS_RECT[1], ARROWS_RECT[0], 0.0, 0.0)),
+                    row.padding(home::ins(12.0, f32::from_bits(p.2) + 20.0, 0.0, 0.0)),
                     Alignment::TOP_LEADING,
                 )
             },
-            (false, false),
+            (false, false, crate::sidebar_width::OPEN.to_bits()),
             env,
             cx,
         );
@@ -301,7 +303,10 @@ impl NavArrows {
 
     /// Whether `(x, y)` is on an arrow.
     pub fn hits(x: f32, y: f32) -> bool {
-        let r = ARROWS_RECT;
+        if !ARROWS_SHOWN {
+            return false;
+        }
+        let r = arrows_rect();
         x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]
     }
 
@@ -317,10 +322,10 @@ impl NavArrows {
 
     /// A click at `(x, y)`: `Some(true)` for back, `Some(false)` for forward.
     pub fn click(&mut self, x: f32, _y: f32, _now: f64) -> Option<bool> {
-        // Two 30 pt buttons 2 apart: the geometry decides, the `Ui` only draws and tracks hover. It never sees the press,
+        // Two 30 pt buttons side by side: the geometry decides, the `Ui` only draws and tracks hover. It never sees the press,
         // so the tooltip is hidden here, as AppKit hides a help tag on mouse down.
         self.ui.dismiss_tooltip();
-        Some(x < ARROWS_RECT[0] + 31.0)
+        Some(x < arrows_rect()[0] + 30.0)
     }
 
     /// The tooltip to draw at `now`, with the rectangle of the arrow it belongs to (tests).
@@ -331,9 +336,341 @@ impl NavArrows {
 
     /// The arrows over the page at `now`, with what the history allows.
     pub fn frame(&mut self, can: (bool, bool), now: f64) -> (DrawList, bool) {
-        self.ui.set_parts(can);
+        self.ui
+            .set_parts((can.0, can.1, crate::sidebar_width::width().to_bits()));
         let list = self.ui.frame(now);
         (list, self.ui.needs_frame())
+    }
+}
+
+/// What a click on the top row did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopTap {
+    /// Focus here. Only the first committed text opens Search.
+    Search,
+    /// The profile picture: the profile and settings.
+    Profile,
+}
+
+/// The search field and the profile picture of a root page's top row (`PadTopSearch` in `MainView.swift:191-202`,
+/// `TopSearch.swift`): the field fills the row after the arrows (12 apart), the picture is 42 at its end, 12 from the
+/// field, both on the 52 pt strip's centre line. The Mac's right margin is `Theme.edgeSpacing` (36); here the window
+/// buttons stand at the right edge, so the row ends before them (see [`TopRow::right_edge`]).
+pub struct TopRow {
+    ui: Ui<TopRowParts>,
+    pub(crate) field: swiftly_ui::field::FieldState,
+    hub: crate::hub::HubSlot,
+    width: f32,
+    live: bool,
+}
+
+/// What the top row draws (its `Ui` input).
+#[derive(Clone, PartialEq)]
+struct TopRowParts {
+    field: swiftly_ui::field::FieldView,
+    accessibility: swiftly_ui::a11y::A11yNode,
+    card: Card,
+    width: f32,
+    /// Where the arrows start (they move with the sidebar, see [`arrows_rect`]).
+    arrows_x: f32,
+    pictures: u64,
+    /// The Search page draws the live field itself (in its own picture, so typing and the caret stay there): the row
+    /// keeps the place and draws the picture only.
+    live: bool,
+}
+
+/// The field's height (`SwiftlyTokens.Size.searchField`).
+pub(crate) const TOP_FIELD_H: f32 = 48.0;
+/// The profile picture in the top row (`SwiftlyTopSearch.avatarTopBar`).
+const TOP_AVATAR: f32 = 42.0;
+/// Gap between arrows, field and picture (`Spacing.md`).
+const TOP_GAP: f32 = 12.0;
+/// The Mac's margin right of the picture (`Theme.edgeSpacing`).
+const TOP_MARGIN: f32 = 28.0;
+
+/// `swiftlyGlass(.chip, in: Capsule())` (`Glass.swift`): the one shared glass at the chip recipe; the rim is [`glass_rim`].
+pub(crate) fn glass_chip(radius: f32) -> Node {
+    swiftly_ui::components::shared_glass(&swiftly_design::look_generated::glass::CHIP, radius)
+}
+
+/// The glass of a round control or a pill on a page (`swiftlyGlass(.knopf, in: Capsule())`) with its rim. Over a film the player
+/// has its own (`components::video_glass`).
+pub(crate) fn knob_glass(height: f32) -> Node {
+    swiftly_ui::components::glass_surface(
+        &swiftly_design::look_generated::glass::KNOPF,
+        height,
+        height / 2.0,
+    )
+}
+
+/// [`knob_glass`] that lights up while held.
+pub(crate) fn button_glass(height: f32) -> Node {
+    swiftly_ui::components::glass_button(
+        &swiftly_design::look_generated::glass::KNOPF,
+        height,
+        height / 2.0,
+    )
+}
+
+/// The rim of small glass as a capsule ([`swiftly_ui::components::glass_rim`]).
+pub(crate) fn glass_rim(height: f32) -> Node {
+    glass_rim_radius(height, height / 2.0)
+}
+
+/// [`glass_rim`] around a rounded rectangle of corner `radius` instead of a capsule (the Looks modal's segmented control:
+/// `swiftlyGlass(.chip, in: RoundedRectangle(cornerRadius: menuRow))`).
+pub(crate) fn glass_rim_radius(height: f32, radius: f32) -> Node {
+    swiftly_ui::components::glass_rim(&swiftly_design::look_generated::glass::CHIP, height, radius)
+}
+
+const TOP_HINT: &str = "Filme, Serien und Folgen";
+
+fn empty_field() -> swiftly_ui::field::FieldState {
+    swiftly_ui::field::FieldState::new(swiftly_text::TextEditor::single_line())
+}
+
+fn top_accessibility(field: &swiftly_ui::field::FieldState) -> swiftly_ui::a11y::A11yNode {
+    field.a11y(
+        "top.search",
+        swiftly_l10n::tr("Suche"),
+        swiftly_l10n::tr(TOP_HINT),
+    )
+}
+
+impl TopRow {
+    /// The text area of the field with the keyboard (`[x, y, w, h]`), for the pointer.
+    pub(crate) fn field_area(&self) -> Option<[f32; 4]> {
+        self.ui.frame_of(swiftly_ui::field::CONTENT_KEY)
+    }
+
+    pub(crate) fn focus_field(&mut self, x: f32, y: f32, now: f64) {
+        if let Some([left, top, w, h]) = self.ui.frame_of("field.clear")
+            && (left..left + w).contains(&x)
+            && (top..top + h).contains(&y)
+        {
+            let _ = self.take_field();
+        }
+        self.field.set_focused(true, now);
+    }
+
+    pub(crate) fn take_field(&mut self) -> swiftly_ui::field::FieldState {
+        std::mem::replace(&mut self.field, empty_field())
+    }
+
+    pub(crate) fn ime_state(&self, now: f64) -> crate::ime::ImeState {
+        let view = self.field.view(swiftly_l10n::tr(TOP_HINT), false, now);
+        let area = self
+            .ui
+            .frame_of(swiftly_ui::field::CONTENT_KEY)
+            .map(|origin| {
+                crate::ime::anchor(
+                    origin,
+                    swiftly_ui::field::candidate_rect(
+                        self.ui.cx(),
+                        &view,
+                        &crate::browse::search_look_mac(),
+                    ),
+                )
+            });
+        crate::ime::ImeState {
+            allowed: self.field.focused,
+            password: false,
+            area,
+        }
+    }
+
+    /// A top row for `env`.
+    pub fn new(env: Env, cx: Cx) -> TopRow {
+        let icons = swiftly_ui::icons::Icons::new(&cx, env.scale);
+        let hub = crate::hub::HubSlot::default();
+        let hub2 = Rc::clone(&hub);
+        let field = empty_field();
+        let ui = Ui::new(
+            move |p: &TopRowParts, _env: &Env, cx: &Cx| {
+                crate::hub::HubSlotExt::begin_build(&hub2);
+                let field = crate::browse::search_field_mac(cx, &icons, &p.field)
+                    .flex_frame(swiftly_layout::FlexFrame {
+                        max_w: Some(f32::INFINITY),
+                        align: Some(Alignment::LEADING),
+                        ..swiftly_layout::FlexFrame::default()
+                    })
+                    .on_tap(Action::from("field.focus"))
+                    .a11y(p.accessibility.clone())
+                    .key("top.search");
+                let letter = || {
+                    home::text(
+                        cx,
+                        &p.card.initial(),
+                        swiftly_design::TextStyle {
+                            size: 17.0,
+                            weight: 600,
+                            tracking: 0.0,
+                            uppercase: false,
+                        },
+                        color::SURFACE_BASE,
+                        Some(1),
+                        swiftly_text::Align::Center,
+                    )
+                };
+                let face = crate::hub::avatar_node(&hub2, p.card.picture(), TOP_AVATAR, letter)
+                    .frame(Some(TOP_AVATAR), Some(TOP_AVATAR), Alignment::CENTER)
+                    .background(
+                        Node::rect(color(crate::look_glow::accent()), TOP_AVATAR / 2.0),
+                        Alignment::CENTER,
+                    )
+                    // `SwiftlyAvatar`'s ring (`Switcher.swift:112`): `.overlay { Circle().strokeBorder(Theme.margin, 1) }`, drawn
+                    // OVER the picture (a stroke painted on the picture's own box lay under it and showed nothing).
+                    .overlay(
+                        Node::rect(Color::new(0.0, 0.0, 0.0, 0.0), TOP_AVATAR / 2.0)
+                            .paint(swiftly_ui::Paint::Stroke {
+                                color: color(color::BORDER_EDGE),
+                                width: 1.0,
+                                radius: TOP_AVATAR / 2.0,
+                            })
+                            .frame(Some(TOP_AVATAR), Some(TOP_AVATAR), Alignment::CENTER),
+                        Alignment::CENTER,
+                    )
+                    .a11y(swiftly_ui::a11y::A11yNode::new(
+                        "",
+                        swiftly_ui::a11y::Role::Button,
+                        swiftly_l10n::tr("Profil"),
+                    ))
+                    .key("top.profile")
+                    .hover_grow();
+                // The Search page draws the live field itself, but the row keeps the field's 48 pt height: the picture stays
+                // centred on `TOP_CENTER` (a spacer alone made the row 42 high and the picture 3 pt too high).
+                let field = if p.live { Node::spacer() } else { field };
+                let row = Node::hstack(Align::Center, Some(TOP_GAP), vec![field, face]).frame(
+                    None,
+                    Some(TOP_FIELD_H),
+                    Alignment::CENTER,
+                );
+                let left = p.arrows_x - 20.0 + TOP_MARGIN;
+                let right = TopRow::right_edge_for(p.width);
+                home::fill_frame(
+                    row.padding(home::ins(
+                        TOP_CENTER - TOP_FIELD_H / 2.0,
+                        left,
+                        0.0,
+                        p.width - right,
+                    )),
+                    Alignment::TOP_LEADING,
+                )
+            },
+            TopRowParts {
+                field: field.view(swiftly_l10n::tr(TOP_HINT), false, 0.0),
+                accessibility: top_accessibility(&field),
+                card: Card::Hidden,
+                width: env.size.w,
+                arrows_x: crate::sidebar_width::OPEN + 20.0,
+                pictures: 0,
+                live: false,
+            },
+            env,
+            cx,
+        );
+        TopRow {
+            field,
+            ui,
+            hub,
+            width: env.size.w,
+            live: false,
+        }
+    }
+
+    /// The trailing page inset in the client area, independent of the window manager.
+    fn right_edge_for(width: f32) -> f32 {
+        width - TOP_MARGIN
+    }
+
+    /// The picture hub the profile picture loads through.
+    pub fn attach(&mut self, hub: Rc<crate::hub::ImageHub>) {
+        crate::hub::HubSlotExt::attach(&self.hub, hub);
+    }
+
+    /// A new window size.
+    pub fn set_env(&mut self, env: Env) {
+        self.width = env.size.w;
+        self.ui.set_env(env);
+    }
+
+    /// The Search page's live field takes the place of the row's field (`MainView.swift:194`).
+    pub fn set_live(&mut self, live: bool) {
+        self.live = live;
+    }
+
+    /// Where the field stands in a window `width` wide, `(x, y, w, h)` in window points.
+    pub(crate) fn field_rect_for(width: f32) -> [f32; 4] {
+        let x = arrows_rect()[0] - 20.0 + TOP_MARGIN;
+        let end = Self::right_edge_for(width) - TOP_AVATAR - TOP_GAP;
+        [
+            x,
+            TOP_CENTER - TOP_FIELD_H / 2.0,
+            (end - x).max(0.0),
+            TOP_FIELD_H,
+        ]
+    }
+
+    fn field_rect(&self) -> [f32; 4] {
+        let x = arrows_rect()[0] - 20.0 + TOP_MARGIN;
+        let end = Self::right_edge_for(self.width) - TOP_AVATAR - TOP_GAP;
+        [
+            x,
+            TOP_CENTER - TOP_FIELD_H / 2.0,
+            (end - x).max(0.0),
+            TOP_FIELD_H,
+        ]
+    }
+
+    fn face_rect(&self) -> [f32; 4] {
+        [
+            Self::right_edge_for(self.width) - TOP_AVATAR,
+            TOP_CENTER - TOP_AVATAR / 2.0,
+            TOP_AVATAR,
+            TOP_AVATAR,
+        ]
+    }
+
+    /// Where the field and the picture sit, `(x, y, w, h)` in window points (tests).
+    #[doc(hidden)]
+    pub fn rects(&self) -> ([f32; 4], [f32; 4]) {
+        (self.field_rect(), self.face_rect())
+    }
+
+    /// What `(x, y)` is on.
+    pub fn hit(&self, x: f32, y: f32) -> Option<TopTap> {
+        let inside = |r: [f32; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
+        if inside(self.face_rect()) {
+            Some(TopTap::Profile)
+        } else if inside(self.field_rect()) {
+            Some(TopTap::Search)
+        } else {
+            None
+        }
+    }
+
+    /// What a screen reader gets for the field and the picture.
+    pub fn a11y_nodes(&self) -> Vec<swiftly_ui::a11y::A11yNode> {
+        self.ui.a11y_nodes()
+    }
+
+    /// The row over the page at `now`.
+    pub fn frame(&mut self, now: f64) -> (DrawList, bool) {
+        use crate::hub::HubSlotExt;
+        self.hub.open();
+        self.hub.frame(now);
+        self.ui.set_parts(TopRowParts {
+            field: self.field.view(swiftly_l10n::tr(TOP_HINT), false, now),
+            accessibility: top_accessibility(&self.field),
+            card: card(),
+            width: self.width,
+            arrows_x: arrows_rect()[0],
+            pictures: self.hub.stamp(),
+            live: self.live,
+        });
+        let mut list = self.ui.frame(now);
+        self.hub.finish(&mut list);
+        (list, self.ui.needs_frame() || self.hub.busy())
     }
 }
 
@@ -348,18 +685,14 @@ pub enum Strip {
     Tile,
 }
 
-/// The short messages at the bottom centre of the content (the Mac's `SharedError` and `TileMessageStrip`, both drawn as a
-/// `HintStrip`): a capsule 34 high on `raised` with a 1 px `margin` border, 20 pt above the bottom edge, at most one per
-/// [`Strip`], stacked 10 pt apart. A click on one or four seconds withdraws that one. They show what failed where no
-/// screen of its own can say it (a title whose plan the server refused).
+/// The short messages at the top of the content (`SwiftlyToast`), at most one per [`Strip`], one under the other. Its time
+/// withdraws one; a click goes through to the page under it (`allowsHitTesting`). They show what failed where no screen of
+/// its own can say it (a title whose plan the server refused).
 pub struct HintBar {
     ui: Ui<Vec<(Strip, String)>>,
     /// The strips in view with the time each appeared (ms).
     strips: Vec<(Strip, String, f64)>,
 }
-
-/// How long a strip stays, in ms (`TileMessageStrip`: 4 s).
-pub const HINT_MS: f64 = 4000.0;
 
 fn strip_key(s: Strip) -> &'static str {
     match s {
@@ -372,39 +705,12 @@ impl HintBar {
     /// A strip for a content area of `env`.
     pub fn new(env: Env, cx: Cx) -> HintBar {
         let ui = Ui::new(
-            move |p: &Vec<(Strip, String)>, env: &Env, cx: &Cx| {
-                let lk = crate::detail_screen::look(env);
-                let kids: Vec<Node> = p
-                    .iter()
-                    .map(|(kind, m)| {
-                        crate::detail_screen::txt(
-                            cx,
-                            m,
-                            crate::detail_screen::weight(lk.body, 15.0, 400),
-                            color::TEXT_PRIMARY,
-                            Some(1),
-                        )
-                        .padding(home::ins(0.0, 14.0, 0.0, 14.0))
-                        .frame(None, Some(34.0), Alignment::CENTER)
-                        .background(
-                            Node::rect(color(color::SURFACE_RAISED), 17.0).paint(
-                                swiftly_ui::Paint::Stroke {
-                                    color: color(color::SURFACE_FOCUS),
-                                    width: 1.0,
-                                    radius: 17.0,
-                                },
-                            ),
-                            Alignment::CENTER,
-                        )
-                        .key(strip_key(*kind))
-                        .appear_from(0.97, 0.0)
-                        .exit_to(0.97, 0.0)
-                    })
-                    .collect();
-                home::fill_frame(
-                    Node::vstack(Align::Center, Some(10.0), kids)
-                        .padding(home::ins(0.0, 0.0, 20.0, 0.0)),
-                    Alignment::BOTTOM,
+            |p: &Vec<(Strip, String)>, _: &Env, cx: &Cx| {
+                use swiftly_ui::components::{toast, toast_layer};
+                toast_layer(
+                    p.iter()
+                        .map(|(kind, m)| toast(cx, m, strip_key(*kind)))
+                        .collect(),
                 )
             },
             Vec::new(),
@@ -432,7 +738,7 @@ impl HintBar {
         );
     }
 
-    /// Shows `text` in the tile strip from `now` (a new text replaces the one in view and restarts the four seconds).
+    /// Shows `text` in the tile strip from `now` (a new text replaces the one in view and restarts its time).
     pub fn show(&mut self, text: &str, now: f64) {
         self.show_in(Strip::Tile, text, now);
     }
@@ -450,19 +756,6 @@ impl HintBar {
         self.publish();
     }
 
-    /// Withdraws the strip at `(x, y)` (content points); whether there was one.
-    pub fn tap(&mut self, x: f32, y: f32) -> bool {
-        let hit = self
-            .strips
-            .iter()
-            .map(|s| s.0)
-            .find(|k| self.hits_strip(*k, x, y));
-        let Some(kind) = hit else { return false };
-        self.strips.retain(|s| s.0 != kind);
-        self.publish();
-        true
-    }
-
     /// The text in the tile strip.
     pub fn text(&self) -> Option<&str> {
         self.text_in(Strip::Tile)
@@ -476,21 +769,11 @@ impl HintBar {
             .map(|s| s.1.as_str())
     }
 
-    fn hits_strip(&self, kind: Strip, x: f32, y: f32) -> bool {
-        self.ui
-            .frame_of(strip_key(kind))
-            .is_some_and(|f| x >= f[0] && x <= f[0] + f[2] && y >= f[1] && y <= f[1] + f[3])
-    }
-
-    /// Whether `(x, y)` (content points) is on a strip.
-    pub fn hits(&self, x: f32, y: f32) -> bool {
-        self.strips.iter().any(|s| self.hits_strip(s.0, x, y))
-    }
-
     /// The strips over the content at `now`, and whether they still want frames.
     pub fn frame(&mut self, now: f64) -> (DrawList, bool) {
-        if self.strips.iter().any(|s| now - s.2 >= HINT_MS) {
-            self.strips.retain(|s| now - s.2 < HINT_MS);
+        let over = |s: &(Strip, String, f64)| now - s.2 >= swiftly_ui::components::toast_ms(&s.1);
+        if self.strips.iter().any(over) {
+            self.strips.retain(|s| !over(s));
             self.publish();
         }
         let list = self.ui.frame(now);
@@ -503,141 +786,121 @@ impl HintBar {
 pub enum CardTap {
     /// "Discord beitreten": open the invitation and close the card.
     Join,
-    /// The X: close the card.
+    /// "Abbrechen" or a click beside the card: close it.
     Close,
 }
 
-/// The hint about the Discord after a few finished titles (`RootView.swift:110`, `DiscordHint`): a 320 pt card at the
-/// bottom right of the content, 20 pt in, `raised` with a 1 px `margin` border, title and X, two lines of text and the
-/// primary button. The Mac shows it 1.5 s after the player closed and never while a player is open.
+/// The hint about the Discord after a few finished titles (`DiscordHint.swift`): the app's menu box under the pointer with
+/// the title, two lines of text, the row that joins and the way out. A click beside it closes it. It shows 1.5 s after the
+/// player closed and never while a player is open.
 pub struct DiscordCard {
-    ui: Ui<bool>,
+    ui: Ui<DiscordShown>,
+    parts: DiscordShown,
+}
+
+/// Whether the card is in view, and the spot it hangs at (`None`: the middle of the window).
+#[derive(Clone, Copy, Default, PartialEq)]
+struct DiscordShown {
     open: bool,
+    at: Option<(f32, f32)>,
 }
 
 /// Delay between the player closing and the card showing, in ms (`RootView.swift:87`).
 pub const DISCORD_CARD_DELAY_MS: f64 = 1500.0;
 
 impl DiscordCard {
-    /// A card for a content area of `env`.
+    /// A card for a window of `env`.
     pub fn new(env: Env, cx: Cx) -> DiscordCard {
         let icons = swiftly_ui::icons::Icons::new(&cx, env.scale);
         let ui = Ui::new(
-            move |p: &bool, env: &Env, cx: &Cx| {
-                let lk = crate::detail_screen::look(env);
-                let txt = crate::detail_screen::txt;
-                let weight = crate::detail_screen::weight;
-                let mut kids = Vec::new();
-                if *p {
-                    let title = txt(
+            move |p: &DiscordShown, env: &Env, cx: &Cx| {
+                let sheet = p.open.then(|| {
+                    let f = crate::forms::fm(env);
+                    let mut sheet = crate::load_panel::ClickSheet::new(
                         cx,
                         swiftly_l10n::tr("Swiftly hat einen Discord"),
-                        weight(lk.body, 17.0, 600),
-                        color::TEXT_PRIMARY,
-                        Some(1),
-                    );
-                    let close = icons
-                        .node("x", 12.0, true, color(color::TEXT_SECONDARY))
-                        .frame(Some(24.0), Some(24.0), Alignment::CENTER)
-                        .hover_surface(Color::new(1.0, 1.0, 1.0, feel::HOVER_SURFACE_ALPHA), 6.0)
-                        .a11y(swiftly_ui::a11y::A11yNode::new(
-                            "",
-                            swiftly_ui::a11y::Role::Button,
-                            swiftly_l10n::tr("Schlie\u{00DF}en"),
-                        ))
-                        .key("discord-x")
-                        .on_tap(Action::from("discord-x"));
-                    let head = Node::hstack(
-                        Align::Center,
-                        Some(8.0),
-                        vec![crate::detail_screen::wide(title, Alignment::LEADING), close],
-                    );
-                    let body = txt(
+                    )
+                    .closing("discord-x");
+                    let body = swiftly_design::TextStyle {
+                        size: 15.0,
+                        weight: 400,
+                        tracking: 0.0,
+                        uppercase: false,
+                    };
+                    sheet.text(
                         cx,
                         swiftly_l10n::tr(
                             "Da kannst du Fragen stellen und Fehler melden. Neue Builds stehen da auch zuerst.",
                         ),
-                        weight(lk.body, 14.0, 400),
+                        body,
                         color::TEXT_SECONDARY,
-                        Some(3),
+                        (0.0, 8.0),
                     );
-                    let join = Node::hstack(
-                        Align::Center,
-                        Some(9.0),
-                        vec![
-                            icons.node("chats", 17.0, true, color(color::SURFACE_BASE)),
-                            txt(
-                                cx,
-                                swiftly_l10n::tr("Discord beitreten"),
-                                weight(lk.body, 17.0, 600),
-                                color::SURFACE_BASE,
-                                Some(1),
-                            ),
-                        ],
-                    )
-                    .frame(Some(288.0), Some(48.0), Alignment::CENTER)
-                    .background(
-                        Node::rect(color(color::TEXT_PRIMARY), 10.0),
-                        Alignment::CENTER,
-                    )
-                    .hover_surface(Color::new(0.0, 0.0, 0.0, 0.12), 10.0)
-                    .key("discord-join")
-                    .on_tap(Action::from("discord-join"));
-                    kids.push(
-                        Node::vstack(
-                            Align::Start,
-                            Some(10.0),
-                            vec![head, body, join.padding(home::ins(4.0, 0.0, 0.0, 0.0))],
-                        )
-                        .padding(home::ins(16.0, 16.0, 16.0, 16.0))
-                        .frame(Some(320.0), None, Alignment::TOP_LEADING)
-                        .background(
-                            Node::rect(color(color::SURFACE_RAISED), 16.0).paint(
-                                swiftly_ui::Paint::Stroke {
-                                    color: color(color::SURFACE_FOCUS),
-                                    width: 1.0,
-                                    radius: 16.0,
-                                },
-                            ),
-                            Alignment::CENTER,
-                        )
-                        .key("discord-card")
-                        .appear_from(0.97, 0.0)
-                        .exit_to(0.97, 0.0),
+                    sheet.act(
+                        cx,
+                        &icons,
+                        &f,
+                        "discord-join",
+                        "chats",
+                        swiftly_l10n::tr("Discord beitreten"),
+                        color::TEXT_PRIMARY,
+                        crate::forms::mac::ROW_MIN_H,
                     );
-                }
-                home::fill_frame(
-                    Node::vstack(Align::End, Some(0.0), kids)
-                        .padding(home::ins(0.0, 0.0, 20.0, 20.0)),
-                    Alignment::BOTTOM_TRAILING,
+                    sheet.line();
+                    sheet.cancel(cx, &f, "discord-x", swiftly_l10n::tr("Abbrechen"));
+                    sheet.node(env, p.at)
+                });
+                over(
+                    Node::fixed(env.size.w, env.size.h),
+                    sheet,
+                    Alignment::TOP_LEADING,
                 )
             },
-            false,
+            DiscordShown::default(),
             env,
             cx,
         );
-        DiscordCard { ui, open: false }
+        DiscordCard {
+            ui,
+            parts: DiscordShown::default(),
+        }
     }
 
-    /// A new content size.
+    /// A new window size.
     pub fn set_env(&mut self, env: Env) {
         self.ui.set_env(env);
     }
 
     /// Whether the card is in view.
     pub fn is_open(&self) -> bool {
-        self.open
+        self.parts.open
     }
 
-    /// Shows or withdraws the card.
-    pub fn set_open(&mut self, open: bool) {
-        self.open = open;
-        self.ui.set_parts(open);
+    /// Shows the card under `at` (window points).
+    pub fn open_at(&mut self, at: Option<(f32, f32)>) {
+        self.parts = DiscordShown { open: true, at };
+        self.ui.set_parts(self.parts);
     }
 
-    /// A click at `(x, y)` (content points): what it hit, if the card is open.
+    /// Withdraws the card; it fades where it stands.
+    pub fn close(&mut self) {
+        self.parts.open = false;
+        self.ui.set_parts(self.parts);
+    }
+
+    /// The pointer moved over the window: the rows light up under it.
+    pub fn pointer_move(&mut self, x: f32, y: f32, now: f64) {
+        self.ui.pointer_move(x, y, now);
+    }
+
+    /// The pointer left the window.
+    pub fn pointer_leave(&mut self, now: f64) {
+        self.ui.pointer_leave(now);
+    }
+
+    /// A click at `(x, y)` (window points): what it hit, if the card is open.
     pub fn click(&self, x: f32, y: f32) -> Option<CardTap> {
-        if !self.open {
+        if !self.parts.open {
             return None;
         }
         let on = |key: &str| {
@@ -647,23 +910,19 @@ impl DiscordCard {
         };
         if on("discord-join") {
             Some(CardTap::Join)
-        } else if on("discord-x") {
+        } else if on("discord-x") || !on("load-card") {
             Some(CardTap::Close)
         } else {
             None
         }
     }
 
-    /// Whether `(x, y)` is on the card (it swallows the click).
-    pub fn hits(&self, x: f32, y: f32) -> bool {
-        self.open
-            && self
-                .ui
-                .frame_of("discord-card")
-                .is_some_and(|f| x >= f[0] && x <= f[0] + f[2] && y >= f[1] && y <= f[1] + f[3])
+    /// Where a part of the card stands in the window: `load-card`, `discord-x` or `discord-join`.
+    pub fn frame_of(&self, key: &str) -> Option<[f32; 4]> {
+        self.ui.frame_of(key)
     }
 
-    /// The card over the content at `now`, and whether it still wants frames.
+    /// The card over the window at `now`, and whether it still wants frames.
     pub fn frame(&mut self, now: f64) -> (DrawList, bool) {
         let list = self.ui.frame(now);
         (list, self.ui.needs_frame())
@@ -685,17 +944,17 @@ pub fn pad(top: f32, leading: f32) -> EdgeInsets {
 pub enum Go {
     /// The watchlist.
     Watchlist,
-    /// The downloads page.
-    Downloads,
     /// The Live TV page.
     Live,
+    /// The "Anfragen" row (only while Seerr is connected).
+    Requests,
     /// A tab row of the sidebar was tapped (while a page is pushed the sidebar still belongs to the tabs).
     Tab(usize),
     /// The offer row ("Hier weiterschauen", "Gemeinsam schauen", "Läuft gerade") was tapped.
     Offer,
 }
 
-/// What the offer row at the bottom of the sidebar says (`OfferingRow`): something plays on another device, a group is
+/// What the offer at the bottom of the sidebar stands for (`OfferingBadge`): something plays on another device, a group is
 /// open to join, or both. Set by the app, read by every sidebar.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Offer {
@@ -707,6 +966,17 @@ pub struct Offer {
     pub under: String,
     /// How many entries the picker would have; a counter shows from two.
     pub count: usize,
+}
+
+/// Only the host of a server address, the way `URL.host` gives it (`LoginModel.serverAddress`): no port, no path, no
+/// user info; an IPv6 literal without its brackets.
+fn host_without_port(address: &str) -> String {
+    let rest = address.split('/').next().unwrap_or(address);
+    let rest = rest.rsplit('@').next().unwrap_or(rest);
+    if let Some(inner) = rest.strip_prefix('[') {
+        return inner.split(']').next().unwrap_or(inner).to_owned();
+    }
+    rest.split(':').next().unwrap_or(rest).to_owned()
 }
 
 /// What the account card at the bottom left of the sidebar shows.
@@ -748,7 +1018,7 @@ impl Card {
     pub fn server_name(&self) -> String {
         match self {
             Card::Demo => crate::home_data::SERVER.to_owned(),
-            Card::Account { server, .. } if !server.is_empty() => server.clone(),
+            Card::Account { server, .. } if !server.is_empty() => host_without_port(server),
             _ => swiftly_l10n::tr("Der Server").to_owned(),
         }
     }
@@ -796,6 +1066,48 @@ pub fn ui_factor() -> f32 {
     ))
 }
 
+/// The size the Catalyst Mac app draws its whole page at (`MacScale.factor`, `RootView.swift:408`): the iPad layout laid out in a
+/// window 1 / 0.88 larger and drawn 0.88 smaller. The desktop draws the same, so a 1280 x 800 pt window shows the layout of
+/// 1454 x 909 pt, as the Catalyst reference pictures do.
+pub const BASE_FACTOR: f32 = swiftly_design::look_generated::scale::MAC as f32;
+
+/// The room the Mac window's title bar holds above the pages (32 pt of safe area, `MacTopRoom`), in layout points: the sidebar's
+/// first row starts here. The page inset is independent of the OS frame.
+pub const TITLE_ROOM: f32 = 32.0 / BASE_FACTOR;
+/// The room under the window strip (Windows, Linux) where the Mac's traffic lights would be: the strip already is the title bar.
+pub const STRIP_TITLE_ROOM: f32 = 4.0;
+
+thread_local! {
+    /// Whether the window strip is up (the shell sets it once per frame; per thread, the one that
+    /// builds the frames, so parallel suites in one process do not see each other's strip).
+    static STRIP_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets whether the window strip is up.
+pub fn set_strip_up(up: bool) {
+    STRIP_UP.with(|c| c.set(up));
+}
+
+/// The room above the sidebar's first row: the Mac's title bar room, or a little under the window strip.
+pub fn title_room() -> f32 {
+    if STRIP_UP.with(std::cell::Cell::get) {
+        STRIP_TITLE_ROOM
+    } else {
+        TITLE_ROOM
+    }
+}
+/// The centre line of the top row (search field and profile picture), measured on the Catalyst picture: 47.25 pt in the window.
+pub const TOP_CENTER: f32 = 54.0;
+/// Where a root page's first row starts (the title of the first rail), measured on the Catalyst picture: 116.5 pt centre line.
+pub const ROOT_TOP: f32 = 120.4;
+/// Where the title line of a library page (Filme, Serien, Merkliste) starts.
+pub const LIB_TOP: f32 = 96.0;
+
+/// What the interface draws at on top of the OS scale factor: [`BASE_FACTOR`] times the chosen size ([`ui_factor`]).
+pub fn render_factor() -> f32 {
+    BASE_FACTOR * ui_factor()
+}
+
 /// Sets [`ui_factor`] (the settings choice, and the stored value when the settings open).
 pub fn set_ui_percent(percent: i64) {
     UI_PERCENT.store(
@@ -804,7 +1116,7 @@ pub fn set_ui_percent(percent: i64) {
     );
 }
 
-/// Whether the Downloads feature is switched on (`downloadsAn`). Without it the sidebar has no "Downloads" row and no
+/// Whether the Downloads feature is switched on (`downloadsAn`). Without it the profile has no "Downloads" row and no
 /// download button shows (`AppModel.swift:228`). The demo app shows them.
 pub fn downloads_on() -> bool {
     DOWNLOADS_ON.with(std::cell::Cell::get)
@@ -823,15 +1135,30 @@ thread_local! {
     static DOWNLOADS_FRONT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SETTINGS_FRONT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static MINE: std::cell::Cell<(bool, bool, u8)> = const { std::cell::Cell::new((true, true, 0)) };
+    static BOOKMARK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static SIDE: std::cell::RefCell<Side> = const { std::cell::RefCell::new(Side { requests: false, bookmarks: Vec::new(), loaded: false, requests_front: false, fold: 0.0, mark: None }) };
     static LIST_CHANGES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static HINTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static LOADS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static REPORTS: std::cell::RefCell<Vec<(String, Option<f64>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static SWITCH_SERVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TOGETHERS: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
     static TOGETHER_OFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static REPORT_OFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DELETES: std::cell::RefCell<Vec<(String, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static PLAYS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static DELETE_OFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A tile menu's "Abspielen" was picked for title `id`: the suite starts it from the saved position, a series with the
+/// episode that is next.
+pub fn request_play(id: &str) {
+    PLAYS.with(|p| p.borrow_mut().push(id.to_owned()));
+}
+
+/// The titles whose "Abspielen" was picked since the last call, oldest first.
+pub fn take_play_requests() -> Vec<String> {
+    PLAYS.with(|p| std::mem::take(&mut *p.borrow_mut()))
 }
 
 /// A tile menu's "Laden" was picked for title `id` (a screen cannot read the title itself): the suite reads the live
@@ -849,6 +1176,17 @@ pub fn take_download_requests() -> Vec<String> {
 /// More menu without): the suite reads the title's place and opens the report sheet over whatever is in front.
 pub fn request_report(item_id: &str, seconds: Option<f64>) {
     REPORTS.with(|r| r.borrow_mut().push((item_id.to_owned(), seconds)));
+}
+
+/// "Server wechseln" of an offline page was pressed (Catalyst `AppModel.switchServerAsked`): the suite opens the account list,
+/// where another profile or server is picked or an account is signed out.
+pub fn request_switch_server() {
+    SWITCH_SERVER.with(|s| s.set(true));
+}
+
+/// Whether "Server wechseln" was pressed since the last call, once.
+pub fn take_switch_server() -> bool {
+    SWITCH_SERVER.with(|s| s.replace(false))
 }
 
 /// "Gemeinsam schauen" was picked in the player's menu for library item `item_id`, whose create panel names it `line`
@@ -934,8 +1272,8 @@ pub fn list_changes() -> u64 {
     LIST_CHANGES.with(std::cell::Cell::get)
 }
 
-/// The app tells the sidebars that the Downloads page is in front: on the Mac Downloads is a section of its own, so its
-/// row is the active one and the tab behind it is not.
+/// The app tells the sidebars that the Downloads page is in front: on the Mac Downloads is a section of its own without
+/// a row, so no row is the active one, the tab behind it neither.
 pub fn set_downloads_front(on: bool) {
     DOWNLOADS_FRONT.with(|d| d.set(on));
 }
@@ -946,7 +1284,8 @@ pub fn set_settings_front(on: bool) {
     SETTINGS_FRONT.with(|d| d.set(on));
 }
 
-/// The app tells the sidebars which "Meins" rows exist: the Merkliste and the Downloads, each only when its setting is on
+/// The app tells the sidebars whether the Merkliste is shown and whether Downloads are on (their list opens from the
+/// profile and with its shortcut), each by its setting
 /// (`Region.mineGroup(downloads:watchlist:)`).
 pub fn set_mine(watchlist: bool, downloads: bool) {
     MINE.with(|m| m.set((watchlist, downloads, m.get().2)));
@@ -980,6 +1319,90 @@ pub fn mine() -> (bool, bool, u8) {
     MINE.with(std::cell::Cell::get)
 }
 
+/// One bookmark under the sidebar rows (`SidebarBookmarks`): the cover, the name and "Film \u{b7} 2015".
+#[derive(Clone, PartialEq, Debug)]
+pub struct Bookmark {
+    /// The server id (a click opens the title).
+    pub id: String,
+    /// The title.
+    pub title: String,
+    /// The quiet line: the kind and the year.
+    pub line: String,
+    /// The server's `Type`: a series without a cover shows the television, everything else the film strip.
+    pub kind: Option<String>,
+    /// The cover.
+    pub image: Option<swiftly_vm::ImageRef>,
+}
+
+/// What the sidebar shows besides the tab rows: the "Anfragen" row (Seerr connected) and the newest bookmarks. Set by the
+/// app, read by every sidebar.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Side {
+    /// Seerr is connected: the sidebar has the "Anfragen" row.
+    pub requests: bool,
+    /// The newest bookmarks, at most 12 are drawn.
+    pub bookmarks: Vec<Bookmark>,
+    /// The Merkliste has been read (an empty list then says "Noch nichts gemerkt", not while it still loads).
+    pub loaded: bool,
+    /// The "Anfragen" page is in front: its sidebar row is the selected one and no tab row is.
+    pub requests_front: bool,
+    /// How far the sidebar is folded away, in points (0: open, `sidebar_width::OPEN`: gone): the shared width of
+    /// `crate::sidebar_width`, in the sidebars' input so they are built again while it moves.
+    pub fold: f32,
+    /// The bookmark whose title page is open (`SidebarMark.shared.itemID`): its row stands marked, no tab row does.
+    pub mark: Option<String>,
+}
+
+/// The app tells the sidebars which bookmark's page is open (`SidebarMark.shared.itemID`).
+pub fn set_mark(id: Option<String>) {
+    SIDE.with(|s| {
+        if s.borrow().mark != id {
+            s.borrow_mut().mark = id;
+        }
+    });
+}
+
+/// The title id of the bookmark whose page is open: that page hides its back button (`swiftlyBackHidden` of `SidebarTitle`).
+pub fn marked_title() -> Option<String> {
+    SIDE.with(|s| s.borrow().mark.clone())
+}
+
+/// The app tells the sidebars whether the "Anfragen" row exists.
+pub fn set_requests_row(on: bool) {
+    SIDE.with(|s| {
+        if s.borrow().requests != on {
+            s.borrow_mut().requests = on;
+        }
+    });
+}
+
+/// The app tells the sidebars whether the "Anfragen" page is the one in front (the Mac's `section == .requests`).
+pub fn set_requests_front(on: bool) {
+    SIDE.with(|s| {
+        if s.borrow().requests_front != on {
+            s.borrow_mut().requests_front = on;
+        }
+    });
+}
+
+/// The app tells the sidebars the bookmarks and whether the list has been read.
+pub fn set_bookmarks(items: Vec<Bookmark>, loaded: bool) {
+    SIDE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.bookmarks != items || s.loaded != loaded {
+            s.bookmarks = items;
+            s.loaded = loaded;
+        }
+    });
+}
+
+/// The sidebar's extras now.
+pub fn side() -> Side {
+    let mut side = SIDE.with(|s| s.borrow().clone());
+    side.fold = crate::sidebar_width::OPEN - crate::sidebar_width::width();
+    side
+}
+
 /// The app tells the sidebars what the account card shows.
 pub fn set_card(card: Card) {
     CARD.with(|c| {
@@ -999,7 +1422,7 @@ pub fn settings_front() -> bool {
     SETTINGS_FRONT.with(|d| d.get())
 }
 
-/// Whether the Downloads page is in front (the sidebar highlights "Downloads").
+/// Whether the Downloads page is in front (the sidebar highlights no row).
 pub fn downloads_front() -> bool {
     DOWNLOADS_FRONT.with(|d| d.get())
 }
@@ -1008,10 +1431,14 @@ pub fn downloads_front() -> bool {
 pub fn note_tap(a: &Action) {
     if *a == Action::from("go:watchlist") {
         GO.with(|g| g.set(Some(Go::Watchlist)));
-    } else if *a == Action::from("go:downloads") {
-        GO.with(|g| g.set(Some(Go::Downloads)));
     } else if *a == Action::from("go:live") {
         GO.with(|g| g.set(Some(Go::Live)));
+    } else if *a == Action::from("go:requests") {
+        GO.with(|g| g.set(Some(Go::Requests)));
+    } else if let Some(i) =
+        (0..BOOKMARKS_SHOWN).find(|i| *a == Action::from(format!("go:bm:{i}").as_str()))
+    {
+        BOOKMARK.with(|b| b.set(Some(i)));
     } else if *a == Action::from("go:offer") {
         GO.with(|g| g.set(Some(Go::Offer)));
     } else if let Some(i) = (0..4).find(|i| *a == Action::from(format!("tab:{i}").as_str())) {
@@ -1019,33 +1446,66 @@ pub fn note_tap(a: &Action) {
     }
 }
 
+/// How many bookmarks the sidebar draws (`bookmarks.items.prefix(12)`).
+pub const BOOKMARKS_SHOWN: usize = 12;
+
+/// The bookmark title (server id) the sidebar asked to open since the last call.
+pub fn take_bookmark() -> Option<String> {
+    let i = BOOKMARK.with(std::cell::Cell::take)?;
+    SIDE.with(|s| s.borrow().bookmarks.get(i).map(|b| b.id.clone()))
+}
+
 /// The page the sidebar asked for since the last call.
 pub fn take_go() -> Option<Go> {
     GO.with(|g| g.take())
 }
 
-/// The rows of a tile menu with the Mac's shortcuts; row `i` reports the action `"{prefix}{i}"`.
+/// `page` with a menu or sheet over it, or with nothing. The tree keeps its shape either way: a node is known by its path,
+/// so an overlay that came and went with the menu gave every node of the page a new identity, and the page played its
+/// entrance again (it went dark for a moment on a right click).
+#[must_use]
+pub fn over(page: Node, top: Option<Node>, align: Alignment) -> Node {
+    page.overlay(top.unwrap_or_else(|| Node::fixed(0.0, 0.0)), align)
+}
+
+/// The rows of the "Abspielen auf \u{2026}" list: one device with the TV symbol each; row `i` reports `"{prefix}{i}"`.
+pub fn device_menu(devices: &[(String, String)], prefix: &str) -> Vec<MenuEntry> {
+    devices
+        .iter()
+        .enumerate()
+        .map(|(i, (_, name))| {
+            MenuEntry::Item(
+                MenuItem::new(Action::from(format!("{prefix}{i}").as_str()), name.clone())
+                    .icon(tile_menu::icon(&Entry::PlayOn, &TCx::default())),
+            )
+        })
+        .collect()
+}
+
+/// The rows of a tile menu; row `i` reports the action `"{prefix}{i}"`. No shortcuts and no red row, as in
+/// `Shared/TileMenu.swift`.
 pub fn tile_rows(entries: &[Entry], tile: &Tile, host: &TCx, prefix: &str) -> Vec<MenuEntry> {
     entries
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            let mut item = MenuItem::new(
-                Action::from(format!("{prefix}{i}").as_str()),
-                tile_menu::label(e, host, Some(tile)),
+            MenuEntry::Item(
+                MenuItem::new(
+                    Action::from(format!("{prefix}{i}").as_str()),
+                    tile_menu::label(e, host, Some(tile)),
+                )
+                .icon(tile_menu::icon(e, host)),
             )
-            .icon(tile_menu::icon(e, host));
-            match e {
-                Entry::Play => item = item.shortcut("\u{21B5}"),
-                Entry::Remember => item = item.shortcut(hint("D")),
-                Entry::Watched => item = item.shortcut(hint_shift("G")),
-                Entry::Info => item = item.shortcut(hint("I")),
-                Entry::Remove | Entry::Delete => item = item.destructive(),
-                _ => {}
-            }
-            MenuEntry::Item(item)
         })
         .collect()
+}
+
+/// What an open menu draws over the page: the box at the click for a choice with a title, else the anchored panel.
+pub(crate) fn menu_over(ctl: &MenuController, cx: &Cx, env: &Env) -> Option<Node> {
+    match ctl.boxed() {
+        Some(menu) => Some(crate::load_panel::menu_sheet(cx, env, &menu)),
+        None => ctl.overlay(cx, env),
+    }
 }
 
 /// What a key did to an open [`Pop`].
@@ -1077,31 +1537,20 @@ impl Pop {
         self.ctl.open(rows, anchor, min_width, false);
     }
 
-    /// Opens `(action, label, checked)` rows under a button.
-    pub fn open_list(&mut self, rows: &[(String, String, bool)], button: [f32; 4], min_width: f32) {
-        let rows = rows
-            .iter()
-            .map(|(a, l, c)| {
-                MenuEntry::Item(MenuItem::new(Action::from(a.as_str()), l.as_str()).checked(*c))
-            })
-            .collect();
-        self.open(
-            rows,
-            Anchor::Button(swiftly_layout::Rect::new(
-                button[0], button[1], button[2], button[3],
-            )),
-            min_width,
-        );
-    }
-
     /// Closes it.
     pub fn close(&mut self) {
         self.ctl.close();
     }
 
+    /// Opens `rows` as a choice with a title in the box at the click (`SwiftlySheet` carried by `MenuAtPointer`).
+    pub fn open_boxed(&mut self, rows: Vec<MenuEntry>, title: &str, at: (f32, f32)) {
+        self.ctl
+            .open_boxed(rows, title, swiftly_layout::Point::new(at.0, at.1));
+    }
+
     /// The panel and its catcher for the top of the page.
     pub fn overlay(&self, cx: &Cx, env: &Env) -> Option<Node> {
-        self.ctl.overlay(cx, env)
+        menu_over(&self.ctl, cx, env)
     }
 
     /// A tap on the catcher outside the panel: closes. True when it was that.
@@ -1135,184 +1584,17 @@ impl Pop {
     }
 }
 
-/// What the window controls and the drag zone ask the window to do.
+/// Window actions originating in the client area. The caption belongs to the OS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WinAction {
-    /// Minimise.
-    Minimize,
-    /// Maximise, or restore when it is maximised.
-    ToggleMaximize,
-    /// Close (quit).
-    Close,
-    /// Start moving the window (a press on the toolbar row); a second press within the double-click time maximises.
-    DragMove,
-    /// Start moving the window from a drag of the bare background (the player); never a double-click maximise.
+    /// Drag of the bare player background or of the window strip.
     MoveWindow,
-}
-
-/// One of the three buttons.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WinButton {
-    /// Minimise.
-    Min,
-    /// Maximise or restore.
-    Max,
-    /// Close.
+    /// The strip's minimise button.
+    Minimize,
+    /// The strip's maximise/restore button or a double click on the strip.
+    ToggleMaximize,
+    /// The strip's close button.
     Close,
-}
-
-/// Height of the toolbar row the window controls and the drag zone live in (`Theme.toolbarHeight`).
-pub const TOOLBAR_H: f32 = 52.0;
-/// A window button: 40 x 32, 2 apart, 8 from the right edge, centred in the 52 pt row.
-const BTN: (f32, f32, f32, f32) = (40.0, 32.0, 2.0, 8.0);
-
-/// The window buttons in the toolbar row at the top right (the window has no system frame): flat glyphs in the Mac's
-/// toolbar-button look, white 6 % hover surface (radius 8), close turns `error` on hover.
-pub struct WindowControls {
-    ui: Ui<bool>,
-    maximized: bool,
-    width: f32,
-}
-
-fn glyph_box(stroke: Color, offset: f32) -> Node {
-    Node::rect(Color::new(0.0, 0.0, 0.0, 0.0), 2.0)
-        .paint(swiftly_ui::Paint::Stroke {
-            color: stroke,
-            width: 1.3,
-            radius: 2.0,
-        })
-        .frame(Some(10.0), Some(10.0), Alignment::CENTER)
-        .padding(EdgeInsets {
-            top: offset,
-            leading: 0.0,
-            bottom: 0.0,
-            trailing: offset,
-        })
-}
-
-fn button(icons: &swiftly_ui::icons::Icons, which: WinButton, maximized: bool) -> Node {
-    let white = Color::new(1.0, 1.0, 1.0, 1.0);
-    let (name, key) = match which {
-        WinButton::Min => (swiftly_l10n::tr("Minimieren"), "win.min"),
-        WinButton::Max => (
-            if maximized {
-                swiftly_l10n::tr("Wiederherstellen")
-            } else {
-                swiftly_l10n::tr("Maximieren")
-            },
-            "win.max",
-        ),
-        WinButton::Close => (swiftly_l10n::tr("Schlie\u{df}en"), "win.close"),
-    };
-    let glyph = match which {
-        WinButton::Min => icons.node("minus", 14.0, true, white),
-        WinButton::Close => icons.node("x", 14.0, true, white),
-        WinButton::Max if maximized => Node::zstack(
-            Alignment::CENTER,
-            vec![glyph_box(white, -1.5), glyph_box(white, 1.5)],
-        ),
-        WinButton::Max => glyph_box(white, 0.0),
-    };
-    let hover = if which == WinButton::Close {
-        color(color::STATE_ERROR)
-    } else {
-        Color::new(1.0, 1.0, 1.0, feel::HOVER_SURFACE_ALPHA)
-    };
-    glyph
-        .frame(Some(BTN.0), Some(BTN.1), Alignment::CENTER)
-        .hover_surface(hover, 8.0)
-        .press_style(swiftly_ui::PressStyle::Row)
-        .a11y(swiftly_ui::a11y::A11yNode::new(
-            "",
-            swiftly_ui::a11y::Role::Button,
-            name,
-        ))
-        .tooltip(name)
-        .key(key)
-}
-
-impl WindowControls {
-    /// Controls for `env`.
-    pub fn new(env: Env, cx: Cx) -> WindowControls {
-        let icons = swiftly_ui::icons::Icons::new(&cx, env.scale);
-        let ui = Ui::new(
-            move |max: &bool, _env: &Env, _cx: &Cx| {
-                let row = Node::hstack(
-                    Align::Center,
-                    Some(BTN.2),
-                    vec![
-                        button(&icons, WinButton::Min, *max),
-                        button(&icons, WinButton::Max, *max),
-                        button(&icons, WinButton::Close, *max),
-                    ],
-                )
-                .padding(home::ins((TOOLBAR_H - BTN.1) / 2.0, 0.0, 0.0, BTN.3));
-                home::fill_frame(row, Alignment::TOP_TRAILING)
-            },
-            false,
-            env,
-            cx,
-        );
-        WindowControls {
-            ui,
-            maximized: false,
-            width: env.size.w,
-        }
-    }
-
-    /// A new window size.
-    pub fn set_env(&mut self, env: Env) {
-        self.width = env.size.w;
-        self.ui.set_env(env);
-    }
-
-    /// The window is (no longer) maximised: the middle glyph changes.
-    pub fn set_maximized(&mut self, on: bool) {
-        self.maximized = on;
-    }
-
-    fn rect_of(&self, i: usize) -> (f32, f32, f32, f32) {
-        let x = self.width - BTN.3 - 3.0 * BTN.0 - 2.0 * BTN.2 + i as f32 * (BTN.0 + BTN.2);
-        (x, (TOOLBAR_H - BTN.1) / 2.0, BTN.0, BTN.1)
-    }
-
-    /// Which button `(x, y)` is on.
-    pub fn hit(&self, x: f32, y: f32) -> Option<WinButton> {
-        [WinButton::Min, WinButton::Max, WinButton::Close]
-            .into_iter()
-            .enumerate()
-            .find_map(|(i, b)| {
-                let (bx, by, bw, bh) = self.rect_of(i);
-                (x >= bx && x < bx + bw && y >= by && y < by + bh).then_some(b)
-            })
-    }
-
-    /// A press on a caption button hides its tooltip (the host decides the click by geometry, see [`Self::hit`]).
-    pub fn press(&mut self) {
-        self.ui.dismiss_tooltip();
-    }
-
-    /// The pointer moved (hover, tooltip).
-    pub fn pointer(&mut self, x: f32, y: f32, now: f64) {
-        self.ui.pointer_move(x, y, now);
-    }
-
-    /// The pointer left the window.
-    pub fn leave(&mut self, now: f64) {
-        self.ui.pointer_leave(now);
-    }
-
-    /// What a screen reader gets.
-    pub fn a11y_nodes(&self) -> Vec<swiftly_ui::a11y::A11yNode> {
-        self.ui.a11y_nodes()
-    }
-
-    /// The buttons at `now`.
-    pub fn frame(&mut self, now: f64) -> (DrawList, bool) {
-        self.ui.set_parts(self.maximized);
-        let list = self.ui.frame(now);
-        (list, self.ui.needs_frame())
-    }
 }
 
 #[cfg(test)]

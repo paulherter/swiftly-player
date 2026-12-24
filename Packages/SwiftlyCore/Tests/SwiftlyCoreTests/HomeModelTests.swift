@@ -76,7 +76,7 @@ func eventuallyOnMain(_ condition: @MainActor () -> Bool) async -> Bool {
         model.load()
         #expect(await eventuallyOnMain { model.status.status == .ready && !model.status.preview })
 
-        #expect(model.rails.rails.map(\.title) == ["Weiterschauen", "Zuletzt hinzugefügt"])
+        #expect(model.rails.rails.map(\.title) == ["Weiterschauen", "Deine Filme"])
         let resume = try #require(model.rails.rails.first)
         #expect(resume.titleKey == "Weiterschauen")
         #expect(resume.ids == ["r1", "e1"])
@@ -87,7 +87,7 @@ func eventuallyOnMain(_ condition: @MainActor () -> Bool) async -> Bool {
         #expect(movie.image?.kind == .backdrop)
         #expect(movie.image?.address.hasPrefix("\(server.address)/Items/r1/Images/Backdrop") == true)
         #expect(resume.tiles[1].subtitle == "S1 · F3")
-        // e2 is hidden: e1 of the same series is in progress (one card per series), so rail 1 is "Zuletzt hinzugefügt".
+        // e2 is hidden: e1 of the same series is in progress (one card per series), so rail 1 is "Deine Filme": three titles make a small server, and its one library row takes the place of the first discovery row (03fa6cdd5).
         #expect(model.rails.rails[1].ids == ["m1", "m2", "m3"])
 
         // What the server saw: the token only in the header, never in the address of a data call.
@@ -152,7 +152,7 @@ func eventuallyOnMain(_ condition: @MainActor () -> Bool) async -> Bool {
 
         server.release()
         #expect(await eventuallyOnMain { model.status.status == .ready && !model.status.preview })
-        #expect(model.rails.rails.map(\.title) == ["Weiterschauen", "Zuletzt hinzugefügt"])
+        #expect(model.rails.rails.map(\.title) == ["Weiterschauen", "Deine Filme"])
         #expect(model.rails.rails.flatMap(\.tiles).map(\.title) == ["Zweiter Film", "Neues Konto"])
 
         model.switchAccount(nil)
@@ -267,7 +267,12 @@ func eventuallyOnMain(_ condition: @MainActor () -> Bool) async -> Bool {
         for rail in rails { vm.send(intent: .visible(rail: rail.id)) }
         let all = vm.rails().rails
         let tiles = all.reduce(0) { $0 + $1.tiles.count }
-        #expect(tiles >= 200)
+        // The nine chosen genres always stay (14a25b4a1: the limit of eight counts only the rows the app puts there itself):
+        // 9 x 24 tiles. Exactly two automatic rows stand above them: "Weiterschauen" (two started titles) and the one row
+        // of a small library (three titles), which takes the place of the new films, new series and latest rows. The
+        // Next Up row has nothing to show here.
+        #expect(rails.count == 11 && tiles == 221)
+        #expect(all.prefix(2).map { "\($0.id) \($0.tiles.count)" } == ["weiterschauen 2", "mediathek 3"])
 
         let clock = ContinuousClock()
         var best = Duration.seconds(1)

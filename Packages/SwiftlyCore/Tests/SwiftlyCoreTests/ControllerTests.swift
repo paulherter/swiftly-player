@@ -62,8 +62,8 @@ final class UnsupportedLink: WebSocketLink {
         #expect(controller.active?.userId == "user-a")
 
         let key = try #require(controller.accounts.first?.key)
-        #expect(controller.switchTo(key)?.userId == "user-a")
-        #expect(controller.remove(key) == nil)
+        #expect(try controller.switchTo(key)?.userId == "user-a")
+        #expect(try controller.remove(key) == nil)
         #expect(controller.accounts.isEmpty)
     }
 
@@ -75,9 +75,11 @@ final class UnsupportedLink: WebSocketLink {
             account: account(server), locale: "de", selfName: "Anna", host: host)
         let controller = SyncPlayController(model: model)
         let observing = Task { @MainActor in await controller.observe() }
+        // An empty list leaves the page as it is (no new version), so the server answers with one group.
+        server.answerGroups(#"[{"GroupId":"g1","GroupName":"Abend","Participants":["Anna"],"State":"Idle"}]"#)
         let before = controller.page.version
         controller.refresh()
-        #expect(await eventuallyOnMain { controller.page.version > before })
+        #expect(await eventuallyOnMain { controller.page.version > before && controller.page.groups.count == 1 })
         observing.cancel()
         _ = await observing.value
         #expect(await eventuallyOnMain { server.seen.contains { $0.target.contains("SyncPlay") } })

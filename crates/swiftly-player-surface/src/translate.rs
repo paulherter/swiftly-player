@@ -201,11 +201,10 @@ pub fn text_options(
         (
             "sub-back-color",
             if style.background {
-                "#A0000000"
+                format!("#{:02X}000000", style.box_alpha.min(255))
             } else {
-                "#00000000"
-            }
-            .to_owned(),
+                "#00000000".to_owned()
+            },
         ),
         ("sub-margin-y", format!("{margin_y:.0}")),
         ("sub-margin-x", format!("{margin_x:.0}")),
@@ -229,18 +228,75 @@ pub fn ass_override(codec: &str, keep_file_style: bool) -> &'static str {
     }
 }
 
+/// Whether the app draws the cue itself (one dark box above the bar, `SubtitleOverlay`) instead of libass drawing it
+/// into the picture: every text track takes the app's look and sits above the controls; bitmap tracks (PGS, DVD, DVB) and
+/// a native ASS track that keeps its own style stay with libass.
+pub fn app_draws(codec: &str, keep_file_style: bool) -> bool {
+    let c = codec.to_ascii_lowercase();
+    let bitmap = matches!(
+        c.as_str(),
+        "pgssub"
+            | "pgs"
+            | "hdmv_pgs_subtitle"
+            | "dvd_subtitle"
+            | "dvdsub"
+            | "dvb_subtitle"
+            | "dvbsub"
+            | "xsub"
+            | "vobsub"
+    );
+    let styled = keep_file_style && matches!(c.as_str(), "ass" | "ssa");
+    !bitmap && !styled
+}
+
 /// A subtitle text from `sub-text` as the single current cue (empty text = no cue).
 pub fn text_cue(text: &str, position: f64) -> Vec<Cue> {
     if text.trim().is_empty() {
         return Vec::new();
     }
-    // mpv only tells us what is on screen now; the cue is valid until the next property change.
+    // mpv only tells us what is on screen now, with the subtitle delay already in it (`sub-delay`): the cue is valid from
+    // before to after any delay the core takes off again (`PlayerState::active_cues`), until the next property change.
     vec![Cue {
         id: 1,
-        start: position,
+        start: position - 1.0e6,
         end: position + 1.0e6,
         body: CueBody::Text(text.to_owned()),
     }]
+}
+
+/// The subtitle line libmpv last reported (`sub-text`), and whether the app draws it. libmpv reports a line only when it
+/// differs from the one before, whichever track it came from, so the mirror also follows while libass draws: a switch to
+/// a track the app draws in the middle of a line shows that line at once instead of waiting for the next one.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LineMirror {
+    app: bool,
+    text: String,
+}
+
+impl LineMirror {
+    /// libmpv reported `text` (empty = no line). Returns the line the app has to draw now, `None` when nothing changes.
+    #[must_use]
+    pub fn reported(&mut self, text: String) -> Option<String> {
+        if self.text == text {
+            return None;
+        }
+        self.text = text;
+        self.app.then(|| self.text.clone())
+    }
+
+    /// The app draws the track from now on, or no longer. Returns the line to draw now (empty = none), `None` when
+    /// nothing changes.
+    #[must_use]
+    pub fn app_draws(&mut self, on: bool) -> Option<String> {
+        if self.app == on {
+            return None;
+        }
+        self.app = on;
+        if self.text.is_empty() {
+            return None;
+        }
+        Some(if on { self.text.clone() } else { String::new() })
+    }
 }
 
 /// Where a file is on its way to the end. With `keep-open=yes` libmpv sends no end-file at the end of the file: it
@@ -315,6 +371,7 @@ mod tests {
             outline_em: 0.03,
             shadow: false,
             background: false,
+            box_alpha: 128,
             margin_px: 16.0,
             picture_pt: 0.0,
             margin_share: 0.0,
@@ -382,7 +439,7 @@ mod tests {
             o.iter()
                 .find(|(n, _)| *n == "sub-back-color")
                 .map(|(_, v)| v.as_str()),
-            Some("#A0000000")
+            Some("#80000000")
         );
     }
 
@@ -393,6 +450,54 @@ mod tests {
         assert_eq!(ass_override("ass", false), "force");
         assert_eq!(ass_override("subrip", true), "force");
         assert_eq!(ass_override("webvtt", true), "force");
+    }
+
+    fn line(text: &str) -> Option<String> {
+        Some(text.to_owned())
+    }
+
+    #[test]
+    fn a_line_already_up_is_drawn_when_the_app_takes_over_the_track() {
+        let mut m = LineMirror::default();
+        // A native ASS track: libass draws it, the app nothing.
+        assert_eq!(m.reported("Hello".into()), None);
+        // The SRT track with the same line: libmpv has nothing new to report, the line must be there anyway.
+        assert_eq!(m.app_draws(true), line("Hello"));
+        assert_eq!(m.reported("Hello".into()), None);
+        assert_eq!(m.reported(String::new()), line(""));
+    }
+
+    #[test]
+    fn off_and_on_again_inside_a_line_brings_it_back() {
+        let mut m = LineMirror::default();
+        assert_eq!(m.app_draws(true), None);
+        assert_eq!(m.reported("Hello".into()), line("Hello"));
+        assert_eq!(m.app_draws(false), line(""));
+        assert_eq!(m.app_draws(true), line("Hello"));
+        // The other order: libmpv says "no line" while the track is off, and the line again once it is back.
+        assert_eq!(m.app_draws(false), line(""));
+        assert_eq!(m.reported(String::new()), None);
+        assert_eq!(m.app_draws(true), None);
+        assert_eq!(m.reported("Hello".into()), line("Hello"));
+    }
+
+    #[test]
+    fn a_seek_takes_the_old_line_away_and_the_same_line_comes_back() {
+        let mut m = LineMirror::default();
+        assert_eq!(m.app_draws(true), None);
+        assert_eq!(m.reported("Hello".into()), line("Hello"));
+        assert_eq!(m.reported(String::new()), line(""));
+        assert_eq!(m.reported("Hello".into()), line("Hello"));
+        // Overlapping lines arrive as one text; the first one leaving is a change too.
+        assert_eq!(m.reported("Hello\nYou".into()), line("Hello\nYou"));
+        assert_eq!(m.reported("You".into()), line("You"));
+    }
+
+    #[test]
+    fn a_very_short_line_without_a_delay_is_on_screen_when_it_is_reported() {
+        let cue = text_cue("Hi", 12.0);
+        assert!(cue[0].start <= 12.0 && 12.0 < cue[0].end);
+        assert!(text_cue("  ", 12.0).is_empty());
     }
 
     #[test]
@@ -445,5 +550,22 @@ mod tests {
                 "{from:?} + {input:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod app_draws_tests {
+    use super::app_draws;
+
+    #[test]
+    fn text_tracks_are_drawn_by_the_app_bitmap_and_native_ass_are_not() {
+        assert!(app_draws("subrip", false));
+        assert!(app_draws("srt", true));
+        assert!(app_draws("webvtt", true));
+        assert!(app_draws("ass", false));
+        assert!(!app_draws("ass", true));
+        assert!(!app_draws("hdmv_pgs_subtitle", false));
+        assert!(!app_draws("PGSSUB", false));
+        assert!(!app_draws("dvd_subtitle", false));
     }
 }

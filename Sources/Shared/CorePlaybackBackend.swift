@@ -231,6 +231,8 @@ final class CorePlaybackBackend: PlaybackBackend {
     /// The chain of automatic episodes for the title that plays now.
     func autoplayRun() -> UInt8 { model.autoplayRun() }
 
+    func closing() -> PlayerClosing { model.closing() }
+
     func switchFailed() {
         app.autoplayCarry = false
         // No new model comes: the old title is put back by the core, nothing is left to carry over.
@@ -251,7 +253,11 @@ final class CorePlaybackBackend: PlaybackBackend {
     func pressOffer() { model.send(.pressOffering) }
     /// "Erneut versuchen" on a failed title: the core loads again (mid-film at the last good second).
     func retry() { model.send(.retry) }
-    func dismissOffer() { model.send(.dismiss) }
+    /// Only while the core shows one: with nothing to close, its `dismiss` goes on to the controls and then the player.
+    func dismissOffer() {
+        if case .hidden = model.offer { return }
+        model.send(.dismiss)
+    }
 
     /// Lock screen, Control Center and headphone buttons: every play/pause command is the opposite of what the
     /// core's transport says now (the system's own word for it is only a suggestion).
@@ -437,8 +443,18 @@ final class CorePlaybackBackend: PlaybackBackend {
         return true
     }
 
+    /// What must not be taken away by the end of the title (open menu, marker on the bar, a group's choice of the next
+    /// episode): the core closes the player at the end only without it. Told once per change.
+    private var keptOpen = false
+    func keepOpen(_ on: Bool) {
+        guard on != keptOpen else { return }
+        keptOpen = on
+        model.send(.keepOpen(on: on))
+    }
+
     /// The screen is closing for good: the core learns it before the engine goes (it reports the one stop and ends
-    /// every later report). Not part of an episode switch, which stops the old backend with `stop(resetDisplay:)` only.
+    /// every later report). After the core's own close at the end of a title it only takes the last picture away.
+    /// Not part of an episode switch, which stops the old backend with `stop(resetDisplay:)` only.
     func close() { model.send(.close) }
 
     func stop(resetDisplay: Bool) {
@@ -487,6 +503,16 @@ extension VLCPlayerView {
         return (.nextEpisode, true, countdown)
     }
 
+    /// What the screen counts as offered: "Next episode" as soon as the core offers it, else the sections' rule (`base`). That
+    /// rule alone knows nothing of the last seven seconds of an episode of five minutes or less without an outro, and a
+    /// screen that shows the card only while its own rule offers something kept it hidden there (F-317).
+    func coreOffering(base: ButtonOffering) -> ButtonOffering {
+        switch (avEngine as? CorePlaybackBackend)?.offerNow {
+        case .card, .button(_, nextEpisode: true): .nextEpisode
+        default: base
+        }
+    }
+
     /// `true` when the core decides auto skip and the next episode for this title (so the screen must not).
     var coreDecides: Bool { avEngine is CorePlaybackBackend }
     func coreAdopt(next: Item?, sections: [JellyfinKit.Segment]?) {
@@ -499,10 +525,18 @@ extension VLCPlayerView {
     func coreNetworkChanged(_ favorable: Bool) { (avEngine as? CorePlaybackBackend)?.networkChanged(favorable) }
     func coreRefreshPrefs() { (avEngine as? CorePlaybackBackend)?.refreshPrefs() }
     func coreTakeCalls() -> CorePlaybackBackend.Calls? { (avEngine as? CorePlaybackBackend)?.takeCalls() }
+    func coreKeepOpen(_ on: Bool) { (avEngine as? CorePlaybackBackend)?.keepOpen(on) }
     /// The plan for the switch the core asked for did not come: the old title plays on (see `CorePlaybackBackend.switchFailed`).
     func corePresent() { (avEngine as? CorePlaybackBackend)?.present() }
     /// The core's chain of automatic episodes for the title that plays now (0 when no core model is there).
     func coreAutoplayRun() -> UInt8 { (avEngine as? CorePlaybackBackend)?.autoplayRun() ?? 0 }
+    /// The place to report for a title the screen shows at `position`, and whether it may count as finished. On a broken
+    /// stream the core decides: a jump that never showed a picture is neither watched nor finished.
+    func coreClosing(at position: Double) -> PlayerClosing {
+        let own = PlayerClosing(seconds: position, counts: true)
+        guard let closing = (avEngine as? CorePlaybackBackend)?.closing(), !closing.counts else { return own }
+        return closing
+    }
     func coreScreenLost() { (avEngine as? CorePlaybackBackend)?.screenLost() }
     func coreSwitchFailed() { (avEngine as? CorePlaybackBackend)?.switchFailed() }
     func coreChooseQuality(_ limit: Int?) { (avEngine as? CorePlaybackBackend)?.chooseQuality(limit) }

@@ -83,7 +83,7 @@ impl Drop for Rig {
 
 /// The fixture, two signed-in desktop clients and one group they are both in; `None` without the xtask binary.
 fn rig() -> Option<Rig> {
-    let xtask = common::manifest_dir().join("../../target/debug/xtask");
+    let xtask = common::xtask_binary();
     if !xtask.exists() {
         swiftly_test_support::skip!(None; "build xtask first (cargo build -p xtask)");
     }

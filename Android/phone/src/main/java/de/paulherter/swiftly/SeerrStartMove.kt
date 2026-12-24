@@ -1,0 +1,130 @@
+package de.paulherter.swiftly
+
+import de.paulherter.swiftly.rustcore.Core
+import de.paulherter.swiftly.rustcore.SeerrMode
+import de.paulherter.swiftly.rustcore.SeerrMoveEnd
+import de.paulherter.swiftly.rustcore.SeerrMoveStart
+import de.paulherter.swiftly.rustcore.SeerrPasswordSource
+import de.paulherter.swiftly.rustcore.SeerrSetupScreen
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/** What [SeerrHttpsMove] reads and keeps for the active account (the app; a plain object in the tests). */
+interface SeerrMoveState {
+    /** The media server's address. */
+    val server: String
+    /** The stored session as [SeerrScreens.accessOf] writes it. */
+    val session: String?
+    /** Where Seerr is for this server (the core's JSON). */
+    val config: String?
+    val mode: SeerrMode
+    val user: String?
+    val password: SeerrPasswordSource?
+    val plexToken: String?
+    /** Keeps the new session and address; not told to the settings sync ([ownDoing]). */
+    fun take(session: String, config: String)
+    /** Gives the session up; the stored password stays, and the settings sync is not told. */
+    fun drop()
+}
+
+/**
+ * At the start, for a session an earlier search left on http next to a media server on https: when Seerr is on https too,
+ * the app moves there without a word, with the session itself or with the account. When Seerr there takes neither, the
+ * session is given up and the Seerr page asks. No Seerr on https, or no answer: nothing changes here. The rule is the core's
+ * (`Core.seerrMoveToHttps`), also that a refused account is not tried again before `Core.seerrMoveRetry`, and that no
+ * request takes the session over http once Seerr is on https.
+ */
+class SeerrHttpsMove(private val state: SeerrMoveState, private val core: () -> Core) {
+    /** Whether there is such a session: only then the first requests wait. Reads the stores only. */
+    fun needed(): Boolean {
+        val stored = state.session?.let { SeerrScreens.connectionOf(it) } ?: return false
+        val o = state.config?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return false
+        fun bare(address: String) = address.trim().trimEnd('/').lowercase()
+        return bare(state.server).startsWith("https://") && bare(stored.address).startsWith("http://") &&
+            // On https already: another device found it there and the sync brought the address; the session here is still the old one.
+            o.optString("source") == "found" && bare(o.optString("address")).let { it == bare(stored.address) || it.startsWith("https://") } &&
+            state.mode == SeerrMode.AUTO
+    }
+
+    suspend fun run() {
+        if (!needed()) return
+        val before = state.session ?: return
+        val stored = SeerrScreens.connectionOf(before) ?: return
+        val media = state.server
+        val user = state.user
+        val end = withContext(Dispatchers.IO) {
+            try {
+                core().seerrMoveToHttps(SeerrMoveStart(media, state.mode, media, state.config, stored, user, state.plexToken), state.password, null)
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        } ?: return
+        // Another account, or a sign-in by hand, came in between.
+        if (state.server != media || state.user != user || state.session != before) return
+        when (end) {
+            is SeerrMoveEnd.Moved -> state.take(SeerrScreens.accessOf(end.session.connection), end.session.serverConfig)
+            SeerrMoveEnd.SignInAgain -> state.drop()
+            SeerrMoveEnd.Unchanged -> Unit
+        }
+    }
+}
+
+/**
+ * Opening the Seerr page moved the session to https ([screen]'s `info().moved`): kept as the start keeps it, not told to the
+ * settings sync. `false`: nothing moved, the page keeps what it ended with itself.
+ */
+fun SeerrMoveState.takeMoved(screen: SeerrSetupScreen): Boolean {
+    val now = screen.info()
+    if (!now.moved) return false
+    val connection = screen.connection() ?: return false
+    take(SeerrScreens.accessOf(connection), now.serverConfig ?: config ?: return false)
+    return true
+}
+
+/**
+ * Asks with the stored session and gives the answer back only when it is still about it: [stored] is read before and after
+ * (the profile's slot and what it holds). Another session came in between: asked once more. Another profile, or changed
+ * again: `null`, and nothing of the answer may be kept.
+ */
+suspend fun <T : Any> forStoredSession(stored: () -> Pair<String, String?>, ask: suspend (session: String?) -> T): T? {
+    val first = stored()
+    var read = first
+    repeat(2) {
+        val answer = ask(read.second)
+        val now = stored()
+        if (now == read) return answer
+        if (now.first != first.first) return null
+        read = now
+    }
+    return null
+}
+
+/**
+ * Holds the Seerr requests of a start back until the move to https is decided, so the first ones do not still go to the http
+ * address, however long that takes. Only what calls [await] waits; without a move nothing does.
+ */
+class SeerrStartGate {
+    @Volatile private var decided: CompletableDeferred<Unit>? = null
+
+    /** A move was needed at this start: the Start page does not hold its other rows back for Seerr. */
+    @Volatile var used = false
+        private set
+
+    /** Closed when this returns; opens when [move] has ended, however it ends. */
+    fun begin(scope: CoroutineScope, move: suspend () -> Unit) {
+        val gate = CompletableDeferred<Unit>()
+        decided = gate
+        used = true
+        val job = scope.launch {
+            // A failed move changes nothing; the stored session goes on.
+            try { move() } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+        }
+        // Also when the page that started it is gone before it ran.
+        job.invokeOnCompletion { gate.complete(Unit) }
+    }
+
+    suspend fun await() { decided?.await() }
+}

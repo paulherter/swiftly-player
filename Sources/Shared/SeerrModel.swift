@@ -3,7 +3,7 @@ import JellyfinKit
 import Observation
 
 
-/// The Jellyseerr/Overseerr integration, as seen by the UI.
+/// The Seerr integration, as seen by the UI.
 ///
 /// **An add-on, not a foundation.** Users without it should see nothing of it:
 /// no empty section, no greyed-out button, no hint that they are missing
@@ -28,7 +28,8 @@ final class SeerrModel {
     /// The media server user the session belongs to. **The session is tied to the profile, not only to the server**:
     /// the core names the slot (`seerrSessionSlot`), so another profile of the same server never reads this cookie.
     private(set) var profile: String?
-    private var key: String {
+    /// The Keychain slot of the active profile's session; it changes with the account.
+    var key: String {
         guard let server, let profile, !profile.isEmpty else { return Self.key }
         return SeerrSlots.session(server: server, user: profile)
     }
@@ -41,6 +42,7 @@ final class SeerrModel {
         didSet {
             // The moment the session is valid the discover rails are read once, so the core's stash has them when Search opens.
             if sessionState == .valid, oldValue != .valid { warmDiscover() }
+            if sessionState != .invalid { refused = false }
         }
     }
     var carries: Bool { sessionState == .valid }
@@ -53,7 +55,10 @@ final class SeerrModel {
     /// requests side (tab, Start row, search section) reads as not connected.
     private(set) var requestsEnabled = true
     func setRequestsEnabled(_ on: Bool) { if requestsEnabled != on { requestsEnabled = on } }
-    var connected: Bool { access != nil && requestsEnabled }
+    /// The last check found the stored session gone and signing in again did not bring it back: the requests side
+    /// hides until a sign-in works (a stored address alone is no sign-in).
+    private(set) var refused = false
+    var connected: Bool { access != nil && requestsEnabled && !refused }
     var address: String? { access?.address.absoluteString }
 
     /// The core's Seerr for the stored connection (search, detail, request, session check).
@@ -71,6 +76,8 @@ final class SeerrModel {
     @ObservationIgnored var userName: (() -> String?)?
     /// The signed-in media server's client (set by the app model); the Seerr screens ask it which library
     /// item has a TMDB id and for a new scan (``JellyfinSeerrLibrary``).
+    /// The media server's address (set by the app model); the automatic mode looks for Seerr next to it.
+    @ObservationIgnored var mediaAddress: (() -> String?)?
     @ObservationIgnored var mediaServer: (@MainActor @Sendable () -> (any MediaServer)?)?
 
     /// The Seerr screens' shared connection, one per stored connection: a disconnect, a new sign-in or a
@@ -95,6 +102,10 @@ final class SeerrModel {
     @ObservationIgnored var isAdmin: (@MainActor () async -> Bool)?
     /// The plex.tv token of a Plex media server account (the "Mit Plex" way); `nil` for Jellyfin and Emby.
     @ObservationIgnored var plexToken: (() -> String?)?
+    /// The core the silent move runs on (the tests put a scripted server behind it).
+    @ObservationIgnored var moveCore: @MainActor () -> SeerrCore.RawCore = { AppCore.shared.raw }
+    /// The first Seerr requests of a start wait here while the move is decided.
+    @ObservationIgnored let start = SeerrStartGate()
     /// The suffix of this server's settings (`Session.serverSuffix`): the key `seerrServer` + suffix holds where Seerr is.
     @ObservationIgnored var serverSuffix: (() -> String?)?
 
@@ -104,6 +115,13 @@ final class SeerrModel {
         guard let suffix = serverSuffix?(),
               let data = UserDefaults.standard.data(forKey: "seerrServer" + suffix) else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+
+    /// Deletes the stored address of this server (and so, through the settings sync, the one on the media server).
+    /// The sync sees the removed setting itself; ``changed`` would stamp the session as well.
+    func forgetServerConfig() {
+        guard let suffix = serverSuffix?() else { return }
+        UserDefaults.standard.removeObject(forKey: "seerrServer" + suffix)
     }
 
     init() { access = loaded() }
@@ -117,7 +135,9 @@ final class SeerrModel {
         access = new
         sessionState = .invalid
         error = nil
-        if new != nil { Task { await lookUp() } }
+        // An http session of a device that has not moved yet: it moves here before anything asks with it.
+        let round = needsHTTPS ? start.begin() : nil
+        if new != nil { Task { await lookUp(deciding: round) } }
     }
 
     #if DEBUG
@@ -128,7 +148,16 @@ final class SeerrModel {
         access = new
         sessionState = .invalid
         error = nil
+        // As at a real launch (`serverSwitched`): closed before anyone can ask, until the caller's `lookUp()` has decided.
+        if needsHTTPS { _ = start.begin() }
         if check { Task { await lookUp() } }
+    }
+
+    /// `-SwiftlyFixtureSeerrAddress` (`LiveRun`): the stored address of this server, as the search of an earlier version left it.
+    func adoptFixtureLeftover(address: String) {
+        guard let suffix = serverSuffix?(),
+              let config = try? JSONSerialization.data(withJSONObject: ["address": address, "source": "found"]) else { return }
+        UserDefaults.standard.set(config, forKey: "seerrServer" + suffix)
     }
     #endif
 
@@ -165,10 +194,19 @@ final class SeerrModel {
             Keychain.delete(key: KeychainSeerrPassword.legacySlot(server: new))
             if let suffix = serverSuffix?() { UserDefaults.standard.removeObject(forKey: "seerrServer" + suffix) }
         }
+        #if DEBUG
+        // `-SwiftlySeerrPassword <pw>` (proof runs, own bundle id): the media server account's password for the automatic
+        // sign-in, as the media server sign-in would have kept it.
+        if let at = ProcessInfo.processInfo.arguments.firstIndex(of: "-SwiftlySeerrPassword"),
+           at + 1 < ProcessInfo.processInfo.arguments.count {
+            keep(password: ProcessInfo.processInfo.arguments[at + 1])
+        }
+        #endif
         #endif
         // A session from before profiles were told apart goes to the profile signed in at the first start after the
         // update (and only to it): the old key is gone afterwards.
-        if let new, user?.isEmpty == false, Keychain.load(key: key) == nil {
+        // Only when there really is none: an unreadable entry would be written over by the old one.
+        if let new, user?.isEmpty == false, let none = try? Keychain.find(key: key) == nil, none {
             if let old = Keychain.load(key: serverSlot(new)) ?? Keychain.load(key: Self.key) {
                 try? Keychain.save(old, key: key)
                 Keychain.delete(key: serverSlot(new))
@@ -177,7 +215,13 @@ final class SeerrModel {
         }
         access = loaded()
         sessionState = .invalid
+        refused = false
         error = nil
+        // The first requests wait when the session may move to https first; the gate closes before anyone can ask.
+        let round = needsHTTPS ? start.begin() : nil
+        if round == nil { start.skip() }
+        // Checked at once, so a session that is gone hides the requests side instead of showing an empty page.
+        if access != nil { Task { await lookUp(deciding: round) } }
     }
 
     // MARK: Verbinden
@@ -213,7 +257,7 @@ final class SeerrModel {
                                                  headers: headers)
             secure(new)
             // The same password signs in again when the session expires (Keychain, this device only).
-            passwordSource?.remember(password: password)
+            if isAccount(user) { keep(password: password) }
             access = new
             sessionState = .valid
             error = nil
@@ -227,18 +271,46 @@ final class SeerrModel {
     /// back (the admin's first sign-in) and tell the settings sync. `password` is kept only for the media server
     /// account, so it can sign in again by itself when the session expires.
     func signedIn(_ new: SeerrAccess, serverConfig: String?, password: String?) {
+        if let password { keep(password: password) }
+        take(new, serverConfig: serverConfig)
+        changed?()
+    }
+
+    /// The app moved an http session to Seerr on https by itself (the start, or the Seerr page when it opens). Every device moves
+    /// by itself. Told to the sync, the others would take the address without a cookie and lose their session.
+    func moved(_ new: SeerrAccess, serverConfig: String?) {
+        take(new, serverConfig: serverConfig)
+        if let server, let profile { SeerrSlots.ownDoing(server: server, user: profile) }
+    }
+
+    /// Whether `name` is the media server account's own: only its password is kept, in the account's slot (the core's rule).
+    func isAccount(_ name: String) -> Bool {
+        SeerrCore.isAccount(name, of: userName?() ?? "")
+    }
+
+    private func take(_ new: SeerrAccess, serverConfig: String?) {
         secure(new)
-        if let password { passwordSource?.remember(password: password) }
         if let serverConfig, let suffix = serverSuffix?() {
             UserDefaults.standard.set(Data(serverConfig.utf8), forKey: "seerrServer" + suffix)
         }
         access = new
         sessionState = .valid
         error = nil
-        changed?()
     }
 
-    /// Disconnect. Our side only; everything stays as it is at Seerr itself.
+    /// The app gives the session up by itself (an address the automatic mode does not use any more). Nobody signed out:
+    /// the password stays, and the settings sync never reports it (``SeerrSlots/ownDoing(server:user:)``), because a disconnect
+    /// deletes the password on the other devices (``adopt(_:)``).
+    func dropSession() {
+        if let address = access?.address { Self.cookiesForget(for: address) }
+        Keychain.delete(key: key)
+        if let server, let profile { SeerrSlots.ownDoing(server: server, user: profile) }
+        access = nil
+        sessionState = .invalid
+        error = nil
+    }
+
+    /// Disconnect by hand. Our side only; everything stays as it is at Seerr itself.
     func disconnect() {
         // Also the connection cookie, not just the stored credentials:
         // a still-valid session in memory stops Seerr from issuing a new one on the
@@ -256,10 +328,58 @@ final class SeerrModel {
     ///
     /// Sessions expire, and the user should see that on the row rather than only
     /// on the next request.
-    func lookUp() async {
-        guard let client else { return }
-        sessionState = (try? await client.applies()).map(SeerrCore.session) ?? .unreachable
+    func lookUp() async { await lookUp(deciding: needsHTTPS ? start.begin() : nil) }
+
+    private func lookUp(deciding round: Int?) async {
+        let moved = await moveToHTTPS()
+        if let round { start.end(round) }
+        if moved { return }
+        guard let client, let asked = access else { return }
+        let started = key
+        let found = (try? await client.applies()).map(SeerrCore.session) ?? .unreachable
+        // Another account, another session or a disconnect came in between: the answer is not about it.
+        guard started == key, access == asked else { return }
+        sessionState = found
         if sessionState == .invalid { await signInAgain() }
+        guard started == key, access != nil else { return }
+        refused = sessionState == .invalid
+    }
+
+    private var needsHTTPS: Bool {
+        guard let access else { return false }
+        return SeerrCore.needsHTTPS(
+            instead: access, mediaAddress: mediaAddress?(), config: serverConfig,
+            mode: UserDefaults.standard.string(forKey: "seerrModus" + (serverSuffix?() ?? "")))
+    }
+
+    /// A session an earlier search left on http next to a media server on https: when Seerr is on https too, the app moves
+    /// there without a word. When Seerr there takes neither the session nor the account, the session is given up and the Seerr
+    /// page asks; the stored password stays. No Seerr on https, or no answer: everything stays as it is.
+    private func moveToHTTPS() async -> Bool {
+        guard needsHTTPS, let stored = access, let server else { return false }
+        let started = key
+        let end = await SeerrCore.onHTTPS(
+            instead: stored, server: server, mediaAddress: mediaAddress?(), config: serverConfig, user: userName?(),
+            secret: passwordSource, plexToken: plexToken?(), core: moveCore())
+        // Another account, or a sign-in by hand, came in between: it has its own check.
+        guard started == key, access == stored else { return true }
+        switch end {
+        case .moved(let new, let config): moved(new, serverConfig: config)
+        case .signInAgain: dropSession()
+        case .unchanged: return false
+        }
+        return true
+    }
+
+    /// The password was saved again, or the Seerr page opened: the next start tries the move again.
+    func moveRetry() {
+        guard let server else { return }
+        SeerrCore.moveRetry(server: server, user: userName?() ?? "", core: moveCore())
+    }
+
+    private func keep(password: String) {
+        passwordSource?.remember(password: password)
+        moveRetry()
     }
 
     /// Seerr is set up but its session is gone: sign in again with the media server's account. Without a
@@ -267,6 +387,9 @@ final class SeerrModel {
     private func signInAgain() async {
         guard let stored = access, let user = userName?(), !user.isEmpty else { return }
         guard let secret = passwordSource else { return }
+        // Not over http when the media server is on https, unless the address was typed: then the row asks by hand.
+        guard SeerrCore.mayUsePassword(
+            mediaAddress: mediaAddress?(), config: serverConfig, address: stored.address) else { return }
         let started = key
         let result = await SeerrCore.autoSignIn(
             stored: stored, user: user, secret: secret, headers: stored.headers)

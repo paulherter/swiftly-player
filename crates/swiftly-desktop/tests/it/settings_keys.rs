@@ -30,17 +30,45 @@ fn snapshot(s: &SettingsScreen) -> String {
     format!("{:?}", s.vm().sections())
 }
 
+/// The control of the row "Nächste Folge automatisch" (the first switch of Wiedergabe), as text.
+fn next_episode(s: &SettingsScreen) -> Option<String> {
+    s.vm()
+        .sections()
+        .sections
+        .iter()
+        .flat_map(|x| x.rows.iter())
+        .find(|r| r.title == "Nächste Folge automatisch")
+        .map(|r| format!("{:?}", r.control))
+}
+
 #[test]
 fn tab_and_return_press_a_desktop_row() {
+    // Changed with the Catalyst pass: the profile's list stands beside the page and its rows come first in the Tab order
+    // (account, look card, switches, settings links), so the page's first switch is no longer the fifth stop. The first key
+    // only shows the focus; with n Tabs, Return on the n-th stop flips that switch for exactly one n (after the list's stops
+    // and the four value rows Qualität, Ton, Untertitel, Untertitel-Aussehen), and for none of the stops before it.
+    let mut hits = Vec::new();
+    for n in 1..=60 {
+        let (mut s, mut now) = playback();
+        let was = next_episode(&s);
+        for _ in 0..n {
+            press(&mut s, NavKey::Tab, &mut now);
+        }
+        press(&mut s, NavKey::Enter, &mut now);
+        if next_episode(&s) != was {
+            hits.push(n);
+        }
+    }
+    // (The focus walk wraps round, so the same stop shows up again one lap later: only the first counts.)
+    assert!(
+        hits.first().is_some_and(|n| *n > 4),
+        "Return pressed the focused row, after the list's stops: {hits:?}"
+    );
     let (mut s, mut now) = playback();
-    let before = snapshot(&s);
-    // The first key only shows the focus; the next ones walk. The Wiedergabe page lists Qualität, Ton, Untertitel and
-    // Untertitel-Aussehen (value rows) before "Nächste Folge automatisch", the first switch: Return on it flips it.
-    for _ in 0..5 {
+    for _ in 0..hits[0] {
         press(&mut s, NavKey::Tab, &mut now);
     }
     press(&mut s, NavKey::Enter, &mut now);
-    assert_ne!(before, snapshot(&s), "Return pressed the focused row");
     // Shift-Tab and Tab move on without changing anything.
     let mid = snapshot(&s);
     press(&mut s, NavKey::Tab, &mut now);

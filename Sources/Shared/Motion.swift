@@ -27,21 +27,22 @@ extension Animation {
     }
 
     /// The timing curves of the platforms without the package springs.
+    // lint-motion: allow the native Mac target's token curves (Sources/macOS), one table, read from the token names
     static func legacyToken(_ curve: String, _ duration: Double) -> Animation {
         typealias C = SwiftlyDesignTokens.Curves
         switch curve {
         case "drawer":
-            return .timingCurve(C.drawerX1, C.drawerY1, C.drawerX2, C.drawerY2, duration: duration)
+            return .timingCurve(C.drawerX1, C.drawerY1, C.drawerX2, C.drawerY2, duration: duration)  // lint-motion: allow native Mac token table
         case "ease-in-out":
-            return .timingCurve(C.easeInOutX1, C.easeInOutY1, C.easeInOutX2, C.easeInOutY2, duration: duration)
+            return .timingCurve(C.easeInOutX1, C.easeInOutY1, C.easeInOutX2, C.easeInOutY2, duration: duration)  // lint-motion: allow native Mac token table
         case "linear":
-            return .linear(duration: duration)
+            return .linear(duration: duration)  // lint-motion: allow native Mac token table
         case "smooth":
-            return .smooth(duration: duration)
+            return .smooth(duration: duration)  // lint-motion: allow native Mac token table
         case "snappy":
-            return .snappy(duration: duration)
+            return .snappy(duration: duration)  // lint-motion: allow native Mac token table
         default:  // "ease-out"
-            return .timingCurve(C.easeOutX1, C.easeOutY1, C.easeOutX2, C.easeOutY2, duration: duration)
+            return .timingCurve(C.easeOutX1, C.easeOutY1, C.easeOutX2, C.easeOutY2, duration: duration)  // lint-motion: allow native Mac token table
         }
     }
 }

@@ -2,12 +2,7 @@ package de.paulherter.swiftly
 
 import de.paulherter.swiftly.rustcore.legacyOwnHeadersCleaned
 import de.paulherter.swiftly.rustcore.legacyOwnHeadersFields
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,9 +11,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +27,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.unit.dp
+import de.paulherter.swiftly.design.SwiftlyFold
+import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.InputField
 import de.paulherter.swiftly.shared.PrimaryButton
@@ -40,7 +36,6 @@ import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Glyph
-import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import org.json.JSONArray
 import org.json.JSONObject
@@ -105,47 +100,38 @@ object OwnHeadersCatch : okhttp3.Interceptor {
  * entered masked, stored in the vault, never logged.
  */
 @Composable
-fun AdvancedSection(rows: SnapshotStateList<HeaderRow>, expanded: Boolean = false, modifier: Modifier = Modifier, intro: String? = null,
-                    designRows: Boolean = false) {
+fun AdvancedSection(rows: SnapshotStateList<HeaderRow>, expanded: Boolean = false, modifier: Modifier = Modifier, intro: String? = null) {
     var opened by rememberSaveable { mutableStateOf(false) }
     // Whoever already entered headers should see them.
     LaunchedEffect(Unit) { if (rows.isNotEmpty()) opened = true }
-    // Design `HROW`: opening the fold shows one empty Name | Wert row (empty rows never go out: the core cleans them).
-    LaunchedEffect(opened) { if (designRows && opened && rows.isEmpty()) rows.add(HeaderRow()) }
+    // Opening the fold shows one empty Name | Wert row (empty rows never go out: the core cleans them).
+    LaunchedEffect(opened) { if (opened && rows.isEmpty()) rows.add(HeaderRow()) }
     val rotation by animateFloatAsState(if (opened) 90f else 0f, Motion.reveal(), label = "erweitert")
     Column(modifier.fillMaxWidth()) {
         if (!expanded) {
-            Row(Modifier.then(if (designRows) Modifier.align(Alignment.CenterHorizontally) else Modifier).heightIn(min = 44.dp).tapOn { opened = !opened },
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.align(Alignment.CenterHorizontally).heightIn(min = 44.dp).tapOn { opened = !opened },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
                 Text(translated("Erweitert"), style = Theme.small, color = Theme.fontQuiet)
                 Symbol(Glyph.AngleRight, 11.dp, Modifier.rotate(rotation), color = Theme.fontQuiet, strength = Strength.Semibold)
             }
         }
-        AnimatedVisibility(opened || expanded, enter = fadeIn(Motion.reveal()) + expandVertically(Motion.reveal()),
-                           exit = fadeOut(Motion.reveal()) + shrinkVertically(Motion.reveal())) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SwiftlyFold(opened || expanded) {
+            Column(Modifier.padding(top = if (expanded) 0.dp else SwiftlyTokens.Spacing.sm.dp), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
                 Text(intro?.takeIf { it.isNotEmpty() } ?: translated(if (expanded) "Für einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse."
                           else "Nur nötig, wenn vor deinem Server noch ein Dienst sitzt, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse."),
                      style = Theme.small, color = Theme.fontVeryQuiet)
                 rows.forEach { row ->
                     androidx.compose.runtime.key(row.id) {
-                        Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Box(Modifier.weight(1f)) {
-                                    InputField(row.name, { row.name = it }, if (designRows) null else Glyph.Tag, translated(if (designRows) "Name" else "Header-Name"))
-                                }
-                                if (designRows) Box(Modifier.weight(1f)) {
-                                    // autofill-ok: header value, not an account password
-                                    InputField(row.value, { row.value = it }, null, translated("Wert"), secret = true, eye = !designRows)
-                                }
+                        Column(Modifier.padding(top = SwiftlyTokens.Spacing.xs.dp), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
+                            // Name and value side by side, an x at the end.
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
+                                InputField(row.name, { row.name = it }, null, translated("Name"), Modifier.weight(1f))
+                                // autofill-ok: header value, not an account password
+                                InputField(row.value, { row.value = it }, null, translated("Wert"), Modifier.weight(1f), secret = true, eye = false)
                                 Box(Modifier.size(44.dp).tapOn { rows.removeAll { it.id == row.id } },
                                     contentAlignment = Alignment.Center) {
-                                    Symbol(if (designRows) Glyph.Cross else Glyph.MinusCircle, 17.dp, color = Theme.fontVeryQuiet, description = translated("Entfernen"))
+                                    Symbol(Glyph.Cross, 18.dp, color = Theme.fontVeryQuiet, description = translated("Header entfernen"))
                                 }
-                            }
-                            if (!designRows) Box(Modifier.padding(end = 52.dp)) {
-                                // autofill-ok: header value, not an account password
-                                InputField(row.value, { row.value = it }, Glyph.Keys, translated("Wert"), secret = true)
                             }
                             if (row.locked) {
                                 Text(translated("Den setzt Swiftly selbst."), style = Theme.small, color = Theme.warning)
@@ -153,13 +139,8 @@ fun AdvancedSection(rows: SnapshotStateList<HeaderRow>, expanded: Boolean = fals
                         }
                     }
                 }
-                // `SecondaryButtonStyle` with symbol and word, as on iPhone.
-                Row(Modifier.padding(top = 4.dp).fillMaxWidth().heightIn(min = Theme.buttonHeight)
-                        .background(Theme.area, smoothRoundedShape(Theme.corner)).tapOn { rows.add(HeaderRow()) },
-                    horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    Symbol(Glyph.Plus, 15.dp, color = Theme.font)
-                    Spacer(Modifier.width(9.dp))
-                    Text(translated("Header hinzufügen"), style = Theme.buttonText, color = Theme.font)
+                Box(Modifier.padding(top = SwiftlyTokens.Spacing.xs.dp)) {
+                    LoginDock.Secondary(translated("Header hinzufügen"), Glyph.Plus) { rows.add(HeaderRow()) }
                 }
             }
         }
@@ -180,10 +161,12 @@ fun OwnHeadersPage(app: SwiftlyApplication, back: () -> Unit) {
     val rows = remember { mutableStateListOf<HeaderRow>().apply { addAll(headerRowOut(app.ownHeaders(server))) } }
     var secured by remember { mutableStateOf(legacyOwnHeadersCleaned(app.ownHeaders(server))) }
     SettingPage(translated("Eigene Header"), back) {
-        Column(Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 10.dp)) {
+        // `formWidth`, centred in a wide window (iOS `OwnHeadersPage`).
+        Column(Modifier.fillMaxWidth().wrapContentWidth(if (LocalWide.current) Alignment.CenterHorizontally else Alignment.Start).widthIn(max = Theme.formWidth)
+                   .padding(horizontal = Theme.edgeSpacing).padding(top = SwiftlyTokens.Spacing.sm.dp)) {
             AdvancedSection(rows, expanded = true)
             if (rows.cleaned() != secured && server != null) {
-                PrimaryButton(translated("Sichern"), modifier = Modifier.padding(top = 22.dp)) {
+                PrimaryButton(translated("Sichern"), modifier = Modifier.padding(top = SwiftlyTokens.Spacing.xl.dp)) {
                     app.ownHeadersSafe(rows.asJson(), server)
                     secured = legacyOwnHeadersCleaned(app.ownHeaders(server))
                 }

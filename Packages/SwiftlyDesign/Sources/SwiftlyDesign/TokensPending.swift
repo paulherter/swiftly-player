@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Values the design has no token for yet. Each one is listed in `Rust-Pool/TOKENS-WUNSCH-0412.md`; when the token exists,
+/// Values the design has no token for yet. Each one waits for a design token; when the token exists,
 /// the line here is replaced by it and this entry is deleted.
 public enum SwiftlyPending {
     /// Player edge swipe (brightness left, volume right): the zone's width, its gap to the screen edge (the system's back swipe
@@ -12,7 +12,7 @@ public enum SwiftlyPending {
     public static let edgeClearBottom = CGFloat(170)
     public static let edgeLineWidth = CGFloat(3)
     public static let edgeLineHold = 0.5
-    /// The player's scrubber under a finger: 8 pt instead of 4, no handle (chat decision, reason: same as the music volume slider; wish: `size.track-touched` 8).
+    /// The player's scrubber under a finger: 8 pt instead of 4, no handle (reason: same as the music volume slider; wish: `size.track-touched` 8).
     public static let trackTouched = CGFloat(8)
     /// Largest system text size a fixed-height part follows (tab bar, header bars, tiles and their captions, rails, chips,
     /// the player). Text that flows (descriptions, rows, sheets, page titles) follows the system up to AX5 (wish:
@@ -21,14 +21,11 @@ public enum SwiftlyPending {
     /// "Wer schaut?" (stage): how far the picked picture settles toward the centre before the page behind comes up
     /// (wish: `motion.pick-settle-travel` 16).
     public static let pickSettleTravel = CGFloat(16)
-    /// Header buttons on a glass disc: the back chevron moves this far left so it looks centred in the circle (chat decision,
-    /// reason: a chevron's weight sits right of its box; wish: `size.chevron-optical` 1.5).
+    /// Header buttons on a glass disc: the back chevron moves this far left so it looks centred in the circle (reason: a chevron's weight sits right of its box; wish: `size.chevron-optical` 1.5).
     public static let chevronOptical = CGFloat(1.5)
-    /// Header share on a glass disc: the glyph moves this far up so it looks centred („das Icon innerhalb
-    /// des Buttons muss einfach ein Stück höher“; reason: the open box under the arrow carries the weight; wish: `size.share-optical`).
+    /// Header share on a glass disc: the glyph moves this far up so it looks centred (reason: the open box under the arrow carries the weight; wish: `size.share-optical`).
     public static let shareOptical = CGFloat(1.5)
-    /// Video player head: the gap between the title and its small line under it, one block like the Apple TV app (chat
-    /// decision, reason: the 4 pt gap plus the centred 26 pt row read as a big hole; wish: `space.player-title-gap` 2).
+    /// Video player head: the gap between the title and its small line under it, one block like the Apple TV app (reason: the 4 pt gap plus the centred 26 pt row read as a big hole; wish: `space.player-title-gap` 2).
     public static let playerTitleGap = CGFloat(2)
     /// "Wer schaut?" (stage): the picker's fade waits this long after the press so the picked picture leads and the page
     /// follows; the session switch itself starts at once (wish: `motion.pick-fade-delay` 0.1 s).
@@ -46,9 +43,11 @@ public enum SwiftlyPending {
 extension SwiftlyPending {
     /// Control points of the ease-out curve (wish: `curve.ease-out` in the package tokens).
     public static let curveEaseOut = (x1: 0.23, y1: 1.0, x2: 0.32, y2: 1.0)
+    /// The design's `curve.ease-in-out` (moving on screen, a cross-fade between whole pages).
+    public static let curveEaseInOut = (x1: 0.77, y1: 0.0, x2: 0.175, y2: 1.0)
 }
 
-// Shared title pages (Start, film, series, search), B1 06.12.: values the pages drew raw.
+// Shared title pages (Start, film, series, search): values the pages drew raw.
 extension SwiftlyPending {
     /// The profile picture in the Start header and the account switch (34, between `size.avatar` 32 and the 44 control)
     /// (wish: `size.avatar-header` 34).
@@ -96,7 +95,7 @@ extension SwiftlyPending {
     public static let detailTitleRamp = CGFloat(40)
 }
 
-// iPhone player chrome (06.12.): the numbers the big player, its layers and its sheets still typed by hand.
+// iPhone player chrome: the numbers the big player, its layers and its sheets still typed by hand.
 extension SwiftlyPending {
     /// A blur layer is drawn this far past the screen so its edge never flashes bright when it fades in (wish: `blur.overdraw`).
     public static let blurOverdraw = CGFloat(60)
@@ -157,33 +156,33 @@ extension SwiftlyPending {
     public static let undoCardHeight = CGFloat(52)
 }
 
-// Video player, frame A with the glass sheet (07.12., reason: v2 Design-Chat, Design-Arbeit/player/MENUE-VARIANTEN/v2.html).
+// Video player, frame A with the glass sheet (reason: the player menu design).
 extension SwiftlyPending {
-    /// The player's side margin, top and bottom margin (v2 Design-Chat).
+    /// The player's side margin, top and bottom margin (the player menu design).
     public static let playerSide = CGFloat(62)
     public static let playerTop = CGFloat(20)
     public static let playerBottom = CGFloat(16)
-    /// The gap between two glass controls of the player (v2 Design-Chat).
+    /// The gap between two glass controls of the player (the player menu design).
     public static let playerControlGap = CGFloat(8)
-    /// The timeline's baseline over the bottom edge: the row of glass buttons (16 + 40) and a small gap (v2 Design-Chat).
+    /// The timeline's baseline over the bottom edge: the row of glass buttons (16 + 40) and a small gap (the player menu design).
     public static let playerTimelineLift = CGFloat(58)
-    /// The sheet of a player menu: one height for every menu, so nothing jumps when one turns into another (v2 Design-Chat).
+    /// The sheet of a player menu: one height for every menu, so nothing jumps when one turns into another (the player menu design).
     public static let playerSheetHeight = CGFloat(300)
-    /// The sheet's top corners (v2 Design-Chat; inner pictures 12).
+    /// The sheet's top corners (the player menu design; inner pictures 12).
     public static let playerSheetRadius = CGFloat(32)
-    /// A segment in the sheet (every single choice: speed, picture, sleep timer, quality) (v2 Design-Chat).
+    /// A segment in the sheet (every single choice: speed, picture, sleep timer, quality) (the player menu design).
     public static let playerSegmentHeight = CGFloat(32)
-    /// The grab handle of the sheet (v2 Design-Chat).
+    /// The grab handle of the sheet (the player menu design).
     public static let playerGrabWidth = CGFloat(36)
     public static let playerGrabHeight = CGFloat(5)
-    /// The blur behind the sheet grows from 0 to this while it opens (v2 Design-Chat).
+    /// The blur behind the sheet grows from 0 to this while it opens (the player menu design).
     public static let playerSheetBlur = CGFloat(20)
-    /// Controls fade in and out by opacity only (v2 Design-Chat).
+    /// Controls fade in and out by opacity only (the player menu design).
     public static let playerControlFade = 0.2
-    /// A swipe down closes the sheet past this distance, or with this speed in points per second (v2 Design-Chat).
+    /// A swipe down closes the sheet past this distance, or with this speed in points per second (the player menu design).
     public static let playerSheetCloseDistance = CGFloat(90)
     public static let playerSheetCloseSpeed = CGFloat(600)
-    /// The sheet's header: the title row and the round close button (v2 Design-Chat: `.mh` 32 high, 16 under it, `.x` 32).
+    /// The sheet's header: the title row and the round close button (the player menu design: `.mh` 32 high, 16 under it, `.x` 32).
     public static let playerSheetHeader = CGFloat(32)
     /// The full-screen menu (every player menu opens full screen with the flat glass, no corners): the narrowest a
     /// column of a level may get before the columns stack, and the side margin at least; the open scale comes from `Motion.menu`.
@@ -231,6 +230,10 @@ extension SwiftlyPending {
     public static let playerSheetTitle = TypeToken(size: 17 * Double(sheetTV), weight: .semibold, tracking: 0, lineHeight: 20 * Double(sheetTV))
     #endif
     public static let playerSheetHint = TypeToken(size: 12 * Double(sheetTV), weight: .regular, tracking: 0, lineHeight: 16 * Double(sheetTV))
+    /// **TV only, Apple TV and Android TV alike** (a TV point is half a tvOS point): the channel's name on a card without a logo (18 pt)
+    /// and the label of the skip pill (28 pt) (wish: `type.tv-channel-name`, `type.tv-skip-label`).
+    public static let tvChannelName = TypeToken(size: 9 * Double(sheetTV), weight: .semibold, tracking: 0, lineHeight: 11 * Double(sheetTV))
+    public static let tvSkipLabel = TypeToken(size: 14 * Double(sheetTV), weight: .semibold, tracking: 0, lineHeight: 17 * Double(sheetTV))
     /// White on the glass sheet: the quiet fill of a segment track and the close button, the chosen segment, the caption, the dim value (v2 `--fill-quiet`, `--fill-sel`, `.lab`, `--t-dim`, `.seg span`).
     public static let playerSheetFillQuiet = ColorToken(light: 0xFFFFFF, dark: 0xFFFFFF, alpha: 0.10)
     public static let playerSheetFillSelected = ColorToken(light: 0xFFFFFF, dark: 0xFFFFFF, alpha: 0.18)
@@ -279,7 +282,7 @@ extension SwiftlyPending {
     public static let playerTileTrack = ColorToken(light: 0xFFFFFF, dark: 0xFFFFFF, alpha: 0.35)
 }
 
-// Film and series header picture (07.12.: parallax like Apple TV).
+// Film and series header picture (parallax like Apple TV).
 extension SwiftlyPending {
     /// How fast the header picture goes up while the page scrolls: half the speed of the content (Apple TV's title pages).
     public static let heroParallaxSpeed = CGFloat(0.5)
@@ -287,15 +290,13 @@ extension SwiftlyPending {
     public static let heroClipReach = CGFloat(4000)
 }
 
-// Player controls' hierarchy on the iPhone (07.12., the buttons were "viel zu groß", title and time matter more).
+// Player controls' hierarchy on the iPhone (the buttons were "viel zu groß", title and time matter more).
 extension SwiftlyPending {
     /// The player title on the iPhone: 17 as in v2 (`.head .t`), semibold (the rest must be like the design; was 22).
     public static let playerHeadSize = CGFloat(20)
-    /// The glass buttons' text and symbol: the colour a step down from the title and the time (wish: `opacity.player-pill` 0.86).
-    public static let playerPillOpacity = 0.86
 }
 
-// The pills under the scrubber on the iPhone (07.12.): two steps smaller than the 40 pt round controls (still
+// The pills under the scrubber on the iPhone: two steps smaller than the 40 pt round controls (still
 // "zu groß", and they "fliegen zu weit oben": the gap to the timeline was smaller than the gap to the bottom of the phone).
 extension SwiftlyPending {
     /// Height of a player pill (Folgen, Untertitel & Ton, Einstellungen) on the iPhone (wish: `size.player-pill` 32; was 36).
@@ -304,9 +305,9 @@ extension SwiftlyPending {
     public static let playerPillGlyph = CGFloat(14)
     /// The row of pills over the bottom safe area on the iPhone (wish: `spacing.player-row-bottom` 4; was 16). The gap to the
     /// timeline above is the design's (`playerTimelineLift`); the phone's own 38 pt gap (`spacing.player-row-gap`) put the
-    /// bar mid-screen in landscape and went on 08.12.
+    /// bar mid-screen in landscape and went later
     public static let playerRowBottom = CGFloat(4)
-    /// Player episode strip (11.12., values as they were inline): the "Läuft" badge's glyph size and its inset from the
+    /// Player episode strip (values as they were inline): the "Läuft" badge's glyph size and its inset from the
     /// tile's corner, the gap between the strip and its caption (wish: `type.player-tile-now-glyph` 9,
     /// `spacing.player-tile-now-inset` 10, `spacing.player-strip-caption` 14).
     public static let playerTileNowGlyph = CGFloat(9)

@@ -194,7 +194,7 @@ struct Picture<Placeholder: View>: View {
                 }
             }
             .onChange(of: ready) { reveal() }
-            .task(id: url) {
+            .pictureTask(url) {
                 asked.url = url
                 guard let url else { loaded = nil; withoutImage = true; slot.map { $0.order.settle($0.index) }; return }
                 withoutImage = false
@@ -290,7 +290,7 @@ struct Picture<Placeholder: View>: View {
             withTransaction(swap) { stage = .settled }
             return
         }
-        withAnimation(.timingCurve(SwiftlyPending.curveEaseOut.x1, SwiftlyPending.curveEaseOut.y1, SwiftlyPending.curveEaseOut.x2, SwiftlyPending.curveEaseOut.y2, duration: Self.fadeDuration), completionCriteria: .logicallyComplete) {
+        withAnimation(SwiftlyMotion.easeOut(Self.fadeDuration), completionCriteria: .logicallyComplete) {
             stage = .fading
         } completion: {
             if stage == .fading { stage = .settled }

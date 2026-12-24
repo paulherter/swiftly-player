@@ -102,6 +102,10 @@ pub enum Paint {
         /// Corner radius.
         radius: f32,
     },
+    /// Many flat-edged gradient cells in one node: `([x, y, w, h] in points from the node's corner, gradient)`, each over its
+    /// own start colour unless it is opaque. A colour mesh of thin strips is hundreds of cells; as nodes of their own they were most of a title
+    /// page's tree and most of the time its first frame took.
+    Cells(Rc<[([f32; 4], swiftly_render::LinearGradient)]>),
     /// A multi-stop gradient along one axis (the Mac header backdrop has 10 stops): `(position 0..1, colour)`.
     Stops {
         /// Stops sorted by position.
@@ -130,6 +134,41 @@ pub enum Paint {
         tint: Color,
         /// Corner radius.
         radius: f32,
+    },
+    /// [`Paint::Blur`] with the system material's saturation (`SwiftlyTokens.Blur.*.saturate`, 1.6 for glass): the blurred
+    /// backdrop's colour is scaled by `saturation` before the tint. Both renderers apply it.
+    BlurSaturated {
+        /// Blur radius in points.
+        blur: f32,
+        /// Saturation of the blurred picture (1 = as it is).
+        saturation: f32,
+        /// Colour laid over the blurred picture.
+        tint: Color,
+        /// Corner radius.
+        radius: f32,
+    },
+    /// The one Swiftly glass (Apple `swiftlyGlass`): blur, tint and the tone layers `glass.multiply`, `glass.bright-scale`,
+    /// `glass.bright-knee`, `glass.darken-cap`, `glass.lift` in one pass. Made only by `components::shared_glass`
+    /// and, over a film without tone layers, `components::video_glass`.
+    Glass {
+        /// Blur radius in points (twice the gaussian's sigma).
+        blur: f32,
+        /// Colour laid over the blurred picture.
+        tint: Color,
+        /// The tone layers over the tint.
+        tone: swiftly_render::GlassTone,
+        /// Corner radius.
+        radius: f32,
+    },
+    /// Frosted glass that runs out downwards (one layer of the Mac's `SwiftlyEdgeBlur`): `blur` points, full up to `full`,
+    /// gone from `end` (shares of the node's height). No tint; the software renderer blurs, the GPU renderer draws nothing.
+    BlurFade {
+        /// Blur radius in points.
+        blur: f32,
+        /// Share of the height where the mask starts to run out.
+        full: f32,
+        /// Share of the height where the mask is gone.
+        end: f32,
     },
     /// An inside border.
     Stroke {
@@ -231,6 +270,23 @@ pub enum Paint {
     },
 }
 
+impl Paint {
+    /// The same paint in `c` (a paint of several colours stays as it is).
+    pub(crate) fn recoloured(&self, c: Color) -> Paint {
+        let mut p = self.clone();
+        match &mut p {
+            Paint::Fill { color, .. }
+            | Paint::Stroke { color, .. }
+            | Paint::Arc { color, .. }
+            | Paint::TrimStroke { color, .. }
+            | Paint::Text { color, .. } => *color = c,
+            Paint::Image { tint, .. } => *tint = c,
+            _ => {}
+        }
+        p
+    }
+}
+
 /// How a focused node looks: magnified, lifted by a shadow, optionally glowing. All three follow one spring.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FocusLook {
@@ -304,6 +360,40 @@ pub struct LazyItems {
     pub build: Rc<dyn Fn(usize) -> Node>,
 }
 
+/// How the ends of a scroll view run out ([`Node::scroll_fade`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollFade {
+    /// The opaque ground the list lies on: the ends run out into it. Clear for a list over glass or a picture: then the
+    /// rows themselves run out.
+    pub ground: Color,
+    /// How far into the list each end reaches.
+    pub depth: f32,
+    /// The scroll distance over which an end comes to full strength.
+    pub travel: f32,
+}
+
+impl ScrollFade {
+    /// The strength of the top and the bottom end at `pos` of `max`: steps of a tenth, as the app redraws it.
+    #[must_use]
+    pub fn ends(&self, pos: f64, max: f64) -> (f32, f32) {
+        let step =
+            |v: f64| ((v / f64::from(self.travel)).clamp(0.0, 1.0) * 10.0).round() as f32 / 10.0;
+        (step(pos), step(max - pos))
+    }
+}
+
+/// How a node's opacity acts while controls and their dark veil fade together (the player, F-241). The controls take the opacity
+/// as it is, their glass with tint, rim, symbols and blur too; only the veil follows the late part (`SwiftlyVeilCurve.veil` on
+/// Apple). Both ends stay as they are, and all of it ends together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FadeRole {
+    /// The opacity as it is.
+    #[default]
+    Plain,
+    /// The veil below a group of controls: `1 - (1 - opacity)²`.
+    Veil,
+}
+
 /// One node of the declarative tree.
 #[derive(Clone)]
 pub struct Node {
@@ -333,6 +423,10 @@ pub struct Node {
     pub clip: bool,
     /// With `clip`: the children are cut to the frame as a rounded rectangle of this corner radius (0 = square).
     pub clip_radius: f32,
+    /// Fade pictures and their ground toward the left and bottom of this frame.
+    pub fade_top_right: bool,
+    /// A vertical scroll view whose ends run out into the ground it lies on ([`Node::scroll_fade`]).
+    pub scroll_fade: Option<ScrollFade>,
     /// Target opacity; changes animate with [`Node::motion`].
     pub opacity: f32,
     /// Target scale about the centre; changes animate with [`Node::motion`].
@@ -349,11 +443,15 @@ pub struct Node {
     pub interact: crate::interact::Interact,
     /// Pivot of `scale` in the node's unit square; `None` is the centre. A panel grows out of the corner at its button.
     pub scale_anchor: Option<(f32, f32)>,
+    /// How the node takes part in a fade over a dark veil.
+    pub fade_role: FadeRole,
     /// Scale and opacity a node starts from when it first appears; it animates to its declared values with `motion`.
     pub appear: Option<(f32, f32)>,
     /// Scale and opacity a node animates to (with `motion`) when it is removed from the tree; it stays drawn until it has
     /// got there. SwiftUI's removal transition (`.expand(from:)` is the insert transition reversed).
     pub exit: Option<(f32, f32)>,
+    /// The motion of the exit when it is not `motion` (a menu opens in 0.16 s and leaves in 0.12 s).
+    pub exit_motion: Option<Motion>,
     /// The appear animation is skipped when the tree is built for the first time (content that is there from the start does
     /// not fade in; only content that replaces something later does).
     pub appear_skip_first: bool,
@@ -363,6 +461,8 @@ pub struct Node {
     pub appear_offset: Option<(f32, f32)>,
     /// Translation a node animates to when it is removed (`.move(edge:)` removal).
     pub exit_offset: Option<(f32, f32)>,
+    /// The colours the node's fills, strokes, words and tinted pictures move between ([`Node::toned`]).
+    pub tones: Option<crate::interact::Tones>,
     /// Placed at draw time by a page stack (`nav::NavDrive`).
     pub(crate) drive: Option<Rc<dyn crate::drive::DrawDrive>>,
     /// Set on a frame wrapper whose width or height follows its target with this motion (`.frame(width: open ? 96 : 0)`
@@ -370,6 +470,10 @@ pub struct Node {
     pub frame_motion: Option<Motion>,
     /// The width and height an animated frame starts from when it first appears (`Node::appear_frame`).
     pub frame_appear: Option<(Option<f32>, Option<f32>)>,
+    /// Glides to a new place among its siblings with this motion (`Node::glides`).
+    pub glide: Option<Motion>,
+    /// Appears and leaves by itself only while its parent stays (`Node::with_parent`).
+    pub with_parent: bool,
     /// What a screen reader gets for this node (role, name, value); without it the tree is inferred from text and taps.
     pub a11y: Option<Box<crate::a11y::A11yNode>>,
 }
@@ -389,6 +493,8 @@ impl Node {
             scroll: None,
             clip: false,
             clip_radius: 0.0,
+            fade_top_right: false,
+            scroll_fade: None,
             opacity: 1.0,
             scale: 1.0,
             motion: Motion::Instant,
@@ -397,15 +503,20 @@ impl Node {
             scope: None,
             interact: crate::interact::Interact::default(),
             scale_anchor: None,
+            fade_role: FadeRole::Plain,
             appear: None,
             exit: None,
+            exit_motion: None,
             appear_skip_first: false,
             offset: (0.0, 0.0),
             appear_offset: None,
             exit_offset: None,
+            tones: None,
             drive: None,
             frame_motion: None,
             frame_appear: None,
+            glide: None,
+            with_parent: false,
             a11y: None,
         }
     }
@@ -501,6 +612,12 @@ impl Node {
     /// `Spacer()`.
     pub fn spacer() -> Node {
         Node::base("spacer", Kind::Spacer { min: None })
+    }
+
+    /// The spacer of a row with texts: it takes what they leave. A plain [`Node::spacer`] gets an equal share of the row, so a
+    /// text was cut ("Frei auf…") with room to spare beside it.
+    pub fn rest() -> Node {
+        Node::spacer().layout_priority(-1.0)
     }
 
     /// `Spacer(minLength:)`.
@@ -758,6 +875,13 @@ impl Node {
         self.scale_anchor = Some((ax, ay));
         self
     }
+
+    /// How the node's opacity acts while controls and their dark veil fade together ([`FadeRole`]).
+    #[must_use]
+    pub fn fade_role(mut self, role: FadeRole) -> Node {
+        self.fade_role = role;
+        self
+    }
     /// Starts at `scale` and `opacity` when the node first appears and animates to the declared values with its
     /// motion: SwiftUI's insert transition (`.expand(from:)` is 0.94 about the button's corner).
     #[must_use]
@@ -771,6 +895,13 @@ impl Node {
     #[must_use]
     pub fn exit_to(mut self, scale: f32, opacity: f32) -> Node {
         self.exit = Some((scale, opacity));
+        self
+    }
+
+    /// Runs the exit (`exit_to`, `exit_offset`) with `motion` instead of the node's own motion.
+    #[must_use]
+    pub fn exit_with(mut self, motion: Motion) -> Node {
+        self.exit_motion = Some(motion);
         self
     }
 
@@ -805,6 +936,13 @@ impl Node {
     #[must_use]
     pub fn appear_offset(mut self, dx: f32, dy: f32) -> Node {
         self.appear_offset = Some((dx, dy));
+        self
+    }
+
+    /// A vertical scroll view fades at the end where more rows run on, a list that fits keeps clean ends (`SheetListFade`).
+    #[must_use]
+    pub fn scroll_fade(mut self, fade: ScrollFade) -> Node {
+        self.scroll_fade = Some(fade);
         self
     }
 
@@ -889,11 +1027,27 @@ impl Node {
         let c = Color::new(1.0, 1.0, 1.0, crate::feel::HOVER_SURFACE_ALPHA);
         self.hover_surface(c, crate::feel::HOVER_SURFACE_RADIUS)
     }
-    /// Scales the node about its centre while hovered (tiles 1.04).
+    /// The wash under the pointer on a control that does not grow (`MacHoverWash`: tabs, small glyphs, glass).
+    #[must_use]
+    pub fn hover_wash(self) -> Node {
+        let c = Color::new(1.0, 1.0, 1.0, crate::feel::HOVER_WASH_ALPHA);
+        self.hover_surface(c, swiftly_design::tokens_generated::touch::RADIUS_SMALL)
+    }
+    /// Scales the node about its centre while hovered, with `feel::tile_hover` unless [`hover_motion`](Self::hover_motion)
+    /// names another.
     #[must_use]
     pub fn hover_scale(mut self, scale: f32) -> Node {
         self.interact.hover_scale = Some(scale);
+        self.interact
+            .hover_motion
+            .get_or_insert_with(crate::feel::tile_hover);
         self
+    }
+    /// The one pointer effect of a tile, a card or a standard button (`swiftlyHoverGrow`): the whole view, picture and caption
+    /// together, grows a little from its middle. Not under Reduce Motion.
+    #[must_use]
+    pub fn hover_grow(self) -> Node {
+        self.hover_scale(crate::feel::HOVER_TILE_SCALE)
     }
     /// Tracks the pointer so `FocusFill`, `FocusImage` and `FocusText` paints inside follow the hover amount.
     #[must_use]
@@ -926,12 +1080,19 @@ impl Node {
         self.interact.cursor = Some(cursor);
         self
     }
-    /// A tooltip shown after the Mac delay (0.5 s) of hover.
+    /// The name of a button that shows only a glyph, as a tooltip after the Mac delay (0.5 s) of hover. A node with visible
+    /// text already says its name: there the tooltip never shows, so no page has to decide that itself.
     #[must_use]
     pub fn tooltip(mut self, text: impl Into<String>) -> Node {
         self.interact.tooltip = Some(text.into());
         self.interact.hoverable = true;
         self
+    }
+    /// A tooltip that explains what a click does (the Mac's `.help`), shown beside visible text too.
+    #[must_use]
+    pub fn help(mut self, text: impl Into<String>) -> Node {
+        self.interact.explains = true;
+        self.tooltip(text)
     }
     /// Reports `UiEvent::Secondary` on a right click (or Ctrl-click on the Mac).
     #[must_use]
@@ -966,6 +1127,23 @@ impl Node {
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Node {
         self.interact.disabled = disabled;
+        self
+    }
+    /// Whether this node is the chosen one: the [`Tones`](crate::interact::Tones) inside it move to their chosen colour (and
+    /// back) with `motion`.
+    #[must_use]
+    pub fn chosen(mut self, on: bool, motion: Motion) -> Node {
+        self.interact.chosen = Some((on, motion));
+        self
+    }
+    /// Paints this node and everything in it in one colour that follows the state of the node around it: fills, strokes,
+    /// words and tinted pictures.
+    #[must_use]
+    pub fn toned(mut self, tones: crate::interact::Tones) -> Node {
+        if !self.paint.is_empty() {
+            self.tones = Some(tones);
+        }
+        self.children = self.children.into_iter().map(|c| c.toned(tones)).collect();
         self
     }
     /// The selected look: the hover surface stays on.

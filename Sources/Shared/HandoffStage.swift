@@ -304,6 +304,8 @@ final class HandoffStage {
 
     /// Is a handover running? Then the player opens without its own fade and stays portrait until the card is gone.
     private(set) var active = false
+    /// The card on screen; a hold it set (`Orientierung.holdHandoff`) ends with it.
+    var cardOnScreen: Int? { active ? run : nil }
 
     private var holder: StageHolder?
     private var stage: CALayer?
@@ -354,7 +356,7 @@ final class HandoffStage {
         // Otherwise it stays portrait until the card is gone.
         let fixed = UserDefaults.standard.object(forKey: "querformatFest") as? Bool ?? true
         if !(fixed && Orientierung.landscapeLockPossible) {
-            Orientierung.shared.holdHandoff()
+            Orientierung.shared.holdHandoff(card: run)
         }
         #endif
         HandoffFade.set(true)
@@ -706,13 +708,16 @@ final class HandoffStage {
         stage = nil; card = nil; rows = nil; line = nil; black = nil
         guard active else { return }
         active = false
+        #if os(iOS)
+        let card = run
+        #endif
         run += 1
         // Applies to exactly this start; if it never came, not to the next.
         HandoffFade.set(false)
         #if os(iOS)
         // **Landscape only now**, and only if the setting says the player opens landscape.
         let fixed = UserDefaults.standard.object(forKey: "querformatFest") as? Bool ?? true
-        Orientierung.shared.handoffShare(landscapeFixed: fixed)
+        Orientierung.shared.handoffShare(card: card, landscapeFixed: fixed)
         #endif
     }
 }

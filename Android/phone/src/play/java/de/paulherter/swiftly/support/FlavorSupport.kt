@@ -85,6 +85,9 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
 
     private var details: Map<String, ProductDetails> = emptyMap()
     private var owned: Set<String> = emptySet()
+    /** The purchased plans, the best one first. */
+    private var plansOwned: List<Purchase> = emptyList()
+    override val planPurchases: List<StorePurchase> get() = plansOwned.map { StorePurchase(it.originalJson, it.signature) }
     /** Purchases this process started; only these say thanks (a restore at start does not). */
     private val started = mutableSetOf<String>()
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -206,7 +209,9 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
             found.filterIndexed { i, _ -> i in summary.relevant }
                 .sortedBy { PlayPurchases.rank(it.products) }
                 .forEach { handle(it, fresh = false) }
+            plansOwned = PlayPurchases.plansFirst(found.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }) { it.products }
             if (summary.statusGone) support.storeStatusGone()
+            de.paulherter.swiftly.share.Share.storeAnswered(app)
             publish()
         }
         for (type in listOf(BillingClient.ProductType.INAPP, BillingClient.ProductType.SUBS)) {
@@ -237,6 +242,10 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
                 if (thanks) support.thanksDue.value = true
             } else {
                 support.becameSupporter(KernRules.supportStoreStatus(purchase.purchaseTime), fresh = thanks, plan = plan)
+                if (thanks) {
+                    plansOwned = PlayPurchases.plansFirst(plansOwned.filter { it.purchaseToken != purchase.purchaseToken } + purchase) { it.products }
+                    de.paulherter.swiftly.share.Share.storeAnswered(app)
+                }
             }
             owned = owned + purchase.products
             purchase.products.forEach { started.remove(it) }
@@ -323,6 +332,10 @@ internal object PlayPurchases {
 
     /** "lifetime", "monthly", or "" for a tip: a tip has no plan. */
     fun plan(products: List<String>): String = when (rank(products)) { 2 -> "lifetime"; 1 -> "monthly"; else -> "" }
+
+    /** The purchases of a plan, the best one first; tips are left out. */
+    fun <T> plansFirst(all: List<T>, products: (T) -> List<String>): List<T> =
+        all.filter { rank(products(it)) > 0 }.sortedByDescending { rank(products(it)) }
 
     /** The plan a set of purchases stands for: the best one; "" when there are only tips. */
     fun bestPlan(all: List<List<String>>): String = plan(all.maxByOrNull { rank(it) } ?: emptyList())

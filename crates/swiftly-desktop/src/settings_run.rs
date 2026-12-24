@@ -15,10 +15,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use swiftly_settings::KeyValueStore;
+use swiftly_net::{ErrorKind, HttpRequest, HttpResponse, HttpTransport, Method};
+use swiftly_settings::{KeyValueStore, Value};
 use swiftly_vm::{
-    DownloadsIntent, DownloadsVm, SettingsEffect, StoreSync, SyncRan, stamp_change_for,
-    synced_values,
+    AccountRef, DownloadsIntent, DownloadsVm, ProfileStore, SettingsEffect, StoreSync, SyncRan,
+    stamp_change_for, synced_values,
 };
 
 use crate::downloads_screen::Dyn;
@@ -145,77 +146,162 @@ pub fn start_sync(core: Arc<crate::live::Core>) {
     });
 }
 
+/// An account the loop syncs: its access, and its own settings wherever they are at the moment.
+struct Synced {
+    account: AccountRef,
+    suffix: String,
+    key: String,
+    mine: ProfileStore,
+}
+
+/// The last look at each profile, by account key.
+#[derive(Default)]
+struct Watches(HashMap<String, Watch>);
+
+impl Watches {
+    fn of(&mut self, who: &Synced) -> &mut Watch {
+        self.0.entry(who.key.clone()).or_default()
+    }
+
+    /// Whether `who` changed a synced value since the last look at that profile.
+    fn changed(&mut self, who: &Synced) -> bool {
+        self.of(who).changed(&who.mine, &who.suffix)
+    }
+}
+
 fn sync_loop(core: &Arc<crate::live::Core>) {
     let store: Arc<dyn KeyValueStore> =
         Arc::<swiftly_settings::JsonFileStore>::clone(&core.settings);
-    let mut watch = Watch::default();
+    // The last look at each profile: only a change of its own values counts, not the switch to other ones (F-405).
+    let mut watch = Watches::default();
     let mut account_seen: Option<String> = None;
     let mut next_run = Instant::now();
     // The account the loop last ran for, and whether a change of it still waits for its push.
-    let mut previous: Option<(swiftly_vm::AccountRef, String, String)> = None;
+    let mut previous: Option<Synced> = None;
     let mut pending = false;
     loop {
         std::thread::sleep(Duration::from_millis(500));
-        let Some(entry) = core.active_entry() else {
-            account_seen = None;
+        let Some((entry, account)) = core.active_for_sync() else {
+            if core.account().is_none() {
+                account_seen = None;
+            }
             continue;
         };
         // Only Jellyfin accounts have display preferences on the server.
         if !entry.kind.is_jellyfin_wire() {
             continue;
         }
+        let active = Synced {
+            account,
+            mine: ProfileStore::new(Arc::clone(&store), &entry.suffix, &entry.key),
+            suffix: entry.suffix.clone(),
+            key: entry.key.clone(),
+        };
         if account_seen.as_deref() != Some(entry.key.as_str()) {
+            // The pages do this as well; whoever comes first.
+            core.seerr_suffix_renew();
+            // Looked at before the run below, which may wait long for the server: what the new profile changes meanwhile counts.
+            let changed = watch.changed(&active);
             // A change made just before the switch (up to AFTER_CHANGE ago, or too fresh to be stamped) is pushed for
             // the account it belongs to before the new one takes over (u4-6).
             if let Some(leaving) = previous.take()
                 && account_seen.is_some()
-                && (pending || watch.changed(&*store, &leaving.1))
             {
-                stamp_change_for(&*store, &leaving.2, now_seconds());
-                run_account(core, &store, &leaving.0, &leaving.1, &leaving.2, &mut watch);
+                let fresh = watch.changed(&leaving);
+                if fresh {
+                    stamp_change_for(&store, &leaving.key, now_seconds());
+                }
+                if fresh || pending {
+                    run_account(core, &store, &leaving, &mut watch);
+                }
             }
-            pending = false;
+            if changed {
+                stamp_change_for(&store, &active.key, now_seconds());
+            }
+            pending = changed;
             account_seen = Some(entry.key.clone());
-            watch.rebase(&*store, &entry.suffix);
             next_run = Instant::now();
-        } else if watch.changed(&*store, &entry.suffix) {
-            stamp_change_for(&*store, &entry.key, now_seconds());
+        } else if watch.changed(&active) {
+            stamp_change_for(&store, &active.key, now_seconds());
             pending = true;
             next_run = Instant::now() + AFTER_CHANGE;
         }
-        previous = core
-            .account()
-            .map(|a| (a, entry.suffix.clone(), entry.key.clone()));
-        if Instant::now() < next_run {
-            continue;
+        if Instant::now() >= next_run {
+            next_run = Instant::now() + POLL;
+            pending = false;
+            run_account(core, &store, &active, &mut watch);
         }
-        next_run = Instant::now() + POLL;
-        pending = false;
-        run_now(core, &store, &entry.suffix, &entry.key, &mut watch);
+        previous = Some(active);
     }
 }
 
-/// One run for the active account, on the app's runtime (blocking the sync thread only).
-fn run_now(
-    core: &Arc<crate::live::Core>,
-    store: &Arc<dyn KeyValueStore>,
-    suffix: &str,
-    key: &str,
-    watch: &mut Watch,
-) {
-    if let Some(account) = core.account() {
-        run_account(core, store, &account, suffix, key, watch);
+/// The network of one run. It keeps the server's settings as they were read, see [`Seerr::complete`].
+struct Heard {
+    net: Arc<crate::net::AppTransport>,
+    answer: Mutex<Option<Vec<u8>>>,
+}
+
+impl HttpTransport for Heard {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        let reads = request.method == Method::Get;
+        let answer = self.net.send(request).await;
+        if let Ok(read) = &answer
+            && reads
+        {
+            *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(read.body.clone());
+        }
+        answer
     }
 }
 
-/// One run for `account`, which may be the one just left.
+/// What a profile has stored about Seerr: the session, where Seerr is and the mode.
+struct Seerr([Option<Value>; 3]);
+
+impl Seerr {
+    fn key(name: &str, who: &Synced) -> String {
+        format!("{name}{}", who.suffix)
+    }
+
+    fn of(who: &Synced) -> Self {
+        Self(["seerr", "seerrServer", "seerrModus"].map(|n| who.mine.get(&Self::key(n, who))))
+    }
+
+    /// A run stores the session it brings also when the values of the same answer have to wait, because somebody changed a
+    /// setting here meanwhile. Without the address nobody knows that the session has to move, so it takes the address and
+    /// the mode of its answer now. `self` is from before the run: what somebody chose here stays.
+    fn complete(&self, who: &Synced, ran: SyncRan, answer: &[u8]) {
+        let now = Self::of(who);
+        if now.0[0].is_none() || now.0[0] == self.0[0] {
+            return;
+        }
+        let Some(copy) = swiftly_sync::DisplayPreferencesCopy::from_body(answer) else {
+            return;
+        };
+        let theirs = copy.custom_prefs();
+        for (at, name) in [(1, "seerrServer"), (2, "seerrModus")] {
+            let waits = ran == SyncRan::Nothing && now.0[at] == self.0[at];
+            let Some(text) = theirs.get(&format!("swiftly.{name}")) else {
+                continue;
+            };
+            if now.0[at].is_none() || waits {
+                let value = if at == 1 {
+                    Value::Data(text.clone().into_bytes())
+                } else {
+                    Value::Str(text.clone())
+                };
+                let key = Self::key(name, who);
+                crate::store::logged(&key, who.mine.set(&key, value));
+            }
+        }
+    }
+}
+
+/// One run for `who`, which may be the one just left, on the app's runtime (blocking the sync thread only).
 fn run_account(
     core: &Arc<crate::live::Core>,
     store: &Arc<dyn KeyValueStore>,
-    account: &swiftly_vm::AccountRef,
-    suffix: &str,
-    key: &str,
-    watch: &mut Watch,
+    who: &Synced,
+    watch: &mut Watches,
 ) {
     {
         let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -224,15 +310,34 @@ fn run_account(
         }
         *running = true;
     }
-    if let Ok(sync) = swiftly_vm::SettingsSyncCore::new(&core.net, &core.host(), account) {
-        let run = StoreSync::new(sync, Arc::clone(store), suffix, key);
+    let net = Arc::new(Heard {
+        net: Arc::clone(&core.net),
+        answer: Mutex::default(),
+    });
+    if let Ok(sync) = swiftly_vm::SettingsSyncCore::new(&net, &core.host(), &who.account) {
+        let before = Seerr::of(who);
+        // A Seerr session the run brings is not used before it is decided whether it moves to https (F-464).
+        let taking = crate::seerr_start::Taking::new(core, store, &who.suffix);
+        let into: Arc<dyn KeyValueStore> = Arc::<crate::seerr_start::Taking>::clone(&taking);
+        let run = StoreSync::new(sync, into, &who.suffix, &who.key).in_place();
         let handle = core.handle();
         crate::ui_thread::assert_not_ui_thread("settings sync");
         let ran = handle.block_on(run.run(now_seconds()));
         if ran == SyncRan::Applied {
             // What the server wrote into the store is not a change of the user's.
-            watch.rebase(&**store, suffix);
+            watch.of(who).rebase(&who.mine, &who.suffix);
+            // Reads the stored values of whoever is in front now, also when `who` was left meanwhile (F-411).
+            core.load_core_switches();
         }
+        let answer = net
+            .answer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(answer) = answer {
+            before.complete(who, ran, &answer);
+        }
+        taking.decide(core);
     }
     *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = false;
 }

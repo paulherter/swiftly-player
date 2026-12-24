@@ -74,6 +74,9 @@ enum Shelf {
     nonisolated(unsafe) private static var lastError: String?
 
     static func write(_ preview: ShelfPreview) {
+        // An address that still waits is of no use to the extension: the shelf keeps what it shows until the page is loaded.
+        guard !preview.categories.contains(where: { $0.entries.contains { $0.image?.query?.contains("X-Plex-Token=held-") == true } })
+        else { return }
         guard var file, let data = try? JSONEncoder().encode(preview) else { return }
         // Continue only on a real change: the notification below makes tvOS ask the extension again, and that need not happen on every opening of the home page.
         let before = try? Data(contentsOf: file)

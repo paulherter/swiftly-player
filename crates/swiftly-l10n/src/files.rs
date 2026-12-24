@@ -4,6 +4,8 @@
 //! translations/
 //!   en/app.json      the source: every key with its English text
 //!   en/direct.json   texts of the direct distribution only (never in the store builds)
+//!   en/share.json    texts of connecting devices, only in builds with that switch
+//!   en/share-receive.json   the same on the device that is connected (never in an Apple app)
 //!   en/system.json   Info.plist texts (permission prompts, app name)
 //!   de/…  ru/…       the same files, translated
 //!   notes.json       optional context for translators: key -> note
@@ -33,20 +35,42 @@ pub enum Group {
     App,
     /// The direct distribution only (supporter key, website link); kept out of store builds.
     Direct,
+    /// Connecting devices (the switch "share"): in no build without it.
+    Share,
+    /// The side of a device that is connected. Apple devices only give, so no Apple file has these texts.
+    ShareReceive,
     /// The Apple `Info.plist` texts.
     System,
 }
 
 impl Group {
     /// All groups in file order.
-    pub const ALL: [Self; 3] = [Self::App, Self::Direct, Self::System];
+    pub const ALL: [Self; 5] = [
+        Self::App,
+        Self::Direct,
+        Self::Share,
+        Self::ShareReceive,
+        Self::System,
+    ];
 
     /// The file name inside a language folder.
     pub const fn file(self) -> &'static str {
         match self {
             Self::App => "app.json",
             Self::Direct => "direct.json",
+            Self::Share => "share.json",
+            Self::ShareReceive => "share-receive.json",
             Self::System => "system.json",
+        }
+    }
+
+    /// The feature of this crate a build needs to contain the group's texts; `None`: every build has them.
+    pub const fn feature(self) -> Option<&'static str> {
+        match self {
+            Self::App | Self::System => None,
+            Self::Direct => Some("supporter-key"),
+            Self::Share => Some("share"),
+            Self::ShareReceive => Some("share-receive"),
         }
     }
 }

@@ -20,8 +20,6 @@ struct MainView: View {
     /// Only visited sections are built. Creating all four at launch would
     /// load every library immediately.
     @State private var visited: Set<Region>
-    /// Where a swipe right from search leads back to.
-    @State private var previousSection: Region = .start
     /// **One per section, derived rather than counted.**
     ///
     /// They used to be listed individually, on the theory that `allCases.count`
@@ -168,6 +166,26 @@ struct MainView: View {
         place = target
     }
 
+    #if SWIFTLY_SHARE && os(iOS)
+    /// "Gerät verbinden" with the scanned code, on the profile as if gone there by hand: the way back leads over the list.
+    private func openScannedCode() async {
+        // The film's page is still closing, or another place sheet is: a page pushed meanwhile would be lost with it.
+        if place == .watchlist { place = nil }
+        // A title over the page would keep the sheet from opening.
+        covers[section.rawValue] = nil
+        seerrCovers[section.rawValue] = nil
+        try? await Task.sleep(for: .milliseconds(600))
+        // A film began meanwhile: the link waits on.
+        guard !model.playerOpen, !GiftFlow.shared.looksOpen, let route = ScannedCode.shared.take() else { return }
+        // iPad and Mac: beside the list, like every page of the profile; pushed here it would cover both columns.
+        if padSidebar { ScannedCode.shared.inColumn = route }
+        openPlace(.profile)
+        if padSidebar { return }
+        placePath.append(ConnectedDevicesRoute())
+        placePath.append(route)
+    }
+    #endif
+
     /// The watchlist the way its bookmark opens it.
     private func toWatchlist() {
         if placesInSheet { openPlace(.watchlist) } else { paths[section.rawValue].append(WatchlistRoute()) }
@@ -243,12 +261,12 @@ struct MainView: View {
                     ForEach(Region.allCases) { b in
                         if visited.contains(b) {
                             stack(b)
-                                .opacity(section == b ? 1 : 0)
                                 // **The pull-in happens one level deeper**, in `sectionBar()`;
                                 // otherwise the bar moves along. Here we only decide which one is in
                                 // front.
-                                .environment(\.sectionActive, section == b)
-                                .allowsHitTesting(section == b)
+                                .modifier(SectionLayer(front: section == b))
+                                // Winter snows on Start, Filme, Serien, Suche, Live TV and Anfragen only.
+                                .environment(\.seasonSnowAllowed, b.snows)
                         }
                     }
                 }
@@ -287,7 +305,6 @@ struct MainView: View {
                     // its place is gone from the bar, so the page goes too, and is not kept alive behind the others.
                     if !on {
                         if section == .liveTv { section = .start }
-                        if previousSection == .liveTv { previousSection = .start }
                         visited.remove(.liveTv)
                     }
                 }
@@ -402,6 +419,17 @@ struct MainView: View {
                 hereContinueWatching(session)
             }
         }
+        #if SWIFTLY_SHARE && os(iOS)
+        // The link of a scanned code: the page comes when no film (and no looks sheet) is open.
+        .onChange(of: ScannedCode.shared.waiting != nil && !model.playerOpen && !GiftFlow.shared.looksOpen, initial: true) { _, now in
+            guard now else { return }
+            Task { await openScannedCode() }
+        }
+        .onChange(of: ScannedCode.shared.waiting) { old, new in
+            // A second link while the first one's page is being opened.
+            if old != nil, new != nil, !model.playerOpen, !GiftFlow.shared.looksOpen { Task { await openScannedCode() } }
+        }
+        #endif
         #if DEBUG && os(iOS)
         // Proof runs only: `xcrun simctl spawn <udid> notifyutil -p de.swiftly.debug.tab.<n>` picks tab n (Region raw value),
         // so a run with the real partial blur (no idle app, XCUITest unusable) can still walk the tabs.
@@ -449,10 +477,12 @@ struct MainView: View {
                   let raw = Int(args[at + 1]), let area = Region(rawValue: raw) else { return }
             section = area
         }
+        #if DEBUG
         .task {
-            // Proof hook (Werkzeuge/sheet-ride-run.sh): `-SwiftlyLiveOpenTitle movie:2002` opens a Seerr title page cold.
+            // Measure hook (Werkzeuge/sheet-ride-run.sh): `-SwiftlyMeasureColdTitle movie:2002` opens a Seerr title page cold.
+            // misst Kaltöffnung, kein Navigationsweg, nie für Bilder.
             let args = ProcessInfo.processInfo.arguments
-            guard let at = args.firstIndex(of: "-SwiftlyLiveOpenTitle"), at + 1 < args.count else { return }
+            guard let at = args.firstIndex(of: "-SwiftlyMeasureColdTitle"), at + 1 < args.count else { return }
             let parts = args[at + 1].split(separator: ":")
             guard parts.count == 2, let id = Int(parts[1]) else { return }
             try? await Task.sleep(for: .seconds(4))
@@ -460,10 +490,11 @@ struct MainView: View {
                                                     posterPath: nil, backdropPath: nil, state: .opened))
         }
         .task {
-            // Proof hook (Werkzeuge/detail-frames-run.sh): `-SwiftlyLiveOpenItem Series:s1` opens a detail page from a bare
+            // Measure hook (Werkzeuge/detail-frames-run.sh): `-SwiftlyMeasureColdItem Series:s1` opens a detail page from a bare
             // item (id and type only, no seed text), like a row that carries nothing but the title.
+            // misst Kaltöffnung, kein Navigationsweg, nie für Bilder.
             let args = ProcessInfo.processInfo.arguments
-            guard let at = args.firstIndex(of: "-SwiftlyLiveOpenItem"), at + 1 < args.count else { return }
+            guard let at = args.firstIndex(of: "-SwiftlyMeasureColdItem"), at + 1 < args.count else { return }
             let parts = args[at + 1].split(separator: ":")
             guard parts.count == 2 else { return }
             let after = args.firstIndex(of: "-SwiftlyLiveOpenAfterMs").flatMap { args.indices.contains($0 + 1) ? Int(args[$0 + 1]) : nil } ?? 4000
@@ -480,6 +511,7 @@ struct MainView: View {
             NSLog("Livelauf open item")
             show(item)
         }
+        #endif
         .task {
             // Proof hook: `-SwiftlyOpenProfile` opens the Profile page, `-SwiftlyOpenManagement` the management hub behind its one row.
             let args = ProcessInfo.processInfo.arguments
@@ -504,6 +536,16 @@ struct MainView: View {
             section = .search
             #endif
         }
+        #if DEBUG
+        .task {
+            // Proof hook: `-SwiftlyLiveSwitch loeschenSperren=1` moves that switch of the settings after a moment, through the
+            // call the switch itself makes (the Mac, where a script cannot click).
+            guard let set = LiveRun.value("-SwiftlyLiveSwitch")?.split(separator: "="), set.count == 2 else { return }
+            try? await Task.sleep(for: .seconds(7))
+            SettingsRowsFeed.shared.adoptNow(model)
+            SettingsRowsFeed.shared.setSwitch(String(set[0]), set[1] == "1")
+        }
+        #endif
         .task {
             // Proof hook: `-SwiftlyOpenSettings settings|playback|presentation|subtitles` opens that settings page cold
             // (Allgemein, Wiedergabe, Darstellung, and Untertitel-Look as the page one level deeper than Wiedergabe).
@@ -549,7 +591,8 @@ struct MainView: View {
                 try? await Task.sleep(for: .seconds(1))
                 if !padSidebar { placePath.append(PlaybackRoute()) }
                 try? await Task.sleep(for: .seconds(1))
-                if padSidebar { paths[section.rawValue].append(SubtitleLookRoute()) } else { placePath.append(SubtitleLookRoute()) }
+                // The iPad opens it in the column itself (`PadProfile.firstStart`).
+                if !padSidebar { placePath.append(SubtitleLookRoute()) }
             default: break
             }
         }
@@ -642,14 +685,7 @@ struct MainView: View {
             }
             #endif
             LiveRun.start(model, open: { takeoverRequest = $0 },
-                          close: { if let frame = PlayerFrame.active { frame.close() } else { takeoverRequest = nil } },
-                          look: { show in
-                              // The page the way a user gets there: Settings > Playback > Subtitle look, pushed on the Home stack.
-                              let i = Region.start.rawValue
-                              if show {
-                                  paths[i].append(PlaybackRoute()); paths[i].append(SubtitleLookRoute())
-                              } else { paths[i] = NavigationPath() }
-                          })
+                          close: { if let frame = PlayerFrame.active { frame.close() } else { takeoverRequest = nil } })
         }
         #endif
         .onDisappear { takeover.finish() }
@@ -665,7 +701,15 @@ struct MainView: View {
         // enough: it says what has been watched and what the server no
         // longer has. Neither changes by the minute, and on the road it
         // fails anyway, in which case everything stays as is.
-        .task { await model.downloadsCatchUp() }
+        // **And once more when the server is back** (F-432): what a download still owes came only with the next launch or
+        // after a player closed. The short wait lets several signs of one return count as one.
+        .task(id: ServerReturn.shared.round) {
+            if ServerReturn.shared.round > 0 { try? await Task.sleep(for: .seconds(1)) }
+            guard !Task.isCancelled else { return }
+            await model.downloadsCatchUp()
+        }
+        // On a page that asks nothing nobody would notice the return: the missing subtitles are asked for themselves.
+        .asksWhenServerSilent(model, silent: model.downloads.subtitlesWait) { model.downloads.sectionsCatchUp() }
         // Otherwise the socket stays open when the view goes away, e.g. on
         // sign-out, where `RootView` switches to the sign-in screen.
         //
@@ -684,10 +728,8 @@ struct MainView: View {
         .onChange(of: model.hiddenRegions) { _, hidden in
             if hidden.contains(section) { section = .start }
         }
-        .onChange(of: section) { alt, new in
+        .onChange(of: section) { _, new in
             visited.insert(new)
-            // Search leads back to where one came from, never to a place the bar no longer has.
-            if alt != .search, !(alt == .liveTv && !model.liveTvOn) { previousSection = alt }
             // **The profile does not stay in the old section**, or it would be on top
             // again on return. The old stack is hidden now; whatever navigates back
             // there is not seen.
@@ -848,9 +890,7 @@ struct MainView: View {
                     LibraryView(model: model, art: "tvshows", title: "Serien",
                                    filter: [.all, .begun, .watchlist])
                 case .search:
-                    SearchView(model: model, active: section == .search) {
-                        section = previousSection
-                    }
+                    SearchView(model: model, active: section == .search)
                 case .downloads:
                     DownloadsView(model: model) // tab-ok: the tab keeps its tab look
                 case .liveTv:
@@ -894,6 +934,17 @@ struct MainView: View {
             .liveSessionCover(model)
             #if DEBUG
             .modifier(LiveTourHook(model: model, section: $section))
+            .task {
+                // Proof hook: `-SwiftlySnowTour` walks Start -> Live TV -> Start -> profile open -> closed -> Start, for a
+                // screen recording of the snow (it must run on, never start anew or freeze).
+                guard ProcessInfo.processInfo.arguments.contains("-SwiftlySnowTour") else { return }
+                func pause(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+                await pause(6); AppLog.writeOut("[Schnee] Tour Live TV"); section = .liveTv
+                await pause(4); AppLog.writeOut("[Schnee] Tour Start"); section = .start
+                await pause(3); AppLog.writeOut("[Schnee] Tour Profil auf"); toProfile()
+                await pause(3); AppLog.writeOut("[Schnee] Tour Profil zu"); place = nil; paths[section.rawValue] = NavigationPath()
+                await pause(4); AppLog.writeOut("[Schnee] Tour Ende")
+            }
             #endif
             #endif
         }
@@ -914,6 +965,20 @@ struct MainView: View {
         .swiftlyZoomScope()
     }
 
+}
+
+/// **One area of the app, in front or kept alive behind the others.** Behind, it is neither seen nor touched, and nothing reads it
+/// out: a screen reader found the rows of the covered Live TV page on the search page (found 23.12.).
+struct SectionLayer: ViewModifier {  // internal for the gate (SectionLayerTests)
+    let front: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(front ? 1 : 0)
+            .environment(\.sectionActive, front)
+            .allowsHitTesting(front)
+            .accessibilityHidden(!front)
+    }
 }
 
 // MARK: - Shared destinations
@@ -953,14 +1018,8 @@ extension View {
             .navigationDestination(for: WatchlistRoute.self) { _ in
                 WatchlistView(model: model)
             }
-            .navigationDestination(for: DownloadSeriesRoute.self) { route in
-                DownloadSeriesView(model: model, route: route)
-            }
             .navigationDestination(for: ProfileRoute.self) { _ in
                 ProfileView(model: model)
-            }
-            .navigationDestination(for: SettingsTreeRoute.self) { route in
-                SettingsTreeView(model: model, page: route.page)
             }
             .navigationDestination(for: QuickConnectRoute.self) { _ in
                 QuickConnectView(model: model)
@@ -972,12 +1031,6 @@ extension View {
             #endif
             .navigationDestination(for: SeerrRoute.self) { _ in
                 SeerrSettingsView(model: model, seerr: model.seerr)
-            }
-            .navigationDestination(for: SeerrRequestsRoute.self) { _ in
-                RequestsView(model: model)
-            }
-            .navigationDestination(for: SeerrIssuesRoute.self) { _ in
-                AdminIssuesView(model: model)
             }
             .navigationDestination(for: SeerrAdminRoute.self) { _ in
                 // The same page as the profile's "Verwaltung" row (one set of tabs), not a second queue page.
@@ -1019,6 +1072,10 @@ extension View {
             .navigationDestination(for: ServerSyncRoute.self) { _ in
                 SettingsView(model: model, page: .server)
             }
+            #if SWIFTLY_SHARE
+            .navigationDestination(for: ConnectedDevicesRoute.self) { _ in ConnectedDevicesView() }
+            .navigationDestination(for: ConnectDeviceRoute.self) { ConnectDeviceView(scanned: $0.code).id($0) }
+            #endif
             .navigationDestination(for: LicensesRoute.self) { _ in
                 LicensesView()
             }
@@ -1220,6 +1277,9 @@ struct LibraryView: View {
         // Watched or bookmark changes elsewhere: reload quietly, otherwise the
         // tiles show stale bars and checkmarks.
         .catchUp(at: model.listenRefresh) { newLoad() }
+        .asksWhenServerSilent(model, silent: state.waitsForServer && !listChoice) {
+            await state.askAgain(model, from: { source }) { await loadAlone(quiet: true) }
+        }
         .onChange(of: offeringId) { _, _ in
             let new = model.sectionSelection(art: art)
             guard new != choice || source?.key != loadedSource else { return }
@@ -1489,14 +1549,14 @@ struct LibraryView: View {
 
     /// `load()` as the only run: the previous one is cancelled, and if this
     /// one is cancelled (`.task(id:)`), the cancellation propagates.
-    private func loadAlone() async {
+    private func loadAlone(quiet: Bool = false) async {
         loadTask?.cancel()
-        let task = Task { await load() }
+        let task = Task { await load(quiet: quiet) }
         loadTask = task
         await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 
-    private func load() async {
+    private func load(quiet: Bool = false) async {
         if model.views.isEmpty { await model.loadViews() }
         // Collections and mixed libraries arrive on the side; the page does not
         // wait for them. When they arrive, `offeringId` signals it and the
@@ -1509,7 +1569,7 @@ struct LibraryView: View {
         choice = model.sectionSelection(art: art)
         guard !listChoice else { return }
         loadedSource = source?.key
-        await state.load(model, from: source)
+        await state.load(model, from: source, quiet: quiet)
     }
 
     /// What the title offers as choices. From two entries it becomes a menu.
@@ -1821,6 +1881,7 @@ private struct PlaceSheetHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            // The page under the profile keeps snowing while it opens and closes; the profile itself has none (`PlaceStack`).
             .environment(\.placeOpener, opener)
             #if os(iOS)
             .swiftlySystemSheet(item: Binding(get: { full ? nil : place }, set: { place = $0 }), onDismiss: reset) { shown in
@@ -1854,29 +1915,50 @@ struct PlaceStack: View {  // internal: the gate (Tests/GatesIOS) shows the prof
     /// iPad: shown as a full-screen cover with the iPad's own layout (two columns), not phone-wide.
     let full: Bool
     let close: () -> Void
+    @Environment(\.wide) private var wide
+
+    private var opener: TitleOpener {
+        TitleOpener { item in
+            if SwiftlyPressGate.swallowsTap { return }
+            AppLog.writeOut("[Zoom] Öffnen \(item.id) (Blatt)")
+            cover = item
+        }
+    }
+
+    /// Before iOS 26 the rows push through this instead of a `NavigationLink` (`PlacePushLink`, F-455).
+    private var push: ((any Hashable) -> Void)? {
+        if #available(iOS 26.0, *) { return nil }
+        return { value in if !SwiftlyPressGate.swallowsTap { path.append(value) } }
+    }
 
     var body: some View {
-        // The lift after a long press is not a tap (`SwiftlyPressGate`), as in the tab stacks.
-        NavigationStack(path: Binding(get: { path }, set: { new in
-            if new.count > path.count && SwiftlyPressGate.swallowsTap { return }
-            path = new
-        })) {
-            Group {
-                switch place {
-                case .profile: ProfileView(model: model)
-                case .watchlist: WatchlistView(model: model)
+        Group {
+            if wide, place == .profile {
+                // **No stack here** (F-344): the two columns bring their own (`PadProfile`), and SwiftUI ignores a stack inside a stack.
+                ProfileView(model: model)
+                    .environment(\.titleOpener, opener)
+            } else {
+                // The lift after a long press is not a tap (`SwiftlyPressGate`), as in the tab stacks.
+                NavigationStack(path: Binding(get: { path }, set: { new in
+                    if new.count > path.count && SwiftlyPressGate.swallowsTap { return }
+                    path = new
+                })) {
+                    Group {
+                        switch place {
+                        case .profile: ProfileView(model: model)
+                        case .watchlist: WatchlistView(model: model)
+                        }
+                    }
+                    .targetPlace(model: model)
+                    .environment(\.titleOpener, opener)
                 }
+                .environment(\.placePush, push)
             }
-            .targetPlace(model: model)
-            .environment(\.titleOpener, TitleOpener { item in
-                if SwiftlyPressGate.swallowsTap { return }
-                AppLog.writeOut("[Zoom] Öffnen \(item.id) (Blatt)")
-                cover = item
-            })
         }
         .titleCover(model: model, item: $cover)
         .swiftlyZoomScope()
         .environment(\.placeClose, PlaceClose(close: close))
+        .environment(\.seasonSnowAllowed, false)
         .presentationDetents([.large])
         .presentationBackground(Theme.reason)
         .presentationCornerRadius(Theme.cornerSheet)
@@ -1931,7 +2013,7 @@ private struct SidebarCoverStandIn: View {
     var body: some View {
         GeometryReader { room in
             let origin = room.frame(in: .global).origin
-            NetworkImage(url: cover.url, symbolText: "film")
+            NetworkImage(url: cover.url, symbolText: cover.item.coverSymbol)
                 .frame(width: SwiftlyLibraryRow<EmptyView>.posterSize.width, height: SwiftlyLibraryRow<EmptyView>.posterSize.height)
                 .clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small, style: .continuous))
                 .swiftlyZoomSource(id: cover.item.id, row: SidebarTitle.row)
@@ -1973,3 +2055,4 @@ private struct SidebarZoomUnclip: UIViewRepresentable {
     func updateUIView(_ uiView: Probe, context: Context) {}
 }
 #endif
+

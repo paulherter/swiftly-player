@@ -4,7 +4,7 @@ import SwiftlyDesign
 
 // MARK: - Rule
 
-/// **When the profile picker opens, and how large it draws.**
+/// **When the profile picker opens.**
 ///
 /// Pure functions, no view: the decision is made once when the process starts
 /// (`RootView.init`) and never again, so a return from the background, a switch
@@ -31,11 +31,6 @@ enum ProfilePickerRule {
         #endif
         return UserDefaults.standard.object(forKey: key) as? Bool ?? true
     }
-
-    /// 2 to 5 profiles: 280 and a gap of 80 (5 x 280 + 4 x 80 = 1720 fits the 1760 usable).
-    /// From 6: 220 and 64, six still fit without scrolling.
-    static func size(count: Int) -> CGFloat { count <= 5 ? TVSpec.pickerSizeFew : TVSpec.pickerSizeMany }
-    static func gap(count: Int) -> CGFloat { count <= 5 ? TVSpec.pickerGapFew : TVSpec.pickerGapMany }
 }
 
 /// A choice made in the picker must not move focus to the header's profile circle
@@ -55,20 +50,13 @@ enum ProfilePickerHandoff {
 /// **"Wer schaut?"** at cold start. Sits above the blurred home page of the last
 /// profile (`RootView`); a press starts the ordinary account switch.
 struct ProfilePicker: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let model: AppModel
     /// The chosen account is no longer there.
     let vanished: () -> Void
 
-    private enum Spot: Hashable {
-        case profile(String)
-        case askSwitch
-    }
-
-    @FocusState private var focus: Spot?
-    @State private var lastAvatar: String
     @State private var shown = false
     @State private var ready = false
+    /// Where each picture stands, globally: the account switch lifts the chosen one from there (`SwiftlySwitcher.avatarFrame`).
     @State private var circles = CircleStore()
     @AppStorage(ProfilePickerRule.key) private var asks = true
 
@@ -79,13 +67,9 @@ struct ProfilePicker: View {
     init(model: AppModel, vanished: @escaping () -> Void) {
         self.model = model
         self.vanished = vanished
-        _lastAvatar = State(initialValue: model.session?.accountKey ?? model.accounts.first?.accountKey ?? "")
     }
 
     private var waits: Bool { AccountSwitchTransition.shared.waits }
-
-    private var size: CGFloat { ProfilePickerRule.size(count: model.accounts.count) }
-    private var gap: CGFloat { ProfilePickerRule.gap(count: model.accounts.count) }
 
     /// Title, then the avatars left to right, then the switch row.
     private func entrance(_ index: Int) -> some ViewModifier {
@@ -124,9 +108,8 @@ struct ProfilePicker: View {
         .accessibilityElement(children: .contain)
         .onAppear {
             shown = true
-            // The switch stays out of the first focus passes, so focus starts on the avatars. The shared switcher's
-            // tiles are not bound to `focus`, so nothing may move focus back "to an avatar" by state any more
-            // (that bounced every Down press onto the switch straight back).
+            // The switch stays out of the first focus passes, so focus starts on the avatars. Nothing moves
+            // focus back "to an avatar" by state (that bounced every Down press onto the switch straight back).
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(0.9))
                 ready = true
@@ -150,70 +133,17 @@ struct ProfilePicker: View {
                                    SwiftlySwitcherPerson(id: account.accountKey, name: account.userName,
                                                          under: twice.contains(account.userName) ? model.profileServerName(for: account) : nil,
                                                          image: model.userImageURL(for: account),
+                                                         picture: model.storedUserImage(for: account),
                                                          active: account.accountKey == model.session?.accountKey)
                                },
                                accent: Theme.accent, line: Theme.line,
+                               avatarFrame: { circles.frameRect[$0] = $1 },
                                pick: { key in
                                    guard !waits, let account = model.accounts.first(where: { $0.accountKey == key }) else { return }
                                    choose(account)
                                })
             .appParts()
             .modifier(entrance(1))
-    }
-
-    private var row: some View {
-        HStack(alignment: .top, spacing: gap) {
-            ForEach(Array(model.accounts.enumerated()), id: \.element.accountKey) { index, account in
-                column(account, index: index)
-            }
-        }
-        .defaultFocus($focus, .profile(lastAvatar))
-    }
-
-    private func column(_ account: Session, index: Int) -> some View {
-        let key = account.accountKey
-        let focused = focus == .profile(key)
-        let enabled = !waits
-        let address = model.userImageURL(for: account)
-        return VStack(spacing: SwiftlyTokens.TV.Spacing.lg) {
-            Button {
-                choose(account)
-            } label: {
-                ProfileCharacter(name: account.userName, image: address, size: size)
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
-                        circles.frameRect[key] = $0
-                    }
-            }
-            .buttonStyle(ProfilePickerStyle())
-            .focused($focus, equals: .profile(key))
-            .disabled(!enabled)
-            .accessibilityLabel(Text("\(account.userName), \(model.profileServerName(for: account))"))
-            .accessibilityHint(Text("Mit diesem Profil weiter"))
-
-            VStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
-                Text(account.userName)
-                    .font(.app(size: 30, weight: .semibold))  // lint-components: allow tv type role pending (Design)
-                    .foregroundStyle(!enabled ? Theme.fontVeryQuiet : (focused ? Theme.font : Theme.fontQuiet))
-                    .lineLimit(1)
-                    .minimumScaleFactor(SwiftlyTokens.State.nameMinScaleTv)
-                    .truncationMode(.tail)
-                    .frame(width: size + 40, height: 40)
-                // Space is always reserved, only the opacity changes, so nothing jumps.
-                Text(model.profileServerName(for: account))
-                    .font(Theme.small)
-                    .foregroundStyle(Theme.fontQuiet)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(width: size + 40, height: 30)
-                    .opacity(focused && enabled ? 1 : 0)
-                    .offset(y: focused && enabled || reduceMotion ? 0 : TVSpec.pickerServerOffset)
-            }
-            // One interruptible spring for the whole block: select on focus, quick on leave.
-            .animation(SwiftlyMotion.resolve(focused ? SwiftlyMotion.select : SwiftlyMotion.quick, reduceMotion: reduceMotion), value: focused)
-            .accessibilityHidden(true)
-        }
-        .frame(width: size)
-        .modifier(entrance(index + 1))
     }
 
     // MARK: Switch row
@@ -229,7 +159,6 @@ struct ProfilePicker: View {
                 }
             }
             .buttonStyle(.tvRow(quiet: true, compact: true))
-            .focused($focus, equals: .askSwitch)
             .disabled(waits || !ready)
             .accessibilityRepresentation {
                 Toggle(isOn: .constant(asks)) { Text("Immer fragen") }
@@ -266,9 +195,12 @@ struct ProfilePicker: View {
                                     size: max(from.width, 1) * Theme.focusMagnifier,
                                     withoutImage: withoutImage),
             from: from, area: Theme.reason, address: address) {
+            let before = model.accountSwitch
             // The last profile again: nothing to switch.
-            guard key != current else { return }
-            model.switchAccount(toward: key)
+            if key != current { model.switchAccount(toward: key) }
+            // **No switch, so nobody reads "the stacks are empty already".** Left standing, it was taken for the next switch,
+            // on the "Konto" page: the profile page then stayed open in its section for the new account (F-434).
+            if model.accountSwitch == before { _ = AccountSwitchTransition.shared.stackAlreadyEmpty() }
         }
     }
 }

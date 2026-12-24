@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use swiftly_net::{InsecureChoice, Url};
+use swiftly_net::{InsecureChoice, Url, starts_on_http};
 
 /// The key of a server: `host` or `host:port`, lower case.
 pub fn insecure_key(url: &str) -> Option<String> {
@@ -14,6 +14,16 @@ pub fn insecure_key(url: &str) -> Option<String> {
         Some(port) => format!("{host}:{port}"),
         None => host,
     })
+}
+
+/// Does an address that a server says about itself (network search) need the `InsecureServer` question first? Nobody typed its
+/// `http://`, so only a home address goes without one. `Some`: the address without its scheme, for the field after a no.
+pub fn found_needs_asking(address: &str) -> Option<String> {
+    let url = Url::parse(address).ok()?;
+    if url.scheme() != "http" || starts_on_http(url.host_str()?) {
+        return None;
+    }
+    address.split_once("://").map(|(_, rest)| rest.to_owned())
 }
 
 /// The host of an address, without port and brackets.

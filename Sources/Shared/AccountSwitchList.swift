@@ -16,6 +16,7 @@ enum AccountSwitchPeople {
             SwiftlySwitcherPerson(id: account.accountKey, name: account.userName,
                                   under: line(model.serverLabel(for: account), account.serverKindShownName),
                                   image: model.userImageURL(for: account),
+                                  picture: model.storedUserImage(for: account),
                                   active: account.accountKey == model.session?.accountKey)
         }
     }

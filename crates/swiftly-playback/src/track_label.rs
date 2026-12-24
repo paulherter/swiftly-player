@@ -34,10 +34,19 @@ pub trait LabelText {
         // l10n:keep (German fallback of the catalogue word, implementors translate)
         "(Original)".to_owned()
     }
+    /// A line of the player ("Schaust du noch?") in the interface language; `key` is its German wording.
+    fn line(&self, key: &str) -> String {
+        key.to_owned()
+    }
 }
 
 /// Codes a file carries when nobody set a language (TrackLabel.swift:45).
 const UNDETERMINED: [&str; 5] = ["und", "unknown", "unbekannt", "mis", "zxx"];
+
+/// Whether a file's language code only says that nobody set one.
+pub(crate) fn is_undetermined(raw: &str) -> bool {
+    UNDETERMINED.contains(&raw.trim().to_lowercase().as_str())
+}
 
 /// Words a track title repeats from the structured fields (TrackLabel.swift:179-184).
 const REPEATED_WORDS: &[&str] = &[
@@ -111,7 +120,7 @@ pub fn language(raw: Option<&str>, text: &dyn LabelText) -> Option<String> {
     if raw.is_empty() {
         return None;
     }
-    if UNDETERMINED.contains(&raw.to_lowercase().as_str()) {
+    if is_undetermined(raw) {
         return Some(capitalised(&text.unknown()));
     }
     let name = if looks_like_code(raw) {
@@ -349,11 +358,11 @@ pub fn channel_word(count: Option<i64>) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Stand-in for CLDR names of the test locales (en, de, ru).
-    struct Names(&'static str);
+    pub(crate) struct Names(pub(crate) &'static str);
 
     impl LabelText for Names {
         fn language_name(&self, code: &str) -> Option<String> {

@@ -217,7 +217,7 @@ struct HomeView: View {
             if now, change { reveal() }
         }
         // The gift sheet and "What's new" wait for a loaded home page (`GiftFlow`).
-        .onChange(of: state.loaded && sectionActive, initial: true) { _, shown in
+        .onChange(of: state.standsForSheets && sectionActive, initial: true) { _, shown in
             if !previewing { GiftFlow.shared.homeVisible(shown) }
         }
         .onDisappear {
@@ -226,6 +226,7 @@ struct HomeView: View {
         // Refetch happens after the end report, not on closing: when closing, it is
         // still in flight (`AppModel.playbackEnded`).
         .catchUp(at: model.pagesRefresh) { Task { await load() } }
+        .asksWhenServerSilent(model, silent: state.silent && !previewing) { await rowsLoad() }
     }
 
     private var stageB: some View {
@@ -486,7 +487,7 @@ struct HomeView: View {
         #if os(iOS)
         // Restarts when Live TV availability arrives (asked after the first frame), then loads the list.
         .task(id: "\(model.session?.accountKey ?? "")|\(model.liveTvOn)") {
-            guard model.liveTvOn else { liveStore?.stopObserving("home"); liveStore = nil; return }
+            guard model.liveTvOn else { liveStore?.stopObserving("home"); liveStore?.listInSight("home", false); liveStore = nil; return }
             // Coming back from a pushed page restarts this task: observe again, but do not `open()` the guide (four
             // intents and a refresh on the main thread, inside the pop) for the store that was already open.
             let store = LiveStore.shared(app: model)
@@ -496,6 +497,7 @@ struct HomeView: View {
             if fresh { store?.open() }
         }
         .onDisappear { liveStore?.stopObserving("home") }
+        .showsChannelList("home", host: liveStore)
         #endif
         .onChange(of: noticeOverRows) { _, _ in settleNotice() }
         .onChange(of: atTop) { _, _ in settleNotice() }
@@ -578,7 +580,7 @@ struct HomeView: View {
         }
     }
 
-    private func launch(_ item: Item) {
+    private func launch(_ item: Item, line: Int = #line) {
         // On press, not after the answer (see `Theme.jerk`).
         Theme.jerk(.medium)
         // **No spinner on the tile.** Dimmed with a spinner the start looked jerky; the
@@ -589,7 +591,7 @@ struct HomeView: View {
                           model: model, prepares: $prepares,
                           // Instead of silence: say that it failed.
                           missing: { message = String(localized: "Der Server hat keine Datei zu diesem Titel.") },
-                          play: { play = $0 })
+                          line: line, play: { play = $0 })
     }
 
     /// One fixed row: the same layout as before, but fetchable individually so the
@@ -670,8 +672,10 @@ struct HomeView: View {
 
     /// What the Start load depends on; the `.task` restarts, and reloads, only when this changes.
     private var loadKey: String {
-        "\(model.newAccessDisconnected)|\(model.genreChips)|\(model.startGenres.joined(separator: "|"))|\(model.startLibraries.map(\.id).joined(separator: "|"))|\(model.effectiveLibrariesOff.joined(separator: "|"))"
+        "\(model.newAccessDisconnected)|\(oneRow)|\(model.genreChips)|\(model.startGenres.joined(separator: "|"))|\(model.startLibraries.map(\.id).joined(separator: "|"))|\(model.effectiveLibrariesOff.joined(separator: "|"))"
     }
+    /// Continue Watching and Next Up as one row: like the split of the new arrivals it changes which rows exist.
+    @AppStorage("weiterschauenEineReihe") private var oneRow = false
     @State private var loadedKey: String?
 
     private func load() async {
@@ -686,14 +690,19 @@ struct HomeView: View {
         state.rowMotion = { apply in withAnimation(Theme.reveal) { apply() } }
         // The Seerr block is read next to the rows, so both are there at the same moment.
         async let seerrLoad: Void = seerr.load(model)
+        await rowsLoad()
+        await seerrLoad
+        AccountSwitchTransition.symbolText.endInterval("startseiteLaden", interval)
+        AccountSwitchTransition.note("startseite: geladen nach \(Int((CACurrentMediaTime() - a) * 1000)) ms")
+    }
+
+    /// The media server's rows alone: what the page asks by itself while that server is silent (Seerr has its own state).
+    private func rowsLoad() async {
         if model.coreServes {
             await state.loadRust(model)
         } else {
             await state.load(model)
         }
-        await seerrLoad
-        AccountSwitchTransition.symbolText.endInterval("startseiteLaden", interval)
-        AccountSwitchTransition.note("startseite: geladen nach \(Int((CACurrentMediaTime() - a) * 1000)) ms")
     }
 
     /// The Start page switch of the "Läuft gerade" row (`startLive`, the same key the settings write).

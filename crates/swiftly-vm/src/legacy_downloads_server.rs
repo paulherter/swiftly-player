@@ -163,7 +163,7 @@ impl<S: DetailServer> DetailOf<S> {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .or_else(|| media.id.clone());
-        let a = &self.addresses;
+        let a = self.addresses.now();
         Some(download_subtitle_rows(
             &streams,
             id,
@@ -320,6 +320,7 @@ impl<S: DetailServer> DetailOf<S> {
                     .and_then(|t| t.get("Primary"))
                     .map(String::as_str);
                 self.addresses
+                    .now()
                     .construct(&i.id, ImageKind::Poster, mark, ImageMetric::AtMostHigh(600))
                     .map(|u| u.to_string())
             };
@@ -327,7 +328,7 @@ impl<S: DetailServer> DetailOf<S> {
                 i.series_id
                     .as_deref()
                     .and_then(|s| {
-                        self.addresses.construct(
+                        self.addresses.now().construct(
                             s,
                             ImageKind::Poster,
                             None,
@@ -449,7 +450,7 @@ impl<S: DetailServer> DetailOf<S> {
         let Ok(item) = DetailServer::item(&*self.client, series).await else {
             return String::new();
         };
-        ImageSelection::header(&item, &self.addresses, width)
+        ImageSelection::header(&item, &self.addresses.now(), width)
             .map(|u| u.to_string())
             .unwrap_or_default()
     }
@@ -496,7 +497,7 @@ impl<T: HttpTransport + 'static> LegacyDetail<T> {
                 o.insert("id".into(), w.user_id.clone().into());
                 o.insert("name".into(), w.name.clone().into());
                 if let Some(tag) = &w.image_tag
-                    && let Some(u) = self.addresses.user(&w.user_id, Some(tag), 96)
+                    && let Some(u) = self.addresses.now().user(&w.user_id, Some(tag), 96)
                 {
                     o.insert("image".into(), u.to_string().into());
                 }
@@ -509,6 +510,15 @@ impl<T: HttpTransport + 'static> LegacyDetail<T> {
                     o.insert("last".into(), ((ms * 1000.0) as i64).into());
                 }
                 o.insert("ring".into(), w.ring().into());
+                if let Some(n) = w.watched_count {
+                    o.insert("watchedCount".into(), n.into());
+                }
+                if let Some(n) = w.total_count {
+                    o.insert("totalCount".into(), n.into());
+                }
+                if let Some(text) = self.words.watcher_progress(w) {
+                    o.insert("progressText".into(), text.into());
+                }
                 Value::Object(o)
             })
             .collect();

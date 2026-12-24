@@ -35,7 +35,7 @@ import kotlinx.coroutines.delay
 // **The player's menus as one full-screen glass** (iOS `PlayerOptionsLayer`, `Sources/Shared/PlayerMenuLayer.swift`, sheet mode):
 // Untertitel & Ton, Einstellungen and Übergeben an are the part `SwiftlyPlayerFullMenu` with different content. The core's pages
 // still become levels through `PlayerMenuSpecs` (the TV player builds on the same); this maps a level to the part's level spec and
-// carries the presses out as the old box did. The season list stays the anchored box (`PlayerMenuLayer`, seasons only).
+// carries the presses out as the old box did. The season list stays the anchored box (`PlayerSeasonMenu`).
 
 private fun level(id: String) = id.removePrefix("l").toIntOrNull() ?: 0
 
@@ -46,7 +46,7 @@ private fun RowSpec.part(): SwiftlyMenuRowSpec = when (this) {
     is RowSpec.Capsules -> SwiftlyMenuRowSpec.Capsules(id, caption, items.map { SwiftlyMenuCapsule(it.id, it.label) }, selected, compact)
     is RowSpec.Device -> SwiftlyMenuRowSpec.Device(id, name, kind, loading, enabled)
     is RowSpec.Person -> SwiftlyMenuRowSpec.Person(name, status)
-    is RowSpec.Action -> SwiftlyMenuRowSpec.Action(id, label, destructive = destructive)
+    is RowSpec.Action -> SwiftlyMenuRowSpec.Action(id, label, symbol, destructive)
     is RowSpec.Section -> SwiftlyMenuRowSpec.Section(text)
     is RowSpec.Hint -> SwiftlyMenuRowSpec.Hint(text)
     is RowSpec.SleepLeft -> SwiftlyMenuRowSpec.SleepRemaining(deadlineMs)
@@ -70,6 +70,9 @@ internal fun Built.part(id: String): SwiftlyMenuLevelSpec = SwiftlyMenuLevelSpec
         SwiftlyMenuFooterButton(f.id, f.label, symbol, f.quiet)
     },
 )
+
+/** Aussehen: the width of the settings and of the example (iOS `PlayerOptionsLayer.pageWidth`). */
+private const val LOOK_HALF = 360
 
 /** The word in the sheet's header (iOS `sheetTitle`). */
 private fun sheetTitle(kind: MenuKind): String? = when (kind) {
@@ -100,7 +103,7 @@ internal fun PlayerSheetMenus(session: PlayerMenuSession, menus: () -> PlayerMen
     }
     fun built(index: Int): Built? {
         val lv = session.stack.getOrNull(index) ?: return null
-        return PlayerMenuSpecs(menus(), session.tab, session.handoffBusy, canReport, canLock, sleepDeadlineMs()).build(lv, index == 0)
+        return PlayerMenuSpecs(menus(), session.tab, session.handoffBusy, canReport, canLock, sleepDeadlineMs(), headed = true).build(lv, index == 0)
     }
     fun act(index: Int, action: SwiftlyMenuAction) {
         val b = built(index) ?: return
@@ -152,15 +155,13 @@ internal fun PlayerSheetMenus(session: PlayerMenuSession, menus: () -> PlayerMen
                     if (session.stack.getOrNull(level(id)) == PlayerMenuLevel.SubtitleLook) {
                         val metrics = androidx.compose.ui.platform.LocalContext.current.resources.displayMetrics
                         val previewHeight = (minOf(metrics.widthPixels, metrics.heightPixels) / metrics.density).dp
-                        // iOS: the settings column is 360 wide, the example 330 (a 16:9 picture), the block starts 32 in from the page margin.
-                        androidx.compose.foundation.layout.BoxWithConstraints {
-                            val listWidth = minOf(360.dp, maxWidth)
-                            val previewWidth = (maxWidth - 32.dp - listWidth).coerceIn(0.dp, 330.dp)
-                            androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.padding(start = 32.dp)) {
-                                androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(listWidth)) { list() }
-                                SubtitlePreview(SubtitleFacts.of(subtitleLook(), false), previewHeight, androidx.compose.ui.Modifier.width(previewWidth),
-                                                cornerRadius = Theme.cornerArea)
-                            }
+                        // iOS `levelView`: the pair stands in the middle of the sheet, the settings and the example each at most 360 wide.
+                        val gap = SwiftlyTokens.Spacing.blockGap.dp
+                        androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.fillMaxWidth().padding(horizontal = gap),
+                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(gap, androidx.compose.ui.Alignment.CenterHorizontally)) {
+                            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(LOOK_HALF.dp)) { list() }
+                            SubtitlePreview(SubtitleFacts.of(subtitleLook(), false), previewHeight,
+                                            androidx.compose.ui.Modifier.weight(1f, fill = false).widthIn(max = LOOK_HALF.dp), cornerRadius = Theme.cornerArea)
                         }
                     } else {
                         // iOS PlayerMenuLayer.swift:154: every other pushed page is one list of the menu width in the middle of the sheet.

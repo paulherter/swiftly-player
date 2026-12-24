@@ -106,3 +106,78 @@ fn without_the_snap_the_ground_peeks_out() {
         "the unsnapped ground is the bug this test guards"
     );
 }
+
+/// F-79: how far a row (or a column) of the picture is darker than its two neighbours at most, in 8-bit levels, as the mean of
+/// the three channels over the inner part of the picture.
+fn deepest_line(img: &swiftly_render::RgbaImage, rows: bool) -> f64 {
+    let (across, along) = if rows {
+        (img.height, img.width)
+    } else {
+        (img.width, img.height)
+    };
+    let mean = |i: usize| {
+        let sum: u64 = (20..along - 20)
+            .map(|j| {
+                let p = if rows {
+                    img.pixel(j, i)
+                } else {
+                    img.pixel(i, j)
+                };
+                p[..3].iter().map(|v| u64::from(*v)).sum::<u64>()
+            })
+            .sum();
+        sum as f64 / (3 * (along - 40)) as f64
+    };
+    let means: Vec<f64> = (20..across - 20).map(mean).collect();
+    means
+        .windows(3)
+        .map(|w| (w[0] + w[2]) / 2.0 - w[1])
+        .fold(0.0, f64::max)
+}
+
+/// A colour mesh of thin strips shows no dark line where two of its cells meet, whatever the scale and also when the window
+/// moves the finished page down by a part of a pixel. The Mac's page measures 0.35, the page with the lines 2.5.
+#[test]
+fn a_mesh_of_cells_has_no_dark_lines_between_them() {
+    use swiftly_render::LinearGradient;
+    let (w, n, high) = (401.0_f32, 60, 3.87_f32);
+    let tone = |k: f32| Color::new(0.14 + 0.03 * k, 0.06 + 0.02 * k, 0.09 + 0.02 * k, 1.0);
+    let mut cells = Vec::new();
+    let mut y = 0.0;
+    for i in 0..n {
+        let k = i as f32 / n as f32;
+        for c in 0..2 {
+            let gradient = LinearGradient::horizontal(tone(k + c as f32), tone(k + (c + 1) as f32));
+            cells.push(([w / 2.0 * c as f32, y, w / 2.0, high], gradient));
+        }
+        y += high;
+    }
+    let cells: std::rc::Rc<[_]> = cells.into();
+    for scale in [1.0, 1.25, 1.5, 1.8, 2.0] {
+        for down in [0.0, 0.3] {
+            let cells = std::rc::Rc::clone(&cells);
+            let mut u = Ui::new(
+                move |_: &(), _: &Env, _: &Cx| {
+                    Node::flexible()
+                        .paint(Paint::Cells(std::rc::Rc::clone(&cells)))
+                        .frame(Some(w), Some(y), Alignment::CENTER)
+                },
+                (),
+                Env::new(swiftly_layout::Size::new(w, y), scale, Idiom::Desktop),
+                Cx::deterministic(),
+            );
+            let mut list = u.frame(0.0);
+            assert_eq!(list.quads().len(), n * 2, "every cell is drawn once");
+            list.shift_down(down);
+            let img = u.render(&list, Color::BLACK);
+            for rows in [true, false] {
+                let line = deepest_line(&img, rows);
+                println!("scale {scale} down {down} rows {rows}: {line:.2}");
+                assert!(
+                    line < 0.35,
+                    "scale {scale}, down {down}, rows {rows}: {line:.2}"
+                );
+            }
+        }
+    }
+}

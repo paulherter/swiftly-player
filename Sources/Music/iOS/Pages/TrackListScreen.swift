@@ -126,7 +126,7 @@ struct TrackListScreen: View {
             headView(head, view!, showsButtons: true)
             songStack {
                 let removable = view!.controls != nil
-                ForEach(rows, id: \.id) { row in
+                ForEach(rows, id: \.rowKey) { row in
                     StableRow(row: row, extra: AnyHashable(RowExtra(removable: removable, proof: proofOpen(row)))) { row in
                         SongRowView(row: row, play: { model?.play(from: Int(row.index)); played() },
                                     actions: actions(row),
@@ -279,7 +279,7 @@ struct TrackListScreen: View {
     /// Edit mode: the system's drag handles and minus buttons on a plain list (the core keeps the order optimistic).
     private func editList(_ rows: [SongRow], _ view: TrackListView) -> some View {
         List {
-            ForEach(rows, id: \.id) { row in
+            ForEach(rows, id: \.rowKey) { row in
                 SongRowContent(row: row, showsDuration: false)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)

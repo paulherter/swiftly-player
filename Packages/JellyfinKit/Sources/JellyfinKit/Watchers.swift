@@ -19,6 +19,8 @@ public struct Watcher: Sendable, Equatable, Identifiable, Decodable {
     /// Series and seasons: "7 of 10 episodes".
     public let watchedCount: Int?
     public let totalCount: Int?
+    /// "3 von 10 Folgen" or "55 %", finished by the core; `nil` when there is nothing to say.
+    public let progressText: String?
 
     enum CodingKeys: String, CodingKey {
         case userID = "UserId", name = "UserName", imageTag = "ImageTag", playCount = "PlayCount"
@@ -27,7 +29,9 @@ public struct Watcher: Sendable, Equatable, Identifiable, Decodable {
     }
 
     public init(userID: String, name: String, imageTag: String?, playCount: Int, lastWatched: Date?,
-                progressPercent: Double?, watchedCount: Int?, totalCount: Int?, imageURL: URL? = nil) {
+                progressPercent: Double?, watchedCount: Int?, totalCount: Int?, imageURL: URL? = nil,
+                progressText: String? = nil) {
+        self.progressText = progressText
         self.imageURL = imageURL
         self.userID = userID
         self.name = name
@@ -43,6 +47,7 @@ public struct Watcher: Sendable, Equatable, Identifiable, Decodable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         userID = try c.decode(String.self, forKey: .userID)
         imageURL = nil
+        progressText = nil
         name = (try? c.decode(String.self, forKey: .name)) ?? ""
         imageTag = try? c.decodeIfPresent(String.self, forKey: .imageTag)
         playCount = (try? c.decode(Int.self, forKey: .playCount)) ?? 0

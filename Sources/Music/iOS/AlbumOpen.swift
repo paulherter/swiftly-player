@@ -104,7 +104,7 @@ private struct AlbumMenu: ViewModifier {
     let shape: SwiftlyPressMenuShape
     @Environment(\.musicPush) private var push
 
-    private static let rows: [SwiftlyMenuRowSpec] = [.action(id: "open", label: "Album öffnen", symbol: "chevron.right")]
+    private static let rows: [SwiftlyMenuRowSpec] = [.action(id: "open", label: String(localized: "Album öffnen"), symbol: "chevron.right")]
 
     func body(content: Content) -> some View {
         if let albumId {

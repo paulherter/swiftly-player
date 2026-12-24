@@ -133,7 +133,7 @@ impl Outline {
 pub enum BoxOpacity {
     /// 96 of 255.
     Light,
-    /// 160 of 255, the look the box always had.
+    /// 128 of 255: black at 50 %, the look of Apple's caption box (was 160 until 17.12.2026).
     Medium,
     /// 224 of 255.
     Strong,
@@ -147,7 +147,7 @@ impl BoxOpacity {
     pub fn alpha(self) -> u32 {
         match self {
             Self::Light => 96,
-            Self::Medium => 160,
+            Self::Medium => 128,
             Self::Strong => 224,
         }
     }
@@ -178,6 +178,29 @@ impl Position {
         match self {
             Self::Bottom => "Unten", // l10n:keep (catalogue key: the host translates it)
             Self::Raised => "Höher", // l10n:keep (catalogue key: the host translates it)
+        }
+    }
+}
+
+/// Whose look the text subtitles get.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Style {
+    /// The look chosen on the subtitle page.
+    Own,
+    /// The system's own caption look (iOS: Settings > Accessibility > Subtitles & Captioning).
+    System,
+}
+
+impl Style {
+    /// Both, in the order of the choice list.
+    pub const ALL: [Style; 2] = [Style::Own, Style::System];
+
+    /// German name, also the catalogue key.
+    pub fn name_key(self) -> &'static str {
+        match self {
+            Self::Own => "Eigener", // l10n:keep (catalogue key: the host translates it)
+            Self::System => "Wie im System", // l10n:keep (catalogue key: the host translates it)
         }
     }
 }
@@ -253,6 +276,8 @@ pub struct SubtitleLook {
     pub shadow: bool,
     /// Size step.
     pub size: Size,
+    /// Own look or the system's.
+    pub style: Style,
 }
 
 impl Default for SubtitleLook {
@@ -280,6 +305,8 @@ struct Lenient {
     shadow: Option<serde_json::Value>,
     #[serde(default)]
     size: Option<serde_json::Value>,
+    #[serde(default)]
+    style: Option<serde_json::Value>,
 }
 
 fn field<T: serde::de::DeserializeOwned>(v: Option<serde_json::Value>, default: T) -> T {
@@ -299,6 +326,7 @@ impl From<Lenient> for SubtitleLook {
             position: field(l.position, d.position),
             shadow: field(l.shadow, d.shadow),
             size: field(l.size, d.size),
+            style: field(l.style, d.style),
         }
     }
 }
@@ -313,7 +341,7 @@ impl SubtitleLook {
     /// The built-in look: normal, white, normal outline, no shadow, no background, bottom, the
     /// file keeps its own style.
     pub const STANDARD: SubtitleLook = SubtitleLook {
-        background: false,
+        background: true,
         box_opacity: BoxOpacity::Medium,
         colour: Colour::White,
         keep_file_style: true,
@@ -321,6 +349,7 @@ impl SubtitleLook {
         position: Position::Bottom,
         shadow: false,
         size: Size::Normal,
+        style: Style::Own,
     };
 
     /// Everything on its default, including the file-style switch.
@@ -376,15 +405,6 @@ impl SubtitleLook {
                 "höher" // l10n:keep (catalogue key: the host translates it)
             },
         ]
-    }
-
-    /// The line under the file switch: what applies now (German catalogue key).
-    pub fn file_style_line(&self) -> &'static str {
-        if self.keep_file_style {
-            "Bei ASS und SSA bestimmt die Datei Schrift, Farbe und Position. Schilder und Karaoke bleiben im Bild." // l10n:keep (catalogue key: the host translates it)
-        } else {
-            "Auch ASS und SSA sehen dann aus wie oben. Schilder rutschen als Zeile nach unten." // l10n:keep (catalogue key: the host translates it)
-        }
     }
 
     /// Percent for the text scale: base scale times step times 100, rounded (iPhone 66 / 82 /

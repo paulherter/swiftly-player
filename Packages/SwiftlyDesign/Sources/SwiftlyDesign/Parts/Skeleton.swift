@@ -432,7 +432,7 @@ public struct SwiftlySkeletonStack: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Capsule().frame(width: bars.pill.width, height: bars.pill.height)
-            Color.clear.frame(width: bars.tail, height: 1)
+            Color.clear.frame(width: bars.tail, height: SwiftlyTokens.Size.edgeLine)
         }
         .padding(bars.padding)
         return shapes
@@ -475,8 +475,8 @@ public struct SwiftlySkeletonPoster: View {
         let bar = SwiftlyTokens.TV.Radius.coverMini / 2
         return VStack(alignment: .leading, spacing: 0) {
             SwiftlySkeleton().frame(width: width, height: height)
-            SwiftlySkeleton(corner: bar).frame(width: width * 0.8, height: 20).padding(.top, SwiftlyTokens.TV.Spacing.sm)
-            SwiftlySkeleton(corner: bar).frame(width: width * 0.4, height: 16).padding(.top, SwiftlyTokens.TV.Spacing.guideCellGap)
+            SwiftlySkeleton(corner: bar).frame(width: width * 0.8, height: SwiftlyTokens.Size.skeletonTvLineH).padding(.top, SwiftlyTokens.TV.Spacing.sm)
+            SwiftlySkeleton(corner: bar).frame(width: width * 0.4, height: SwiftlyTokens.Size.skeletonTvSubH).padding(.top, SwiftlyTokens.TV.Spacing.guideCellGap)
         }
         .frame(width: width, alignment: .leading)
     }
@@ -515,7 +515,7 @@ public struct SwiftlySkeletonPosterRail: View {
 
     @ViewBuilder private var shell: some View {
         VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.sm) {
-            SwiftlySkeleton(corner: SwiftlyTokens.TV.Radius.coverMini / 2).frame(width: 300, height: 30)
+            SwiftlySkeleton(corner: SwiftlyTokens.TV.Radius.coverMini / 2).frame(width: SwiftlyTokens.Size.skeletonTvBannerW, height: SwiftlyTokens.Size.skeletonTvBannerH)
             HStack(spacing: SwiftlyTokens.TV.Metrics.tileGap) {
                 ForEach(0 ..< 5, id: \.self) { _ in SwiftlySkeletonPoster(landscape: landscape) }
             }

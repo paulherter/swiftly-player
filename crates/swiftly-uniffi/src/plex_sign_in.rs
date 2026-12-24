@@ -129,7 +129,7 @@ pub struct PlexRouteInfo {
 }
 
 impl PlexRouteInfo {
-    fn of(c: PlexChosenConnection, token: &str) -> Self {
+    pub(crate) fn of(c: PlexChosenConnection, token: &str) -> Self {
         Self {
             uri: c.uri,
             is_local: c.is_local,
@@ -283,13 +283,11 @@ impl PlexSignIn {
     async fn probe_route(
         &self,
         server: &PlexServerResource,
-        token: &str,
         remembered: Option<&PlexChosenConnection>,
     ) -> Result<PlexChosenConnection, PlexError> {
         let connector = PlexConnector::with_transport(
             Arc::clone(&self.transport),
             self.identity.clone(),
-            token.to_owned(),
             server.machine_identifier.clone(),
             Duration::from_secs(3),
             sleeper(),
@@ -314,7 +312,9 @@ impl AccountsModel {
         let identity =
             PlexIdentity::new(&client_id, &app_version, &platform, &device, &device_name);
         let transport = self.transport();
-        PlexSignIn::build(self, transport, identity, None)
+        // Debug builds only: `SWIFTLY_PLEX_FIXTURE` names a fixture server that stands in for plex.tv, as on the desktop.
+        let base = swiftly_plex::fixture::fixture_base();
+        PlexSignIn::build(self, transport, identity, base.as_deref())
     }
 }
 
@@ -569,10 +569,10 @@ impl PlexSignIn {
             .clone()
             .unwrap_or_else(|| profile_token.clone());
         let started = Instant::now();
-        let mut chosen = self.probe_route(&server, &key, None).await;
+        let mut chosen = self.probe_route(&server, None).await;
         if chosen.is_err() && started.elapsed() < Duration::from_secs(2) {
             tokio::time::sleep(Duration::from_millis(1500)).await;
-            chosen = self.probe_route(&server, &key, None).await;
+            chosen = self.probe_route(&server, None).await;
         }
         let Ok(connection) = chosen else {
             return Ok(None);
@@ -656,7 +656,7 @@ impl PlexSignIn {
                 })
         });
         Ok(self
-            .probe_route(&server, &key, known.as_ref())
+            .probe_route(&server, known.as_ref())
             .await
             .ok()
             .map(|c| PlexRouteInfo::of(c, &key)))
@@ -787,8 +787,9 @@ mod tests {
             self.0.lock().unwrap().insert(name, value);
             Ok(())
         }
-        fn remove(&self, name: String) {
+        fn remove(&self, name: String) -> Result<(), crate::stores::SecretError> {
             self.0.lock().unwrap().remove(&name);
+            Ok(())
         }
     }
 

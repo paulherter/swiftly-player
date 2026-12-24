@@ -12,6 +12,7 @@ mod media_server_paths;
 mod plex_tests;
 mod server_tests;
 mod session;
+mod shared_route;
 mod u6b_4g_library_hearts;
 mod u6b_4h_shared_hearts;
 mod watchlist;

@@ -162,6 +162,9 @@ fn progress_fixed() {
     let small = DownloadRules::progress(12_345_678, 734_000_000, ",");
     assert_eq!(small.0, "12");
     assert_eq!(small.1, "734 MB");
+    // The same unit text as the size beside it: "139 von 139 kB", then "139 kB".
+    let tiny = DownloadRules::progress(139_000, 139_000, ",");
+    assert_eq!(tiny, ("139".to_owned(), DownloadRules::size(139_000, ",")));
 }
 
 #[test]
@@ -206,6 +209,22 @@ fn estimator() {
     // Never above the total.
     s.report(g - 1, g, 21.0);
     assert!(s.value(23.0) <= g);
+}
+
+/// F-403: 139 kB at 20 kB/s. The page opened a tenth of a second before a report: the bytes of a whole second counted as those
+/// of that tenth, and "139 von 139 kB" stood there from then on.
+#[test]
+fn estimator_of_a_page_that_opens_between_two_reports() {
+    let mut s = ProgressEstimator::new();
+    let g = 139_068;
+    s.begin(80_000, g, 4.9);
+    s.report(100_000, g, 5.0);
+    let v = s.value(5.8);
+    assert!((100_000..=120_000).contains(&v), "{v}");
+    // From the second report on the pace is known.
+    s.report(120_000, g, 6.0);
+    let v = s.value(6.5);
+    assert!((125_000..=135_000).contains(&v), "{v}");
 }
 
 #[test]

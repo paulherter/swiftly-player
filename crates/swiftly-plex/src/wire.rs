@@ -371,6 +371,7 @@ impl PlexMetadata {
             subtype: loose::string(v, "subtype"),
             original_language: loose::string(v, "originalLanguage"),
             media: loose::list(v, "Media", PlexMedia::parse).unwrap_or_default(),
+            // l10n:keep (Plex field name)
             genres: tags("Genre"),
             countries: tags("Country"),
             cast: tags("Role"),

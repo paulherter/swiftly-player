@@ -399,7 +399,7 @@ pub fn input_row_with(
             swiftly_text::Align::Start,
         ));
     }
-    row.push(Node::spacer());
+    // No empty rest at the end: it would take the row's gap from the text, the row is leading anyway.
     let inner = Node::hstack(Align::Center, Some(9.0), row)
         .padding(ins(0.0, 12.0, 0.0, 12.0))
         .frame(None, Some(38.0 - 2.0 * w), Alignment::LEADING);
@@ -535,7 +535,7 @@ fn dot7() -> Node {
 
 /// `Theme.warning` 12: the error line of the Jellyfin pages (the Emby and Plex pages use `warn_error`).
 pub(crate) fn warn(cx: &Cx, s: &str) -> Node {
-    warn_in(cx, s, color::STATE_WARNING)
+    warn_in(cx, s, crate::look_glow::warning())
 }
 
 /// `Theme.error` 12: the error line of the Emby and Plex pages.
@@ -570,9 +570,29 @@ fn busy_motion(preparing: bool) -> Motion {
 
 /// One card of the kind picker (`KindCard`).
 fn kind_card(cx: &Cx, icons: &Icons, m: &Mac, i: usize) -> Node {
-    let kind = Kind::ORDER[i];
-    let open = m.available[i];
-    let preparing = m.busy == Some(i);
+    kind_card_of(
+        cx,
+        icons,
+        Kind::ORDER[i],
+        m.available[i],
+        m.busy == Some(i),
+        m.busy.is_none(),
+        &format!("kind:{i}"),
+    )
+}
+
+/// `KindCard` of `MacKindPicker`: mark in a 44 box, name 15/600, the pitch 15/400 (the 2 pt `lineSpacing` and SwiftUI's taller lines: measured 95 pt a card on the Mac),
+/// a chevron when it can be chosen; padding 12 leading, 16 trailing and vertical, gaps 12 and 4, corner 14 on the group
+/// surface (hover: the pressed one). `key` is the tap key; `tappable` is false while another card is being prepared.
+pub(crate) fn kind_card_of(
+    cx: &Cx,
+    icons: &Icons,
+    kind: Kind,
+    open: bool,
+    preparing: bool,
+    tappable: bool,
+    key: &str,
+) -> Node {
     let (name_c, line_c) = if open {
         (color::TEXT_PRIMARY, color::TEXT_SECONDARY)
     } else {
@@ -591,7 +611,7 @@ fn kind_card(cx: &Cx, icons: &Icons, m: &Mac, i: usize) -> Node {
     );
     let words = Node::vstack(
         Align::Start,
-        Some(3.0),
+        Some(4.0),
         vec![
             left(t(
                 cx,
@@ -602,37 +622,53 @@ fn kind_card(cx: &Cx, icons: &Icons, m: &Mac, i: usize) -> Node {
                 1,
                 swiftly_text::Align::Start,
             )),
-            left(t(
+            // The Mac sets the pitch with `.lineSpacing(2)`: the lines stand 2 pt further apart (measured 21 pt, not 19), the
+            // card keeps its 95 pt, so the two extra lines (4 pt) come off the bottom padding.
+            left(Node::text(
                 cx,
                 line,
-                15.0,
-                400,
-                line_c,
-                3,
+                &swiftly_text::TextStyle {
+                    line_height: swiftly_text::LineHeight::Points(15.0 * 1.21 + 2.0),
+                    ..swiftly_text::TextStyle::from(st(15.0, 400))
+                },
+                swiftly_ui::components::color(line_c),
+                Some(3),
                 swiftly_text::Align::Start,
-            )),
+            ))
+            .padding(ins(0.0, 0.0, 0.8, 0.0)),
         ],
     );
-    let mut parts = vec![mark, wide(words, Alignment::LEADING)];
+    // The Mac's `HStack(spacing: md)` holds mark, texts, `Spacer(minLength: 0)` and the chevron: the spacing stands around
+    // the spacer too, so the texts have one more 12 pt gap to give (312 - 15 = 297 pt of a 420 pt card, not 309). That is
+    // what breaks "... oder per | Quick Connect ganz ohne Passwort." before "Quick" (a Jellyfin line that is 300 pt long).
+    let mut parts = vec![
+        mark,
+        wide(words, Alignment::LEADING).padding(ins(0.0, 0.0, 0.0, if open { 0.0 } else { 12.0 })),
+    ];
     if open {
-        parts.push(icons.node("caret-right", 13.0, true, color(color::TEXT_TERTIARY)));
+        // The Mac's chevron box is 15 wide (its centre sits 23.6 from the card's edge, 16 padding in).
+        parts.push(
+            icons
+                .node("caret-right", 13.0, true, color(color::TEXT_TERTIARY))
+                .frame(Some(15.0), None, Alignment::CENTER)
+                .padding(ins(0.0, 12.0, 0.0, 0.0)),
+        );
     }
     let card = wide(
-        Node::hstack(Align::Center, Some(14.0), parts).padding(ins(16.0, 12.0, 16.0, 16.0)),
+        Node::hstack(Align::Center, Some(12.0), parts).padding(ins(16.0, 12.0, 16.0, 16.0)),
         Alignment::LEADING,
     )
     .background(
         Node::rect(color(color::SURFACE_GROUP), 14.0),
         Alignment::CENTER,
     );
-    let key = format!("kind:{i}");
-    if open && m.busy.is_none() {
+    if open && tappable {
         card.hover_surface(color(color::SURFACE_PRESSED), 14.0)
-            .key(key.as_str())
-            .on_tap(swiftly_ui::Action::from(key.as_str()))
-            .focusable(focus_id(key.as_str()), Some(FocusLook::tile(14.0)))
+            .key(key)
+            .on_tap(swiftly_ui::Action::from(key))
+            .focusable(focus_id(key), Some(FocusLook::tile(14.0)))
     } else {
-        card.key(key.as_str())
+        card.key(key)
     }
 }
 
@@ -756,7 +792,8 @@ pub(crate) fn advanced(cx: &Cx, icons: &Icons, f: &Fm, p: &Parts) -> Node {
         f,
         "adv:toggle",
         6.0,
-    );
+    )
+    .hover_grow();
     let mut b = vec![left(head)];
     if m.advanced {
         // The sign-in's intro comes from the core (`headers_intro`); the older pages keep their own sentence.
@@ -787,7 +824,8 @@ pub(crate) fn advanced(cx: &Cx, icons: &Icons, f: &Fm, p: &Parts) -> Node {
                 f,
                 &format!("adv:del:{i}"),
                 8.0,
-            );
+            )
+            .hover_grow();
             let row = Node::hstack(
                 Align::Center,
                 Some(8.0),
@@ -883,7 +921,7 @@ fn found(cx: &Cx, icons: &Icons, f: &Fm, p: &Parts) -> Option<Node> {
             vec![
                 dot7(),
                 words.frame(None, None, Alignment::LEADING),
-                Node::spacer(),
+                Node::rest(),
                 icons.node("caret-right", 13.0, true, color(color::TEXT_PRIMARY)),
             ],
         )
@@ -1436,7 +1474,7 @@ fn signin_centred(cx: &Cx, icons: &Icons, f: &Fm, p: &Parts) -> Node {
     let version = if m.version.is_empty() {
         "Jellyfin".to_owned()
     } else {
-        format!("Jellyfin {}", m.version)
+        format!("Jellyfin {}", m.version) // l10n:keep (a name and a number)
     };
     let mut b = vec![
         app_icon(icons),
@@ -1503,7 +1541,7 @@ fn quick_rows(cx: &Cx, icons: &Icons, f: &Fm, p: &Parts) -> Vec<Node> {
                 e,
                 12.0,
                 400,
-                color::STATE_WARNING,
+                crate::look_glow::warning(),
                 3,
                 swiftly_text::Align::Start,
             ))
@@ -1647,7 +1685,7 @@ fn emby_creds_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm, p: &Parts) -> Node
     let mut b = vec![
         header_block(
             cx,
-            &format!("Verbunden \u{00B7} Emby {}", m.version),
+            &swiftly_l10n::t_args("Verbunden · Emby %@", &[m.version.as_str().into()]),
             &m.server_name,
             true,
         )
@@ -1737,7 +1775,7 @@ fn plex_intro(cx: &Cx, icons: &Icons, f: &Fm, opening: bool) -> Vec<Node> {
 }
 
 /// `copyable`: a click copies the text; the chip "Kopiert" lies over the bottom edge of the display (the Mac's
-/// `Copyable`: raised surface, no accent, 12 medium, 16 down, it goes by itself), hover says "Zum Kopieren klicken".
+/// `Copyable`: raised surface, no accent, 12 medium, 16 down, it goes by itself). Nothing is said on hover, as in today's Mac app.
 fn copyable(cx: &Cx, n: Node, f: &Fm, copied: bool) -> Node {
     let chip = tt(
         cx,
@@ -1763,7 +1801,7 @@ fn copyable(cx: &Cx, n: Node, f: &Fm, copied: bool) -> Node {
         }),
     );
     forms::tappable(n, f, "copy", 12.0)
-        .tooltip(swiftly_l10n::tr("Zum Kopieren klicken"))
+        .hover_grow()
         .overlay(chip, Alignment::BOTTOM)
 }
 
@@ -2197,7 +2235,7 @@ fn plex_servers(cx: &Cx, icons: &Icons, f: &Fm, p: &Parts) -> Vec<Node> {
                 .node("hard-drives", 17.0, true, color(color::TEXT_SECONDARY))
                 .frame(Some(20.0), None, Alignment::CENTER),
             words.frame(None, None, Alignment::LEADING),
-            Node::spacer(),
+            Node::rest(),
         ];
         if !busy {
             parts.push(icons.node("caret-right", 13.0, true, color(color::TEXT_TERTIARY)));
@@ -2447,5 +2485,51 @@ pub(crate) fn view(
             None,
         ),
         Step::Accounts => accounts(),
+    }
+}
+
+#[cfg(test)]
+mod input_row_tests {
+    use super::*;
+
+    /// A name that has room in its field is drawn whole: the empty rest of the row gives way first.
+    #[test]
+    fn a_header_name_is_whole_in_the_narrow_field() {
+        let glyphs = |w: f32| -> Vec<(i32, i32)> {
+            let env = Env::new(
+                swiftly_layout::Size::new(w, 60.0),
+                1.0,
+                swiftly_ui::Idiom::Desktop,
+            );
+            let mut u = swiftly_ui::Ui::new(
+                move |_: &(), env: &Env, cx: &Cx| {
+                    let icons = Icons::new(cx, 1.0);
+                    input_row(
+                        cx,
+                        &icons,
+                        &crate::forms::fm(env),
+                        "name",
+                        "key",
+                        "Name",
+                        "X-Swiftly-Test",
+                        false,
+                        false,
+                        None,
+                    )
+                },
+                (),
+                env,
+                Cx::deterministic(),
+            );
+            let list = u.frame(0.0);
+            list.quads()
+                .iter()
+                .filter(|q| q.kind == swiftly_render::QuadKind::Glyph)
+                .map(|q| (q.rect.x.round() as i32, q.rect.w.round() as i32))
+                .collect()
+        };
+        let wide = glyphs(600.0);
+        assert!(wide.len() >= "X-Swiftly-Test".len(), "{wide:?}");
+        assert_eq!(glyphs(165.0), wide);
     }
 }

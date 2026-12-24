@@ -15,9 +15,9 @@ import de.paulherter.swiftly.design.smoothRoundedShape
 /**
  * The app icon as the first-start and sign-in pages show it above their question (`AppIconMark` on Apple).
  *
- * The shipped launcher icon's own two layers (`ic_launcher_background`, `ic_launcher_foreground`), never redrawn.
+ * The app icon's two layers on the brand surface (`ic_launcher_background`, `ic_launcher_foreground`), never redrawn.
  * An adaptive icon is a 108 dp box of which the launcher shows the inner 72 dp (`ic_launcher_foreground`), so the layers
- * are drawn 1.5 times the size of the mark and cropped to it: the same picture the home screen shows, and the mark as
+ * are drawn 1.5 times the size of the mark and cropped to it: the same shape as on the home screen, and the mark as
  * large in the icon as on Apple. The layers have square corners; the rounding is applied here, [EMBLEM_CORNER] of the
  * height like `Mark.emblemCorner` on Apple.
  */

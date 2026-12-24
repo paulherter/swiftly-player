@@ -19,15 +19,18 @@ import AppKit
 ///   -SwiftlyFixtureSeerr         Seerr is connected to the fixture server (it answers `/api/v1`), session cookie
 ///                                `connect.sid=fixture`, no password; kept in memory, never in the Keychain
 ///   -SwiftlyFixturePlexToken <t> the Plex account's plex.tv token (default `fixture`); `plex-ok` signs in to the fixture's Seerr
+///   -SwiftlyFixturePlexRemote    the Plex account was remembered from outside the home network (with a http address: F-04)
+///   -SwiftlyFixtureSeerrAddress <url> the Seerr session is an old one at this address, as an earlier version's search stored it
+///                                (F-03: http, while `-SwiftlyFixture` is https; with `-SwiftlyFixtureSeerr` and `-SwiftlySeerrPassword`)
 ///   -SwiftlySeerrReset           forget the stored Seerr session, password and per-server address of the fixture's server
 ///   -SwiftlyFixtureSeerrRole admin   the fixture's Seerr user becomes an administrator (`POST /__seerr/role?admin`)
 ///                                before the first Seerr call; default `user`
 ///   -SwiftlyLiveTitles a,b,c     item ids to walk through (the catalog, data-driven by the caller)
+///   -SwiftlyLiveSteps <base64>   Mac (Catalyst) only: the app taps, holds and types its way through a script (``MacSteps``,
+///                                started by `Werkzeuge/mac-schritte.sh`)
 ///   -SwiftlyLiveDir <path>       where the handshake files go (default: tmp)
 ///   -SwiftlyLiveFullscreen       macOS: also enter and leave full screen once (it crashes AppKit today, see the Mac report)
 ///   -SwiftlyLivePosition <s>     where the subtitle shots are taken (default 2)
-///   -SwiftlyLiveLookPage         first open the subtitle look page, shoot it (`look-page`), close it; with an empty title
-///                                list (`-SwiftlyLiveTitles ""`) that is the whole run
 ///   -SwiftlyLiveSnapshot <dir>   macOS: `snapshot(_:)` renders the key window's content view to `<dir>/<name>.png` inside the app
 ///                                (`cacheDisplay`, no Screen Recording right, no `screencapture`); scenario `mac-menus` uses it
 ///   -SwiftlyLiveCues <base64|file> base64 of the JSON `{"<title>": {"<stream index>": <seconds>}}` (the Mac: always base64 on the launch line; a simulator may name a host file): a track whose first cue is not at the
@@ -177,7 +180,8 @@ enum LiveRun {
         if value("-SwiftlyFixtureKind") == "plex" {
             // `-SwiftlyFixturePlexToken`: the plex.tv token of the account (the fixture's Seerr takes `plex-ok`).
             let details = PlexSessionDetails(machineIdentifier: "plexfx", serverName: "Fixture Plex",
-                                             accountToken: value("-SwiftlyFixturePlexToken") ?? "fixture", isLocal: true)
+                                             accountToken: value("-SwiftlyFixturePlexToken") ?? "fixture",
+                                             isLocal: !arguments.contains("-SwiftlyFixturePlexRemote"))
             return Session(accessToken: "fixture", userID: "demo", userName: "demo",
                            serverURL: address, kind: .plex, plex: details)
         }
@@ -193,10 +197,13 @@ enum LiveRun {
 
     /// The Seerr connection for `-SwiftlyFixtureSeerr` (the fixture server is the Seerr as well), or `nil`.
     static func seerrAccess() -> SeerrAccess? {
-        guard arguments.contains("-SwiftlyFixtureSeerr"), let raw = value("-SwiftlyFixture"),
+        guard arguments.contains("-SwiftlyFixtureSeerr"), let raw = seerrLeftover ?? value("-SwiftlyFixture"),
               let address = URL(string: raw) else { return nil }
         return SeerrAccess(address: address, cookie: "connect.sid=fixture")
     }
+
+    /// `-SwiftlyFixtureSeerrAddress`: where an earlier version's search left the session.
+    static var seerrLeftover: String? { value("-SwiftlyFixtureSeerrAddress") }
 
     /// Sets the role of the fixture's Seerr user (`-SwiftlyFixtureSeerrRole admin|user`, default `user`) and waits for
     /// the answer, so the first Seerr call already sees it.
@@ -547,14 +554,13 @@ enum LiveRun {
 
     /// Starts the walk once, as a task of its own: the `.task` of the view that calls this is cancelled as soon
     /// as the player covers it, and a cancelled task's sleeps return at once.
-    static func start(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void,
-                      look: ((Bool) -> Void)? = nil) {
+    static func start(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void) {
         #if os(macOS)
         snapshotsStart()
         #endif
         guard an, !started else { return }
         started = true
-        Task { @MainActor in await flow(model, open: open, close: close, look: look) }
+        Task { @MainActor in await flow(model, open: open, close: close) }
     }
 
     #if os(macOS)
@@ -602,19 +608,7 @@ enum LiveRun {
     }
     #endif
 
-    /// `-SwiftlyLiveLookPage`: the subtitle look page on screen for a shot (the outside answers `shot-wanted` with a screenshot).
-    private static func lookPage(_ look: (Bool) -> Void) async {
-        phase = .opening("look-page")
-        look(true)
-        try? await Task.sleep(for: .seconds(3))
-        await shot("look-page", ["title": "look-page", "track": "look-page"])
-        look(false)
-        try? await Task.sleep(for: .seconds(1))
-        phase = .closed("look-page")
-    }
-
-    private static func flow(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void,
-                             look: ((Bool) -> Void)?) async {
+    private static func flow(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void) async {
         try? await Task.sleep(for: .seconds(3))
         // Only our own files: the caller keeps its `shots` folder in the same directory.
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -626,7 +620,6 @@ enum LiveRun {
         SubtitleOverlay.probe = { what, look in
             event(["kind": "overlay", "what": what, "colour": "\(look.colour)", "size": "\(look.size)"])
         }
-        if arguments.contains("-SwiftlyLiveLookPage"), let look { await lookPage(look) }
         forgetTrackMemory()
         if let name = value("-SwiftlyLiveScenario") {
             await scenario(name, model, open: open, close: close)
@@ -2645,10 +2638,8 @@ struct LiveScrollHook: ViewModifier {
             }
     }
 }
-#endif
 
-
-#if DEBUG && canImport(UIKit)
+#if canImport(UIKit)
 import UIKit
 /// `-SwiftlyOpenFrames`: for 0.9 s after a page opens, one log line per frame says how the page comes in (events `open-frame`):
 /// how many zoom/morph/portal views the window holds and where the left edge of the topmost pushed page stands. A zoom shows
@@ -2683,4 +2674,5 @@ import UIKit
         return findNav(vc.presentedViewController)
     }
 }
+#endif
 #endif

@@ -170,9 +170,11 @@ struct LibraryView: View {
                 #endif
                 // The soft shade under the tabs shows as soon as the grid has moved under them (it waited for 40 pt
                 // and the first rows ran bright under the bar, issue #45).
-                .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 4 } action: { _, now in
-                    LibraryScroll.shared.scrolled = now
-                }
+                // **Not "any scroll at all".** With focus on the filter chips the page rests 40 pt down (the focus engine keeps
+                // the chip row in view), so a 4 pt threshold left the veil on at the top of the page for good and it hid the
+                // glow there (measured in the sim: offset 40 after every return to the top). The veil comes once the chip row
+                // reaches the tabs.
+                .shadesTabs(library == nil && collection == nil ? (art == "movies" ? .movies : .seriesList) : nil)
                 // The look's glow, the same on every main page; goes up with the content.
                 // Like the phone: the colour of the first picture, not a cover image.
                 .lookGlow(image: state.items.first.flatMap { model.gridTileImageURL($0) })
@@ -268,7 +270,7 @@ struct LibraryView: View {
             if alt == .filter, new != .filter { state.sheetClosed() }
         }
         // Leaving the page with a panel open would leave the bar dead.
-        .onDisappear { panelOpen.wrappedValue = false; LibraryScroll.shared.scrolled = false }
+        .onDisappear { panelOpen.wrappedValue = false }
         #if DEBUG
         // Screenshot runs: `-bereich filme|serien` focuses the design's poster, `-gescrollt`
         // scrolls to "Hafen 9", `-sortierung` opens the sort panel.
@@ -303,6 +305,9 @@ struct LibraryView: View {
         // sorting, none of which change on a switch, so the page kept the previous account's
         // titles and their checkmarks. iPhone and iPad attach the counter already.
         .task(id: "\(state.identifier)|\(model.accountSwitch)|\(model.listenRefresh)") { await load() }
+        .asksWhenServerSilent(model, silent: state.waitsForServer && !listChoice) {
+            await state.askAgain(model, from: { source }) { await load(quiet: true) }
+        }
     }
 
     /// One backdrop for all library pages.
@@ -653,7 +658,7 @@ struct LibraryView: View {
         }
     }
 
-    private func load() async {
+    private func load(quiet: Bool = false) async {
         // An aborted run leaves it standing; its successor cleans up.
         defer { if !Task.isCancelled { switchedOver = false } }
         if library == nil, model.views.isEmpty { await model.loadViews() }
@@ -674,7 +679,7 @@ struct LibraryView: View {
             guard !listChoice else { return }
         }
         loadedSource = source?.key
-        await state.load(model, from: source)
+        await state.load(model, from: source, quiet: quiet)
     }
 
     private func loadMore() async {
@@ -797,7 +802,7 @@ struct CollectionMosaic: View {
 /// 1. `indexDisplayMode = .alwaysHidden` on the enclosing scroll view keeps it away from the edge swipe;
 /// 2. a run of fast swipes still puts the system's own bar view in focus (Apple forums, thread 131031: focus moves to a
 ///    `_UIFocusFastScrollingIndexBarView`), so while it holds focus `systemBarShown` is true and the alphabet rail steps aside.
-private struct FastScrollBarSwitch: UIViewRepresentable {
+struct FastScrollBarSwitch: UIViewRepresentable {
     let hidden: Bool
     @Binding var systemBarShown: Bool
 

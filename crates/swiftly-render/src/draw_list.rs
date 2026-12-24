@@ -22,7 +22,7 @@ pub enum QuadKind {
     Image = 3,
     /// A glyph: coverage from the R8 glyph atlas times the colour. Rect is pixel-aligned by the text layer.
     Glyph = 4,
-    /// Frosted glass: blurs what is behind. The software renderer blurs (three box passes); `WgpuRenderer::render_to_image`/`render_to_surface` hand lists with glass to it and upload the result, so both give the same pixels.
+    /// Frosted glass: blurs what is behind (three box passes). The software renderer blurs in place; `WgpuRenderer::render_to_image`/`render_to_surface` run the same passes on the GPU over the quad's region (`gpu_blur`).
     BackdropBlur = 5,
     /// Rounded rectangle filled with one band of a radial (elliptical) gradient, see [`DrawList::radial_stops`].
     Radial = 6,
@@ -97,6 +97,9 @@ pub struct DrawQuad {
     pub border_width: f32,
     /// Shadow: gaussian sigma. Backdrop blur: blur radius.
     pub blur: f32,
+    /// Backdrop blur: how much of the blur is there (1 whole, 0 none; the rest is the sharp backdrop). A glass fades by this
+    /// and keeps its radius: the box passes count the radius in whole pixels, so a shrinking one ended in a jump (F-241).
+    pub blur_share: f32,
     /// Multiplier on the whole quad (group opacity; see [`DrawList::push_opacity`]).
     pub opacity: f32,
     /// The primitive.
@@ -108,11 +111,51 @@ pub struct DrawQuad {
     /// Noise of one level is added to the output, so a slow ramp does not band in 8 bits. Always on for gradients; images
     /// opt in (a pre-computed gradient picture).
     pub dither: bool,
+    /// For pictures and solid fills only, `gradient` maps the quad to a shared top-right ellipse.
+    pub corner_fade: bool,
 }
 
 impl DrawQuad {
     /// Bytes of one instance in the GPU buffer.
     pub const SIZE: usize = 176;
+
+    /// Multiplies the quad's opacity by `alpha`, and its glass with it.
+    pub fn fade(&mut self, alpha: f32) {
+        self.opacity *= alpha;
+        self.fade_glass(alpha);
+    }
+
+    /// Leaves `k` of a glass quad (1 whole, 0 none); other quads stay as they are. The renderers blur and tone what lies under
+    /// a glass quad whatever its opacity, so a list faded to nothing kept its dark glass until it was gone (F-241, F-357).
+    /// Every layer goes down to the bare backdrop, the same way as in a faded group (`Paint::Glass` in swiftly-ui).
+    fn fade_glass(&mut self, k: f32) {
+        if self.kind != QuadKind::BackdropBlur || k >= 1.0 {
+            return;
+        }
+        let k = if k < 0.01 { 0.0 } else { k };
+        let to = |v: f32, none: f32| none + (v - none) * k;
+        self.blur_share *= k;
+        if self.blur_share <= 0.0 {
+            self.blur = 0.0;
+        }
+        self.color2.a *= k;
+        if self.uv[3] > 0.0 {
+            self.uv[3] = to(self.uv[3], 1.0);
+        }
+        let [multiply, scale, _, lift] = self.gradient;
+        // Only the shared glass has tone layers (`DrawList::backdrop_glass`); a plain blur keeps its zero.
+        if multiply > 0.0 && self.uv[3] > 0.0 && self.border_color.a > 0.0 {
+            self.gradient = [
+                to(multiply, 1.0),
+                scale * k,
+                0.5 * (1.0 - scale * k),
+                lift * k,
+            ];
+            self.border_color.r = to(self.border_color.r, 1.0);
+            self.border_color.g = to(self.border_color.g, 1.0);
+            self.border_color.b = to(self.border_color.b, 1.0);
+        }
+    }
 
     fn base(rect: Rect, clip: Rect, kind: QuadKind) -> DrawQuad {
         DrawQuad {
@@ -126,19 +169,23 @@ impl DrawQuad {
             uv: [0.0; 4],
             border_width: 0.0,
             blur: 0.0,
+            blur_share: 1.0,
             opacity: 1.0,
             kind,
             gradient: [0.0, 0.5, 1.0, 0.5],
             grouped: false,
             dither: false,
+            corner_fade: false,
         }
     }
 
     /// Appends the 176-byte little-endian instance: rect, clip, colour, colour2, border colour, radii, uv,
-    /// `(border_width, blur, opacity, kind + 16 * flags)`, gradient, rounded clip rectangle, `(radius, 0, 0, 0)`.
+    /// `(border_width, blur, opacity, kind + 16 * flags)`, gradient, rounded clip rectangle, `(radius, blur share of a backdrop
+    /// blur, 0, 0)`.
     pub fn write_bytes(&self, out: &mut Vec<u8>) {
         let r = &self.rect;
-        let flags = u32::from(self.grouped) + 2 * u32::from(self.dither);
+        let flags =
+            u32::from(self.grouped) + 2 * u32::from(self.dither) + 4 * u32::from(self.corner_fade);
         let floats: [f32; 44] = {
             let (c, c2, bc, ra) = (self.color, self.color2, self.border_color, self.radii);
             [
@@ -183,7 +230,11 @@ impl DrawQuad {
                 self.round_clip[2],
                 self.round_clip[3],
                 self.round_clip[4],
-                0.0,
+                if self.kind == QuadKind::BackdropBlur {
+                    self.blur_share
+                } else {
+                    0.0
+                },
                 0.0,
                 0.0,
             ]
@@ -229,6 +280,41 @@ impl DrawList {
                 round: [0.0; 5],
             }],
             opacities: Vec::new(),
+        }
+    }
+
+    /// Fade a stack of pictures and their solid ground toward the left and bottom of `frame`.
+    /// Store the mapping in quad-local units so scrolling, cropping and later transforms preserve it.
+    pub fn fade_top_right(&mut self, first: usize, frame: Rect) {
+        if frame.w <= 0.0 || frame.h <= 0.0 {
+            return;
+        }
+        for q in &mut self.quads[first..] {
+            if matches!(q.kind, QuadKind::Shape | QuadKind::Image) {
+                q.corner_fade = true;
+                q.gradient = [
+                    (q.rect.x - frame.max_x()) / frame.w,
+                    (q.rect.y - frame.y) / frame.h,
+                    q.rect.w / frame.w,
+                    q.rect.h / frame.h,
+                ];
+            }
+        }
+    }
+
+    /// Fade the quads from `first` on toward the top and bottom end of `frame`: what stands at an end is gone at the
+    /// strength `ends` (top, bottom; 0 = clean end, 1 = nothing left), what stands `depth` inside is whole. For a list over
+    /// glass, where no ground can be painted over it; each quad takes one opacity, from its middle.
+    pub fn fade_ends(&mut self, first: usize, frame: Rect, depth: f32, ends: (f32, f32)) {
+        if depth <= 0.0 {
+            return;
+        }
+        for q in self.quads.iter_mut().skip(first) {
+            let middle = q.rect.y + q.rect.h / 2.0;
+            let left = |inside: f32, strength: f32| {
+                1.0 - strength * (1.0 - (inside / depth).clamp(0.0, 1.0))
+            };
+            q.opacity *= left(middle - frame.y, ends.0) * left(frame.max_y() - middle, ends.1);
         }
     }
 
@@ -299,6 +385,52 @@ impl DrawList {
         });
     }
 
+    /// Express this layer in its parent's points without changing physical pixels.
+    /// UVs, gradient coordinates and opacity are dimensionless.
+    pub fn rebase_scale(&mut self, scale: f32) {
+        if scale <= 0.0 || !scale.is_finite() || scale == self.scale {
+            return;
+        }
+        let k = self.scale / scale;
+        self.scale = scale;
+        self.width *= k;
+        self.height *= k;
+        let resize = |r: &mut Rect| {
+            r.x *= k;
+            r.y *= k;
+            r.w *= k;
+            r.h *= k;
+        };
+        for clip in &mut self.clips {
+            resize(&mut clip.rect);
+            clip.round = clip.round.map(|v| v * k);
+        }
+        for q in &mut self.quads {
+            resize(&mut q.rect);
+            q.clip = q.clip.map(|v| v * k);
+            q.round_clip = q.round_clip.map(|v| v * k);
+            q.radii.tl *= k;
+            q.radii.tr *= k;
+            q.radii.bl *= k;
+            q.radii.br *= k;
+            q.border_width *= k;
+            q.blur *= k;
+        }
+    }
+
+    /// Moves a full-window cover down with its scissor and rounded clip.
+    pub fn shift_down(&mut self, dy: f32) {
+        let height = self.height;
+        self.quads.retain_mut(|q| {
+            q.rect.y += dy;
+            q.clip[1] = (q.clip[1] + dy).max(0.0);
+            q.clip[3] = (q.clip[3] + dy).min(height);
+            q.round_clip[1] += dy;
+            q.round_clip[3] += dy;
+            q.clip[3] > q.clip[1]
+        });
+    }
+
     /// Keeps only what lies in the columns `x0 .. x1`: every quad is clipped to them and those outside are dropped (the
     /// sidebar and the content column of a window are drawn apart).
     pub fn clip_x(&mut self, x0: f32, x1: f32) {
@@ -309,10 +441,21 @@ impl DrawList {
         });
     }
 
-    /// Multiplies the opacity of every quad by `alpha` (a cross fade between two pages).
+    /// Leaves the share `k` of the blur in the glass quads from `first` on ([`DrawQuad::blur_share`]): a glass whose tint and
+    /// tone already stand at `k` (`paint_one` in swiftly-ui).
+    pub fn share_blur(&mut self, first: usize, k: f32) {
+        for q in self.quads.iter_mut().skip(first) {
+            if q.kind == QuadKind::BackdropBlur {
+                q.blur_share *= k;
+            }
+        }
+    }
+
+    /// Multiplies the opacity of every quad by `alpha` (a cross fade between two pages); glass goes with it
+    /// ([`DrawQuad::fade`]).
     pub fn fade(&mut self, alpha: f32) {
         for q in &mut self.quads {
-            q.opacity *= alpha;
+            q.fade(alpha);
         }
     }
 
@@ -709,7 +852,19 @@ impl DrawList {
         self.push(q);
     }
 
-    /// Frosted glass over `r`: blur of the backdrop (`radius` points) under `tint`. The software renderer blurs (box passes); the GPU renderer's whole-list entry points use that same path.
+    /// Backdrop blur that fades out downwards, the mask of one `SwiftlyEdgeBlur` layer: full up to `full` (share of the height of
+    /// `r` from its top), none from `end`, linear between. Both renderers read the mask (`blur.wgsl` on the GPU).
+    pub fn backdrop_blur_fade(&mut self, r: Rect, radius: f32, full: f32, end: f32) {
+        if r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let mut q = self.quad(r, QuadKind::BackdropBlur);
+        q.blur = radius;
+        q.uv = [full, end, 1.0, 0.0];
+        self.push(q);
+    }
+
+    /// Frosted glass over `r`: blur of the backdrop (`radius` points) under `tint`. Both renderers blur with the same box passes (the GPU one in its texture entry points).
     pub fn backdrop_blur(&mut self, r: Rect, radius: f32, tint: Color, radii: impl Into<Corners>) {
         if r.w <= 0.0 || r.h <= 0.0 {
             return;
@@ -720,6 +875,99 @@ impl DrawList {
         q.radii = radii.into();
         self.push(q);
     }
+
+    /// [`DrawList::backdrop_blur`] with the system material's saturation: the blurred backdrop's colour is scaled away from its
+    /// luma by `saturation` (1.0 = none) before the tint is laid over it (`uv[3]` of the quad; 0 reads as 1, so every other
+    /// glass is unchanged). Both renderers apply both in the glass pass (`blur.wgsl` on the GPU); the tint rides in `color2`.
+    pub fn backdrop_blur_saturated(
+        &mut self,
+        r: Rect,
+        radius: f32,
+        saturation: f32,
+        tint: Color,
+        radii: impl Into<Corners>,
+    ) {
+        if r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let mut q = self.quad(r, QuadKind::BackdropBlur);
+        q.blur = radius;
+        // The tint is laid over the saturated blur inside the glass pass (`color2`), before anything is clamped: the system
+        // material keeps the channels the saturation pushes below zero until the tint is on (no flat quad of its own).
+        q.color = Color::new(0.0, 0.0, 0.0, 0.0);
+        q.color2 = tint;
+        q.radii = radii.into();
+        q.uv[3] = saturation;
+        self.push(q);
+    }
+}
+
+/// The tone layers of the shared Swiftly glass, in the order Apple's `Glass.swift` draws them over blur and tint: multiply,
+/// the bright knee (colour dodge, then overlay), the darken cap, the even light breath. All values 0...1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassTone {
+    /// Grey of the multiply layer.
+    pub multiply: f32,
+    /// Grey of the colour dodge that stretches the glass value (0 = none).
+    pub bright_scale: f32,
+    /// Grey of the overlay that bends it at that same grey.
+    pub bright_knee: f32,
+    /// The brightest the glass may get before the light breath.
+    pub cap: [f32; 3],
+    /// Share of white laid over everything.
+    pub lift: f32,
+}
+
+impl DrawList {
+    /// The shared Swiftly glass: [`DrawList::backdrop_blur_saturated`] with the tone layers applied in the same pass
+    /// (`gradient` carries the four greys, `border_color` the cap; a blur quad uses neither otherwise).
+    pub fn backdrop_glass(
+        &mut self,
+        r: Rect,
+        radius: f32,
+        saturation: f32,
+        tint: Color,
+        tone: &GlassTone,
+        radii: impl Into<Corners>,
+    ) {
+        if r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let mut q = self.quad(r, QuadKind::BackdropBlur);
+        q.blur = radius;
+        q.color = Color::CLEAR;
+        q.color2 = tint;
+        q.radii = radii.into();
+        q.uv[3] = saturation;
+        q.gradient = [
+            tone.multiply,
+            tone.bright_scale,
+            tone.bright_knee,
+            tone.lift,
+        ];
+        q.border_color = Color::new(tone.cap[0], tone.cap[1], tone.cap[2], 1.0);
+        self.push(q);
+    }
+}
+
+/// One channel of the glass through the tone layers of [`GlassTone`] (`cap` is that channel's cap). Twin of `glass_tone` in
+/// `blur.wgsl`.
+pub(crate) fn glass_tone(v: f32, tone: [f32; 4], cap: f32) -> f32 {
+    let [multiply, scale, knee, lift] = tone;
+    let m = v * multiply;
+    let d = (m / (1.0 - scale).max(1e-3)).min(1.0);
+    let o = if d <= 0.5 {
+        2.0 * d * knee
+    } else {
+        1.0 - 2.0 * (1.0 - d) * (1.0 - knee)
+    };
+    let c = o.min(cap);
+    c + (1.0 - c) * lift
+}
+
+/// The saturation a `BackdropBlur` quad asks for (`uv[3]`; 0 = not set = 1).
+pub(crate) fn blur_saturation(q: &DrawQuad) -> f32 {
+    if q.uv[3] > 0.0 { q.uv[3] } else { 1.0 }
 }
 
 /// The length of the outline of `r` with corner radius `rad`.
@@ -772,6 +1020,73 @@ fn point_on_rounded_rect(r: Rect, rad: f32, d: f32) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F-241: a faded list takes its glass along, all of it is gone at 0 and nothing changes at 1; other quads only lose
+    /// opacity. The blur keeps its radius and fades by its share.
+    #[test]
+    fn glass_fades_with_its_list() {
+        let mut l = DrawList::new(100.0, 100.0, 1.0);
+        let tone = GlassTone {
+            multiply: 0.8,
+            bright_scale: 0.5,
+            bright_knee: 0.25,
+            cap: [0.4; 3],
+            lift: 0.1,
+        };
+        let r = Rect::new(10.0, 10.0, 40.0, 40.0);
+        let tint = Color::new(0.1, 0.1, 0.1, 0.6);
+        l.backdrop_glass(r, 16.0, 1.6, tint, &tone, 20.0);
+        l.backdrop_blur(r, 8.0, tint, 0.0);
+        l.fill(r, Color::WHITE, 0.0);
+        let mut same = l.clone();
+        same.fade(1.0);
+        assert_eq!(same.quads(), l.quads());
+        let mut half = l.clone();
+        half.fade(0.5);
+        let q = &half.quads()[0];
+        assert_eq!((q.blur, q.blur_share, q.color2.a), (16.0, 0.5, 0.3));
+        assert!(
+            (q.uv[3] - 1.3).abs() < 1e-6
+                && (q.gradient[0] - 0.9).abs() < 1e-6
+                && (q.border_color.g - 0.7).abs() < 1e-6
+        );
+        assert_eq!(q.gradient[1..], [0.25, 0.375, 0.05]);
+        // A plain blur carries its tint in the quad's own colour, which goes with the opacity.
+        let q = &half.quads()[1];
+        assert_eq!((q.blur, q.blur_share), (8.0, 0.5));
+        assert_eq!((q.opacity, q.color.a), (0.5, 0.6));
+        assert_eq!(q.gradient, l.quads()[1].gradient);
+        let q = &half.quads()[2];
+        assert_eq!((q.opacity, q.color), (0.5, Color::WHITE));
+        let mut none = l;
+        none.fade(0.0);
+        let q = &none.quads()[0];
+        assert_eq!((q.blur, q.color2.a, q.uv[3]), (0.0, 0.0, 1.0));
+        assert_eq!(q.blur_share, 0.0);
+        assert_eq!(q.gradient, [1.0, 0.0, 0.5, 0.0]);
+        assert_eq!(q.border_color, Color::WHITE);
+    }
+
+    #[test]
+    fn profile_layer_rebases_without_resizing_the_window_or_its_textures() {
+        let mut layer = DrawList::new(1100., 660., 1.5);
+        let disc = Rect::new(1030., 34., 40., 40.);
+        layer.push_round_clip(disc, 20.);
+        let uv = [0.05, 0.1, 0.65, 0.5];
+        layer.image(disc, uv, Color::WHITE, 20.);
+        layer.pop_clip();
+        layer.rebase_scale(1.32);
+        assert!((layer.width() - 1250.).abs() < 0.001);
+        assert!((layer.height() - 750.).abs() < 0.001);
+        layer.shift_down(175.);
+        let q = &layer.quads()[0];
+        assert!((q.rect.w * layer.scale() - 60.).abs() < 0.001);
+        assert!((q.rect.y - (34. / 0.88 + 175.)).abs() < 0.001);
+        assert_eq!(q.clip[1], q.rect.y);
+        assert_eq!(q.round_clip[1], q.rect.y);
+        assert_eq!(q.round_clip[4], q.radii.tl);
+        assert_eq!(q.uv, uv);
+    }
 
     #[test]
     fn quad_is_176_bytes_with_kind_and_flags() {
@@ -948,6 +1263,23 @@ mod tests {
         let o: Vec<f32> = l.quads().iter().map(|q| q.opacity).collect();
         assert_eq!(o, [0.25, 0.5, 1.0]);
         assert!(l.quads()[0].grouped && !l.quads()[2].grouped);
+    }
+
+    #[test]
+    fn a_list_over_glass_runs_out_at_its_ends() {
+        let mut l = DrawList::new(100.0, 200.0, 1.0);
+        for y in [0.0, 95.0, 110.0, 150.0, 195.0] {
+            l.fill(Rect::new(0.0, y, 10.0, 10.0), Color::WHITE, 0.0);
+        }
+        l.fade_ends(1, Rect::new(0.0, 100.0, 100.0, 100.0), 30.0, (1.0, 0.0));
+        let o: Vec<f32> = l.quads().iter().map(|q| q.opacity).collect();
+        assert_eq!(
+            (o[0], o[1]),
+            (1.0, 0.0),
+            "outside untouched, at the edge gone"
+        );
+        assert!((o[2] - 0.5).abs() < 1e-3, "half way in: {}", o[2]);
+        assert_eq!((o[3], o[4]), (1.0, 1.0), "whole inside, a clean end below");
     }
 
     #[test]

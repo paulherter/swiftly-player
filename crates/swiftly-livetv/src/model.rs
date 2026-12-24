@@ -503,8 +503,11 @@ impl EndFailure {
     #[must_use]
     pub fn text_key(self) -> &'static str {
         match self {
-            Self::NotOnThisServer => "Geht auf diesem Server nicht", // l10n:keep (catalogue key: the host translates it)
-            Self::Failed => "Konnte nicht beendet werden", // l10n:keep (catalogue key: the host translates it)
+            // l10n:keep (catalogue key: the host translates it)
+            Self::NotOnThisServer => {
+                "Auf diesem Server kannst du den anderen Stream nicht beenden."
+            }
+            Self::Failed => "Der andere Stream ließ sich nicht beenden.", // l10n:keep (catalogue key: the host translates it)
         }
     }
 }

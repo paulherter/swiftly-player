@@ -70,6 +70,7 @@ fn check(name: &str, img: &RgbaImage) {
         "golden {name}: size"
     );
     let (max, _) = img.diff(golden_ref(&golden));
+    common::keep_drawn(name, img, max);
     assert!(max <= TOLERANCE, "golden {name} differs by {max}");
 }
 fn golden_ref(g: &RgbaImage) -> &RgbaImage {

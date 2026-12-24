@@ -146,7 +146,7 @@ public struct SwiftlySegmented<ID: Hashable>: View {
         } label: {
             SwiftlySegmentCell(label: item.label, on: on, hovered: hovered == item.id, device: device, token: token,
                                width: segmentWidth, height: cellHeight, thumb: thumbFill, thumbRadius: thumbRadius, capsule: capsule,
-                               glide: glide, fit: fit)
+                               glide: glide, fit: fit, onGlass: device.isTouch && !onCard)
         }
         .buttonStyle(SwiftlySegmentPress(device: device))
         #if !os(tvOS)
@@ -178,11 +178,14 @@ private struct SwiftlySegmentCell: View {
     var capsule = false
     let glide: Namespace.ID
     var fit = false
+    /// The track is glass: every word on it is pure white (`text.on-glass`); the thumb alone shows the choice.
+    var onGlass = false
     @Environment(\.isFocused) private var focused
 
     private var isFocused: Bool { device == .tv && focused }
     private var color: Color {
         if isFocused { return SwiftlyTokens.Colors.surfaceBase.color }
+        if onGlass { return SwiftlyTokens.Colors.textOnGlass.color }
         return (on ? SwiftlyTokens.Colors.textPrimary : SwiftlyTokens.Colors.textSecondary).color
     }
 
@@ -192,7 +195,7 @@ private struct SwiftlySegmentCell: View {
             .foregroundStyle(color)
             .lineLimit(1)
             .minimumScaleFactor(0.8)
-            .padding(.horizontal, device.isTouch ? (fit ? 10 : 6) : 0)
+            .padding(.horizontal, device.isTouch ? (fit ? SwiftlyTokens.Size.segmentPadFit : SwiftlyTokens.Size.segmentPad) : .zero)
             .frame(width: width, height: height)
             .frame(maxWidth: width == nil && !fit ? .infinity : nil)
             .background {

@@ -69,7 +69,7 @@ private struct SwiftlyZoomScope: ViewModifier {
 
 /// **Only the picture is the source** (Apple's App Store and TV app: the page grows out of the artwork, the caption under it
 /// stands still). The source modifier hands the key down; a `SwiftlyTile` inside claims it for its picture (`swiftlyZoomPicture`),
-/// and the whole view is the source only where nothing inside claimed it (a bare cover in a row). Before 08.12. the whole tile
+/// and the whole view is the source only where nothing inside claimed it (a bare cover in a row). Before that change the whole tile
 /// was the source and the caption was hidden while the page was open, so it came back only after the flight ("der Text
 /// unten kommt so 10 Minuten später erst").
 struct SwiftlyZoomSlot: Equatable {
@@ -108,7 +108,7 @@ private struct SwiftlyZoomSource<ID: Hashable>: ViewModifier {
                 .modifier(SwiftlyZoomWholeSource(key: claimed ? AnyHashable(SwiftlyZoomUnusedKey(key: AnyHashable(key))) : AnyHashable(key), namespace: namespace))
                 .onAppear { pick?.register(row: row, id: id) }
                 // The touched tile is the one the page grows out of and closes into, also when the same title stands in
-                // two rows („Wenn ich den dann unten öffne, öffnet der den von oben“).
+                // two rows (opening the lower one must not open the upper).
                 .simultaneousGesture(TapGesture().onEnded { pick?.note(row: row, id: id) })
         } else {
             content
@@ -427,7 +427,7 @@ private struct SwiftlyClosingTapGate: UIViewRepresentable {
         private func blockSource(nav: UINavigationController, page: UIViewController) {
             if let view = blockedSource {
                 // UIKit enables the views of both pages again when its coordinator completes, while the zoom's flight is
-                // still running (measured 08.12.: the page beneath took the touch in 65 of 104 frames after the swipe
+                // still running (the page beneath took the touch in 65 of 104 frames after the swipe
                 // let go): the block is re-set every frame and ends only when the morph has left the window.
                 if view.isUserInteractionEnabled { view.isUserInteractionEnabled = false }
                 if nav.transitionCoordinator == nil, !Self.morphOnScreen(nav.view.window) { view.isUserInteractionEnabled = true; blockedSource = nil }
@@ -452,7 +452,7 @@ private struct SwiftlyClosingTapGate: UIViewRepresentable {
         /// **The page under a closing page takes touches at once.** Apple's zoom is interruptible: while the cover flies
         /// back, a tap on the tile beneath opens it again and re-targets the flight. "schließe ihn mit einem
         /// Swipe und drücke direkt wieder drauf und dann geht er nicht direkt auf" - a block of the page beneath for the
-        /// whole close (65 frames measured, Notizen/proof/dt/m2) swallowed that tap. Only the closing page itself takes
+        /// whole close (65 frames measured) swallowed that tap. Only the closing page itself takes
         /// no touches (above), so nothing of its vanishing content can be hit.
         /// The controller the navigation controller moves: the topmost ancestor controller that is its direct child.
         private func page() -> (UINavigationController, UIViewController)? {
@@ -568,7 +568,7 @@ private struct SwiftlyClosingTapGate: UIViewRepresentable {
             func pres(_ l: CALayer) -> CALayer { l.presentation() ?? l }
             let winP = pres(window.layer)
             // Presentation bounds: the morph view's bounds are animated by Core Animation, so the model bounds are the final
-            // tile rect from the first frame (measured 07.12.: minScale 0.29 at n=1 while the page still filled the screen).
+            // tile rect from the first frame (minScale 0.29 at n=1 while the page still filled the screen).
             func rect(_ l: CALayer) -> CGRect { let p = pres(l); return p.convert(p.bounds, to: winP) }
             func f(_ v: CGFloat) -> String { String(format: "%.2f", v) }
             func r(_ q: CGRect) -> String { String(format: "%.0f,%.0f,%.0f,%.0f", q.minX, q.minY, q.width, q.height) }
@@ -591,7 +591,7 @@ private struct SwiftlyClosingTapGate: UIViewRepresentable {
             }
             var portals: [String] = []
             // UIKit's morph draws the page through layers inside its MagicMorphView (the page view itself stays in the stack's
-            // hierarchy at full size, measured 07.12.): the morph view's width is the page's scale on screen.
+            // hierarchy at full size): the morph view's width is the page's scale on screen.
             var morph = "-"
             var stack: [UIView] = [window]
             while let v = stack.popLast() {
@@ -658,7 +658,7 @@ private struct SwiftlyClosingTapGate: UIViewRepresentable {
             let tc = nav?.transitionCoordinator
             let opening = tc?.viewController(forKey: .to) === page || (tc == nil && blockedSource != nil)
             // Read live, not from the last tick: a cancelled swipe's coordinator ends between two ticks, and the stack hides the
-            // page beneath again in that very frame (measured 08.12.: 2 frames labelled "cancel" with the page full-size and
+            // page beneath again in that very frame (2 frames labelled "cancel" with the page full-size and
             // no transition). With the page in the stack and no coordinator the frame is at rest.
             let settled = tc == nil && (nav?.viewControllers.contains(page) ?? false)
             let phase = settled ? (opening ? "open" : "idle") : (flightPhase ?? (opening ? "open" : "idle"))
@@ -733,7 +733,7 @@ private struct SwiftlyClosingTapGate: UIViewRepresentable {
                 for v in view.subviews where v.alpha != 0 && !isDescendant(of: v) { v.alpha = 0 }
                 for l in view.layer.sublayers ?? [] where l.opacity != 0 { l.opacity = 0 }
                 // The page's ground goes too: UIKit's morph crossfades its copy of the page (opacity 1 -> 0) with its copy of
-                // the tile (0 -> 1, measured 08.12.: 0.11 at frame 4, 0.80 at frame 16), so an opaque ground was a dark card
+                // the tile (0 -> 1: 0.11 at frame 4, 0.80 at frame 16), so an opaque ground was a dark card
                 // shrinking under the cover. With it cleared the cover alone fades in over the first frames of the shrink.
                 if savedBackground == nil { savedBackground = view.backgroundColor ?? .clear }
                 if view.backgroundColor != .clear { view.backgroundColor = .clear }
@@ -937,10 +937,9 @@ extension View {
 }
 
 #if os(iOS)
-/// **The Mac opens a page with a soft cross-fade** (after looking at Apple's TV app on the Mac: „die haben
-/// es ohne die Animation. Dann machen wir es auch wie die. Bei denen ist einfach nur eine weiche Überblendung. Und instant
-/// kommt auch der Zurückknopf und der Teilen-Button und der Content blendet dann irgendwie smooth ein.“). UIKit's zoom
-/// transition does not run under Mac Catalyst, and the page growing out of its tile by hand (11.12.) settled with a jump
+/// **The Mac opens a page with a soft cross-fade** (like Apple's TV app on the Mac: no zoom, only a soft cross-fade;
+/// the way back and the share button are there at once and the content fades in). UIKit's zoom
+/// transition does not run under Mac Catalyst, and the page growing out of its tile by hand settled with a jump
 /// and closed badly. So the push itself is not animated, the old page stays under the new one (`SwiftlyMacPush`), the new
 /// page's way back and share button stand at once and its content fades in (`swiftlyMacFadesIn`). The close fades back.
 public enum SwiftlyMacZoom {
@@ -952,15 +951,15 @@ public enum SwiftlyMacZoom {
         #endif
         return 1
     }()
-    /// How long the cross-fade takes, open and close.
-    static let seconds = 0.3 * slow
-    public static let fade = Animation.easeInOut(duration: seconds)
+    /// How long the cross-fade takes, open and close: the desktop push (`motion.push`).
+    static let seconds = SwiftlyLook.Motion.push.response * slow
+    public static let fade = SwiftlyMotion.easeInOut(seconds)
     /// **An opening page: first the page under it fades to the ground, then the new content comes out of the ground**
-    /// (Mac test 2, of Apple's TV app: „blendet sozusagen erst einmal zu schwarz und dann von schwarz wieder
-    /// zum normalen … der Zurückknopf, der ist halt instant schon da“). The cross-fade before showed the new page's
+    /// (as in Apple's TV app on the Mac: to black first, then back to the page;
+    /// the way back button is there at once). The cross-fade before showed the new page's
     /// content while it was still loading, over the old page: that read as a stutter.
-    static let out = 0.16 * slow
-    static let fadeIn = Animation.easeOut(duration: seconds).delay(out)
+    static let out = SwiftlyLook.Motion.page.response * slow
+    static let fadeIn = SwiftlyMotion.easeOut(seconds).delay(out)
     /// A proof switch of the debug build is set.
     static func proof(_ name: String) -> Bool {
         #if DEBUG
@@ -978,7 +977,7 @@ public enum SwiftlyMacZoom {
 }
 
 /// **The page under an opening page stays where it was.** UIKit's own push slides the new page in and pushes the old one about 60 pt
-/// to the left (Emil pass 11.12.: that reads as the "von rechts" was rejected). On the Mac a push is therefore not animated by
+/// to the left (a review pass: that reads as the "von rechts" was rejected). On the Mac a push is therefore not animated by
 /// UIKit; instead the old page is laid behind the new one, whose content fades in on top, and it goes once the new page covers it.
 /// Pops fade the same way back.
 public enum SwiftlyMacPush {
@@ -1049,7 +1048,7 @@ extension UINavigationController {
         #endif
         // The frame between UIKit taking the old page away and the hold putting it back shows this view: the app's ground,
         // not the system's grey (Pruefer Mac 66: one empty grey frame at the open).
-        let ground = UIColor(red: 16 / 255, green: 16 / 255, blue: 16 / 255, alpha: 1)
+        let ground = SwiftlyTokens.Colors.groundZoomHold.uiColor
         view.backgroundColor = ground
         // The new page's own hosting view and the wrapper UIKit puts it in are filled with the system's grey too: paint them
         // with the ground now, in this very turn, so not even one frame of the new page shows grey before the old one is put
@@ -1192,7 +1191,7 @@ struct SwiftlyMacFadesIn: ViewModifier {
     @Environment(\.swiftlyMacContentShown) private var shown
     func body(content: Content) -> some View {
         content
-            .opacity(shown ? 1 : 0)
+            .swiftlyFadeAsOne(shown ? 1 : 0)
             // Named here: a page in a hosting controller of its own does not get the opener's transaction.
             .animation(SwiftlyMacZoom.fadeIn, value: shown)
             .preference(key: SwiftlyMacHeaderStays.self, value: true)

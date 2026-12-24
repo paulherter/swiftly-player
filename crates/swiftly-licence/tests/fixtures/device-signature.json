@@ -1,0 +1,110 @@
+{
+    "note": "Request signature. seed = Ed25519 seed (hex, test only). message = \"SWD1\" 00 path 00 time 00 SHA-256(raw body). error null = accepted at server_time.",
+    "seed": "0707070707070707070707070707070707070707070707070707070707070707",
+    "public_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+    "device_id": "fe812c12f3ab4ce6ac5db69ac352f906",
+    "server_time": 1800000000,
+    "max_skew": 600,
+    "message_hex": "53574431002f7472616e736665722f6f70656e0031383030303030303030009df864155d784a6002d5c33748a68f66b428964f996248748ba1766e7b8e6b96",
+    "cases": [
+        {
+            "name": "good",
+            "path": "/transfer/open",
+            "body": "{\"device_id\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"platform\":\"windows\"}",
+            "headers": {
+                "X-Swiftly-Device": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+                "X-Swiftly-Time": "1800000000",
+                "X-Swiftly-Signature": "54deab70fdfd36937f2f9224aa15e99c810400005592c586c7d3b51ce15b04ac95f9eb0da3ef447bd3a5640a740ea91437c95667908fb13ec823dcbf03260902"
+            },
+            "error": null
+        },
+        {
+            "name": "good with umlauts",
+            "path": "/transfer/peek",
+            "body": "{\"code\":\"ABCD-EFGH\",\"note\":\"Grüße\"}",
+            "headers": {
+                "X-Swiftly-Device": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+                "X-Swiftly-Time": "1800000000",
+                "X-Swiftly-Signature": "8679ab84bcd38e67bdce4a035e16436c05257ad20ecccd6aa52ba53603f2cb9b11a2e05918c482a459ca85db0f439437c16904e895d96a4f38e706b925c3680b"
+            },
+            "error": null
+        },
+        {
+            "name": "good at the edge",
+            "path": "/transfer/open",
+            "body": "{\"device_id\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"platform\":\"windows\"}",
+            "headers": {
+                "X-Swiftly-Device": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+                "X-Swiftly-Time": "1799999400",
+                "X-Swiftly-Signature": "db6cc352f0eb4b66d6d47649ce6f7b1462014342f669cc591501d83fad920a902bac5b1a340c23cba406fe5f601218c940d3380a30aee1dc4437b973216e100d"
+            },
+            "error": null
+        },
+        {
+            "name": "clock too slow",
+            "path": "/transfer/open",
+            "body": "{\"device_id\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"platform\":\"windows\"}",
+            "headers": {
+                "X-Swiftly-Device": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+                "X-Swiftly-Time": "1799999399",
+                "X-Swiftly-Signature": "847fc96679afbbe1cb3a466464970b4b020f54883f705da3ed991d6ebacad86b577694386f3e6dd2154fdf83a235214fdf63f90043a6702c4b7c888c3b501e0f"
+            },
+            "error": "clock"
+        },
+        {
+            "name": "clock too fast",
+            "path": "/transfer/open",
+            "body": "{\"device_id\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"platform\":\"windows\"}",
+            "headers": {
+                "X-Swiftly-Device": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+                "X-Swiftly-Time": "1800000601",
+                "X-Swiftly-Signature": "e3146e8faff9a1f7ecba225b027e0fed07cadae1d89756386a7c2992464d9713666004dab25e77cb6dfeeec66c7a6e610d0ddb86176a08d64aa8b1eab357d705"
+            },
+            "error": "clock"
+        },
+        {
+            "name": "signed for another path",
+            "path": "/transfer/open",
+            "body": "{\"device_id\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"platform\":\"windows\"}",
+            "headers": {
+                "X-Swiftly-Device": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+                "X-Swiftly-Time": "1800000000",
+                "X-Swiftly-Signature": "ee75b84fc4cb3db4696c4a7f7465cea687a5bd6dcd32d883aaed0cf0a070764a490b914c4c5b19049441c7259c69e71967669c2cc54de91535d548e0118e1a03"
+            },
+            "error": "bad_signature"
+        },
+        {
+            "name": "body changed",
+            "path": "/transfer/open",
+            "body": "{\"device_id\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"platform\":\"android\"}",
+            "headers": {
+                "X-Swiftly-Device": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+                "X-Swiftly-Time": "1800000000",
+                "X-Swiftly-Signature": "54deab70fdfd36937f2f9224aa15e99c810400005592c586c7d3b51ce15b04ac95f9eb0da3ef447bd3a5640a740ea91437c95667908fb13ec823dcbf03260902"
+            },
+            "error": "bad_signature"
+        },
+        {
+            "name": "time changed",
+            "path": "/transfer/open",
+            "body": "{\"device_id\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"platform\":\"windows\"}",
+            "headers": {
+                "X-Swiftly-Time": "1800000001",
+                "X-Swiftly-Device": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+                "X-Swiftly-Signature": "54deab70fdfd36937f2f9224aa15e99c810400005592c586c7d3b51ce15b04ac95f9eb0da3ef447bd3a5640a740ea91437c95667908fb13ec823dcbf03260902"
+            },
+            "error": "bad_signature"
+        },
+        {
+            "name": "upper case hex",
+            "path": "/transfer/open",
+            "body": "{\"device_id\":\"fe812c12f3ab4ce6ac5db69ac352f906\",\"platform\":\"windows\"}",
+            "headers": {
+                "X-Swiftly-Device": "EA4A6C63E29C520ABEF5507B132EC5F9954776AEBEBE7B92421EEA691446D22C",
+                "X-Swiftly-Time": "1800000000",
+                "X-Swiftly-Signature": "54deab70fdfd36937f2f9224aa15e99c810400005592c586c7d3b51ce15b04ac95f9eb0da3ef447bd3a5640a740ea91437c95667908fb13ec823dcbf03260902"
+            },
+            "error": "bad_signature"
+        }
+    ]
+}

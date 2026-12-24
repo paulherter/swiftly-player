@@ -39,11 +39,17 @@ fn opened(downs: usize) -> (PlayerScreen, f64) {
 
 #[test]
 fn the_sleep_level_of_the_menu_box_says_how_long_is_left() {
-    // The row of Schlafzeit has no fixed place in Optionen: walk down until the Sleep level (its capsule caption) shows.
+    // The row of Schlafzeit has no fixed place in Optionen: walk down until the Sleep level shows; only there
+    // stands a row of 30 minutes (`PlayerSettingsContent.choices` has no caption over them).
     let (mut s, now) = (1..12)
         .map(opened)
-        .find(|(s, _)| labels(s).iter().any(|l| l == "In Minuten"))
-        .expect("the Schlafzeit level opens from Optionen");
+        .find(|(s, _)| labels(s).iter().any(|l| l == "30 Min."))
+        .unwrap_or_else(|| {
+            panic!(
+                "the Schlafzeit level opens from Optionen: {:?}",
+                (0..12).map(|d| labels(&opened(d).0)).collect::<Vec<_>>()
+            )
+        });
     let all = labels(&s);
     assert!(
         all.iter()

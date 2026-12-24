@@ -40,6 +40,9 @@ final class HomeModel {
     private(set) var genreRails: [GenreRail] = []
     /// The titles on this device while the server does not answer ("Geladen", core rail `downloaded`, B23): the first row.
     private(set) var downloadedRail: GenreRail?
+    /// The picture saved beside a download, for the tiles of `downloadedRail`; asked when the row is built, so a picture
+    /// caught up later counts too.
+    @ObservationIgnored private var savedCover: (String) -> URL? = { _ in nil }
 
     /// The chosen libraries and collections as their own rows. Shown in the
     /// order of the choice (`libraryRails(fuer:)`), not of the fetch.
@@ -84,6 +87,9 @@ final class HomeModel {
     @ObservationIgnored private(set) var held = false
     var loaded: Bool { phase != .loading }
     var disrupted: Bool { if case .disrupted = phase { true } else { false } }
+    /// The page has its answer and no error over it: only then the gift sheet and "What's new" may come (they covered the
+    /// error page's own button, F-225).
+    var standsForSheets: Bool { phase == .loaded }
     /// Why it is disrupted; `.unreachable` unless the core named another reason.
     var trouble: Trouble { if case .disrupted(let cause) = phase { cause } else { .unreachable } }
 
@@ -95,6 +101,17 @@ final class HomeModel {
     func settle(disrupted: Bool, trouble: Trouble? = nil) {
         phase = disrupted ? .disrupted(trouble ?? self.trouble) : .loaded
     }
+
+    #if canImport(SwiftlyCore)
+    /// Where the core's page stands. A try that is still on its way leaves a disruption in place, so the notice does not
+    /// blink off and on with every try (F-341); the answer that got through takes it away.
+    func settle(after status: SwiftlyCore.Status, trouble: Trouble) {
+        if status == .loading, disrupted { return }
+        settle(disrupted: status == .offline, trouble: status == .offline ? trouble : .unreachable)
+    }
+    #endif
+    /// The server is away: the page asks again by itself.
+    var silent: Bool { disrupted && trouble.mayPass }
 
     /// When last fetched. Basis for `Refresh`.
     ///
@@ -535,11 +552,14 @@ extension HomeModel {
         })
         home.setRowOrder(model.startOrder.isEmpty ? [] : model.rowOrder)
         model.refreshLibrariesOff()
-        home.setLibrariesOff(model.effectiveLibrariesOff)
+        // The plain list: the core applies its own rule once it has the libraries. On a cold start they are not here yet,
+        // and the effective list would read as "all on" (F-404).
+        home.setLibrariesOff(model.librariesOff)
         // Offline the core puts the titles on this device first ("Geladen", B23): finished downloads of this account,
         // newest first, in the server's own format.
         let downloaded = Self.downloadedJSON(model)
         AppLog.writeOut("[Start] Geladen an den Kern beim Laden: \(downloaded.count) von \(model.downloads.entries.count)")
+        savedCover = { [weak model] id in model?.downloads.savedCover(for: id) }
         home.setDownloaded(downloaded)
         // **Cold start: the stored rows come with their pictures** (roadmap SP-022). The first adoption of the stored preview
         // waits (at most `warmLimit`) until the pictures of the first screen's rows are in memory, so the first frame shows
@@ -567,14 +587,6 @@ extension HomeModel {
             loadedServer = true
             // Collections and shares of mixed libraries up front, as `load` does.
             Task { await model.offeringLoad() }
-            #if os(iOS) && (DEBUG || SWIFTLY_SHADOW)
-            // The old Swift loader runs beside it, unseen, and the log says where the two differ.
-            let shadowRails: [(rail: String, items: [Item])] = [
-                ("continueWatching", continueWatching), ("nextEpisode", nextEpisode), ("recent", recent),
-                ("newMovies", newMovies), ("newSeries", newSeries),
-            ]
-            Task { await ShadowHome.run(model, rust: shadowRails) }
-            #endif
             #if !os(tvOS)
             SeriesCache.shared.prefetch(
                 continueWatching + nextEpisode + recent + newSeries + newAnime, with: model)
@@ -686,6 +698,7 @@ extension HomeModel {
             // The core puts it first while offline; the page's configured order does not know it, so it is its own row.
             if rail.id == "downloaded" {
                 downloaded = items.isEmpty ? nil : GenreRail(name: rail.title, items: items)
+                looks[rail.id] = RustTileLook.saved(looks[rail.id] ?? [:], cover: savedCover)
                 continue
             }
             switch rail.kind {
@@ -711,8 +724,7 @@ extension HomeModel {
         libraryRails = libraries
         forAccountLibraries = itAccount
         forAccount = itAccount
-        let offline = status.status == .offline
-        settle(disrupted: offline, trouble: offline ? Trouble(home.loadState) : .unreachable)
+        settle(after: status.status, trouble: Trouble(home.loadState))
     }
 }
 #endif

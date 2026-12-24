@@ -345,8 +345,7 @@ impl SeerrVm {
             .map(|s| SeerrSeasonRow {
                 number: s.number,
                 title: t.t_args("Staffel %lld", &[Arg::Int(s.number)]),
-                episodes: (s.episodes > 0)
-                    .then(|| t.t_args("· %lld Folgen", &[Arg::Int(s.episodes)])),
+                episodes: (s.episodes > 0).then(|| t.plural("· %lld Folgen", s.episodes, &[])),
                 requestable: s.state.requestable(),
                 selected: self.selected.contains(&s.number),
                 note: (!s.state.requestable()).then(|| {

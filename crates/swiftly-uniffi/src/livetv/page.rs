@@ -376,6 +376,11 @@ impl LiveTvVm {
             updated_text: updated,
             query,
             hits,
+            found: state
+                .search_rows()
+                .into_iter()
+                .map(|r| r.channel.id.0)
+                .collect(),
             now: window.window.now,
             ticks: self
                 .guide
@@ -480,6 +485,32 @@ pub struct LiveNoData {
     pub hint: String,
 }
 
+/// What an entry of a channel's menu does.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveChannelAction {
+    /// Watch the channel.
+    Tune,
+    /// `LiveChannelsIntent::ToggleFavourite`.
+    Favourite,
+    /// The page of the programme on air.
+    Info,
+    /// The programme of the channel.
+    Programme,
+    /// `LiveChannelsIntent::Hide`.
+    Hide,
+    /// Open "Sender bearbeiten".
+    Edit,
+}
+
+/// One entry of a channel's menu (long press, right click), ready to draw.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct LiveChannelMenuEntry {
+    pub action: LiveChannelAction,
+    pub label: String,
+    /// The icon's name in the app's set ("eye.slash").
+    pub symbol: String,
+}
+
 /// One channel of "Sender bearbeiten".
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct LiveEditEntry {
@@ -511,6 +542,31 @@ impl LiveChannelsVm {
     /// How many channels the list shows (the active group).
     pub fn row_count(&self) -> u32 {
         u32::try_from(self.core.vm.state().row_refs().len()).unwrap_or(u32::MAX)
+    }
+
+    /// The menu of a channel, the same on every system. `info`: there is a programme to tell about.
+    pub fn channel_menu(
+        &self,
+        name: String,
+        favourite: bool,
+        info: bool,
+        system: crate::player_menus::PlayerMenuSystem,
+    ) -> Vec<LiveChannelMenuEntry> {
+        lp::channel_menu(&self.core.translator, &name, favourite, info, system.into())
+            .into_iter()
+            .map(|e| LiveChannelMenuEntry {
+                action: match e.action {
+                    lp::ChannelAction::Tune => LiveChannelAction::Tune,
+                    lp::ChannelAction::Favourite => LiveChannelAction::Favourite,
+                    lp::ChannelAction::Info => LiveChannelAction::Info,
+                    lp::ChannelAction::Programme => LiveChannelAction::Programme,
+                    lp::ChannelAction::Hide => LiveChannelAction::Hide,
+                    lp::ChannelAction::Edit => LiveChannelAction::Edit,
+                },
+                label: e.label,
+                symbol: e.symbol.to_owned(),
+            })
+            .collect()
     }
 
     /// "Sender bearbeiten": the shown channels in list order, then the hidden ones.

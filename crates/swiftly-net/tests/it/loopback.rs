@@ -107,6 +107,25 @@ async fn redirect_to_other_origin_drops_the_token() {
     assert!(raw.contains("accept: application/json"));
 }
 
+/// The result of a request says whether the server is there ([`swiftly_net::Reach`]).
+#[tokio::test]
+async fn an_answer_and_a_silence_are_remembered_for_the_network_state() {
+    // The server closes `/mute` without a word.
+    let answer = |raw: String| (!raw.contains("/mute")).then(|| ok("{}"));
+    let (port, _) = serve(answer).await;
+    let (other, _) = serve(answer).await;
+    let t = ReqwestTransport::new().expect("transport");
+    let there = |port: u16| swiftly_net::reach().online(|to| to.port() == port);
+    assert!(!there(port), "nobody asked yet");
+    t.send(get(port, "/")).await.expect("answer");
+    t.send(get(other, "/")).await.expect("answer");
+    assert!(there(port) && there(other));
+
+    t.send(get(port, "/mute")).await.expect_err("no answer");
+    assert!(!there(port));
+    assert!(there(other), "the other one still counts");
+}
+
 #[tokio::test]
 async fn redirect_loop_ends_with_the_redirect_code() {
     let (port, _) = serve(|_| {
@@ -339,6 +358,25 @@ async fn without_keep_method_the_post_follows_as_a_get() {
         .expect("answer");
     assert_eq!(r.status, 200);
     assert_eq!(seen.lock().expect("lock").len(), 2);
+}
+
+#[tokio::test]
+async fn no_redirects_returns_every_redirect_and_sends_the_content_once() {
+    for code in [
+        "301 Moved Permanently",
+        "302 Found",
+        "303 See Other",
+        "307 Temporary Redirect",
+        "308 Permanent Redirect",
+    ] {
+        let (port, seen) = serve(move |_| Some(redirect_with(code, "/other"))).await;
+        let t = ReqwestTransport::new().expect("transport");
+        let mut request = post_with_body(port, "/devices", false);
+        request.no_redirects = true;
+        let r = t.send(request).await.expect("answer");
+        assert_eq!(r.status, code[..3].parse::<u16>().expect("code"));
+        assert_eq!(seen.lock().expect("lock").len(), 1, "{code}");
+    }
 }
 
 #[tokio::test]

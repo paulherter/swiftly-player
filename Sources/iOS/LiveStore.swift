@@ -11,7 +11,7 @@ import SwiftlyCore
 /// per account is shared by the tab, the Home shelf and the player.
 @MainActor
 @Observable
-final class LiveStore {
+final class LiveStore: ChannelListHost {
     let vm: LiveTvVm
     /// The picture surface the core's engine draws into.
     let surface: VLCPlayerView
@@ -35,6 +35,9 @@ final class LiveStore {
     private(set) var guideRows: [LiveGuideRow] = []
     /// The channel rows by id (the page state names its rows by id).
     private(set) var rowsById: [String: LiveChannelRow] = [:]
+    /// The row of the channel the player is on, whatever group is chosen (F-444).
+    private(set) var playingRow: LiveChannelRow?
+    @ObservationIgnored private var channelPositions: [String: UInt32] = [:]
     private(set) var busy: LiveBusy?
     private(set) var phase: LivePhase = .idle
     private(set) var waitingForPicture = false
@@ -43,6 +46,8 @@ final class LiveStore {
     private(set) var lastChannel: LiveChannelCard?
     private(set) var hidden: [LiveChannelCard] = []
     private(set) var hits = LiveSearchHits(channels: [], airing: [], later: [])
+    /// The channels the search finds in the whole list: the search page shows them whatever group the Live tab has chosen.
+    private(set) var searchRows: [LiveChannelRow] = []
     private(set) var editList: [LiveEditEntry] = []
     private(set) var homeRail = LiveHomeRail(title: "", tiles: [])
     private(set) var shownDay: LiveDayChip?
@@ -66,8 +71,15 @@ final class LiveStore {
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var gate = LiveObserverGate()
+    @ObservationIgnored private var burst = LiveRefreshBurst()
+    @ObservationIgnored private var guideRead = LiveGuideRead()
     @ObservationIgnored private let suffix: String
+    /// The profile this store was made for (`Session.accountKey`). A store outlives a switch, the stored list does not: that is
+    /// the list of the profile in front (F-405).
+    @ObservationIgnored private var owner: String?
+    private var ownerInFront: Bool { app?.session?.accountKey == owner }
     @ObservationIgnored private static var stores: [String: LiveStore] = [:]
+    @ObservationIgnored private var hiddenList: LiveHiddenList
     /// Log bookkeeping only (what was said last, when something was asked): nothing here reaches the screen.
     @ObservationIgnored private var logged = LiveLogState()
 
@@ -86,6 +98,20 @@ final class LiveStore {
         return made
     }
 
+    /// The hidden channels of this account changed on another device; stored already (`AppModel.applySynced`).
+    static func hiddenArrived(_ ids: [String], account: String) {
+        guard let store = stores[account] else { return }
+        store.hiddenList.arrived(ids)
+        store.takeHidden()
+    }
+    #if DEBUG
+    /// Tests only: the next `shared` is that of a new start.
+    static func forgetAll() {
+        stores.values.forEach { $0.cancelLoops() }
+        stores = [:]
+    }
+    #endif
+
     private static func make(app: AppModel) -> LiveStore? {
         guard let account = AppCore.shared.account(app.session) else { return nil }
         let surface = VLCPlayerView()
@@ -95,6 +121,7 @@ final class LiveStore {
         let engine = PlayerEngineDriver(port: port)
         let suffix = app.session?.serverSuffix ?? ""
         let store = UserDefaults.standard
+        let hidden = store.stringArray(forKey: "liveVersteckt" + suffix) ?? []
         do {
             let live = try AppCore.shared.raw.liveTv(
                 account: account, locale: AppCore.language, maxStreamingBitrate: 1_000_000_000)
@@ -104,17 +131,19 @@ final class LiveStore {
                     liveAvailable: false, liveEnabled: true, wide: false, watchlist: true, downloadsOn: false,
                     hidden: [], activeDownloads: 0),
                 localFavourites: store.stringArray(forKey: "liveFavoritenLokal" + suffix) ?? [],
-                hidden: store.stringArray(forKey: "liveVersteckt" + suffix) ?? [])
+                hidden: hidden)
             port.feedLiveSession(vm, driver: engine)
-            let made = LiveStore(live: live, vm: vm, surface: surface, suffix: suffix)
+            let made = LiveStore(live: live, vm: vm, surface: surface, suffix: suffix, hidden: hidden)
             made.account = account
             made.app = app
+            made.owner = app.session?.accountKey
             return made
         } catch { return nil }
     }
 
-    private init(live: LiveTv, vm: LiveTvVm, surface: VLCPlayerView, suffix: String) {
+    private init(live: LiveTv, vm: LiveTvVm, surface: VLCPlayerView, suffix: String, hidden: [String]) {
         self.live = live
+        self.hiddenList = LiveHiddenList(hidden)
         self.vm = vm
         self.surface = surface
         self.suffix = suffix
@@ -155,37 +184,81 @@ final class LiveStore {
 
     private func runLoops() {
         cancelLoops()
-        let vm = vm, guide = guideVm, channels = channelsVm
+        let vm = vm, guide = guideVm, channels = channelsVm, player = player
         let seenSession = vm.sessionVersion(), seenGuide = guide.version(), seenChannels = channels.version()
         let seenFacade = vm.version()
         tasks = [
             Task { @MainActor [weak self] in
-                await follow(from: seenGuide, changed: { try await guide.changed(seen: $0) }) { self?.refresh() }
+                await follow(from: seenGuide, changed: { try await guide.changed(seen: $0) }) { self?.scheduleRefresh() }
             },
             Task { @MainActor [weak self] in
-                await follow(from: seenChannels, changed: { try await channels.changed(seen: $0) }) { self?.refresh() }
+                await follow(from: seenChannels, changed: { try await channels.changed(seen: $0) }) { self?.scheduleRefresh() }
             },
             Task { @MainActor [weak self] in
-                await follow(from: seenSession, changed: { try await vm.sessionChanged(seen: $0) }) { self?.refresh() }
+                await follow(from: seenSession, changed: { try await vm.sessionChanged(seen: $0) }) { self?.scheduleRefresh() }
             },
             Task { @MainActor [weak self] in
-                await follow(from: seenFacade, changed: { try await vm.changed(seen: $0) }) { self?.refresh() }
+                await follow(from: seenFacade, changed: { try await vm.changed(seen: $0) }) { self?.scheduleRefresh() }
             },
+            // The channel's own player: its menus (tracks, picture, delays) read these parts. Without this loop a pick in an open
+            // menu moved no mark until the menu was opened again.
+            Task { @MainActor in await player.observe() },
         ]
         refresh()
     }
 
     private func cancelLoops() { tasks.forEach { $0.cancel() }; tasks = [] }
 
-    func refresh() {
+    /// The four loops fire together while the guide fills in, and a scroll step or a typed word moves several parts at once. Each
+    /// used to re-read every row on its own, on the main thread, so the grid and the search field stalled (SP-150). They now mark
+    /// the store dirty and one refresh runs 40 ms after the first of the burst, as on Apple TV.
+    private func scheduleRefresh() {
+        guard burst.mark() else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(40))
+            self?.burst.clear()
+            self?.refresh()
+        }
+    }
+
+    /// The one way to the channel list: what the core asks to store for the intent is stored at once.
+    private func send(_ intent: LiveChannelsIntent) {
+        channelsVm.send(intent: intent)
+        carryOut()
+    }
+
+    /// Stores the lists the core hands back (hidden channels, local favourites on Plex) and says a refused favourite.
+    /// `storing: false`: the list came from another device and is stored already.
+    private func carryOut(storing: Bool = true) {
         let defaults = UserDefaults.standard
         for effect in channelsVm.takeEffects() {
             switch effect {
             case .saveLocalFavourites(let ids): defaults.set(ids, forKey: "liveFavoritenLokal" + suffix)
-            case .saveHidden(let ids): defaults.set(ids, forKey: "liveVersteckt" + suffix)
-            default: break
+            case .saveHidden(let ids):
+                let list = hiddenList.saved(ids)
+                if storing, ownerInFront { defaults.set(list, forKey: "liveVersteckt" + suffix) }
+            // The server refused the favourite: the strip every refused action uses, the words are the core's.
+            case .favouriteRolledBack(_, let message): TileRequest.shared.message = message
+            // Come from intents this app does not send. No `default`: a new effect has to be answered here.
+            case .tune, .saveSort, .noSuchChannel: break
             }
         }
+    }
+
+    /// Hands the core what arrived from another device, as far as its channel list knows the channels.
+    private func takeHidden() {
+        guard hiddenList.isWaiting else { return }
+        let known = Set((channelsVm.miniList(group: "all") + channelsVm.hiddenChannels()).map(\.id))
+        let due = hiddenList.due(known: known)
+        guard !due.isEmpty else { return }
+        carryOut()   // what the user did before is stored first
+        for change in due { channelsVm.send(intent: .hide(channelId: change.id, hidden: change.hidden)) }
+        carryOut(storing: false)
+    }
+
+    func refresh() {
+        carryOut()
+        takeHidden()
         // Every value is written only when it differs: @Observable notifies on each write, so an unchanged re-read
         // (the core moves its version for any part) would redraw every row of the guide for nothing.
         put(\.guideState, guideVm.state().state)
@@ -203,25 +276,34 @@ final class LiveStore {
         // The rows come from the channel list itself: the guide window has no channels until the programme answered.
         let count = channelsVm.rowCount()
         let rows = count > 0 ? channelsVm.rows(start: 0, count: count) : []
-        if rows != channelRows {
+        let rowsChanged = rows != channelRows
+        if rowsChanged {
             channelRows = rows
             rowsById = Dictionary(rows.map { ($0.channel.id, $0) }, uniquingKeysWith: { first, _ in first })
+            channelPositions = Dictionary(rows.enumerated().map { ($1.channel.id, UInt32($0)) },
+                                          uniquingKeysWith: { first, _ in first })
         }
-        let guide = count > 0 ? guideVm.rows(start: 0, count: count) : []
-        if guide != guideRows {
-            guideRows = guide
-            guideIndex = Dictionary(guide.enumerated().map { ($1.channelId, $0) }, uniquingKeysWith: { first, _ in first })
-            guideChanged = true
+        // The guide's rows of every channel come out of the core's cache on disk, the dearest read here: only when the guide or the
+        // channel rows moved, not for a typed word or a change of the player's state. The version is taken before the read.
+        if guideRead.needed(version: guideVm.version(), rowsChanged: rowsChanged) {
+            let guide = count > 0 ? guideVm.rows(start: 0, count: count) : []
+            if guide != guideRows {
+                guideRows = guide
+                guideIndex = Dictionary(guide.enumerated().map { ($1.channelId, $0) }, uniquingKeysWith: { first, _ in first })
+                guideChanged = true
+            }
         }
         put(\.busy, vm.state().busy)
         let session = vm.session()
         put(\.phase, session.phase)
+        put(\.playingRow, tunedId.flatMap { channelsVm.rowOf(channelId: $0) })
         put(\.waitingForPicture, session.waitingForPicture)
         put(\.notices, session.notices)
         put(\.onNow, channelsVm.onNow())
         put(\.lastChannel, channelsVm.lastChannel())
         put(\.hidden, channelsVm.hiddenChannels())
         put(\.hits, channelsVm.search())
+        put(\.searchRows, channelsVm.searchRows())
         put(\.editList, channelsVm.editList())
         put(\.homeRail, channelsVm.homeRail())
         put(\.updatedText, channelsVm.updatedText())
@@ -234,33 +316,61 @@ final class LiveStore {
 
     // MARK: Intents
 
-    func open() {
+    /// `guide`: the name of the page that shows the guide, handed to `close` again. Search and the player open the store without one.
+    func open(guide: String? = nil) {
         logged.pageVisible = true
+        if let guide { gate.guideOpened(guide) }
         logged.guideAsked = Date()
         LiveLog.say("Seite offen · \(Self.orientationName())")
-        channelsVm.send(intent: .open); guideVm.send(intent: .open)
-        channelsVm.send(intent: .visible(on: true)); guideVm.send(intent: .visible(on: true))
-        // The guide fetches the programmes of the rows it is told are in view (the first screens' worth here).
-        guideVm.send(intent: .scrollTo(firstRow: 0, count: liveWindowRows()))
-        // The list fetches now/next (the "Danach" line) only for the rows it is told are on screen.
-        channelsVm.send(intent: .window(first: 0, count: liveWindowRows()))
+        send(.open); guideVm.send(intent: .open)
+        guideVm.send(intent: .visible(on: true))
+        sendWindow()
         refresh()
     }
-    func close() {
+    func close(guide: String) {
+        let guideGone = gate.guideClosed(guide)
+        // "Programm" over the Live TV page: the page under it closes, the guide stays on screen.
+        guard guideGone else { return }
         logged.pageVisible = false
         LiveLog.say("Seite zu")
-        channelsVm.send(intent: .visible(on: false)); guideVm.send(intent: .visible(on: false))
+        // Drops typed digits. Whether the list goes on renewing itself is said by the places that show it (`listInSight`).
+        send(.visible(on: false))
+        guideVm.send(intent: .visible(on: false))
     }
+    /// A place that shows channels came into sight or left it; the core renews the list while there is one.
+    func listInSight(_ place: String, _ on: Bool) { send(.inUse(place: place, on: on)) }
+
+    /// The rows on screen, as last reported; the page opens on them again.
+    @ObservationIgnored private var shownRows: Range<UInt32> = 0..<liveWindowRows()
+
+    /// The guide fetches the programmes of the rows it is told are in view, the list now/next (the "Danach" line) for the same
+    /// rows. Reporting only the first screens left every channel after the second page empty (SP-176). The core brakes itself.
+    private func sendWindow() {
+        guideVm.send(intent: .scrollTo(firstRow: shownRows.lowerBound, count: UInt32(shownRows.count)))
+        send(.window(first: shownRows.lowerBound, count: UInt32(shownRows.count)))
+    }
+    /// The grid's rows on screen (it scrolls by points, not by ids).
+    func visibleRows(_ rows: Range<UInt32>) {
+        guard rows != shownRows else { return }
+        shownRows = rows
+        sendWindow()
+    }
+    func visibleChannelRows(_ ids: [String]) {
+        let indexes = ids.compactMap { channelPositions[$0] }
+        guard let rows = liveChannelViewport(rows: indexes, total: UInt32(channelRows.count)) else { return }
+        visibleRows(rows)
+    }
+
     func refreshAll() {
         logged.guideAsked = Date()
         LiveLog.say("Neu laden angetippt · Liste \(LiveLog.name(listView)) · Programm \(LiveLog.name(guideState))")
-        guideVm.send(intent: .refresh); channelsVm.send(intent: .refresh)
+        guideVm.send(intent: .refresh); send(.refresh)
     }
     func group(_ id: String) {
-        channelsVm.send(intent: .group(id: id)); guideVm.send(intent: .group(id: id))
-        guideVm.send(intent: .scrollTo(firstRow: 0, count: liveWindowRows()))
-        // The list fetches now/next (the "Danach" line) only for the rows it is told are on screen.
-        channelsVm.send(intent: .window(first: 0, count: liveWindowRows()))
+        send(.group(id: id)); guideVm.send(intent: .group(id: id))
+        // The group already chosen, tapped again, moves no row.
+        if id != activeGroup { shownRows = 0..<liveWindowRows() }
+        sendWindow()
     }
     func day(_ chip: LiveDayChip) { logged.guideAsked = Date(); guideVm.send(intent: .day(dayStartUtcMs: chip.dayStartUtcMs)) }
     /// The programme on air at `at` (UTC ms) on a channel and the one after it, from the guide row the core serves.
@@ -287,16 +397,26 @@ final class LiveStore {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, let self else { return }
             searchText = text
-            channelsVm.send(intent: .search(text: text))
+            send(.search(text: text))
         }
     }
     func search(_ text: String) {
         searchTask?.cancel()
+        // The same word again (one letter typed, the search page left without a word) must not reach the guide: its version
+        // moves on every search, and then the rows of every channel are read again on the main thread (SP-150).
+        guard text != searchText else { return }
         searchText = text
-        channelsVm.send(intent: .search(text: text)); guideVm.send(intent: .search(text: text))
+        send(.search(text: text)); guideVm.send(intent: .search(text: text))
     }
-    func toggleFavourite(_ id: String) { channelsVm.send(intent: .toggleFavourite(channelId: id)) }
-    func hide(_ id: String, hidden: Bool = true) { channelsVm.send(intent: .hide(channelId: id, hidden: hidden)) }
+    /// The entries of a channel's long-press menu, from the core.
+    func channelMenu(_ row: LiveChannelRow) -> [LiveChannelMenuEntry] {
+        channelsVm.channelMenu(name: row.channel.name, favourite: row.channel.favourite, info: row.now != nil, system: .here)
+    }
+    func toggleFavourite(_ id: String) { send(.toggleFavourite(channelId: id)) }
+    func hide(_ id: String, hidden: Bool = true) {
+        guard ownerInFront else { return }
+        send(.hide(channelId: id, hidden: hidden))
+    }
     func retry() {
         LiveLog.say("Nochmal versuchen angetippt · Phase \(LiveLog.name(phase))")
         vm.sendSession(intent: .retry)
@@ -330,7 +450,7 @@ final class LiveStore {
         vm.select(channelId: channelId)
     }
     func endOtherSession(_ id: String) { vm.endSession(sessionId: id) }
-    func goPrevious() { LiveLog.say("Zurueck zum letzten Sender angetippt"); channelsVm.send(intent: .previousChannel) }
+    func goPrevious() { LiveLog.say("Zurueck zum letzten Sender angetippt"); send(.previousChannel) }
     func previous() -> LiveChannelCard? { channelsVm.previousChannel() }
 
     // MARK: Log
@@ -451,7 +571,7 @@ final class LiveStore {
     /// The detail of a programme that starts later, from a search hit.
     func detail(of hit: LiveProgramHit) -> LiveCellDetail { vm.hitDetail(hit: hit) }
     func menuChannels() -> [LiveChannelCard] { channelsVm.miniList(group: activeGroup) }
-    func row(of channelId: String) -> LiveChannelRow? { rowsById[channelId] }
+    func row(of channelId: String) -> LiveChannelRow? { playingRow?.channel.id == channelId ? playingRow : rowsById[channelId] }
 
     /// The channel the session is on or opening, if any.
     var tunedId: String? {
@@ -531,8 +651,8 @@ private struct LivePlayerCarrier: ViewModifier {
                     ownsFrame = false
                     if store.isOpen { store.stop() }
                 }
-            } else if !open, ownsFrame, let frame = PlayerFrame.active, frame.isOpen {
-                frame.close()
+            } else if !open, ownsFrame, PlayerFrame.active?.isOpen ?? true {
+                PlayerFrame.closeActive()
             }
         }
     }

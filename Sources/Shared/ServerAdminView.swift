@@ -83,7 +83,7 @@ struct ServerAdminView: View {
     /// The section's content only: the hub owns the page, its header and the scrolling.
     var body: some View {
         content
-            .opacity(isReady ? 1 : 0)
+            .swiftlyFadeAsOne(isReady ? 1 : 0)
             .animation(Theme.reveal, value: isReady)
             .hubSheet(id: "server-ask") {
                 ServerAskSheet(opened: $askOpen, ask: shownAsk, message: $streamMessage) { answer in
@@ -209,7 +209,7 @@ struct ServerAdminView: View {
             // does about someone else's stream. Keyed by the core's id (session and title), so the 1 s refresh keeps
             // every card, and its poster, where it is.
             ForEach(page.streams, id: \.id) { stream in
-                Button { admin?.send(.askStopStream(sessionId: stream.sessionId)) } label: {
+                PlaceButton { admin?.send(.askStopStream(sessionId: stream.sessionId)) } label: {
                     ServerStreamView(model: model, stream: stream)
                 }
                 .buttonStyle(Theme.PressButton())
@@ -255,15 +255,15 @@ struct ServerAdminView: View {
             chevron: action.kind == .logs, last: last)
         switch action.kind {
         case .logs:
-            NavigationLink(value: ServerLogsRoute()) { shell }
+            PlacePushLink(value: ServerLogsRoute()) { shell }
                 .buttonStyle(Theme.PressRow())
                 .accessibilityIdentifier("server-logs")
         case .scanLibraries:
-            Button { Theme.jerk(.lightweight); admin?.send(.scan) } label: { shell }
+            PlaceButton { Theme.jerk(.lightweight); admin?.send(.scan) } label: { shell }
                 .buttonStyle(Theme.PressRow())
                 .accessibilityIdentifier("server-scan")
         case .restart:
-            Button { admin?.send(.askRestart) } label: { shell }
+            PlaceButton { admin?.send(.askRestart) } label: { shell }
                 .buttonStyle(Theme.PressRow())
                 .accessibilityIdentifier("server-restart")
         }
@@ -348,7 +348,7 @@ private struct ServerBar: View {
             }
         }
         .frame(height: 4)
-        .animation(.linear(duration: 0.9), /* lint-components: allow no linear motion token (refresh glide) */ value: share)
+        .animation(SwiftlyMotion.follow(seconds: SwiftlyTokens.Motion.spin.response), value: share)
     }
 }
 
@@ -365,7 +365,7 @@ private struct ServerRing: View {
                 .trim(from: 0, to: min(max(meter.share, 0), 1))
                 .stroke(Theme.accent, style: StrokeStyle(lineWidth: line, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.linear(duration: 0.9), /* lint-components: allow no linear motion token (refresh glide) */ value: meter.share)
+                .animation(SwiftlyMotion.follow(seconds: SwiftlyTokens.Motion.spin.response), value: meter.share)
             VStack(spacing: 0) {
                 Text(verbatim: meter.text)
                     .font(Theme.section)
@@ -396,7 +396,7 @@ private struct ServerTaskView: View {
                 if let text = task.progressText {
                     Text(verbatim: text).font(Theme.tile).monospacedDigit().foregroundStyle(Theme.fontQuiet)
                 }
-                Button(action: stop) {
+                PlaceButton(action: stop) {
                     Image(icon: "xmark.circle", size: 20)
                         .partFont(SwiftlyTokens.TypeScale.headingRail)
                         .foregroundStyle(Theme.fontQuiet)
@@ -475,8 +475,8 @@ private struct ServerStreamView: View {
                 Text(verbatim: String(stream.userName.prefix(1)).uppercased())
                     .font(Theme.small)
                     .foregroundStyle(Theme.font)
-                if let id = stream.userId, stream.userImageTag != nil {
-                    NetworkImage(url: model.userImageURL(userID: id, edge: 60), displayEdge: 20)
+                if let image = stream.userImage {
+                    NetworkImage(url: URL(string: image.address), displayEdge: 20)
                 }
             }
             .frame(width: 20, height: 20)
@@ -686,7 +686,7 @@ struct ServerLogsView: View {
         case .files(let rows):
             CardView {
                 ForEach(Array(rows.enumerated()), id: \.element.name) { i, row in
-                    Button { logs?.send(.open(name: row.name)) } label: { fileRow(row, last: i == rows.count - 1) }
+                    PlaceButton { logs?.send(.open(name: row.name)) } label: { fileRow(row, last: i == rows.count - 1) }
                         .buttonStyle(Theme.PressRow())
                 }
             }

@@ -78,10 +78,6 @@ object TvSpec {
     val onboardingFormTop = 12.dp
     val onboardingButtonSpacing = 12.dp
     val iconButtonHeight = 28.dp
-    val pickerSizeFew = 140.dp
-    val pickerSizeMany = 110.dp
-    val pickerGapFew = 40.dp
-    val pickerGapMany = 32.dp
     val pickerServerOffset = 2.dp
     val valueIcon = 13.dp
     val supporterGapStart = 6.dp
@@ -120,6 +116,15 @@ object TvSpec {
     val plexCodeSpacing = 10.dp
     val plexCodeFont = 46.dp
     val plexCodeWidth = 60.dp
+    val plexLinkGap = 60.dp
+    val plexTitleTop = 14.dp
+    val plexBlockTop = 20.dp
+    val plexStatusTop = 16.dp
+    val plexQrFrame = 40.dp
+    val plexSectionTop = 22.dp
+    val plexPinProfile = 80.dp
+    val plexMessageHeight = 20.dp
+    val plexNoticeButtonSpacing = 14.dp
     val plexCodeHeight = 80.dp
     val subtitlePreviewHeight = 540.dp
     val subtitleLeftWidth = 500.dp
@@ -155,8 +160,8 @@ object TvSpec {
     const val valueDimmedAlpha = 0.5f
 
     const val focusAreaOpacity = 0.12f
-    /** The focused white pill's white, a calmer 88 %. */
-    const val focusPillWhiteOpacity = 0.88f
+    /** The focused white pill's white, pure white as on Apple TV. */
+    const val focusPillWhiteOpacity = 1f
     const val focusRimTopOpacity = 0.55f
     const val focusRimBottomOpacity = 0.12f
     const val tileRimTopOpacity = 0.08f

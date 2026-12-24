@@ -13,8 +13,20 @@ extension EnvironmentValues {
 }
 #endif
 
-/// What was typed into a root page's top-bar field, for the search page to pick up when it opens.
-@MainActor enum PadSearchHandoff { static var term = "" }
+/// **What is typed into a root page's top-bar field while the search page opens.** The field typed into keeps the keyboard and its
+/// text until the search page's field really has the focus; every key until then (a deletion too) goes through here as the whole word.
+@MainActor @Observable final class PadSearchHandoff {
+    static let shared = PadSearchHandoff()
+    /// The whole word so far.
+    private(set) var term = ""
+    /// The field that is typed into; `nil` when no word is on its way.
+    private(set) var source: UUID?
+    var running: Bool { source != nil }
+
+    func type(_ word: String, from field: UUID) { source = field; term = word }
+    /// The search page's field has the keyboard (or never got it): the next key is its own.
+    func end() { source = nil; term = "" }
+}
 
 /// **iPad (element-18): the search field and the profile at the top of every root page** (`SwiftlyTopSearch`), in place of the iPhone's header
 /// targets (the sidebar holds the areas, so these two stand here). The field is the entry to the Search area; typing
@@ -32,21 +44,30 @@ struct PadTopSearch: View {
     var submit: () -> Void = {}
     /// iPad or Mac; a bar holding the live field is `.search` on both.
     var platform: SwiftlyTopSearchMode = .pad
-    /// Opens the search area; the typed letters wait in `PadSearchHandoff.term`.
+    /// Opens the search area; the typed letters wait in `PadSearchHandoff`.
     let openSearch: () -> Void
     let openProfile: () -> Void
     @FocusState private var focus: Bool
     @State private var typed = ""
+    @State private var name = UUID()
     @Environment(\.sectionActive) private var sectionActive
 
     private var text: Binding<String> {
         if let live { return live }
+        let front = sectionActive
         return Binding(get: { typed }, set: { new in
-            guard !new.isEmpty else { typed = new; return }
-            PadSearchHandoff.term = new
-            typed = ""
-            focus = false
-            openSearch()
+            // A field that loses the keyboard writes its text once more: that is no key.
+            guard new != typed else { return }
+            let handoff = PadSearchHandoff.shared
+            if handoff.source == name {
+                typed = new
+                handoff.type(new, from: name)
+            } else if front {
+                typed = new
+                guard !new.isEmpty else { return }
+                handoff.type(new, from: name)
+                openSearch()
+            }
         })
     }
 
@@ -65,10 +86,12 @@ struct PadTopSearch: View {
                     .environment(\.swiftlyTypeface, .app)
                     .accessibilityLabel(Text("Suche"))
                     .onSubmit { submit() }
+                    // The word has arrived: this field stands empty again behind the search page.
+                    .onChange(of: PadSearchHandoff.shared.source) { before, now in if before == name, now != name { typed = "" } }
                     .onAppear {
                         guard let live else { return }
                         // The letters typed into the field of the page before.
-                        if !PadSearchHandoff.term.isEmpty { live.wrappedValue = PadSearchHandoff.term; PadSearchHandoff.term = "" }
+                        if PadSearchHandoff.shared.running { live.wrappedValue = PadSearchHandoff.shared.term; PadSearchHandoff.shared.end() }
                         focus = true
                     }
                     .onChange(of: focusTick) { _, _ in if live != nil { focus = true } }
@@ -77,11 +100,13 @@ struct PadTopSearch: View {
                     // Proof hook: `-SwiftlyProofTopSearch <letters>` goes the Mac's search way through the real text fields, with
                     // no pointer or key on the screen: the top field of the page becomes first responder (the click), each
                     // letter is inserted as the keyboard would, and every text field in the window is written to the log.
+                    // `-SwiftlyProofTopSearchEvery <ms>`: a fast typist, one letter every so many milliseconds.
                     .task {
                         let args = ProcessInfo.processInfo.arguments
                         guard live == nil, sectionActive, let at = args.firstIndex(of: "-SwiftlyProofTopSearch"), at + 1 < args.count else { return }
                         try? await Task.sleep(for: .seconds(7))
-                        await TopSearchProof.run(letters: args[at + 1])
+                        let every = args.firstIndex(of: "-SwiftlyProofTopSearchEvery").flatMap { args.indices.contains($0 + 1) ? Double(args[$0 + 1]) : nil }
+                        await TopSearchProof.run(letters: args[at + 1], every: every)
                     }
                     // Proof hook: `-SwiftlyProofScroll 0,10,40,0` scrolls the page in front to those distances, one every
                     // `-SwiftlyProofScrollEvery` seconds (default 3), from 7 s after launch: no wheel or finger on the screen.
@@ -160,8 +185,9 @@ struct SidebarBookmarks: View {
             .buttonStyle(SwiftlyTabRowStyle(hover: true))
             .accessibilityIdentifier("sidebar-watchlist")
             .padding(.top, SwiftlyTokens.Spacing.md)
-            // One quiet line while there is nothing to show (Funde-2 row 3): empty, offline or still loading.
-            if bookmarks.items.isEmpty && bookmarks.phase != .loading {
+            // One quiet line, only once the server said the list is empty. Without an answer it would be untrue (F-402);
+            // the page beside it already says that the server is away.
+            if bookmarks.items.isEmpty && bookmarks.phase == .empty {
                 Text("Noch nichts gemerkt")
                     .font(.app(size: SwiftlyTokens.TypeScale.labelGroup.size, weight: .regular))
                     .foregroundStyle(SwiftlyTokens.Colors.textTertiary.color)
@@ -172,7 +198,7 @@ struct SidebarBookmarks: View {
                 VStack(spacing: 0) {
                     ForEach(bookmarks.items.prefix(12)) { item in
                         SwiftlyLibraryRow(title: item.name, line: Text(verbatim: line(for: item)), marked: SidebarMark.shared.itemID == item.id, look: .app, action: { openTitle(item, coverFrames[item.id] ?? .zero) }) {
-                            NetworkImage(url: model.imageURL(for: item, maxHeight: 160, portrait: true), symbolText: "film")
+                            NetworkImage(url: model.imageURL(for: item, maxHeight: 160, portrait: true), symbolText: item.coverSymbol)
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { coverFrames[item.id] = $0 }
                         }
                     }
@@ -181,7 +207,7 @@ struct SidebarBookmarks: View {
             .scrollIndicators(.hidden)
         }
         .padding(.horizontal, SwiftlyTokens.Spacing.sm)
-        .task(id: "\(model.session?.accountKey ?? "")|\(model.listenRefresh)") { await bookmarks.load(model) }
+        .task(id: "\(model.session?.accountKey ?? "")|\(model.accountSwitch)|\(model.listenRefresh)") { await bookmarks.load(model) }
         #if DEBUG
         .onChange(of: bookmarks.items.first?.id, initial: true) { _, _ in
             LiveRun.tapBookmark = { if let first = bookmarks.items.first { openTitle(first, coverFrames[first.id] ?? .zero) } }
@@ -200,6 +226,16 @@ struct SidebarBookmarks: View {
         default: kind = String(localized: "Film")
         }
         return [kind, item.productionYear.map(String.init)].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+extension Item {
+    /// The symbol where the cover is missing.
+    var coverSymbol: String {
+        switch kind {
+        case .series, .season, .episode: "tv"
+        default: "film"
+        }
     }
 }
 
@@ -257,7 +293,7 @@ struct SidebarBookmarks: View {
         }
     }
 
-    static func run(letters: String) async {
+    static func run(letters: String, every: Double? = nil) async {
         report("rest")
         guard let top = fields().first(where: shown) else { NSLog("SearchProof: no field"); return }
         NSLog("SearchProof: click into the top field -> %d", top.becomeFirstResponder() ? 1 : 0)
@@ -267,8 +303,13 @@ struct SidebarBookmarks: View {
             let holder = fields().first(where: { $0.isFirstResponder })
             NSLog("SearchProof: key '%@' goes to %@", String(letter), holder.map { "field with '\($0.text ?? "")'" } ?? "no field")
             holder?.insertText(String(letter))
+            if let every { try? await Task.sleep(for: .milliseconds(every)); continue }
             try? await Task.sleep(for: .seconds(index == 0 ? 2.5 : 1.2))
             report("after '\(letter)'")
+        }
+        if every != nil {
+            try? await Task.sleep(for: .seconds(2.5))
+            report("after all")
         }
         // A click into the field that is on screen now.
         if let field = fields().first(where: shown) {

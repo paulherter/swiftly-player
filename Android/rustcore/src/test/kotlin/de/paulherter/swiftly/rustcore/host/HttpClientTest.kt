@@ -26,6 +26,7 @@ class HttpClientTest {
                 return when (request.path?.substringBefore('?')) {
                     "/hop" -> MockResponse().setResponseCode(302).addHeader("Location", "/final")
                     "/post303" -> MockResponse().setResponseCode(303).addHeader("Location", "/final")
+                    "/post307" -> MockResponse().setResponseCode(307).addHeader("Location", "/final")
                     "/slow" -> MockResponse().setBodyDelay(1500, java.util.concurrent.TimeUnit.MILLISECONDS).setBody("late")
                     "/404" -> MockResponse().setResponseCode(404).setBody("nope")
                     else -> MockResponse().addHeader("X-Test", "1").setBody("ok")
@@ -75,6 +76,13 @@ class HttpClientTest {
         assertEquals(before + 1, seen.size) // no second request
     }
 
+    @Test fun withoutRedirectsA307IsTheResultToo() = runBlocking {
+        val before = seen.size
+        val r = client.send(req("/post307", NetMethod.POST, "{}".toByteArray()).copy(noRedirects = true))
+        assertEquals(307.toUShort(), r.status)
+        assertEquals(before + 1, seen.size) // the content was sent once
+    }
+
     @Test fun errorStatusIsAnAnswerNotAFailure() = runBlocking {
         val r = client.send(req("/404"))
         assertEquals(404.toUShort(), r.status)
@@ -88,6 +96,42 @@ class HttpClientTest {
     @Test fun refusedConnectionIsMinus1004() = runBlocking {
         server.shutdown()
         try { client.send(req("/")); fail() } catch (e: HttpFailure.Network) { assertEquals(-1004, e.code) }
+    }
+
+    @Test fun contentStaysOnHttps() {
+        val secure = URL("https://a.de/x"); val plain = URL("http://a.de/x")
+        assertTrue(AndroidHttpClient.contentLeavesHttps(true, secure, plain))
+        assertTrue(!AndroidHttpClient.contentLeavesHttps(false, secure, plain))
+        assertTrue(!AndroidHttpClient.contentLeavesHttps(true, secure, secure))
+        assertTrue(!AndroidHttpClient.contentLeavesHttps(true, plain, plain))
+        assertTrue(!AndroidHttpClient.contentLeavesHttps(true, plain, secure))
+    }
+
+    /** The whole call: https answers 307 to http. With content the 307 is the result, a GET without content follows. */
+    @Test fun a307FromHttpsToHttpDoesNotCarryContent() = runBlocking {
+        val opened = mutableListOf<String>()
+        val sent = java.io.ByteArrayOutputStream()
+        val two = AndroidHttpClient(openConnection = { url ->
+            opened += url.toString()
+            object : java.net.HttpURLConnection(url) {
+                override fun connect() {}
+                override fun disconnect() {}
+                override fun usingProxy() = false
+                override fun getOutputStream() = sent
+                override fun getInputStream() = java.io.ByteArrayInputStream(ByteArray(0))
+                override fun getResponseCode() = if (url.protocol == "https") 307 else 200
+                override fun getHeaderField(name: String?) =
+                    if (name == "Location" && url.protocol == "https") "http://a.test/in" else null
+            }
+        })
+        val post = two.send(NetRequest(NetMethod.POST, "https://a.test/in", emptyList(), "made-up".toByteArray(), null))
+        assertEquals(307.toUShort(), post.status)
+        assertEquals(listOf("https://a.test/in"), opened)
+        assertEquals("made-up", sent.toString())
+        opened.clear()
+        val get = two.send(NetRequest(NetMethod.GET, "https://a.test/in", emptyList(), null, null))
+        assertEquals(200.toUShort(), get.status)
+        assertEquals(listOf("https://a.test/in", "http://a.test/in"), opened)
     }
 
     @Test fun originRule() {

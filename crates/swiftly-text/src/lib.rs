@@ -31,7 +31,7 @@ pub use atlas::{AtlasStats, GlyphAtlas, SUBPIXEL_BINS};
 pub use edit::{
     Display, MASK, Outcome, Preedit, PreeditSpan, PreeditStyle, TextEditor, is_rtl_text,
 };
-pub use fonts::{FontSystem, INTER_VARIABLE};
+pub use fonts::{FontSystem, INTER_VARIABLE, ONEST_VARIABLE};
 pub use input::{Clipboard, EditKey, MemoryClipboard, Mods, TextInputEvent};
 pub use layout::{ELLIPSIS, LineInfo, TextLayout};
-pub use style::{Align, LineHeight, TextStyle};
+pub use style::{Align, Family, LineHeight, TextStyle};

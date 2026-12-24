@@ -242,21 +242,13 @@ pub enum IconStep<'a> {
     Set(Option<&'a str>),
 }
 
-/// The icon step for a look's icon name. Only the looks' own icons are switched: asking for the
-/// regular icon (`None`) while a supporter icon is set leaves it alone, and an icon that is
-/// already set is not set again.
+/// The icon step for a look's icon name. The icon always follows the look: without one the regular
+/// icon comes back, also from an alternate icon an older version had set and this one no longer
+/// has. An icon that is already set is not set again.
 pub fn look_icon_step<'a>(
     current_alternate: Option<&str>,
     wanted: Option<&'a str>,
 ) -> IconStep<'a> {
-    if wanted.is_none()
-        && !Look::ALL
-            .iter()
-            .filter_map(|l| l.icon_name)
-            .any(|n| Some(n) == current_alternate)
-    {
-        return IconStep::Keep;
-    }
     if current_alternate == wanted {
         return IconStep::Keep;
     }

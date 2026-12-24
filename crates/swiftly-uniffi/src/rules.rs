@@ -249,6 +249,21 @@ pub(crate) fn migrate_on(backing: Backing) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether a player whose stream delivers no picture stops waiting and shows "Verbindung unterbrochen" with "Erneut versuchen"
+/// (`swiftly_rules::stream_wait::gives_up`): `without_picture` seconds since the last picture while the title should play,
+/// not reset by attempts to connect again; `data_ago` seconds since the last new bytes, `None` when unknown.
+#[uniffi::export]
+pub fn player_stream_gives_up(without_picture: f64, data_ago: Option<f64>) -> bool {
+    swiftly_rules::stream_wait::gives_up(without_picture, data_ago)
+}
+
+/// Seconds a page with "Server ist abgetaucht" waits before it asks again by itself, after `tries` tries in a row that
+/// found no server (`swiftly_rules::server_back::retry_after`). Only while the page is on screen and the app is in front.
+#[uniffi::export]
+pub fn server_retry_after(tries: u32) -> f64 {
+    swiftly_rules::server_back::retry_after(tries)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,6 +435,8 @@ pub enum RuleHomeRail {
     ContinueWatching,
     /// "Nächste Folge".
     NextUp,
+    /// "Geladen", the titles on this device while the server does not answer.
+    Downloaded,
     /// Any other row.
     Other,
 }
@@ -449,6 +466,7 @@ pub fn rule_tile_target(
     let rail = match rail {
         RuleHomeRail::ContinueWatching => t::HomeRail::ContinueWatching,
         RuleHomeRail::NextUp => t::HomeRail::NextUp,
+        RuleHomeRail::Downloaded => t::HomeRail::Downloaded,
         RuleHomeRail::Other => t::HomeRail::Other,
     };
     match t::tile_target(
@@ -479,6 +497,21 @@ pub fn rule_resume_from(
     runtime_seconds: Option<f64>,
 ) -> Option<f64> {
     swiftly_playback::resume_point::since(position_seconds, runtime_seconds)
+}
+
+/// Whether a title that is at the end of its file closes the player (`swiftly_rules::episodes_end::closes_at_end`), for
+/// a shell that ticks its own player: `reached` is the last position really played or jumped to, `follows` whether a next
+/// episode exists, `kept_open` whether a menu is open or a finger is on the timeline.
+#[uniffi::export]
+pub fn rule_closes_at_end(reached: f64, length: f64, follows: bool, kept_open: bool) -> bool {
+    use swiftly_rules::episodes_end::{TitleEnd, closes_at_end};
+    closes_at_end(&TitleEnd {
+        reached,
+        length,
+        live: false,
+        follows,
+        kept_open,
+    })
 }
 
 /// Whole hours and minutes left for "noch ...", or nothing without runtime or position.
@@ -563,6 +596,10 @@ mod display_rule_tests {
         assert_eq!(
             rule_tile_target(RuleHomeRail::NextUp, Some("Episode".into()), true, None),
             RuleTileTarget::OpenSeries
+        );
+        assert_eq!(
+            rule_tile_target(RuleHomeRail::Downloaded, Some("Movie".into()), false, None),
+            RuleTileTarget::Play
         );
         assert_eq!(
             rule_tile_target(RuleHomeRail::Other, Some("Movie".into()), false, None),

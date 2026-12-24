@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use common::Manual;
-use common::script::Script;
+use common::script::{Script, list, param};
 use futures_executor::block_on;
 use swiftly_cache::{CacheConfig, EntityCache, EpgCache, Scope};
 use swiftly_jellyfin::{ClientConfig, JellyfinClient, ServerKind, Session};
@@ -396,6 +396,150 @@ fn a_channel_refresh_that_started_first_does_not_drop_the_programs_of_a_later_gu
     );
 }
 
+/// F-42: the channel list and the guide open together, and each of them asked a slow server for every page.
+#[test]
+fn a_channel_list_two_models_ask_for_together_is_fetched_once() {
+    let (clock, epg, scope) = setup();
+    let net = jellyfin_server();
+    let src = jellyfin(&net, &clock, Some(epg.clone()), &scope);
+
+    net.gate.close();
+    let mut rows = Box::pin(src.refresh_channels());
+    assert!(poll_once(&mut rows).is_pending());
+    let mut guide = Box::pin(src.all_channels());
+    assert!(poll_once(&mut guide).is_pending());
+    net.gate.open();
+    let rows = drive(&mut rows).unwrap();
+    let guide = drive(&mut guide).unwrap();
+
+    assert_eq!(ids(&rows), ids(&guide));
+    assert_eq!(rows.len(), 6);
+    assert_eq!(net.count("LiveTv/Channels"), 1);
+    // The answer is not kept: a later refresh asks the server again.
+    block_on(src.all_channels()).unwrap();
+    assert_eq!(net.count("LiveTv/Channels"), 2);
+}
+
+/// 375 channels, five pages; asking for a later page closes the gate, so its answer waits for the test.
+fn big_lineup() -> Arc<Script> {
+    let gate: Arc<std::sync::OnceLock<Arc<common::Gate>>> = Arc::default();
+    let held = Arc::clone(&gate);
+    let net = Script::new(move |r| {
+        if !path(r).ends_with("/LiveTv/Channels") {
+            return None;
+        }
+        let start: usize = param(r, "startIndex")?.parse().ok()?;
+        if start > 0 {
+            held.get()?.close();
+        }
+        let page: Vec<_> = (start..(start + 75).min(375))
+            .map(|i| {
+                serde_json::json!({"Id": format!("c{i:03}"), "Name": format!("Sender {i}"),
+                    "Type": "TvChannel", "ChannelNumber": (i + 1).to_string()})
+            })
+            .collect();
+        Some(list(&page, 375))
+    });
+    assert!(gate.set(Arc::clone(&net.gate)).is_ok());
+    net
+}
+
+/// F-42: five pages of two seconds each were asked for one after the other, ten seconds without a channel.
+#[test]
+fn the_pages_after_the_first_are_asked_for_together() {
+    let (clock, epg, scope) = setup();
+    let net = big_lineup();
+    let src = jellyfin(&net, &clock, Some(epg), &scope);
+
+    let mut fetch = Box::pin(src.refresh_channels());
+    assert!(poll_once(&mut fetch).is_pending());
+    assert_eq!(net.count("LiveTv/Channels"), 5);
+    net.gate.open();
+    let all = drive(&mut fetch).unwrap();
+
+    // In the server's order, whatever answered first.
+    let expected: Vec<String> = (0..375).map(|i| format!("c{i:03}")).collect();
+    let got: Vec<String> = ids(&all).into_iter().map(|id| id.0).collect();
+    assert_eq!(got, expected);
+    assert_eq!(net.count("LiveTv/Channels"), 5);
+}
+
+/// A server that gives fewer channels than asked for loses none of them.
+#[test]
+fn short_pages_are_walked_one_after_the_other() {
+    let (clock, _, scope) = setup();
+    let net = Script::new(|r| {
+        let start: usize = param(r, "startIndex")?.parse().ok()?;
+        let page: Vec<_> = (start..(start + 50).min(120))
+            .map(
+                |i| serde_json::json!({"Id": format!("c{i:03}"), "Name": "S", "Type": "TvChannel"}),
+            )
+            .collect();
+        Some(list(&page, 120))
+    });
+    let src = jellyfin(&net, &clock, None, &scope);
+    let got = ids(&block_on(src.refresh_channels()).unwrap());
+    let expected: Vec<ChannelId> = (0..120).map(|i| ChannelId(format!("c{i:03}"))).collect();
+    assert_eq!(got, expected);
+    assert_eq!(net.count("LiveTv/Channels"), 3);
+}
+
+#[test]
+fn a_failed_page_fails_the_list_and_the_next_try_brings_all_of_it() {
+    let (clock, epg, scope) = setup();
+    let net = big_lineup();
+    let src = jellyfin(&net, &clock, Some(epg.clone()), &scope);
+
+    *net.refuse.lock().unwrap() =
+        Some(|r| (param(r, "startIndex").as_deref() == Some("150")).then_some(500));
+    let mut fetch = Box::pin(src.refresh_channels());
+    let failed = loop {
+        net.gate.open();
+        if let Poll::Ready(v) = poll_once(&mut fetch) {
+            break v;
+        }
+    };
+    assert_eq!(failed, Err(GuideFailure::Server));
+    assert!(
+        epg.channels(&scope).is_empty(),
+        "half a list is never stored"
+    );
+
+    *net.refuse.lock().unwrap() = None;
+    let mut fetch = Box::pin(src.refresh_channels());
+    let all = loop {
+        net.gate.open();
+        if let Poll::Ready(v) = poll_once(&mut fetch) {
+            break v;
+        }
+    };
+    assert_eq!(all.unwrap().len(), 375);
+    assert_eq!(epg.channels(&scope).len(), 375);
+}
+
+#[test]
+fn a_dropped_channel_fetch_leaves_the_other_asker_its_answer() {
+    let (clock, _, scope) = setup();
+    let net = jellyfin_server();
+    let src = jellyfin(&net, &clock, None, &scope);
+
+    net.gate.close();
+    let mut first = Box::pin(src.all_channels());
+    assert!(poll_once(&mut first).is_pending());
+    let mut second = Box::pin(src.refresh_channels());
+    assert!(poll_once(&mut second).is_pending());
+    drop(first);
+    net.gate.open();
+    assert_eq!(drive(&mut second).unwrap().len(), 6);
+
+    // A failure reaches both and is not kept either.
+    net.offline.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(block_on(src.all_channels()), Err(GuideFailure::Offline));
+    net.offline
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(block_on(src.all_channels()).unwrap().len(), 6);
+}
+
 #[test]
 fn two_overlapping_guides_both_answer_with_what_they_fetched() {
     let (clock, epg, scope) = setup();
@@ -739,6 +883,86 @@ fn the_admin_state_is_read_from_the_server_policy() {
     block_on(src.refresh_admin());
     assert_eq!(net.count("/Users/u1"), 1);
     assert_eq!(open_busy(&net, &src), busy(true));
+}
+
+/// A Jellyfin source nobody told the admin state (every shell builds it like this); the server's policy says `admin`.
+fn untold_jellyfin(admin: bool) -> (Arc<Script>, LiveSource<Script>) {
+    let (clock, _epg, scope) = setup();
+    let body = serde_json::json!([live_session("theirs", "u2", "tv1")]).to_string();
+    let net = Script::new(move |r| {
+        let p = path(r);
+        if p.ends_with("/Sessions") {
+            Some(body.clone())
+        } else if p.ends_with("/Playing/Stop") {
+            Some(String::new())
+        } else if p.ends_with("/Users/u1") {
+            Some(format!(r#"{{"Policy":{{"IsAdministrator":{admin}}}}}"#))
+        } else {
+            None
+        }
+    });
+    let src = jellyfin(&net, &clock, None, &scope);
+    (net, src)
+}
+
+#[test]
+fn a_busy_tuner_asks_for_the_admin_state_nobody_passed() {
+    let (net, src) = untold_jellyfin(true);
+    assert_eq!(net.count("/Users/u1"), 0, "not before a tuner is busy");
+    assert_eq!(open_busy(&net, &src), busy(true));
+    let found = block_on(src.busy_candidates());
+    assert_eq!(found.len(), 1);
+    assert_eq!(block_on(src.end_session(&found[0].session_id)), Ok(()));
+    assert_eq!(net.count("/Users/u1"), 1, "asked once");
+    assert_eq!(net.count("Sessions/theirs/Playing/Stop"), 1);
+}
+
+#[test]
+fn a_busy_tuner_of_a_plain_user_asks_once_and_never_for_the_sessions() {
+    let (net, src) = untold_jellyfin(false);
+    assert_eq!(open_busy(&net, &src), busy(false));
+    assert_eq!(open_busy(&net, &src), busy(false));
+    assert_eq!(net.count("/Users/u1"), 1);
+    assert_eq!(net.count("/Sessions"), 0);
+    assert_eq!(
+        block_on(src.end_session("theirs")),
+        Err(EndFailure::NotOnThisServer)
+    );
+}
+
+#[test]
+fn an_admin_question_without_an_answer_is_asked_again() {
+    let (net, src) = untold_jellyfin(true);
+    *net.refuse.lock().unwrap() = Some(|r| r.url.path().ends_with("/Users/u1").then_some(500));
+    assert_eq!(open_busy(&net, &src), busy(false));
+    *net.refuse.lock().unwrap() = None;
+    assert_eq!(open_busy(&net, &src), busy(true));
+}
+
+#[test]
+fn a_plex_session_list_tells_the_owner_nobody_named() {
+    let (clock, _epg, scope) = setup();
+    let net = Script::new(|r| {
+        path(r).ends_with("/status/sessions").then(|| {
+            r#"{"MediaContainer":{"Metadata":[{"live":"1","title":"One","User":{"id":"8","title":"bob"},"Session":{"id":"s-theirs"},"Player":{"machineIdentifier":"tv1","title":"TV"}}]}}"#
+                .to_owned()
+        })
+    });
+    let src = plex(&net, &clock, None, &scope);
+    assert_eq!(block_on(src.busy_candidates()).len(), 1);
+
+    // A guest is refused once and not asked for again.
+    let guest = plex(&net, &clock, None, &scope);
+    *net.refuse.lock().unwrap() =
+        Some(|r| r.url.path().ends_with("/status/sessions").then_some(403));
+    assert!(block_on(guest.busy_candidates()).is_empty());
+    let asked = net.count("/status/sessions");
+    assert!(block_on(guest.busy_candidates()).is_empty());
+    assert_eq!(net.count("/status/sessions"), asked);
+    assert_eq!(
+        block_on(guest.end_session("s-theirs")),
+        Err(EndFailure::NotOnThisServer)
+    );
 }
 
 // ---- Plex live channels from the raw captures ---------------------------------------------

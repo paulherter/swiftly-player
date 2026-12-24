@@ -19,6 +19,7 @@ pub mod handoff_flow;
 pub mod header_scroll;
 pub mod iso_639;
 pub mod ladder;
+pub mod letterbox;
 pub mod live_state;
 pub mod media_server;
 pub mod offering_layer;

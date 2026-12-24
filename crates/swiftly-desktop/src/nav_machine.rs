@@ -1,10 +1,11 @@
 //! The navigation state machine of the desktop app: ONE enum for what is selected in the sidebar, what is on top and
 //! which way every transition travels. All transitions are in [`reduce`]; the suite only plays the returned [`Motion`].
 //!
-//! Model (the Mac's `MainView`): a sidebar page (tab or Downloads) with its own stack of pushed title pages, and at most
+//! Model (the Mac's `MainView`): a page (tab or Downloads) with its own stack of pushed title pages, and at most
 //! one panel (Settings, accounts, sign-in) in front of everything. A panel counts as the sidebar's "Settings" entry.
 
-/// The pages of the sidebar. Downloads is a page like the others, not a push.
+/// The pages beside the sidebar. Downloads is a page like the others, not a push, but it has no row: its shortcut opens it
+/// (`swiftlyMacGo`), and the profile shows the same list in its right column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     /// Start, Movies, Series, Search (0 to 3) and the Watchlist (4).
@@ -22,7 +23,7 @@ impl Page {
     }
 }
 
-/// A panel that slides in from the right over the page.
+/// A panel over the page: the profile rises from below, the accounts page stands at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
     /// Profile and settings.
@@ -38,7 +39,7 @@ pub enum Selected {
     Tab(u8),
     /// The Watchlist row.
     Watchlist,
-    /// The Downloads row.
+    /// The Downloads page: no row is highlighted.
     Downloads,
     /// The profile row at the bottom left (a panel is open).
     Settings,
@@ -66,13 +67,13 @@ pub enum Motion {
     None,
     /// Another page: the content cross fades, the sidebar stays.
     Section,
-    /// The panel enters from the right, the page behind moves back to the left.
+    /// The panel comes in over the page behind, which stays where it is.
     PanelIn,
-    /// The panel leaves to the right; the page behind (the same or the one asked for) travels in from the left.
+    /// The panel leaves over the page behind (the same or the one asked for), which is already in place.
     PanelOut,
-    /// A title page enters from the right.
+    /// A title page comes in over the page behind (`TitleFade`).
     Push,
-    /// The title page leaves to the right, the page behind travels from the left into place.
+    /// The title page fades out over the page behind.
     Pop,
 }
 
@@ -128,7 +129,7 @@ pub fn reduce(state: NavState, event: Event) -> (NavState, Motion) {
     let motion = match event {
         Event::Select(page) => {
             if state.panel.is_some() {
-                // The panel slides out to the right; the chosen page (maybe the one behind) travels in from the left.
+                // The panel leaves; the chosen page (maybe the one behind) is already in place under it.
                 next.panel = None;
                 next.page = page;
                 Motion::PanelOut
@@ -239,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_slide_in_and_count_as_selected() {
+    fn settings_come_in_and_count_as_selected() {
         let (s, m) = run(&[Event::OpenPanel(Panel::Settings)]);
         assert_eq!(m, [Motion::PanelIn]);
         assert_eq!(s.selected(), Selected::Settings);
@@ -247,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn a_panel_leaves_to_the_right_for_every_sidebar_page() {
+    fn a_panel_leaves_for_every_sidebar_page() {
         for page in [
             Page::Tab(0),
             Page::Tab(1),

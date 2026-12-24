@@ -24,7 +24,7 @@ const STEP: f64 = 1000.0 / 60.0;
 /// One frame at 60 Hz. Nothing the app builds in a transition frame may take longer.
 const BUDGET_MS: f64 = 16.7;
 
-fn tap_label(s: &mut Suite, now: &mut f64, label: &str) -> bool {
+pub(crate) fn tap_label(s: &mut Suite, now: &mut f64, label: &str) -> bool {
     let (title, tree) = s.a11y_nodes();
     let built = a11y_bridge::build(title, &tree, 1.0);
     let id = built
@@ -42,7 +42,7 @@ fn tap_label(s: &mut Suite, now: &mut f64, label: &str) -> bool {
     true
 }
 
-fn labels(s: &Suite) -> Vec<String> {
+pub(crate) fn labels(s: &Suite) -> Vec<String> {
     let (title, tree) = s.a11y_nodes();
     let built = a11y_bridge::build(title, &tree, 1.0);
     built
@@ -160,7 +160,7 @@ fn opening_and_closing_a_title_page_stays_inside_one_frame() {
 
 /// CPU time of the calling thread in milliseconds: what the frame itself cost, without the time the scheduler gave other
 /// processes (a loaded build machine). Linux reads it from `schedstat` (nanoseconds on a CPU); elsewhere the wall clock.
-fn thread_cpu_ms() -> f64 {
+pub(crate) fn thread_cpu_ms() -> f64 {
     if let Ok(text) = std::fs::read_to_string("/proc/thread-self/schedstat")
         && let Some(ns) = text
             .split_whitespace()
@@ -173,7 +173,7 @@ fn thread_cpu_ms() -> f64 {
     START.with(|s| s.elapsed().as_secs_f64() * 1000.0)
 }
 
-struct Fixture(Child);
+pub(crate) struct Fixture(Child);
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -182,7 +182,7 @@ impl Drop for Fixture {
 }
 
 /// The fixture server in heavy mode, found beside the test binary (or at `SWIFTLY_XTASK`).
-fn start_fixture() -> (Fixture, String) {
+pub(crate) fn start_fixture() -> (Fixture, String) {
     let xtask = std::env::var_os("SWIFTLY_XTASK").map_or_else(
         || {
             let exe = std::env::current_exe().unwrap();
@@ -371,11 +371,17 @@ fn opening_and_closing_real_title_pages_stays_inside_the_frame_budget() {
         let dir = std::env::temp_dir().join(format!("swiftly-page-budget-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let out = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", LIVE_TEST, "--nocapture", "--test-threads=1"])
+            .args([
+                "--exact",
+                &swiftly_test_support::test_name(module_path!(), LIVE_TEST),
+                "--nocapture",
+                "--test-threads=1",
+            ])
             .env("SWIFTLY_CONFIG_DIR", &dir)
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -430,7 +436,10 @@ fn opening_and_closing_real_title_pages_stays_inside_the_frame_budget() {
             let Some(click_ms) = timed_tap_label_like(&mut suite, &mut now, title) else {
                 panic!("no {title} tile in {section}: {:?}", labels(&suite));
             };
-            let open = lp.run(&mut suite, 700.0);
+            let mut open = lp.run(&mut suite, 1.0);
+            print!("first frame:");
+            print_probe();
+            open.extend(lp.run(&mut suite, 700.0));
             // The click frame: the click handler and the first frame after it.
             let click_frame = click_ms + open.first().map_or(0.0, |t| t.cpu);
             println!(

@@ -14,12 +14,13 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use futures_util::stream::{self, StreamExt};
 use swiftly_cache::{EpgCache, EpgTicket, PutOutcome, Scope};
 use swiftly_engine_client::EngineClient;
 use swiftly_jellyfin::{JellyfinClient, ServerKind};
+use swiftly_livetv::provider::every_page_after;
 use swiftly_livetv::{
     Availability, Channel, ChannelId, ChannelPage, CloseRef, CloseVia, EndFailure, FavOrigin,
     GuideFailure, GuideScope, HolderCandidate, LiveStreamHandle, LiveTvProvider, PAGE_SIZE, Page,
@@ -32,8 +33,14 @@ use swiftly_plex::{PlexClient, PlexError};
 
 use crate::host::{Clock, Shared};
 
-/// Most channel pages a refresh walks (a guard against a server that never says it is done).
-const MAX_PAGES: u32 = 200;
+/// How many pages of the channel list are on their way at once: a long list on a slow server without flooding it.
+const PAGES_AT_ONCE: usize = 4;
+/// Most channel pages one list walks (a guard against a server that reports an absurd total).
+const MAX_PAGES: usize = 200;
+
+/// One fetch of the whole channel list: `None` until it answered. Who holds the lock fetches, the others wait for it; a
+/// fetch that is dropped half way leaves `None`, and the next one in line fetches.
+type ListFetch = futures_util::lock::Mutex<Option<Result<Vec<Channel>, GuideFailure>>>;
 
 /// What every source shares: the clock, the guide cache (if the host has one) and the account scope.
 #[derive(Clone)]
@@ -42,10 +49,13 @@ pub struct LiveCommon {
     epg: Option<EpgCache>,
     scope: Scope,
     closed: Arc<ClosedStreams>,
-    /// The signed-in user is an administrator (A14): only then may the other stream be ended.
-    admin: Arc<AtomicBool>,
+    /// Whether the signed-in user is an administrator (A14): only then may the other stream be ended. `None`: nobody
+    /// said so yet, the server is asked when a tuner is busy.
+    admin: Arc<Mutex<Option<bool>>>,
     /// Plex: the signed-in account id, so its own other players are no candidates.
     own_user: Option<String>,
+    /// The channel list that is on its way (F-42): the channel rows and the guide open together and share it.
+    list_fetch: Arc<Mutex<Option<Arc<ListFetch>>>>,
 }
 
 /// How many closed handles are remembered (a zap closes one per channel change).
@@ -91,15 +101,16 @@ impl LiveCommon {
             epg,
             scope,
             closed: Arc::default(),
-            admin: Arc::new(AtomicBool::new(false)),
+            admin: Arc::default(),
             own_user: None,
+            list_fetch: Arc::default(),
         }
     }
 
-    /// Whether the signed-in user is a server administrator. Default: no.
+    /// Whether the signed-in user is a server administrator. Default: not known, the server is asked.
     #[must_use]
     pub fn with_admin(self, admin: bool) -> Self {
-        self.admin.store(admin, Ordering::SeqCst);
+        *locked(&self.admin) = Some(admin);
         self
     }
 
@@ -110,8 +121,8 @@ impl LiveCommon {
         self
     }
 
-    fn is_admin(&self) -> bool {
-        self.admin.load(Ordering::SeqCst)
+    fn known_admin(&self) -> Option<bool> {
+        *locked(&self.admin)
     }
 
     #[allow(clippy::cast_possible_truncation)]
@@ -247,24 +258,25 @@ impl<T: HttpTransport + 'static> LiveSource<T> {
     /// The same source with the admin state of the signed-in user (A14).
     #[must_use]
     pub fn with_admin(self, admin: bool) -> Self {
-        self.common().admin.store(admin, Ordering::SeqCst);
+        self.set_admin(admin);
         self
     }
 
     /// Sets the admin state on a source that is already shared (Plex: the owner flag of the server
     /// resource, known after the source was built).
     pub fn set_admin(&self, admin: bool) {
-        self.common().admin.store(admin, Ordering::SeqCst);
+        *locked(&self.common().admin) = Some(admin);
     }
 
     /// Reads the admin state from the server: Jellyfin and Emby `Policy.IsAdministrator` of the
-    /// signed-in user. Plex has no such call on the server; the host passes the owner flag of the
-    /// server resource through [`Self::with_admin`]. Run it once after sign-in.
+    /// signed-in user. Plex has no such call on the server: the host may pass the owner flag of the
+    /// server resource through [`Self::with_admin`], else the session list tells (see `candidates`).
+    /// No host has to call it: a busy tuner asks by itself while the state is not known.
     pub async fn refresh_admin(&self) {
-        if let Self::Jellyfin(j) = self {
+        if let Self::Jellyfin(j) = self.resolved().await {
             let gift = PlaybackEndpoints::account_defaults(&*j.client).await;
             if let Some(admin) = gift.and_then(|g| g.is_administrator) {
-                j.common.admin.store(admin, Ordering::SeqCst);
+                self.set_admin(admin);
             }
         }
     }
@@ -293,7 +305,7 @@ impl<T: HttpTransport + 'static> LiveSource<T> {
     }
 
     async fn candidates(&self) -> Vec<HolderCandidate> {
-        if !self.is_admin() {
+        if !self.may_be_admin().await {
             return Vec::new();
         }
         match self.resolved().await {
@@ -304,16 +316,35 @@ impl<T: HttpTransport + 'static> LiveSource<T> {
                 .livetv_holder_candidates()
                 .await
                 .unwrap_or_default(),
-            Self::Plex(p) => p
-                .client
-                .live_holder_candidates(p.common.own_user.as_deref())
-                .await
-                .unwrap_or_default(),
+            Self::Plex(p) => {
+                let list = p
+                    .client
+                    .live_holder_candidates(p.common.own_user.as_deref())
+                    .await;
+                // Only the owner may read the list, so its answer is the owner flag nobody passed.
+                if self.common().known_admin().is_none() {
+                    match &list {
+                        Ok(_) => self.set_admin(true),
+                        Err(PlexError::Request(ErrorKind::Http {
+                            status: 401 | 403, ..
+                        })) => self.set_admin(false),
+                        // No answer to this question: the next busy tuner asks again.
+                        Err(_) => {}
+                    }
+                }
+                list.unwrap_or_default()
+            }
         }
     }
 
-    fn is_admin(&self) -> bool {
-        self.common().is_admin()
+    /// The admin state, asked for once when nobody passed it. Plex stays open here: its session list answers.
+    async fn may_be_admin(&self) -> bool {
+        if self.common().known_admin().is_none() {
+            self.refresh_admin().await;
+        }
+        self.common()
+            .known_admin()
+            .unwrap_or(matches!(self, Self::Plex(_)))
     }
 
     fn common(&self) -> &LiveCommon {
@@ -337,6 +368,49 @@ impl<T: HttpTransport + 'static> LiveSource<T> {
 
     // ---- refresh and read-through ------------------------------------------------------
 
+    /// Every page of the channel list. The first one says how many channels there are; the rest is asked for
+    /// [`PAGES_AT_ONCE`] at a time and put together in the server's order. A failing page fails the list.
+    async fn fetch_list(&self) -> Result<Vec<Channel>, GuideFailure> {
+        let first = self.channels(Page::from(0)).await?;
+        let mut list = first.channels;
+        let full = list.len() == PAGE_SIZE as usize;
+        let total = match first.total {
+            Some(total) if full => total,
+            None if !full => return Ok(list),
+            Some(total) if list.is_empty() || total as usize <= list.len() => return Ok(list),
+            // Without a total, or from a server that gives fewer than asked, only the answer before says where the
+            // next page starts.
+            _ => return every_page_after(self, list).await,
+        };
+        let starts = (PAGE_SIZE..total)
+            .step_by(PAGE_SIZE as usize)
+            .take(MAX_PAGES);
+        let mut pages = stream::iter(starts.map(|start| self.channels(Page::from(start))))
+            .buffered(PAGES_AT_ONCE);
+        while let Some(page) = pages.next().await {
+            list.extend(page?.channels);
+        }
+        Ok(list)
+    }
+
+    /// The whole channel list: joins the fetch that is on its way, else starts one. An answer is not kept, so the
+    /// next caller after it asks the server again.
+    async fn list_once(&self) -> Result<Vec<Channel>, GuideFailure> {
+        let slot = &self.common().list_fetch;
+        let fetch = Arc::clone(locked(slot).get_or_insert_with(Arc::default));
+        let mut answer = fetch.lock().await;
+        if let Some(answer) = &*answer {
+            return answer.clone();
+        }
+        let list = self.fetch_list().await;
+        *answer = Some(list.clone());
+        let mut slot = locked(slot);
+        if slot.as_ref().is_some_and(|f| Arc::ptr_eq(f, &fetch)) {
+            *slot = None;
+        }
+        list
+    }
+
     /// Fetches the whole channel list (every page) and stores it. Returns the list; on a failure
     /// the caller reads the cache.
     ///
@@ -350,17 +424,7 @@ impl<T: HttpTransport + 'static> LiveSource<T> {
             .epg
             .as_ref()
             .map(|epg| epg.begin_refresh(&common.scope));
-        let mut list: Vec<Channel> = Vec::new();
-        let mut start = 0;
-        for _ in 0..MAX_PAGES {
-            let page = self.channels(Page::from(start)).await?;
-            let short = u32::try_from(page.channels.len()).unwrap_or(u32::MAX) < PAGE_SIZE;
-            list.extend(page.channels);
-            start += PAGE_SIZE;
-            if page.total.map_or(short, |total| start >= total) {
-                break;
-            }
-        }
+        let list = self.list_once().await?;
         if let (Some(epg), Some(ticket)) = (&common.epg, &ticket) {
             // A cache that cannot store (or an older ticket) is not a failed refresh: the list is still good.
             let _ = epg.put_channels(ticket, &list);
@@ -586,11 +650,7 @@ impl<T: HttpTransport + 'static> LiveTvProvider for LiveSource<T> {
         async move {
             match self.resolved().await {
                 Self::Jellyfin(j) => j.client.livetv_availability().await,
-                Self::Engine(e) => {
-                    // Read afresh: availability is re-read on a server switch, the list with it.
-                    *locked(&e.list) = None;
-                    e.client.live_availability(e.common.now_ms()).await
-                }
+                Self::Engine(e) => e.client.live_availability(e.common.now_ms()).await,
                 Self::Plex(p) => {
                     // The DVR is read afresh: availability is re-read on a server switch.
                     *locked(&p.tv) = None;
@@ -652,6 +712,10 @@ impl<T: HttpTransport + 'static> LiveTvProvider for LiveSource<T> {
                 }
             }
         }
+    }
+
+    fn all_channels(&self) -> impl Future<Output = Result<Vec<Channel>, GuideFailure>> + Send {
+        self.list_once()
     }
 
     fn programs(
@@ -814,7 +878,7 @@ impl<T: HttpTransport + 'static> LiveTvProvider for LiveSource<T> {
         let session_id = session_id.to_owned();
         async move {
             // Only an administrator may stop someone else's stream.
-            if !self.is_admin() {
+            if !self.may_be_admin().await {
                 return Err(EndFailure::NotOnThisServer);
             }
             match self.resolved().await {

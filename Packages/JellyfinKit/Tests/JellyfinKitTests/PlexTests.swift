@@ -662,13 +662,16 @@ struct PlexConnectionTests {
     func probeChecksMachine() async throws {
         let (host, session) = PlexStub.register { _ in (200, PlexFixtures.identity) }
         let base = URL(string: "http://\(host):32400")!
-        let right = await PlexConnector.identityMatches(base: base, identity: testIdentity, token: "t",
+        let right = await PlexConnector.identityMatches(base: base, identity: testIdentity,
                                                         machineIdentifier: "MACHINE1", timeout: 2,
                                                         session: session)
-        let wrong = await PlexConnector.identityMatches(base: base, identity: testIdentity, token: "t",
+        let wrong = await PlexConnector.identityMatches(base: base, identity: testIdentity,
                                                         machineIdentifier: "OTHER", timeout: 2,
                                                         session: session)
         #expect(right && !wrong)
+        // Who answers is not known yet: the question goes out without the token.
+        #expect(PlexStub.requests(host).count == 2)
+        #expect(PlexStub.requests(host).allSatisfy { $0.value(forHTTPHeaderField: "X-Plex-Token") == nil })
     }
 }
 

@@ -14,6 +14,7 @@ use crate::player_screen::{PlayerKey, PlayerScenario, PlayerScreen};
 use crate::search_screen::SearchScreen;
 use crate::series_screen::SeriesScreen;
 use crate::settings_screen::{Dest, SettingsScreen};
+use crate::title_fade::TitleFade;
 use crate::whats_new_sheet::SheetTap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -91,29 +92,57 @@ fn with_hub(l: LoginScreen, hub: &Option<Rc<crate::hub::ImageHub>>) -> LoginScre
     }
 }
 
-/// The greyed "Neu anmelden nötig" rows: a server whose saved accounts could not be read or whose token was refused.
-fn broken_rows(core: &crate::live::Core) -> Vec<(String, String)> {
-    let tr = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
-    core.needs_sign_in()
+/// The "Neu anmelden nötig" rows, one per server whose saved accounts could not be read or whose token was refused, in the
+/// order of `Core::sign_in_rows`, each with who was signed in and where.
+fn broken_rows(core: &crate::live::Core) -> Vec<crate::login_screen::SignInLine> {
+    core.sign_in_lines()
         .into_iter()
-        .map(|k| {
-            (
-                crate::live_accounts::server_name(k).to_owned(),
-                swiftly_l10n::error_text::needs_sign_in_label(&tr),
-            )
+        .map(|(r, under)| crate::login_screen::SignInLine {
+            key: r.row_key(),
+            name: kind_label(r.kind).to_owned(),
+            under,
         })
         .collect()
 }
 
-/// The core's kind of server for the sign-in screen's kind.
-fn login_kind_to_server(kind: crate::login_mac::Kind) -> swiftly_jellyfin::ServerKind {
-    match kind {
-        crate::login_mac::Kind::Jellyfin => swiftly_jellyfin::ServerKind::Jellyfin,
-        crate::login_mac::Kind::Emby => swiftly_jellyfin::ServerKind::Emby,
-        crate::login_mac::Kind::Plex => swiftly_jellyfin::ServerKind::Plex,
+/// The sign-in of the row `key` of [`broken_rows`]: on the page of the refused server, as the core kept it (`AddServerFlow`).
+/// plex.tv signs in without an address: straight to its code. A row that is gone by now opens the server picker.
+fn sign_in_again_screen(env: Env, cx: Cx, core: &Arc<crate::live::Core>, key: &str) -> LoginScreen {
+    use swiftly_jellyfin::ServerKind;
+    let s = LoginScreen::live(env, cx, core.sign_in_backend());
+    let rows = core.sign_in_rows();
+    let Some(row) = rows.iter().find(|r| r.row_key() == key) else {
+        return s.into_add();
+    };
+    if row.kind == ServerKind::Plex {
+        let mut s = s.into_add();
+        s.start_kind(crate::login_mac::Kind::Plex);
+        return s;
     }
+    let (address, user) = row
+        .hint
+        .as_ref()
+        .map(|h| (h.server_url.clone(), h.user_name.clone()))
+        .unwrap_or_default();
+    s.into_entry(swiftly_uniffi::LoginFlowEntry::SignInAgain {
+        user,
+        address: address.clone(),
+        kind: row.kind,
+    })
+    .for_refused(row.kind, address)
 }
 
+/// Where "Konto hinzufügen" opens the sign-in (`AddServerFlow`): on the server in use, whose kind the core
+/// starts at its own first page. Without an account the picker comes.
+fn add_account_entry(used: Option<swiftly_vm::AccountRef>) -> swiftly_uniffi::LoginFlowEntry {
+    use swiftly_uniffi::LoginFlowEntry;
+    used.map_or(LoginFlowEntry::AddServer, |a| LoginFlowEntry::AddAccount {
+        server: a.base_url,
+        kind: a.server_kind,
+    })
+}
+
+/// The accounts page of the touch and TV forms; the desktop shows "Konto" of the profile ([`Suite::show_accounts`]).
 fn accounts_screen(env: Env, cx: Cx, core: &crate::live::Core) -> LoginScreen {
     let list = core.accounts_list();
     let active = list.iter().position(|e| e.active).unwrap_or(0);
@@ -126,11 +155,17 @@ fn accounts_screen(env: Env, cx: Cx, core: &crate::live::Core) -> LoginScreen {
             .collect(),
         active,
     )
-    .with_unreadable(broken, core.unreadable_notice())
+    .with_unreadable(broken, core.sign_in_notice())
 }
 
 /// How long Start stays loaded and quiet before "Was ist neu" comes (`LookGift.quietAfterHome`).
 const WHATS_NEW_QUIET_MS: f64 = 3000.0;
+
+/// The version whose "Was ist neu" is meant; `SWIFTLY_WHATSNEW_VERSION` stands in for it in the proof runs.
+fn whats_new_version() -> String {
+    std::env::var("SWIFTLY_WHATSNEW_VERSION")
+        .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned())
+}
 
 /// The answer of a fetch of an episode: its season id and number.
 type FreshSeason = std::sync::mpsc::Receiver<(Option<String>, Option<i64>)>;
@@ -156,8 +191,22 @@ pub struct Suite {
     live_avail: Option<(String, Arc<std::sync::atomic::AtomicU8>)>,
     /// The engine and its feed, built when Live TV first opens.
     live_engine: Option<crate::live_play::Engines>,
+    /// The sidebar width the pages were last laid out for (`sidebar_width`), and whether the stored fold state was read.
+    side_seen: f32,
+    side_loaded: bool,
+    /// Start's "Läuft gerade" shelf: when the core's channels were read last (ms), and whether Start asked for them.
+    shelf_read: f64,
+    shelf_opened: bool,
+    /// The account the shelf's Live TV was built for, and until when frames are wanted while its channels arrive (ms).
+    shelf_key: String,
+    /// The word, the version of the channel list and the minute the search page's channels were read for.
+    search_channels_seen: Option<(String, u64, i64)>,
+    shelf_until: f64,
     logged: (usize, usize),
     clock: f64,
+    snow: crate::snow::Snow,
+    /// The window has the focus.
+    window_front: bool,
     seen: [usize; 5],
     /// Titles already fetched ahead by a rest on their tile (`account:id`).
     prefetched: std::collections::HashSet<String>,
@@ -166,15 +215,24 @@ pub struct Suite {
     pushes: usize,
     /// The Start settings the Start page was built from (`home_data::live_fingerprint`), and when they were last read.
     home_settings: (String, f64),
+    /// The bookmark whose page is open (`SidebarMark`): its title id, the tab it was opened on and the depth of the stack below
+    /// it. Cleared when that page closes or the tab changes (`MainView`: `onChange(of: paths.count)` / `onChange(of: section)`).
+    side_mark: Option<(String, usize, usize, usize)>,
     /// The list changes Start has already reloaded for (`desk::list_changes`).
     home_seen: u64,
-    /// The slide of a pushed form page (Settings, Downloads, sign-in): position 0 = base page, 1 = form page.
+    /// The travel of a form page: on the desktop the profile's cover, on the other form factors every form page. Position 0
+    /// = base page, 1 = form page.
     slide: Option<Nav<u8>>,
+    /// The coming and going of the sign-in and accounts page on the desktop: as every page over a section.
+    form: Option<TitleFade>,
     sliding_out: bool,
     /// The real app (`None`: the demo).
     live: Option<Rc<crate::live::Wiring>>,
-    /// The support card's records and counter (real app only) and when it was last looked at.
-    support: Option<(crate::support_card::SupportCard, f64, bool)>,
+    /// The support records and the watch-time counter (real app only), and whether the player was open at the last look.
+    support: Option<(crate::support_card::SupportCard, bool)>,
+    /// The status of a pasted key was withdrawn in the background (`support_key::keep_fresh`).
+    #[cfg(feature = "share")]
+    key_ended: Arc<std::sync::atomic::AtomicBool>,
     /// The looks panel over Start (real app only), and when it is to open after the page above Start slid away.
     looks: Option<crate::looks_panel::LooksPanel>,
     looks_at: Option<f64>,
@@ -186,19 +244,23 @@ pub struct Suite {
     starting: Option<crate::login_screen::Pending<Result<crate::live_play::Prepared, String>>>,
     /// The live read behind an open season sheet.
     season_read: Option<crate::live_downloads::SeasonRead>,
+    /// The last read that ended while its sheet stayed open: "Erneut versuchen" starts it again.
+    season_ended: Option<crate::live_downloads::SeasonRead>,
     /// The server items of the finished files the list lost, on their way to the Downloads page (u2-1b).
     reclaim_read: Option<std::sync::mpsc::Receiver<Vec<swiftly_downloads::DownloadItem>>>,
     film_read: Option<crate::live_downloads::FilmRead>,
     /// The request behind the last Play, for Retry on the plan-failed screen.
     last_play: Option<crate::live_play::PlayRequest>,
-    /// Downloaded titles whose file would not open: they stream from then on (`playFailed`).
-    file_failed: std::collections::HashSet<String>,
     /// The two history arrows of the 52 pt strip.
     arrows: crate::desk::NavArrows,
+    /// The search field and the profile picture right of the arrows on a root page.
+    top_row: crate::desk::TopRow,
     /// The short message at the bottom of the content (a refused plan).
     hint: crate::desk::HintBar,
     /// The hint about the Discord after a few finished titles, and when it is due (ms).
     discord: crate::desk::DiscordCard,
+    /// The mini player of another device's playback and the player it opens.
+    elsewhere: crate::elsewhere::ElsewhereLayer,
     /// "Was ist neu" after an update, and since when Start has been loaded and quiet (ms; `None`: not yet).
     whats_new: crate::whats_new_sheet::WhatsNewSheet,
     whats_new_since: Option<f64>,
@@ -214,21 +276,14 @@ pub struct Suite {
     report_checked: f64,
     /// The panel of watching together and continuing on this device, over everything but the player.
     together_ui: crate::together_ui::TogetherUi,
-    /// The view models behind the writes of the Home tile menu (watched, unwatched, watchlist)
-    /// until their request has gone out.
-    tile_writers: Vec<swiftly_vm::DetailVm<crate::net::AppTransport>>,
     /// When the groups and devices were last asked for (ms of the suite clock).
     together_at: f64,
     /// The panel that shows the picture leaving for another device, and when it opened.
     /// The next title comes from the group: if it cannot open here, the group is told.
     group_start: bool,
     nudge: Option<(swiftly_vm::Nudge, f64)>,
-    /// The window buttons in the toolbar row (the window has no system frame).
-    controls: crate::desk::WindowControls,
-    /// The window action the last input asked for (move, minimise, maximise, close).
+    /// The player may ask the host to move its window.
     win_action: Option<crate::desk::WinAction>,
-    /// A press that began on a window button.
-    win_press: Option<crate::desk::WinButton>,
     /// The window asked to close.
     quit: bool,
     /// The pushed page of each area while another area is in front (a stack per area).
@@ -237,8 +292,23 @@ pub struct Suite {
     under: Vec<Top>,
     /// A press that began in the sidebar while a page is pushed: it belongs to the tabs.
     side_press: bool,
-    /// The area change in progress: the tab left and when (the 0.12 s out, 0.22 s in cross fade of the content).
-    fade: Option<(usize, f64)>,
+    /// The last press on the page `(time, x, y)`: a second one there soon after is a double click.
+    last_press: Option<(f64, f32, f32)>,
+    /// A double click took a word: where, until the pointer leaves the spot (a trembling hand keeps the word).
+    word_press: Option<(f32, f32)>,
+    /// The change of section in progress: since when its content comes in (`None` with [`Self::section_due`]: from the next
+    /// frame on). The section left is gone at once.
+    section: Option<f64>,
+    section_due: bool,
+    /// The window before the sign-in gave way to the app or the app to the sign-in, and since when it fades.
+    phase: Option<(DrawList, Option<f64>)>,
+    /// The player's coming and going over the page.
+    recede: crate::player_recede::PlayerRecede,
+    /// The frame just built is the player's (it can open and close within one), and which quads are its page.
+    drew_player: bool,
+    page_quads: std::ops::Range<usize>,
+    /// The page's quads between the two layers of its snow, in the list being built; `None` without snow.
+    in_snow: Option<std::ops::Range<usize>>,
     /// The tabs visited before this one, oldest first, and the ones left by going back (the Mac's window history).
     history: Vec<Place>,
     future: Vec<Place>,
@@ -250,47 +320,66 @@ pub struct Suite {
     silent_pops: usize,
     /// The pages below the page in front of a section that is not in front.
     parked_under: [Vec<Top>; 5],
+    /// How many pages of the tab's trail lay below "Anfragen" when it was opened.
+    requests_at: usize,
     /// A back or forward step is switching the tab: not a new place.
     stepping: bool,
-    /// The account switch stage while it runs, with the account to activate when the picture has flown.
+    /// The account switch while it runs, with the account to activate when the picture has flown.
     stage: Option<RunningStage>,
+    /// "Wer schaut?" over the window at a cold start (`WhoWatchesCover`).
+    who: Option<crate::who_cover::WhoCover>,
     /// The picture hub of the live app: one per window, kept over account changes (each hub claims its own rows of the
     /// shared image page, which is never given back).
     hub: Option<Rc<crate::hub::ImageHub>>,
+    /// The returns of a silent server the pictures know of (see `net::server_returns`).
+    returns: u64,
     /// The navigation state machine: what the sidebar highlights and which way each transition goes.
     nav: crate::nav_machine::NavState,
     /// A panel is sliding out because the user chose another sidebar page; the page then shown is already in place.
     panel_closing: bool,
     /// The page to show once the leaving panel is gone (Downloads is a page, not part of the tab stack).
     after_panel: Option<crate::nav_machine::Page>,
-    /// When the Downloads page appeared (its content cross fades in like a section change).
-    page_fade: Option<f64>,
-    /// Downloads was just left: the next area fade has no old page to fade out (Downloads is already gone).
-    left_downloads: bool,
-    /// The Downloads page just left: it stays on screen under the new page's fade-in, then goes.
-    gone_page: Option<Top>,
-    /// The title page an add sheet floats over (the Downloads screen in front draws only the sheet).
+    /// The page an add sheet floats over (the Downloads screen in front draws only the sheet); `None` over a tab itself.
     under_sheet: Option<Top>,
+    /// The add sheet over a tab, drawn after the tab's top row so it lies over that too.
+    sheet_over: Option<DrawList>,
     /// Where the pointer last was (window points; `None` outside the window) and which page it was last told about:
     /// when the page under a resting pointer changes, hover is worked out again (the Mac's tracking areas do it).
     pointer_at: Option<(f32, f32)>,
+    /// Where the pointer last was, kept when it leaves the window: what opens by itself hangs there (`SwiftlyPointerSpot.last`).
+    pointer_last: Option<(f32, f32)>,
+    /// With a page pushed over the base page, the pointer's last move went to the base page's strip (the sidebar):
+    /// the two pages are separate `Ui`s, so the one the pointer jumps away from is told it left (else its hover stays).
+    side_hot: bool,
     /// A click hid this tooltip at this point: the page the click opened keeps it hidden while the pointer rests there.
     press_tip: Option<((f32, f32), String)>,
     hover_page: (usize, u8, bool, bool),
-    /// The running area fade only fades the new page in.
-    fade_in_only: bool,
     /// How far the page behind a moving page or panel is shifted this frame (points; tests, measuring).
     last_below_dx: f32,
+    /// The last drawn cover, also the inverse map for its pointer events.
+    profile_dy: f32,
+    /// How far the profile cover is up (0 closed, 1 at rest): the window strip blends with it.
+    profile_p: f32,
+    profile_press_dy: Option<f32>,
+    /// The press in progress began on the profile's list beside a sign-in page.
+    list_press: bool,
+    /// The pointer is on that list.
+    list_hot: bool,
+    /// The X on such a page closes the profile with it ([`Self::close_place`]).
+    place_closing: bool,
     /// What a `swiftly://` link is doing (`link_route::reduce`) and the read behind it.
     link: crate::link_route::LinkState,
     link_fetch: Option<crate::login_screen::Pending<Option<crate::link_route::Found>>>,
 }
 
-/// An account switch stage on its way (`AccountSwitchStage.swift`).
+/// An account switch on its way (`AccountTransition.swift`).
 struct RunningStage {
-    screen: crate::switch_stage::StageScreen,
+    /// The page that was left, on its way out.
+    still: Option<crate::switch_stage::Still>,
     /// The account key to make active at the stage's change time (`None`: already active).
     pending: Option<String>,
+    /// The first frame (ms), from which everything is timed.
+    since: Option<f64>,
 }
 
 /// Runs `$e` with `$s` bound to the screen of the tab in front.
@@ -375,9 +464,14 @@ impl Suite {
             watch: LibraryScreen::new(env, cx.clone(), &Kind::Watchlist, ready),
             search: SearchScreen::new(env, cx.clone(), ready, &[]),
             arrows: crate::desk::NavArrows::new(env, cx.clone()),
+            top_row: crate::desk::TopRow::new(env, cx.clone()),
             hint: crate::desk::HintBar::new(env, cx.clone()),
-            discord: crate::desk::DiscordCard::new(env, cx.clone()),
-            whats_new: crate::whats_new_sheet::WhatsNewSheet::new(env, cx.clone()),
+            discord: crate::desk::DiscordCard::new(Self::profile_env(env), cx.clone()),
+            elsewhere: crate::elsewhere::ElsewhereLayer::new(env, cx.clone()),
+            whats_new: crate::whats_new_sheet::WhatsNewSheet::new(
+                Self::profile_env(env),
+                cx.clone(),
+            ),
             whats_new_since: None,
             whats_new_done: false,
             gift: swiftly_support::gift_flow::GiftFlow::default(),
@@ -387,18 +481,23 @@ impl Suite {
             report_desk: None,
             report_checked: f64::MIN,
             together_ui: crate::together_ui::TogetherUi::new(env, cx.clone()),
-            tile_writers: Vec::new(),
             together_at: f64::NEG_INFINITY,
             group_start: false,
             nudge: None,
-            controls: crate::desk::WindowControls::new(env, cx.clone()),
             win_action: None,
-            win_press: None,
             quit: false,
             parked: Default::default(),
             under: Vec::new(),
             side_press: false,
-            fade: None,
+            last_press: None,
+            word_press: None,
+            section: None,
+            section_due: false,
+            phase: None,
+            recede: crate::player_recede::PlayerRecede::new(),
+            drew_player: false,
+            page_quads: 0..0,
+            in_snow: None,
             cx,
             env,
             tab: 0,
@@ -408,49 +507,70 @@ impl Suite {
             live_playing: false,
             live_avail: None,
             live_engine: None,
+            side_seen: crate::sidebar_width::OPEN,
+            side_loaded: false,
+            shelf_read: f64::NEG_INFINITY,
+            shelf_opened: false,
+            shelf_key: String::new(),
+            search_channels_seen: None,
+            shelf_until: 0.0,
             logged: (0, 0),
             clock: 0.0,
+            snow: Default::default(),
+            window_front: true,
             seen: [0; 5],
             prefetched: std::collections::HashSet::new(),
             fresh_season: None,
             pushes: 0,
             home_settings: (String::new(), 0.0),
+            side_mark: None,
             home_seen: crate::desk::list_changes(),
             slide: None,
+            form: None,
             sliding_out: false,
             live: None,
             support: None,
+            #[cfg(feature = "share")]
+            key_ended: Arc::default(),
             looks: None,
             looks_at: None,
             core: None,
             busy_until: 0.0,
             starting: None,
             season_read: None,
+            season_ended: None,
             reclaim_read: None,
             film_read: None,
             last_play: None,
-            file_failed: std::collections::HashSet::new(),
             history: Vec::new(),
             future: Vec::new(),
             trail: Default::default(),
             leaving: None,
             under_sheet: None,
+            sheet_over: None,
             pointer_at: None,
+            pointer_last: None,
+            side_hot: false,
             press_tip: None,
             hover_page: (0, 0, false, false),
             silent_pops: 0,
             parked_under: Default::default(),
+            requests_at: 0,
             stepping: false,
             stage: None,
+            who: None,
             hub: None,
+            returns: crate::net::server_returns(),
             nav: crate::nav_machine::NavState::default(),
             panel_closing: false,
             after_panel: None,
-            page_fade: None,
-            left_downloads: false,
-            gone_page: None,
-            fade_in_only: false,
             last_below_dx: 0.0,
+            profile_dy: 0.0,
+            profile_p: 0.0,
+            profile_press_dy: None,
+            list_press: false,
+            list_hot: false,
+            place_closing: false,
             link: crate::link_route::LinkState::Idle,
             link_fetch: None,
         }
@@ -462,7 +582,131 @@ impl Suite {
         let mut s = Suite::new(env, cx);
         s.core = Some(core);
         s.reload_live();
+        s.open_who();
         s
+    }
+
+    /// The cold start's "Wer schaut?" (`AskAtLaunchRule.asks`): more than one person signed in and "Beim Start fragen, wer
+    /// schaut" on (unset means on). `SWIFTLY_OPEN_WHO` opens it for one person as well (the Catalyst `-SwiftlyOpenWho`).
+    fn open_who(&mut self) {
+        let (Some(core), Some(_)) = (self.core.clone(), self.live.as_ref()) else {
+            return;
+        };
+        if self.env.idiom != swiftly_ui::Idiom::Desktop {
+            return;
+        }
+        let list = core.accounts_list();
+        let people = list
+            .iter()
+            .map(|e| e.name.trim().to_lowercase())
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        let settings =
+            swiftly_settings::Settings::new(crate::settings_screen::Mem::shared(std::sync::Arc::<
+                swiftly_settings::JsonFileStore,
+            >::clone(
+                &core.settings
+            )));
+        let on = settings.get(&swiftly_settings::keys::ASK_PROFILE_AT_LAUNCH);
+        let forced = std::env::var_os("SWIFTLY_OPEN_WHO").is_some();
+        if !forced && !(people > 1 && on) {
+            return;
+        }
+        let host_of = |address: &str| {
+            address
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/')
+                .to_owned()
+        };
+        let host = list
+            .iter()
+            .find(|e| e.active)
+            .map(|e| host_of(&e.server))
+            .unwrap_or_default();
+        let people: Vec<crate::who_cover::Person> = list
+            .into_iter()
+            .map(|e| crate::who_cover::Person {
+                address: core.avatar_address(&e.key),
+                server: host_of(&e.server),
+                key: e.key,
+                name: e.name,
+                active: e.active,
+            })
+            .collect();
+        // Start's rows are built and wait behind the cover (`LaunchEntrance.begin`).
+        self.home.hold_rows();
+        self.who = Some(crate::who_cover::WhoCover::new(
+            Self::profile_env(self.env),
+            self.cx.clone(),
+            people,
+            &host,
+            self.hub.clone(),
+            Some(Box::new(crate::server_check::LiveCheck::new(
+                std::sync::Arc::clone(&core),
+            ))),
+        ));
+    }
+
+    /// Whether "Wer schaut?" is over the window and asks (on its way out it takes nothing any more).
+    pub fn who_open(&self) -> bool {
+        self.who.as_ref().is_some_and(|w| w.open())
+    }
+
+    /// Handles what the cover was asked: a person (the picture flies to the header, the account changes behind it at once),
+    /// "Nicht mehr fragen" (the setting goes off).
+    fn drain_who(&mut self, now: f64) {
+        let Some(choice) = self.who.as_mut().and_then(|w| w.take_choice()) else {
+            return;
+        };
+        let (Some(core), Some(w)) = (self.core.clone(), self.who.as_mut()) else {
+            return;
+        };
+        match choice {
+            crate::who_cover::Choice::Quiet => {
+                w.close();
+                let _ = swiftly_settings::Settings::new(crate::settings_screen::Mem::shared(
+                    std::sync::Arc::<swiftly_settings::JsonFileStore>::clone(&core.settings),
+                ))
+                .set(&swiftly_settings::keys::ASK_PROFILE_AT_LAUNCH, false);
+            }
+            crate::who_cover::Choice::Pick(key) => {
+                // The header's picture, in the cover's unscaled points.
+                let face = self.top_row.rects().1.map(|v| v * crate::desk::BASE_FACTOR);
+                w.pick(&key, Some(face));
+                self.busy_until = self.busy_until.max(now + 2500.0);
+                let other = !core.active_entry().is_some_and(|a| a.key == key);
+                if other {
+                    if core.switch_account(&key) {
+                        self.reload_live();
+                        self.home.hold_rows();
+                    } else {
+                        self.say_accounts_unchanged(&core);
+                    }
+                }
+            }
+        }
+    }
+
+    /// "Wer schaut?" over the window at `now`: while it asks, and on its way out until the header's picture and Start's rows
+    /// have taken over. Returns whether another frame is wanted.
+    fn frame_who(&mut self, list: &mut DrawList, now: f64) -> bool {
+        let Some(w) = &mut self.who else {
+            return false;
+        };
+        let (mut cover, wants) = w.frame(now);
+        let (gone, rows) = (w.gone(), w.frees_rows());
+        if rows {
+            self.home.release_rows();
+        }
+        if gone {
+            self.who = None;
+            return true;
+        }
+        cover.rebase_scale(self.env.scale);
+        list.append_shifted(&cover, 0.0);
+        self.drain_who(now);
+        wants
     }
 
     /// Builds the tabs for the stored account, or opens the sign-in when none is stored.
@@ -470,8 +714,17 @@ impl Suite {
         let Some(core) = self.core.clone() else {
             return;
         };
+        // The sign-in and the app cross-fade (`RootView.phaseStage`); one account after another has its own motion.
+        if self.live.is_some() != core.account().is_some() {
+            self.phase = self.recede.last_page().map(|list| (list.clone(), None));
+        }
         self.top = None;
         self.slide = None;
+        self.form = None;
+        // The desk behind "Problem melden" and "Löschen" speaks with the rights of the account it was made for.
+        self.report_desk = None;
+        self.report_checked = f64::MIN;
+        crate::seerr_link::set_session_refused(false);
         // A new account starts a new history (`Navigator.emptyAll`).
         self.under.clear();
         self.parked = Default::default();
@@ -496,40 +749,45 @@ impl Suite {
                 Some(crate::live::image_disk_cache(device)),
                 device,
             );
-            let hub = crate::hub::ImageHub::new(Box::new(loader), &self.cx, self.env.scale, device);
+            let hub = crate::hub::ImageHub::next(
+                self.hub.take(),
+                Box::new(loader),
+                &self.cx,
+                self.env.scale,
+                device,
+            );
             self.hub = Some(Rc::clone(&hub));
-            // Saved accounts that could not be read: said on the sign-in page instead of leaving it bare (u7-1b).
-            // The core's start state decides (u7-5 round 2): nobody usable but servers that need a new sign-in is the
-            // accounts page with the notice and the rows, never the first-run picker.
+            // Saved accounts that could not be read or were refused stand on the welcome page itself, with the sentence
+            // that says so and one row per server (`FirstStartView`).
+            let notice = core.unreadable_notice();
             self.top = Some(Top::Login(Box::new(
-                if matches!(
-                    core.start_state(),
-                    swiftly_accounts::StartState::NeedsSignIn(_)
-                ) {
-                    accounts_screen(self.env, self.cx.clone(), &core).with_images(hub)
-                } else {
-                    let notice = core.unreadable_notice();
-                    LoginScreen::live(self.env, self.cx.clone(), backend)
-                        .with_images(hub)
-                        .with_unreadable(broken_rows(&core), notice)
-                },
+                LoginScreen::live(self.env, self.cx.clone(), backend)
+                    .with_images(hub)
+                    .with_unreadable(broken_rows(&core), notice),
             )));
             return;
         };
         let device = swiftly_images::Device::Mac;
         let loader = swiftly_images::ImageLoader::new(
-            Arc::clone(&core.net),
+            Arc::new(crate::net::SavedPictures {
+                net: Arc::clone(&core.net),
+                dir: crate::live_downloads::downloads_dir(),
+            }),
             Some(crate::live::image_disk_cache(device)),
             device,
         );
-        let hub = match self.hub.take() {
-            Some(hub) if hub.scale() == self.env.scale => {
-                hub.rebind(Box::new(loader));
-                hub
-            }
-            _ => crate::hub::ImageHub::new(Box::new(loader), &self.cx, self.env.scale, device),
-        };
+        let hub = crate::hub::ImageHub::next(
+            self.hub.take(),
+            Box::new(loader),
+            &self.cx,
+            self.env.scale,
+            device,
+        );
         self.hub = Some(Rc::clone(&hub));
+        self.top_row.attach(Rc::clone(&hub));
+        // The profile's own settings before anything below reads one; the first start after an update keeps them for every
+        // profile first (`Core::inherit_profile_slots`).
+        core.seerr_suffix_renew();
         crate::settings_run::start_sync(Arc::clone(&core));
         crate::desk::set_downloads_on(crate::settings_run::downloads_on(&*core.settings));
         crate::look_glow::apply_saved(crate::support_card::Shared(Arc::clone(&core.settings)));
@@ -546,46 +804,340 @@ impl Suite {
         self.watch =
             LibraryScreen::new(env, cx.clone(), &Kind::Watchlist, ls).with_images(Rc::clone(&hub));
         self.search = SearchScreen::new(env, cx, ls, &[]).with_images(hub);
+        // The Seerr desk below is made for this account, not for the one before.
+        self.live = Some(Rc::clone(&w));
+        // Before anything asks Seerr: a session left on http may move to https first.
+        if let Some(core) = &self.core {
+            crate::seerr_start::start(core);
+        }
         self.attach_seerr();
         self.home.vm().send(swiftly_vm::HomeIntent::Load);
         self.movies.vm().send(swiftly_vm::LibraryIntent::Load);
         self.series.vm().send(swiftly_vm::LibraryIntent::Load);
         self.watch.start_watchlist();
         self.home.set_chips(crate::home_data::live_chips(&w));
-        self.live = Some(w);
         // The session check of the start: a refused token ends in the revoked state (u7-5b).
         if let Some(core) = &self.core {
             core.check_session();
+            core.leave_public_http();
         }
         self.seen = [0; 5];
         self.tab = 0;
-        // The kind in use could not be read and another one took over: open the accounts page once with the notice, so
+        // The kind in use could not be read and another one took over: open the accounts once with the notice, so
         // the switch is never silent (u7-1b).
         static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if let Some(core) = self.core.clone()
             && core.unreadable_notice().is_some()
             && !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed)
         {
-            self.top = Some(Top::Login(Box::new(accounts_screen(
-                self.env,
-                self.cx.clone(),
-                &core,
-            ))));
+            if self.env.idiom == swiftly_ui::Idiom::Desktop {
+                self.show_accounts(self.clock);
+            } else {
+                self.top = Some(Top::Login(Box::new(accounts_screen(
+                    self.env,
+                    self.cx.clone(),
+                    &core,
+                ))));
+            }
         }
         self.home_settings = (String::new(), 0.0);
     }
 
-    fn reduce_fade(&self) -> bool {
-        self.env.reduce_motion
-    }
-
     /// Width of the sidebar on the desktop layout (the pushed pages start right of it), 0 elsewhere.
     fn side(&self) -> f32 {
-        if self.env.idiom == swiftly_ui::Idiom::Desktop && !self.first_run() {
-            swiftly_design::tokens_generated::desktop::SIZE_SIDEBAR_WIDTH
+        if self.env.idiom == swiftly_ui::Idiom::Desktop && !self.first_run() && !self.window_cover()
+        {
+            crate::sidebar_width::width()
         } else {
             0.0
         }
+    }
+
+    // Catalyst hosts the profile outside MacScale. Keep the window and every tab
+    // at their original scale; only the cover is laid out in unscaled points.
+    fn profile_env(mut e: Env) -> Env {
+        e.size.w *= crate::desk::BASE_FACTOR;
+        e.size.h *= crate::desk::BASE_FACTOR;
+        e.scale /= crate::desk::BASE_FACTOR;
+        e.window_nav = false;
+        // The mini player never stands over the profile.
+        e.foot = 0.0;
+        e
+    }
+
+    /// The window strip's ground: the sidebar's colour, blending to the profile's own ground in step with the profile's slide
+    /// (and back). Without a sidebar (folded, player, sign-in) it is the app's ground.
+    pub fn strip_tint(&self) -> swiftly_render::Color {
+        use swiftly_design::tokens_generated::color as tok;
+        let ground = swiftly_ui::components::color(tok::SURFACE_BASE);
+        let side_up = self.env.idiom == swiftly_ui::Idiom::Desktop
+            && !self.first_run()
+            && crate::sidebar_width::width() > 0.0;
+        let side = if side_up {
+            swiftly_ui::components::color(tok::SURFACE_CONTROL)
+        } else {
+            ground
+        };
+        if self.player.is_some() {
+            return ground;
+        }
+        // "Wer schaut?" covers the sidebar too, and gives it back as its ground dissolves.
+        let who = self.who.as_ref().map_or(0.0, |w| w.ground_left());
+        let t = self.profile_p.max(who).clamp(0.0, 1.0);
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        swiftly_render::Color::new(
+            mix(side.r, ground.r),
+            mix(side.g, ground.g),
+            mix(side.b, ground.b),
+            1.0,
+        )
+    }
+
+    /// Whether "Anfragen" is the section in front: its page, or a title opened from it. A page over another section or
+    /// over the profile belongs to that one.
+    fn requests_in_front(&self) -> bool {
+        self.player.is_none()
+            && self
+                .top
+                .iter()
+                .chain(self.under.iter().rev())
+                .find_map(|t| match t {
+                    Top::Page(p) if p.is_root() => Some(true),
+                    Top::Downloads(d) if d.is_sheet_only() => None,
+                    // The profile cover slides over the page that stays selected behind it.
+                    Top::Settings(_) if self.desktop_profile_cover() => None,
+                    Top::Downloads(_) | Top::Live(_) | Top::Settings(_) | Top::Login(_) => {
+                        Some(false)
+                    }
+                    Top::Detail(_) | Top::Series(_) | Top::Page(_) => None,
+                })
+                .unwrap_or(false)
+    }
+
+    fn desktop_profile_cover(&self) -> bool {
+        self.env.idiom == swiftly_ui::Idiom::Desktop && matches!(self.top, Some(Top::Settings(_)))
+    }
+
+    /// Whether the page in front covers the whole window ([`Self::covers_window`]).
+    fn window_cover(&self) -> bool {
+        self.top.as_ref().is_some_and(|t| self.covers_window(t))
+    }
+
+    /// The profile and the sign-in and account pages opened from inside the app: the Mac hosts them outside `MacScale`, over
+    /// the sidebar. The first start is the app's own root and keeps the scale of the pages.
+    fn covers_window(&self, top: &Top) -> bool {
+        self.env.idiom == swiftly_ui::Idiom::Desktop
+            && match top {
+                Top::Settings(_) => true,
+                Top::Login(_) => !self.nobody_signed_in(),
+                _ => false,
+            }
+    }
+
+    /// The real app without an account: the sign-in is the whole window and there is no sidebar.
+    fn nobody_signed_in(&self) -> bool {
+        self.core.is_some() && self.live.is_none()
+    }
+
+    /// The profile in the stack a sign-in page `top` was opened from: the page stands in its right column, the list beside it.
+    fn place_of(&self, top: &Top) -> Option<usize> {
+        if !matches!(top, Top::Login(_)) || !self.covers_window(top) {
+            return None;
+        }
+        let i = self
+            .under
+            .iter()
+            .rposition(|t| !matches!(t, Top::Login(_)))?;
+        matches!(self.under[i], Top::Settings(_)).then_some(i)
+    }
+
+    /// [`Self::place_of`] the page in front.
+    fn place_below(&self) -> Option<usize> {
+        self.top.as_ref().and_then(|t| self.place_of(t))
+    }
+
+    /// The profile beside the sign-in page in front.
+    fn place_beside(&mut self) -> Option<&mut SettingsScreen> {
+        let i = self.place_below()?;
+        match self.under.get_mut(i) {
+            Some(Top::Settings(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Where the page in front begins in the profile's points: at the right column when the list stands beside it.
+    fn column_x(&self) -> f32 {
+        self.place_below().map_or(0.0, |_| {
+            SettingsScreen::column_left(&Self::profile_env(self.env))
+        })
+    }
+
+    /// Whether the window's `x` is on the profile's list beside the page in front.
+    fn on_place_list(&self, x: f32) -> bool {
+        profile_point(x, 0.0, 0.0).0 < self.column_x()
+    }
+
+    /// The bounds `b` of the covering page in front, in points of the window.
+    fn cover_bounds(&self, mut b: [f32; 4]) -> [f32; 4] {
+        b[0] += self.column_x();
+        profile_bounds(b, self.profile_dy)
+    }
+
+    /// A row of the list beside a sign-in page led on: that page goes and the profile is in front with what the row opened.
+    fn leave_column(&mut self) {
+        if self.place_closing || !self.place_beside().is_some_and(SettingsScreen::take_led_on) {
+            return;
+        }
+        while self.place_below().is_some() {
+            self.finish_pop(false);
+        }
+    }
+
+    /// The environment of the profile's right column.
+    fn column_env(env: Env) -> Env {
+        let mut e = Self::profile_env(env);
+        e.size.w = (e.size.w - SettingsScreen::column_left(&e)).max(1.0);
+        e
+    }
+
+    /// The environment `top` is laid out in, whether it is in front yet or not.
+    fn env_of(&self, top: &Top) -> Env {
+        if self.place_of(top).is_some() {
+            return Self::column_env(self.env);
+        }
+        if self.covers_window(top) {
+            return Self::profile_env(self.env);
+        }
+        if matches!(top, Top::Login(_)) && self.nobody_signed_in() {
+            let mut e = self.env;
+            e.window_nav = false;
+            return e;
+        }
+        self.page_env()
+    }
+
+    /// A point of the window in the page in front.
+    fn cover_point(&self, x: f32, y: f32) -> (f32, f32) {
+        if self.window_cover() {
+            let (x, y) = profile_point(x, y, self.profile_press_dy.unwrap_or(self.profile_dy));
+            (x - self.column_x(), y)
+        } else {
+            (x - self.side(), y)
+        }
+    }
+
+    /// The sidebar folds away and comes back (Ctrl+Shift+S, the Mac's Ctrl-Cmd-S): one shared width, moved once per
+    /// frame, and the pushed pages are laid out again for the column it leaves. The stored state (`macSidebarHidden`) is
+    /// read once when the account is in.
+    fn sync_sidebar(&mut self, now: f64) {
+        use swiftly_settings::KeyValueStore;
+        if !self.side_loaded
+            && let Some(w) = &self.live
+        {
+            self.side_loaded = true;
+            crate::sidebar_width::restore(
+                w.core
+                    .settings
+                    .get_bool(crate::sidebar_width::KEY)
+                    .unwrap_or(false),
+            );
+        }
+        crate::sidebar_width::tick(now);
+        let width = crate::sidebar_width::width();
+        if (width - self.side_seen).abs() > f32::EPSILON {
+            self.side_seen = width;
+            self.set_env(self.env);
+        }
+    }
+
+    /// Start's "Läuft gerade" shelf (`MacLiveNowShelf`): while the server offers Live TV the core's channels are opened
+    /// once for the account (before the Live TV page is ever opened, as the Mac's `LiveTvModel.startObserving` does) and
+    /// the cards read once a second (the time left moves). No Live TV, no cards, no shelf.
+    fn sync_live_shelf(&mut self, now: f64) {
+        let Some(w) = self.live.clone() else {
+            return;
+        };
+        if self.env.idiom != swiftly_ui::Idiom::Desktop
+            || self.player.is_some()
+            || self.live_playing
+            || now - self.shelf_read < 1000.0
+        {
+            return;
+        }
+        self.shelf_read = now;
+        // Catalyst `HomeView.orderedRows`: the row is on Start only while Live TV is on as a feature (`live_row`) and its own
+        // Start switch (`startLive`, default on) is on.
+        let start_switch =
+            {
+                swiftly_settings::Settings::new(crate::settings_screen::Mem::shared(
+                    std::sync::Arc::<swiftly_settings::JsonFileStore>::clone(&w.core.settings),
+                ))
+                .get(&swiftly_settings::keys::START_LIVE)
+            };
+        if self.live_row() == 0 || !start_switch {
+            self.home.set_live_shelf(Vec::new());
+            return;
+        }
+        if let Some(tv) = self.opened_live_tv(now) {
+            self.home.set_live_shelf(tv.shelf());
+        }
+    }
+
+    /// Live TV of the signed-in account with its channels opened once, before the Live TV page is.
+    fn opened_live_tv(&mut self, now: f64) -> Option<Arc<crate::live_tv::LiveTv>> {
+        let tv = self.ensure_live_tv()?;
+        if !self.shelf_opened {
+            tv.open_shelf();
+            self.shelf_opened = true;
+            self.shelf_until = now + 8000.0;
+        }
+        Some(tv)
+    }
+
+    /// The channels of the search page (`SearchView.channels`): read again when the word, the list or the minute changes.
+    fn sync_search_channels(&mut self, now: f64) {
+        if self.live.is_none() {
+            return;
+        }
+        if self.env.idiom != swiftly_ui::Idiom::Desktop
+            || self.tab != 3
+            || self.player.is_some()
+            || self.live_playing
+        {
+            return;
+        }
+        let word = self.search.channel_word();
+        if word.is_empty() || self.live_row() == 0 {
+            self.search_channels_seen = None;
+            self.search.set_channels(Vec::new(), false);
+            return;
+        }
+        let Some(tv) = self.opened_live_tv(now) else {
+            return;
+        };
+        let seen = (word, tv.vm().channels().version(), tv.now_ms() / 60_000);
+        if self.search_channels_seen.as_ref() != Some(&seen) {
+            let (rows, waiting) = crate::live_search::found(&tv, &seen.0);
+            self.search.set_channels(rows, waiting);
+            self.search_channels_seen = Some(seen);
+        }
+    }
+
+    /// The View menu item "Seitenleiste ausblenden / einblenden".
+    fn toggle_sidebar(&mut self, now: f64) -> bool {
+        use swiftly_settings::{KeyValueStore, Value};
+        if self.env.idiom != swiftly_ui::Idiom::Desktop || self.first_run() || self.player.is_some()
+        {
+            return false;
+        }
+        let hidden = crate::sidebar_width::toggle(now, self.env.reduce_motion);
+        if let Some(w) = &self.live {
+            let _ = w
+                .core
+                .settings
+                .set(crate::sidebar_width::KEY, Value::Bool(hidden));
+        }
+        true
     }
 
     /// The window-point frame of the control `key` on the pushed settings or sign-in page (tests).
@@ -596,7 +1148,19 @@ impl Suite {
             Top::Settings(s) => s.frame_of(key),
             Top::Login(l) => l.frame_of(key),
             _ => None,
-        }?;
+        };
+        if f.is_none()
+            && let Some(Top::Settings(s)) = self.place_below().and_then(|i| self.under.get(i))
+        {
+            // A row of the profile's list beside the page (what the page covers is not there).
+            let left = SettingsScreen::column_left(&Self::profile_env(self.env));
+            let f = s.frame_of(key).filter(|f| f[0] + f[2] <= left)?;
+            return Some(profile_bounds(f, self.profile_dy));
+        }
+        let f = f?;
+        if self.window_cover() {
+            return Some(self.cover_bounds(f));
+        }
         Some([f[0] + off, f[1], f[2], f[3]])
     }
 
@@ -635,9 +1199,94 @@ impl Suite {
             crate::settings_run::downloads_on(&*w.core.settings),
         );
         crate::desk::set_mine(watchlist, downloads);
-        if !watchlist && self.tab == 4 && self.player.is_none() {
+        let downloads_open =
+            matches!(&self.top, Some(Top::Downloads(page)) if !page.is_sheet_only());
+        if (!watchlist && self.tab == 4 || !downloads && downloads_open) && self.player.is_none() {
             self.goto_tab(0, now);
         }
+    }
+
+    /// The sidebar's extras follow the app: the "Anfragen" row while Seerr is connected (`model.seerr.connected`) and the
+    /// newest bookmarks under the rows (`SidebarBookmarks`, the first 12 of the Merkliste), read from the Merkliste section
+    /// that is loaded behind the pages.
+    fn sync_side(&mut self) {
+        let connected = self
+            .core
+            .as_ref()
+            .is_some_and(|c| c.seerr_stored().is_some())
+            && !crate::seerr_link::session_refused();
+        crate::desk::set_requests_row(connected);
+        let line = |t: &swiftly_vm::Tile| {
+            let kind = match t.facts.kind.as_deref() {
+                Some("Series") => swiftly_l10n::tr("Serie"),
+                Some("Season") => swiftly_l10n::tr("Staffel"),
+                Some("Episode") => swiftly_l10n::tr("Folge"),
+                Some("BoxSet") => swiftly_l10n::tr("Sammlung"),
+                Some(k) if k.eq_ignore_ascii_case("playlist") => swiftly_l10n::tr("Playlist"),
+                _ => swiftly_l10n::tr("Film"),
+            };
+            match t.facts.year {
+                Some(y) => format!("{kind} \u{b7} {y}"),
+                None => kind.to_owned(),
+            }
+        };
+        let items = self
+            .watch
+            .vm()
+            .grid()
+            .tiles
+            .iter()
+            .take(crate::desk::BOOKMARKS_SHOWN)
+            .map(|t| crate::desk::Bookmark {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                line: line(t),
+                kind: t.facts.kind.clone(),
+                image: t.image.clone(),
+            })
+            .collect();
+        // Catalyst build 61 (`catalyst-filme-offline.png`, `-merkliste-offline.png`, `-livetv-offline.png`): with the server away
+        // the sidebar's Merkliste shows no "Noch nichts gemerkt" line (its list never settles), only the heading.
+        let loaded = !matches!(
+            self.watch.vm().status().status,
+            swiftly_vm::LibraryStatus::Loading | swiftly_vm::LibraryStatus::Offline
+        );
+        crate::desk::set_bookmarks(items, loaded);
+        if let Some((_, tab, depth, _)) = &self.side_mark
+            && (self.tab != *tab || self.top.is_none() || self.under.len() < *depth)
+        {
+            self.side_mark = None;
+            crate::desk::set_mark(None);
+        }
+    }
+
+    /// The bookmark the sidebar asked for opens its title page over the section.
+    fn open_bookmark(&mut self, now: f64) -> bool {
+        let Some(id) = crate::desk::take_bookmark() else {
+            return false;
+        };
+        let tile = self
+            .watch
+            .vm()
+            .grid()
+            .tiles
+            .iter()
+            .find(|t| t.id == id)
+            .cloned();
+        let prev = self.top.take();
+        // Set before the page is built: its top row reads the mark (no back button on a page opened from a bookmark).
+        crate::desk::set_mark(Some(id.clone()));
+        self.push(tile, now);
+        if let Some(prev) = prev {
+            self.under.push(prev);
+        }
+        self.side_mark = Some((
+            id,
+            self.tab,
+            self.under.len(),
+            self.trail[self.tab].len().saturating_sub(1),
+        ));
+        true
     }
 
     /// Start follows its settings while the app runs: a changed row order, hidden row, chosen library, genre chip or
@@ -709,21 +1358,92 @@ impl Suite {
         }
     }
 
+    /// Someone looks at Start: the window is in front, no page, no player and no look on trial lies over it.
+    fn start_seen(&self) -> bool {
+        self.window_front
+            && self.tab == 0
+            && self.top.is_none()
+            && self.player.is_none()
+            && !self.looks_open()
+    }
+
+    /// Tells every open title page whether someone looks at it: only the page on top does, and only without the player,
+    /// a look on trial or another window over it (F-433).
+    fn title_pages_seen(&mut self) {
+        let seen = self.window_front && self.player.is_none() && !self.looks_open();
+        let covered = self.under.iter_mut().chain(self.under_sheet.as_mut());
+        for (page, front) in covered
+            .map(|p| (p, false))
+            .chain(self.top.as_mut().map(|p| (p, seen)))
+        {
+            match page {
+                Top::Detail(d) => d.set_front(front),
+                Top::Series(s) => s.set_front(front),
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn window_inactive(&mut self) {
+        self.snow.focus(false);
+        self.window_front = false;
+        self.home.set_front(false);
+    }
+
     /// The window became the active one again (the Mac refreshes Start on `didBecomeActiveNotification`).
     pub fn window_activated(&mut self) {
+        self.snow.focus(true);
+        self.window_front = true;
         self.start_in_front();
     }
 
     /// The first start of the real app: no account yet, the sign-in page is the whole window (the Mac shows no sidebar,
     /// no account card and no history arrows until someone is signed in).
-    /// The first-start sign-in shows its back chevron (every step but the kind picker, which is the first page).
-    fn first_start_back(&self) -> bool {
-        self.first_run()
-            && matches!(&self.top, Some(Top::Login(l)) if l.step() != crate::login_screen::Step::Kind)
+    fn first_run(&self) -> bool {
+        self.nobody_signed_in() && matches!(self.top, Some(Top::Login(_)))
     }
 
-    fn first_run(&self) -> bool {
-        self.core.is_some() && self.live.is_none() && matches!(self.top, Some(Top::Login(_)))
+    /// Whether the top row (search field and profile picture right of the arrows) is on screen: a root page of a section
+    /// (`navigator.pages(section).isEmpty`); on the Search page the field in it is the live one (the page draws it in the
+    /// row's place, the row draws the picture).
+    fn top_row_shown(&self) -> bool {
+        self.env.idiom == swiftly_ui::Idiom::Desktop
+            && !self.first_run()
+            && self.player.is_none()
+            && !self.who_open()
+            && self.top_is_root()
+    }
+
+    /// Whether nothing is pushed over the section in front: the root page of a tab, or the pages the Mac makes sections of
+    /// their own (Downloads, Live TV, Anfragen); they all carry the top row (`navigator.pages(section).isEmpty`).
+    fn top_is_root(&self) -> bool {
+        // An add sheet is no page: the one under it counts.
+        let page = if self.sheet_floats() {
+            &self.under_sheet
+        } else {
+            &self.top
+        };
+        match page {
+            None => true,
+            Some(Top::Downloads(d)) => d.is_root(),
+            Some(Top::Live(p)) => p.is_root(),
+            Some(Top::Page(p)) => p.is_root(),
+            _ => false,
+        }
+    }
+
+    /// What the top row is under `(x, y)`, while it is shown (tests).
+    #[doc(hidden)]
+    pub fn top_row_hit(&self, x: f32, y: f32) -> Option<crate::desk::TopTap> {
+        self.top_row_shown()
+            .then(|| self.top_row.hit(x, y))
+            .flatten()
+    }
+
+    /// The window-point frames of the top row's field and picture (tests).
+    #[doc(hidden)]
+    pub fn top_row_rects(&self) -> ([f32; 4], [f32; 4]) {
+        self.top_row.rects()
     }
 
     /// Whether the sidebar is on screen (tests).
@@ -787,7 +1507,9 @@ impl Suite {
     }
 
     /// A new window size or scale.
-    pub fn set_env(&mut self, env: Env) {
+    pub fn set_env(&mut self, mut env: Env) {
+        // The window does not know what floats over the pages.
+        env.foot = self.env.foot;
         self.env = env;
         self.home.set_env(env);
         self.movies.set_env(env);
@@ -795,19 +1517,25 @@ impl Suite {
         self.watch.set_env(env);
         self.search.set_env(env);
         self.arrows.set_env(env);
+        self.top_row.set_env(env);
         self.together_ui.set_env(env);
-        self.whats_new.set_env(env);
+        self.whats_new.set_env(Self::profile_env(env));
+        self.elsewhere.page.set_env(env);
         self.report.set_env(env);
         self.delete.set_env(env);
-        self.controls.set_env(env);
+        if let Some(w) = &mut self.who {
+            w.set_env(Self::profile_env(env));
+        }
         // The player covers the whole window (also the sidebar's strip): a window that grows or goes fullscreen relays it out.
         if let Some(p) = &mut self.player {
             p.set_env(env);
         }
         let pe = self.page_env();
-        if let Some(t) = &mut self.top {
-            on_top!(t, s => s.set_env(pe));
+        let front = self.top.as_ref().map(|t| self.env_of(t));
+        if let (Some(t), Some(target)) = (&mut self.top, front) {
+            on_top!(t, s => s.set_env(target));
         }
+        let signed_in = !self.nobody_signed_in();
         for t in self
             .parked
             .iter_mut()
@@ -816,7 +1544,13 @@ impl Suite {
             .chain(self.under.iter_mut())
             .chain(self.parked_under.iter_mut().flatten())
         {
-            on_top!(t, s => s.set_env(pe));
+            let target = match t {
+                _ if env.idiom != swiftly_ui::Idiom::Desktop => pe,
+                Top::Settings(_) => Self::profile_env(env),
+                Top::Login(_) if signed_in => Self::column_env(env),
+                _ => pe,
+            };
+            on_top!(t, s => s.set_env(target));
         }
     }
 
@@ -881,27 +1615,43 @@ impl Suite {
 
     /// After an input: a tapped bar entry switches the tab, a tapped tile pushes its page.
     fn after_base(&mut self, now: f64) {
+        if self.open_bookmark(now) {
+            return;
+        }
         if crate::forms::take_profile() {
             let screen = self.settings_screen();
             self.show(Top::Settings(Box::new(screen)), now);
             return;
         }
         match crate::desk::take_go() {
-            Some(crate::desk::Go::Downloads) if self.top.is_none() => {
-                let screen = self.downloads_page();
-                self.show(Top::Downloads(Box::new(screen)), now);
+            Some(crate::desk::Go::Live) if self.top.is_none() => {
+                self.run_command("cmd.live_tv", now);
                 return;
             }
             Some(crate::desk::Go::Watchlist) => {
                 front!(self, s => s.set_tab(4));
             }
             Some(crate::desk::Go::Offer) => self.badge_tapped(),
+            Some(crate::desk::Go::Requests) => self.open_requests(now),
             _ => {}
         }
-        if self.tab == 0 && self.top.is_none() {
-            for id in self.home.take_rested() {
+        if self.top.is_none() {
+            let rested = match self.tab {
+                0 => self.home.take_rested(),
+                3 => self.search.take_rested(),
+                _ => Vec::new(),
+            };
+            for id in rested {
                 self.prefetch(&id);
             }
+        }
+        if self.tab == 3 && self.top.is_none() {
+            self.search.prefetch_seerr();
+        }
+        // "Abspielen" in the menu of a tile (libraries, search): it starts at once.
+        if let Some(id) = crate::desk::take_play_requests().pop() {
+            self.resume(&id, now);
+            return;
         }
         if self.tab == 0 && self.top.is_none() {
             // The Continue rail resumes at once, like the Mac: no detail page first.
@@ -911,6 +1661,11 @@ impl Suite {
             }
         }
         if self.tab == 0 && self.top.is_none() {
+            // A "Läuft gerade" card: the live player opens tuned to that channel (`model.tune(channel.id)`).
+            if let Some(id) = self.home.take_tuned().pop() {
+                let _ = self.open_live_tv(Some(&id), now);
+                return;
+            }
             let libs = self.home.take_libraries();
             let genres = self.home.take_genres();
             if let Some(w) = self.live.clone() {
@@ -964,9 +1719,7 @@ impl Suite {
         if asked != self.tab {
             let old = self.tab;
             self.leave_section(old);
-            if self.side() > 0.0 && !self.reduce_fade() {
-                self.start_fade(old);
-            }
+            self.enter_section();
             front!(self, s => s.set_tab(old));
             self.tab = asked.min(4);
             if self.tab == 3 {
@@ -1210,10 +1963,11 @@ impl Suite {
         }
     }
 
-    /// The Downloads page when it is in front.
+    /// The Downloads page when it is in front, or the same list in the right column of the profile.
     pub fn downloads(&mut self) -> Option<&mut DownloadsScreen> {
         match &mut self.top {
             Some(Top::Downloads(d)) => Some(d),
+            Some(Top::Settings(s)) => s.downloads_list(),
             _ => None,
         }
     }
@@ -1235,10 +1989,7 @@ impl Suite {
     /// Returns whether it did something.
     pub fn delete_key(&mut self, now: f64) -> bool {
         self.busy_until = self.busy_until.max(now + 2500.0);
-        let done = match &mut self.top {
-            Some(Top::Downloads(d)) if self.player.is_none() => d.delete_key(),
-            _ => false,
-        };
+        let done = self.player.is_none() && self.downloads().is_some_and(|d| d.delete_key());
         if done {
             self.after_top();
         }
@@ -1262,15 +2013,22 @@ impl Suite {
         }
     }
 
-    /// A download button on Detail or Series asks for the add popover or the season sheet. The Downloads page takes
-    /// it; when it is not in front it is pushed first (a title page in front is replaced by it, as a form page
-    /// replaces another one). The series page's "Laden" builds the season request from live data (`pump_season_read`, `live_downloads::SeasonRead`),
+    /// Whether the add sheet floats over a page or a tab (the Downloads screen in front draws nothing else).
+    fn sheet_floats(&self) -> bool {
+        matches!(&self.top, Some(Top::Downloads(d)) if d.is_sheet_only())
+    }
+
+    /// A download button or a tile menu's "Laden" asks for the add popover or the season sheet. It floats over whatever is in
+    /// front, a tab too (`MainView.swift`, `tileRequest.load`): the Downloads page never opens for it. The series page's "Laden" builds the season request from live data (`pump_season_read`, `live_downloads::SeasonRead`),
     /// which answers the season reads through [`Suite::season_pending`], [`Suite::season_loaded`] and [`Suite::season_finished`].
     pub fn request_load(&mut self, request: crate::load_sheets::LoadRequest, now: f64) {
         self.busy_until = self.busy_until.max(now + 2500.0);
-        if matches!(self.top, Some(Top::Detail(_) | Top::Series(_))) {
-            // A title page stays on screen: the sheet floats over it (the Mac's popover under the button) and the
-            // Downloads page is never shown. The screen only keeps the sheet's state and input.
+        if !matches!(
+            self.top,
+            Some(Top::Downloads(_) | Top::Settings(_) | Top::Login(_))
+        ) {
+            // The page stays on screen: the sheet floats over it (the Mac's popover under the button). The screen only
+            // keeps the sheet's state and input.
             let mut screen = self.downloads_page();
             screen.set_sheet_only(true);
             let pe = self.page_env();
@@ -1283,6 +2041,10 @@ impl Suite {
             let screen = self.downloads_page();
             self.show(Top::Downloads(Box::new(screen)), now);
         }
+        let request = match &self.live {
+            Some(w) if !w.smaller_versions() => request.original_only(),
+            _ => request,
+        };
         if let Some(Top::Downloads(d)) = &mut self.top {
             d.request_load(request);
         }
@@ -1325,46 +2087,49 @@ impl Suite {
         matches!(&self.top, Some(Top::Downloads(d)) if d.load_open())
     }
 
-    /// Starts the account switch stage: the profile picture of `name` flies from the middle of the window to its slot in
-    /// the top strip. With `key` the account becomes active (and the tabs reload) when the picture has flown, at
-    /// `SwitchStage::change_at`; without it only the stage plays.
-    pub fn begin_switch_stage(&mut self, name: &str, key: Option<String>, now: f64) {
+    /// Starts the account switch (`AccountSwitchTransition.start` without a `curve`): the page in front slides out as a still
+    /// picture over the emptied stack; nothing flies, so the account's name is not drawn. With `key` the account becomes
+    /// active (and the tabs reload) while the picture is on its way out; without it only the stage plays.
+    pub fn begin_switch_stage(&mut self, _name: &str, key: Option<String>, now: f64) {
         self.busy_until = self.busy_until.max(now + 2500.0);
-        let size = 120.0;
-        let from = (self.env.size.w / 2.0, self.env.size.h / 2.0);
-        let to = (self.env.size.w - 36.0, 26.0);
-        let stage = crate::switch_stage::SwitchStage::new(from, size, to, self.env.reduce_motion);
+        let reduce = self.env.reduce_motion;
+        let still = self
+            .recede
+            .last_page()
+            .map(|list| crate::switch_stage::Still::new(list.clone(), reduce));
         if key.is_some() {
+            // The stack is emptied at once, under the still picture (`emptyStack`).
+            self.top = None;
+            self.slide = None;
+            self.form = None;
+            self.under.clear();
+            self.trail[self.tab].clear();
+            self.panel_closing = false;
+            self.sliding_out = false;
             // The old account's rows leave on the tap (`AccountRowsOut`); the new ones come in at the change.
             self.home.begin_rail_out();
         }
-        let initial = name.chars().find(|c| c.is_alphanumeric()).unwrap_or('?');
-        // The new account's picture (`userImageURL(for:)`), the initial only while there is none.
-        let picture = self.core.as_ref().and_then(|core| {
-            let key = key.clone().or_else(|| {
-                core.accounts_list()
-                    .into_iter()
-                    .find(|e| e.name == name)
-                    .map(|e| e.key)
-            })?;
-            core.avatar_address(&key)
-        });
-        let slot = crate::hub::HubSlot::default();
-        if let Some(hub) = &self.hub {
-            crate::hub::HubSlotExt::attach(&slot, Rc::clone(hub));
-        }
-        let screen = crate::switch_stage::StageScreen::with_picture(
-            self.env,
-            self.cx.clone(),
-            stage,
-            initial,
-            slot,
-            picture,
-        );
         self.stage = Some(RunningStage {
-            screen,
+            still,
             pending: key,
+            since: None,
         });
+    }
+
+    /// The accounts the Seerr desks speak for: Start, search, and "Problem melden" with "Löschen" (tests).
+    #[doc(hidden)]
+    pub fn seerr_accounts(&self) -> [Option<String>; 3] {
+        [
+            self.home.seerr_account(),
+            self.search.seerr_account(),
+            self.report_desk.as_ref().and_then(|d| d.account_key()),
+        ]
+    }
+
+    /// The Live TV the page of the sidebar opens (tests).
+    #[doc(hidden)]
+    pub fn live_tv_in_use(&mut self) -> Option<Arc<crate::live_tv::LiveTv>> {
+        self.ensure_live_tv()
     }
 
     /// Server pictures currently placed in the live app's picture region (tests).
@@ -1372,9 +2137,72 @@ impl Suite {
         self.hub.as_ref().map_or(0, |h| h.placed())
     }
 
+    /// Whether Start has its Seerr rows (tests).
+    pub fn start_has_seerr(&self) -> bool {
+        self.home.has_seerr()
+    }
+
     /// Whether the account switch stage is running.
     pub fn switch_stage_running(&self) -> bool {
         self.stage.is_some()
+    }
+
+    /// Whether a switch is still to come. A stage whose switch is done only slides the old page away: after a switch that could
+    /// not be written the accounts page is up again by then, and a row picked on it counts.
+    fn switch_pending(&self) -> bool {
+        self.stage.as_ref().is_some_and(|s| s.pending.is_some())
+    }
+
+    /// The accounts in front. On the desktop that is "Konto" of the profile (`ProfileView`), with the sentence about the
+    /// servers that need a new sign-in under their rows; an open profile only turns to it. The other forms have a page.
+    fn show_accounts(&mut self, now: f64) {
+        if self.env.idiom != swiftly_ui::Idiom::Desktop {
+            let screen = match &self.core {
+                Some(core) if self.live.is_some() => {
+                    accounts_screen(self.env, self.cx.clone(), core)
+                }
+                _ => LoginScreen::new(self.env, self.cx.clone(), Start::Accounts),
+            };
+            self.show(Top::Login(Box::new(screen)), now);
+            return;
+        }
+        if let Some(Top::Settings(s)) = &mut self.top
+            && s.is_open()
+        {
+            s.show_account();
+            return;
+        }
+        let mut screen = self.settings_screen();
+        if let Some(core) = &self.core {
+            screen.set_sign_in_notice(core.sign_in_notice());
+        }
+        self.show(Top::Settings(Box::new(screen)), now);
+    }
+
+    /// The sign-out or the switch could not be written: nothing changed, and the app says so over the accounts.
+    fn say_accounts_unchanged(&mut self, core: &crate::live::Core) {
+        let tr = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
+        self.accounts_say(
+            core,
+            &swiftly_l10n::error_text::account_change_not_saved(&tr),
+        );
+    }
+
+    /// The accounts in front with `text`: in the strip over the profile on the desktop, else above the list of the accounts
+    /// page. Over the profile page back leads to that.
+    fn accounts_say(&mut self, core: &crate::live::Core, text: &str) {
+        if self.env.idiom == swiftly_ui::Idiom::Desktop {
+            let now = self.clock;
+            self.show_accounts(now);
+            self.show_hint(text, now);
+            return;
+        }
+        let page = accounts_screen(self.env, self.cx.clone(), core).with_notice(text);
+        let profile = matches!(self.top, Some(Top::Settings(_)));
+        let under = if profile { self.top.take() } else { None };
+        let now = self.clock;
+        self.show(Top::Login(Box::new(page)), now);
+        self.under.extend(under);
     }
 
     /// Advances the stage to `now`: switches the account at its change time and draws it over `list`. True while it runs.
@@ -1382,21 +2210,23 @@ impl Suite {
         let Some(run) = &mut self.stage else {
             return false;
         };
-        let over = run.screen.frame(now);
-        let t = run.screen.elapsed(now);
-        let (change, finished) = (
-            run.screen.stage().change_at(),
-            run.screen.stage().finished(t),
-        );
+        let t = (now - *run.since.get_or_insert(now)).max(0.0) / 1000.0;
+        let change = crate::switch_stage::Still::change_at(self.env.reduce_motion);
+        // The page that was left lies over everything.
+        if run.still.as_ref().is_some_and(|s| s.finished(t)) {
+            run.still = None;
+        }
+        if let Some(still) = &run.still {
+            list.append_shifted(&still.frame(t), 0.0);
+        }
         let key = if t >= change {
             run.pending.take()
         } else {
             None
         };
+        let finished = run.still.is_none() && t >= change;
         if finished {
             self.stage = None;
-        } else {
-            list.append_shifted(&over, 0.0);
         }
         if let (Some(key), Some(core)) = (key, self.core.clone()) {
             if core.switch_account(&key) {
@@ -1404,6 +2234,7 @@ impl Suite {
                 self.home.begin_rail_stagger();
             } else {
                 self.home.end_rail_out();
+                self.say_accounts_unchanged(&core);
             }
         }
         !finished
@@ -1483,12 +2314,21 @@ impl Suite {
                     })
                     .collect(),
             );
+            screen.set_sign_in_rows(broken_rows(core));
             screen.set_pictures(
                 core.accounts_list()
                     .iter()
                     .map(|e| core.avatar_address(&e.key))
                     .collect(),
             );
+        }
+        #[cfg(feature = "share")]
+        if let (Some(core), true) = (&self.core, self.live.is_some()) {
+            screen = screen
+                .with_connect(Box::new(crate::share_link::LiveConnect::new(Arc::clone(
+                    core,
+                ))))
+                .with_give(Box::new(crate::share_give::LiveGive::new(Arc::clone(core))));
         }
         if let Some(w) = &self.live {
             screen = screen.with_images(Rc::clone(&w.hub));
@@ -1499,8 +2339,8 @@ impl Suite {
         screen
     }
 
-    /// A sidebar tap while a panel is open: the panel slides out to the right and the page asked for (or the one behind)
-    /// travels in from the left. The page change happens now; the panel stays on top until it has left.
+    /// A sidebar tap while a panel is open: the panel leaves (the profile sinks, the accounts page fades) over the page asked
+    /// for (or the one behind). The page change happens now; the panel stays on top until it has left.
     fn close_panel_for(&mut self, page: Option<crate::nav_machine::Page>, now: f64) {
         use crate::nav_machine::{Event, Page};
         let event = page.map_or(Event::ClosePanel, Event::Select);
@@ -1523,8 +2363,7 @@ impl Suite {
                     self.attach_seerr();
                 }
                 self.seen[self.tab] = front!(self, s => s.opened().len());
-                self.fade = None;
-                self.gone_page = None;
+                self.enter_section();
                 self.start_in_front();
                 self.focus_search_on_open();
             }
@@ -1542,7 +2381,13 @@ impl Suite {
         }
     }
 
+    /// Whether a form page comes and goes in place, with [`TitleFade`]: the sign-in and accounts page of the desktop.
+    fn stands_at_once(&self, top: &Top) -> bool {
+        self.env.idiom == swiftly_ui::Idiom::Desktop && matches!(top, Top::Login(_))
+    }
+
     fn show(&mut self, mut top: Top, now: f64) {
+        self.cancel_top_search();
         match &top {
             Top::Settings(_) | Top::Login(_) => {
                 // A form page that replaces another one takes its record.
@@ -1558,26 +2403,53 @@ impl Suite {
             }
             _ => {}
         }
+        let profile_cover =
+            self.env.idiom == swiftly_ui::Idiom::Desktop && matches!(top, Top::Settings(_));
         {
-            let pe = self.page_env();
+            // By the page that comes, not by the one it leaves: with the old one gone the sign-in of the first start got the
+            // width beside a sidebar that is not there.
+            let pe = self.env_of(&top);
+            let cover = self.covers_window(&top);
+            if cover {
+                self.profile_dy = 0.0;
+                self.profile_press_dy = None;
+            }
+            if let Top::Login(l) = &mut top {
+                l.set_cover(cover);
+            }
             on_top!(&mut top, s => s.set_env(pe));
             on_top!(&mut top, s => s.open(now));
         }
-        // A form page pushed over a base page slides in like a title page (the base page moves back); a form page that
-        // replaces another one takes its place at once.
-        // Downloads is a page of the sidebar: no slide, its content cross fades in.
-        let panel = !matches!(top, Top::Downloads(_));
-        if self.top.is_none() && panel {
-            let mut nav = Nav::new(0_u8, NavStyle::for_idiom(self.env.idiom));
+        // Sidebar destinations change section in place. On the desktop only the profile's cover travels, from below; the
+        // sign-in and accounts page stands at once like every page over a section.
+        let panel = !matches!(top, Top::Downloads(_) | Top::Live(_));
+        self.form = self.stands_at_once(&top).then(TitleFade::standing);
+        if self.top.is_none() && panel && self.form.is_none() {
+            let style = if profile_cover {
+                NavStyle::Touch
+            } else {
+                NavStyle::for_idiom(self.env.idiom)
+            };
+            let mut nav = Nav::new(0_u8, style);
+            nav.set_reduce_motion(self.env.reduce_motion);
             nav.push(1, now);
             self.slide = Some(nav);
         } else {
             self.slide = None;
         }
-        self.page_fade = (!panel && !self.reduce_fade()).then_some(now);
+        // MainView.swift (Catalyst 59c74f5e8): the outgoing section stops
+        // drawing immediately. Mixing Live TV over the library leaks its filters.
+        if matches!(&top, Top::Live(_)) || matches!(&top, Top::Downloads(d) if !d.is_sheet_only()) {
+            self.enter_section();
+        }
         self.panel_closing = false;
         self.sliding_out = false;
+        self.place_closing = false;
         self.top = Some(top);
+        // The row that opened the page has led where it leads.
+        if let Some(s) = self.place_beside() {
+            let _ = s.take_led_on();
+        }
         self.pushes += 1;
     }
 
@@ -1625,7 +2497,9 @@ impl Suite {
         let hub = self.hub.clone();
         let mut sign_out = false;
         let mut looks_wanted = false;
+        let mut whats_new = false;
         let mut live_edit = false;
+        let mut list_wanted = false;
         if let Some(Top::Settings(s)) = &mut self.top {
             for e in s.take_effects() {
                 crate::effects::post(e);
@@ -1633,6 +2507,11 @@ impl Suite {
         }
         let next = match &mut self.top {
             Some(Top::Settings(s)) => s.take_dest().and_then(|d| match d {
+                // The list stands in the profile's right column (`ProfileColumnPage.downloads`), the profile stays.
+                Dest::Downloads if env.idiom == swiftly_ui::Idiom::Desktop => {
+                    list_wanted = true;
+                    None
+                }
                 Dest::Downloads => Some(Top::Downloads(Box::new(match (&live, &self.live) {
                     (Some(core), Some(w)) => DownloadsScreen::over(
                         env,
@@ -1657,11 +2536,29 @@ impl Suite {
                     ),
                     None => LoginScreen::new(env, cx, Start::AddKind),
                 }))),
+                Dest::AddAccount => Some(Top::Login(Box::new(match &live {
+                    Some(core) => with_hub(
+                        LoginScreen::live(env, cx, core.sign_in_backend())
+                            .into_entry(add_account_entry(core.account())),
+                        &hub,
+                    ),
+                    None => LoginScreen::new(env, cx, Start::AddKind),
+                }))),
+                Dest::SignInAgain(key) => live.as_ref().map(|core| {
+                    Top::Login(Box::new(with_hub(
+                        sign_in_again_screen(env, cx, core, &key),
+                        &hub,
+                    )))
+                }),
                 // The Support sheet is the host's (`SupportModel.open`).
                 Dest::Support => None,
                 // The looks panel comes up over Start once the page above it has slid away (`openLooksOnHome`).
                 Dest::Looks => {
                     looks_wanted = true;
+                    None
+                }
+                Dest::WhatsNew => {
+                    whats_new = true;
                     None
                 }
                 Dest::SignOut => {
@@ -1676,19 +2573,18 @@ impl Suite {
             }),
             Some(Top::Login(l)) => {
                 // A greyed "Neu anmelden nötig" row opens that server's sign-in directly (u7-1b).
-                let again = l.take_sign_in_again();
+                let again = l.take_sign_in_again().and(l.take_sign_in_row());
                 // Also with nobody signed in: the accounts page of "an account needs sign-in" has no live app behind it.
                 let sign_in_core = self.core.clone();
                 (l.add_server() || again.is_some()).then(|| {
                     Top::Login(Box::new(match &sign_in_core {
                         Some(core) => {
-                            let mut s =
-                                LoginScreen::live(env, cx, core.sign_in_backend()).into_add();
-                            if let Some(kind) = again {
-                                // The refused account's address is filled in, as the core kept it (u7-5 prefill).
-                                let address = core.sign_in_address(login_kind_to_server(kind));
-                                s.start_kind_at(kind, address.as_deref());
-                            }
+                            let s = match again {
+                                None => {
+                                    LoginScreen::live(env, cx, core.sign_in_backend()).into_add()
+                                }
+                                Some(key) => sign_in_again_screen(env, cx, core, &key),
+                            };
                             with_hub(s, &hub)
                         }
                         None => LoginScreen::new(env, cx, Start::AddKind),
@@ -1698,13 +2594,19 @@ impl Suite {
             _ => None,
         };
         if let Some(t) = next {
-            if matches!(self.top, Some(Top::Settings(_))) && matches!(t, Top::Login(_)) {
-                // The account pages are pushed over the profile page (the Mac's navigation stack): it stays drawn
-                // below while they slide in and is where back leads.
+            // The account pages are pushed over the profile page (the Mac's navigation stack): it stays drawn below while
+            // they slide in and is where back leads. With nobody signed in back leads to the welcome page the same way.
+            let pushed = match &self.top {
+                Some(Top::Settings(_)) => true,
+                Some(Top::Login(_)) => self.live.is_none(),
+                _ => false,
+            };
+            if pushed && matches!(t, Top::Login(_)) {
+                // First what is left: the page is laid out in the column of the profile under it.
                 let prev = self.top.take();
+                self.under.extend(prev);
                 let now = self.clock;
                 self.show(t, now);
-                self.under.extend(prev);
             } else {
                 self.show(t, 0.0);
             }
@@ -1717,9 +2619,28 @@ impl Suite {
                 p.open_edit();
             }
         }
+        if list_wanted {
+            let list = self.downloads_page();
+            if let Some(Top::Settings(s)) = &mut self.top {
+                s.set_downloads_list(list);
+            }
+        }
+        if whats_new {
+            self.show_whats_new();
+        }
         if looks_wanted {
             let now = self.clock;
             self.pop_to_root(now);
+            // The profile place sheds a sub page first: ask until it is closed, so the panel opens over Start and not over the
+            // profile (`GiftFlow.openLooksOnHome`: `goHome()` first; reference is now Catalyst build 61: `catalyst-set-looks.png`).
+            if let Some(t) = &mut self.top {
+                for _ in 0..4 {
+                    if !on_top!(t, s => s.is_open()) {
+                        break;
+                    }
+                    on_top!(t, s => s.back(now));
+                }
+            }
             self.goto_tab(0, now);
             self.looks_at = Some(now + 320.0);
         }
@@ -1727,8 +2648,11 @@ impl Suite {
             && let Some(core) = live
             && let Some(e) = core.active_entry()
         {
-            core.sign_out_account(&e.key);
-            self.reload_live();
+            if core.sign_out_account(&e.key) {
+                self.reload_live();
+            } else {
+                self.say_accounts_unchanged(&core);
+            }
         }
     }
 
@@ -1747,8 +2671,13 @@ impl Suite {
             }
         }
         self.slide = None;
+        self.form = None;
         self.top = None;
         self.panel_closing = false;
+        if std::mem::take(&mut self.place_closing) {
+            self.under
+                .retain(|t| !matches!(t, Top::Settings(_) | Top::Login(_)));
+        }
         if self.after_panel.take() == Some(crate::nav_machine::Page::Downloads) {
             let now = self.clock;
             let screen = self.downloads_page();
@@ -1756,7 +2685,9 @@ impl Suite {
         } else if let Some(prev) = self.under.pop() {
             // Back from a person page leads to the title page it was opened from (the Mac's navigation stack); back
             // from the account pages leads to the profile page, which is a panel and rests at the end of its slide.
-            if matches!(prev, Top::Settings(_) | Top::Login(_)) {
+            if self.stands_at_once(&prev) {
+                self.form = Some(TitleFade::standing());
+            } else if matches!(prev, Top::Settings(_) | Top::Login(_)) {
                 let mut nav = Nav::new(0_u8, NavStyle::for_idiom(self.env.idiom));
                 nav.push(1, self.clock - 10_000.0);
                 nav.update(self.clock);
@@ -1769,7 +2700,27 @@ impl Suite {
         }
     }
 
-    /// A page that is closing (`is_open` false, still sliding out): a click now belongs to what is behind it.
+    /// The X on a sign-in page in the profile's right column closes the whole place: the list and the page slide down
+    /// together like the profile's cover, and [`Self::finish_pop`] takes the profile off the stack with the page.
+    fn close_place(&mut self) {
+        let asked = match &mut self.top {
+            Some(Top::Login(l)) => l.take_close_place(),
+            _ => false,
+        };
+        if !asked {
+            return;
+        }
+        self.place_closing = true;
+        let mut nav = Nav::new(0_u8, NavStyle::Touch);
+        nav.set_reduce_motion(self.env.reduce_motion);
+        nav.push(1, self.clock - 10_000.0);
+        nav.update(self.clock);
+        self.slide = Some(nav);
+        self.form = None;
+        self.sliding_out = false;
+    }
+
+    /// A page that is closing (`is_open` false, still on its way out): a click now belongs to what is behind it.
     fn top_closing(&self) -> bool {
         matches!(
             &self.top,
@@ -1781,7 +2732,9 @@ impl Suite {
     }
 
     fn after_top(&mut self) {
+        self.leave_column();
         self.follow();
+        self.close_place();
         // The sign-in asks the system for the clipboard (Quick Connect code) and the browser (Plex).
         if let Some(Top::Login(l)) = &mut self.top {
             if let Some(text) = l.take_copy() {
@@ -1802,7 +2755,7 @@ impl Suite {
             // Picking the account that is already active changes nothing.
             if let Some((key, name)) = entry
                 && !core.active_entry().is_some_and(|a| a.key == key)
-                && self.stage.is_none()
+                && !self.switch_pending()
             {
                 let now = self.clock;
                 self.begin_switch_stage(&name, Some(key), now);
@@ -1822,7 +2775,7 @@ impl Suite {
                     l.clear_switched();
                 }
                 // Picking the account that is already active changes nothing.
-                if !core.active_entry().is_some_and(|a| a.key == key) && self.stage.is_none() {
+                if !core.active_entry().is_some_and(|a| a.key == key) && !self.switch_pending() {
                     let now = self.clock;
                     self.begin_switch_stage(&name, Some(key), now);
                 }
@@ -1830,18 +2783,14 @@ impl Suite {
             }
         }
         // The server refused the active token (start check or the first 401 on any page): the account is dropped, the
-        // server is listed as "Neu anmelden nötig" and the accounts page opens with the notice (u7-5b).
+        // server is listed as "Neu anmelden nötig" and the accounts open with the notice (u7-5b).
         if let Some(core) = self.core.clone()
             && self.live.is_some()
             && core.take_revoked()
         {
             self.reload_live();
             if self.live.is_some() {
-                self.top = Some(Top::Login(Box::new(accounts_screen(
-                    self.env,
-                    self.cx.clone(),
-                    &core,
-                ))));
+                self.show_accounts(self.clock);
             }
             return;
         }
@@ -1851,8 +2800,9 @@ impl Suite {
             && let Some(e) = core.accounts_list().get(i).cloned()
         {
             let was_active = e.active;
-            core.sign_out_account(&e.key);
-            if was_active {
+            if !core.sign_out_account(&e.key) {
+                self.say_accounts_unchanged(&core);
+            } else if was_active {
                 self.reload_live();
             } else {
                 self.top = Some(Top::Login(Box::new(accounts_screen(
@@ -1863,15 +2813,41 @@ impl Suite {
             }
             return;
         }
-        if self.core.is_some()
-            && matches!(&self.top, Some(Top::Login(l)) if l.signed_in().is_some())
+        if let (Some(core), Some(Top::Login(l))) = (&self.core, &self.top)
+            && l.signed_in().is_some()
         {
+            // Signed in through the row of a refused server: that row is done, also at a new address.
+            if let Some((kind, address)) = l.refused() {
+                core.forget_sign_in(*kind, address);
+            }
             self.reload_live();
             return;
         }
         if let Some(t) = &self.top {
-            let moving = self.slide.as_ref().is_some_and(Nav::is_animating);
-            let gone = on_top!(t, s => !s.is_open() && !s.wants_frame()) && !moving;
+            // The profile can close on mouse-up, before the next frame has
+            // reversed its cover transition. Keep it until that pop has run.
+            let profile =
+                self.desktop_profile_cover() || self.window_cover() && self.slide.is_some();
+            // The suite moves these two itself: once their way out has run they are gone.
+            let form = self.form.as_ref().filter(|_| matches!(t, Top::Login(_)));
+            let own = profile || form.is_some();
+            let moving = self
+                .slide
+                .as_ref()
+                .is_some_and(|nav| nav.is_animating() || (profile && !self.sliding_out))
+                || form.is_some_and(|f| f.open || f.moving);
+            // The desktop cover owns the whole transition. Once it is offscreen,
+            // pending input or shared image loads must not keep an invisible form
+            // in front of the toolbar. Other pages can still animate internally.
+            // A title page or a page like Anfragen counts its own motion only: `wants_frame` is also true while any picture
+            // of the window loads, and the page that left lay in front unseen for that long and took the clicks.
+            let gone = !moving
+                && match t {
+                    Top::Detail(s) => !s.is_open() && !s.slides(),
+                    Top::Series(s) => !s.is_open() && !s.slides(),
+                    Top::Page(s) => !s.is_open() && !s.slides(),
+                    _ => on_top!(t, s => !s.is_open() && (own || !s.wants_frame())),
+                };
             let was_downloads = matches!(t, Top::Downloads(_));
             if gone {
                 self.finish_pop(was_downloads);
@@ -1888,6 +2864,11 @@ impl Suite {
             && self.player.is_none()
     }
 
+    /// (pending, failed) picture loads of the app's hub (render scripts: `wait-images`).
+    pub fn image_counts(&self) -> (usize, usize) {
+        self.hub.as_ref().map_or((0, 0), |h| h.image_counts())
+    }
+
     /// Fills the rest of the image page with grey blocks, as a long session of posters and icons does (live checks:
     /// `--script` step `fill-images`). Returns how many blocks fitted.
     pub fn fill_image_page(&self) -> usize {
@@ -1901,9 +2882,23 @@ impl Suite {
             .sum()
     }
 
+    /// Whether the player still fades in or out over the page (tests).
+    pub fn player_fading(&self) -> bool {
+        self.recede.moving()
+    }
+
     /// Whether the player is open over the app.
     pub fn player_open(&self) -> bool {
         self.player.is_some()
+    }
+
+    /// How much of the player the last frame showed (0 to 1): it fades over the page on the desktop only.
+    pub fn player_shown(&self) -> f32 {
+        if self.env.idiom == swiftly_ui::Idiom::Desktop {
+            self.recede.shown()
+        } else {
+            f32::from(u8::from(self.player_open()))
+        }
     }
 
     /// What the system's media widgets show (`None` when no player plays).
@@ -1966,6 +2961,7 @@ impl Suite {
 
     /// The window fullscreen state for the player's button glyph and Esc.
     pub fn player_set_fullscreen(&mut self, on: bool) {
+        self.elsewhere.page.set_fullscreen(on);
         if let Some(p) = &mut self.player {
             p.set_fullscreen(on);
         }
@@ -1976,6 +2972,19 @@ impl Suite {
         self.player
             .as_mut()
             .is_some_and(|p| p.take_fullscreen_request())
+            || self.elsewhere.page.take_fullscreen_request()
+    }
+
+    /// Whether the player of another device's playback is over the window: it takes every click and key.
+    pub fn remote_front(&self) -> bool {
+        self.player.is_none() && self.elsewhere.page.open()
+    }
+
+    /// Whether the page in front carries the mini player of another device's playback: a root page, not the Search one.
+    /// Downloads in edit mode has its own button there ("2 entfernen"), and the mini player would lie over it.
+    fn elsewhere_shown(&self) -> bool {
+        let editing = matches!(&self.top, Some(Top::Downloads(d)) if d.editing());
+        self.top_row_shown() && !self.has_live_search() && !editing
     }
 
     /// A redraw that reuses the last built interface: the open player hands over its newest video picture.
@@ -2020,24 +3029,14 @@ impl Suite {
             Some(Top::Page(d)) => (d.log().len(), d.log().last().cloned()),
             _ => return,
         };
+        self.start_asked_play(now);
         if self.logged.0 != self.pushes {
             self.logged = (self.pushes, 0);
         }
         if n > self.logged.1 {
             self.logged.1 = n;
-            if self.live.is_some() {
-                let req = match &mut self.top {
-                    Some(Top::Detail(d)) => d.take_play(),
-                    Some(Top::Series(d)) => d.take_play(),
-                    Some(Top::Page(d)) => d.take_play(),
-                    _ => None,
-                };
-                if let (Some(req), Some(w)) = (req, &self.live) {
-                    self.last_play = Some(req.clone());
-                    self.starting = Some(w.core.prepare_play(&w.account, req));
-                    self.busy_until = now + 30_000.0;
-                }
-            } else if last.is_some_and(|l| l.starts_with("play") || l.starts_with("start version"))
+            if self.live.is_none()
+                && last.is_some_and(|l| l.starts_with("play") || l.starts_with("start version"))
             {
                 self.player = Some(Box::new(PlayerScreen::new(
                     self.env,
@@ -2046,6 +3045,23 @@ impl Suite {
                     now,
                 )));
             }
+        }
+    }
+
+    /// Starts the title the page in front asks to play. Also once per frame: an answer the page waits for ("Zufällig
+    /// abspielen" reads the episodes first) comes between two presses, and the request stayed there until the next one.
+    fn start_asked_play(&mut self, now: f64) {
+        let Some(w) = self.live.clone() else { return };
+        let req = match &mut self.top {
+            Some(Top::Detail(d)) => d.take_play(),
+            Some(Top::Series(d)) => d.take_play(),
+            Some(Top::Page(d)) => d.take_play(),
+            _ => None,
+        };
+        if let Some(req) = req {
+            self.last_play = Some(req.clone());
+            self.starting = Some(w.core.prepare_play(&w.account, req));
+            self.busy_until = now + 30_000.0;
         }
     }
 
@@ -2075,8 +3091,10 @@ impl Suite {
     /// its block when `connected` changes). One lookup in the settings map per frame.
     fn sync_seerr_home(&mut self) {
         let Some(core) = &self.core else { return };
-        let stored = core.seerr_stored().is_some();
-        if stored && !self.home.has_seerr() {
+        let stored = core.seerr_stored().is_some() && !crate::seerr_link::session_refused();
+        // Read after the session: one the settings sync just brought waits until it is decided whether it moves to https.
+        let undecided = core.seerr_start.undecided();
+        if stored && !undecided && !self.home.has_seerr() {
             self.attach_seerr();
         } else if !stored && self.home.has_seerr() {
             self.home.clear_seerr();
@@ -2105,6 +3123,10 @@ impl Suite {
         };
         let hit = match &mut self.top {
             Some(Top::Page(p)) => p.take_seerr(),
+            Some(Top::Series(s)) => s.take_seerr(),
+            Some(Top::Detail(d)) => d.take_seerr(),
+            // A row of the "Verwaltung" column of the profile place.
+            Some(Top::Settings(s)) => s.embedded_page().and_then(|p| p.take_seerr()),
             None if self.tab == 3 => self.search.take_seerr(),
             None if self.tab == 0 => self.home.take_seerr(),
             _ => None,
@@ -2112,6 +3134,21 @@ impl Suite {
         let Some(w) = self.live.clone() else {
             return;
         };
+        if let (Some(route), Some(Top::Settings(s))) = (route, &mut self.top) {
+            // "Verwaltung" of the profile place: Anfragen and Meldungen stand in the place's right column beside the
+            // list (Catalyst `ManagementHubView` in `PadProfile`), not as a page pushed over it.
+            let page = match route {
+                SeerrRoute::Requests => PageScreen::requests_live(self.env, self.cx.clone(), &w),
+                SeerrRoute::Admin => PageScreen::admin_live(self.env, self.cx.clone(), &w),
+                SeerrRoute::Issues => {
+                    PageScreen::admin_live_on(self.env, self.cx.clone(), &w, true)
+                }
+            };
+            if let Some(page) = page {
+                s.set_verwaltung(page.with_images(Rc::clone(&w.hub)));
+            }
+            return;
+        }
         let page = if let Some(route) = route {
             match route {
                 SeerrRoute::Requests => PageScreen::requests_live(self.env, self.cx.clone(), &w),
@@ -2121,7 +3158,11 @@ impl Suite {
                 }
             }
         } else if let Some(hit) = hit {
-            PageScreen::seerr_live(self.env, self.cx.clone(), &w, hit)
+            // A Seerr title the pointer rested on in the search is there already (or on its way).
+            let ahead = (self.tab == 3)
+                .then(|| self.search.seerr_ahead(&hit))
+                .flatten();
+            PageScreen::seerr_live(self.env, self.cx.clone(), &w, hit, ahead)
         } else {
             None
         };
@@ -2141,13 +3182,77 @@ impl Suite {
         self.busy_until = self.busy_until.max(now + 2500.0);
     }
 
-    /// A cast tile on a title page opens the person page over it; a similar or collection tile on a title page, and a
-    /// title tile on the person page, open that title over it (the Mac's `navigator.openIt`).
-    fn check_person(&mut self, now: f64) {
+    /// The sidebar's Requests section, including the discovery rails.
+    fn open_requests(&mut self, now: f64) {
+        let Some(w) = self.live.clone() else {
+            return;
+        };
+        let Some(mut page) = PageScreen::requests_live(self.env, self.cx.clone(), &w) else {
+            return;
+        };
+        page.set_server_tab(false);
+        page.set_root(true);
+        let mut top = Top::Page(Box::new(page.with_images(Rc::clone(&w.hub))));
+        let pe = self.page_env();
+        on_top!(&mut top, s => s.set_env(pe));
+        on_top!(&mut top, s => s.open(now));
+        self.leave_requests();
+        self.requests_at = self.trail[self.tab].len();
+        if let Some(prev) = self.top.take() {
+            self.under.push(prev);
+        }
+        self.slide = None;
+        self.form = None;
+        // Keep the previous page for Back, never as a visible layer under
+        // Requests. Otherwise the guide and the discovery header overlap.
+        self.enter_section();
+        self.top = Some(top);
+        self.pushes += 1;
+        self.busy_until = self.busy_until.max(now + 2500.0);
+    }
+
+    /// Follow links from a title page or a related page over the current navigation stack.
+    fn check_detail_links(&mut self, now: f64) {
+        if let Some(Top::Detail(d)) = &mut self.top
+            && let Some(tap) = d.take_collection()
+        {
+            if let Some(w) = self.live.clone() {
+                let page = PageScreen::collection_live(
+                    self.env,
+                    self.cx.clone(),
+                    &w,
+                    &tap.id,
+                    &tap.name,
+                    tap.art,
+                );
+                let prev = self.top.take();
+                self.push_live_page(
+                    page,
+                    &w,
+                    Rec::Collection {
+                        id: tap.id,
+                        name: tap.name,
+                        art: tap.art.map(str::to_owned),
+                    },
+                    now,
+                );
+                if let Some(prev) = prev {
+                    self.under.push(prev);
+                }
+            }
+            return;
+        }
         let (tap, tile) = match &mut self.top {
             Some(Top::Detail(d)) => (d.take_person(), d.take_tile()),
             Some(Top::Series(s)) => (s.take_person(), s.take_tile()),
             Some(Top::Page(p)) => (p.take_person(), p.take_tile()),
+            // A request row of the "Verwaltung" column opens its title over the profile place.
+            Some(Top::Settings(s)) => match s.embedded_page() {
+                Some(p) => (p.take_person(), p.take_tile()),
+                None => return,
+            },
+            // An own person or collection of the search's "Auf deinem Server" block.
+            None if self.tab == 3 => (self.search.take_person(), self.search.take_tile()),
             _ => return,
         };
         if tap.is_some() && self.live.is_none() {
@@ -2223,12 +3328,20 @@ impl Suite {
         )
     }
 
-    /// Live TV for the signed-in account, built once (the engine starts with it).
+    /// Live TV for the signed-in account, built once per account (the engine starts with it).
     fn ensure_live_tv(&mut self) -> Option<Arc<crate::live_tv::LiveTv>> {
+        let w = self.live.clone()?;
+        // The channels and rights of the account before are not this one's.
+        let key = w.account.key();
+        if self.shelf_key != key {
+            self.shelf_key = key;
+            self.live_tv = None;
+            self.shelf_opened = false;
+            self.search_channels_seen = None;
+        }
         if let Some(tv) = &self.live_tv {
             return Some(Arc::clone(tv));
         }
-        let w = self.live.clone()?;
         let result = (|| {
             let engines = crate::live_play::live_engines()?;
             let reporter = w.core.live_reporter(&w.account)?;
@@ -2279,14 +3392,25 @@ impl Suite {
     pub fn open_live_tv(&mut self, channel: Option<&str>, now: f64) -> Result<(), String> {
         let tv = self.ensure_live_tv().ok_or("Live TV could not start")?;
         let (engine, feed) = self.live_engine.clone().ok_or("no engine")?;
-        let screen = PlayerScreen::live_shared(
+        let w = self.live.clone().ok_or("no account")?;
+        w.ask_download_right();
+        let convert = *w
+            .convert_right
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut screen = PlayerScreen::live_shared(
             self.env,
             self.cx.clone(),
             now,
             Arc::clone(tv.player()),
             engine,
             feed,
+            crate::live_play::live_prefs(&w.core.settings, &w.account, convert),
         );
+        screen.set_store(Arc::clone(&w.core.settings), now);
+        if let Some(hub) = w.together() {
+            screen.attach_devices(hub);
+        }
         self.player = Some(Box::new(screen));
         self.live_playing = true;
         tv.vm()
@@ -2299,7 +3423,6 @@ impl Suite {
         if let Some((id, since)) = self.player.as_mut().and_then(|p| p.take_stream_fallback())
             && let Some(w) = &self.live
         {
-            self.file_failed.insert(id.clone());
             self.player = None;
             let req = crate::live_play::PlayRequest {
                 item_id: id,
@@ -2355,6 +3478,15 @@ impl Suite {
         self.busy_until = self.busy_until.max(now + 2500.0);
         // Live TV: the arrows zap (the Apple players' Up and Down), everything else is the player's.
         if let (true, Some(tv), Some(_)) = (self.live_playing, &self.live_tv, &self.player) {
+            // The open channel list takes its keys before the arrows zap.
+            if self
+                .player
+                .as_mut()
+                .is_some_and(|p| p.channel_key(key, now))
+            {
+                self.after_player();
+                return true;
+            }
             // Channel up is `zap(-1)` (the Apple players' Up arrow), down `zap(1)`.
             let delta = match key {
                 PlayerKey::Up => -1,
@@ -2390,29 +3522,73 @@ impl Suite {
         used
     }
 
-    /// Downloads is a page, not a pushed title: leaving it drops it and brings back the stack of the area behind it.
-    fn leave_downloads(&mut self) {
-        if matches!(self.top, Some(Top::Downloads(_))) {
-            self.gone_page = std::mem::replace(&mut self.top, self.parked[self.tab].take());
-            self.page_fade = None;
-            self.left_downloads = true;
+    /// Downloads and Live TV are pages of their own, not pushed titles: leaving one drops it and brings back the stack of
+    /// the area behind it. Live TV was parked in that area instead and came up again on its row (F-282).
+    fn leave_page(&mut self) -> bool {
+        let page = matches!(self.top, Some(Top::Downloads(_) | Top::Live(_)));
+        if page {
+            self.top = self.parked[self.tab].take();
         }
+        page
     }
 
-    /// Starts the area cross fade away from `old`; leaving Downloads only fades the new page in (the old page is gone).
-    fn start_fade(&mut self, old: usize) {
-        self.fade = Some((old, self.clock));
-        self.fade_in_only = std::mem::take(&mut self.left_downloads);
+    /// Leaves every section that lies over the tab, down to the tab's own stack. Returns whether there was one.
+    fn leave_sections(&mut self) -> bool {
+        let mut left = false;
+        while self.leave_requests() || self.leave_page() {
+            left = true;
+        }
+        left
     }
 
-    /// Whether the Downloads page is still fading in (tests).
-    pub fn downloads_fade_running(&self) -> bool {
-        self.page_fade.is_some()
+    /// "Anfragen" is a section, not a page of the tab behind it: leaving it drops it with every title opened from it and
+    /// brings back what lay below. Without this it was parked in that tab and came up again on its row (F-80).
+    fn leave_requests(&mut self) -> bool {
+        if !self.requests_in_front() {
+            return false;
+        }
+        let root = |t: &Top| matches!(t, Top::Page(p) if p.is_root());
+        if !self.top.as_ref().is_some_and(root)
+            && let Some(at) = self.under.iter().rposition(root)
+        {
+            self.under.truncate(at);
+        }
+        self.top = self.under.pop();
+        self.trail[self.tab].truncate(self.requests_at);
+        self.slide = None;
+        self.form = None;
+        if self.side_mark.take().is_some() {
+            crate::desk::set_mark(None);
+        }
+        true
     }
 
-    /// Whether the running area fade only fades the new page in (tests).
-    pub fn fade_in_only(&self) -> bool {
-        self.fade.is_some() && self.fade_in_only
+    /// Another section is in front: its content comes in from the next frame on, where it stands (`SectionContent`; with
+    /// reduced motion it is simply there). The section left is gone at once, whichever it was.
+    fn enter_section(&mut self) {
+        self.section = None;
+        self.section_due = self.env.idiom == swiftly_ui::Idiom::Desktop && !self.env.reduce_motion;
+    }
+
+    /// Whether the content of a section is still coming in (tests).
+    pub fn section_running(&self) -> bool {
+        self.section_due || self.section.is_some()
+    }
+
+    /// Lays the content of the section in front where its arrival has it at `now`; `left` is the start of the content
+    /// column in `list`.
+    fn place_section(section: Option<f64>, list: &mut DrawList, left: f32, now: f64) {
+        let Some(scale) =
+            section.and_then(|t| crate::page_recede::section_scale((now - t) / 1000.0))
+        else {
+            return;
+        };
+        let stand = crate::page_recede::Stand {
+            scale,
+            opacity: 1.0,
+            anchor: ((left + list.width()) / 2.0, 0.0),
+        };
+        crate::page_recede::place(list, 0..usize::MAX, left, stand);
     }
 
     /// Where the window stands now.
@@ -2435,6 +3611,7 @@ impl Suite {
 
     /// A section is left for another one (`Navigator.leave`).
     fn leave_section(&mut self, old: usize) {
+        self.cancel_top_search();
         if self.stepping {
             return;
         }
@@ -2568,15 +3745,16 @@ impl Suite {
                 let screen = self.settings_screen();
                 self.show(Top::Settings(Box::new(screen)), now);
             }
-            Rec::Accounts => {
-                let screen = match &self.core {
-                    Some(core) if self.live.is_some() => {
-                        accounts_screen(self.env, self.cx.clone(), core)
-                    }
-                    _ => LoginScreen::new(self.env, self.cx.clone(), Start::Accounts),
-                };
-                self.show(Top::Login(Box::new(screen)), now);
+            // A step forward to a sign-in page: the desktop goes no further than the profile it was opened from.
+            Rec::Accounts
+                if self.env.idiom == swiftly_ui::Idiom::Desktop
+                    && matches!(prev, Some(Top::Settings(_))) =>
+            {
+                self.top = prev;
+                self.show_accounts(now);
+                return;
             }
+            Rec::Accounts => self.show_accounts(now),
         }
         if let Some(p) = prev {
             self.under.push(p);
@@ -2587,11 +3765,12 @@ impl Suite {
     /// opens pages to get there.
     fn restore(&mut self, place: Place, now: f64) {
         self.stepping = true;
-        self.leave_downloads();
+        self.leave_sections();
         if place.tab != self.tab {
             self.park_current();
             self.leaving = None;
             self.slide = None;
+            self.form = None;
             front!(self, s => s.set_tab(place.tab));
             self.after_base(now);
             self.unpark_current();
@@ -2616,6 +3795,7 @@ impl Suite {
                     self.top = None;
                     self.under.clear();
                     self.slide = None;
+                    self.form = None;
                     self.trail[self.tab].clear();
                 }
                 let opened = self.trail[self.tab].len();
@@ -2630,27 +3810,39 @@ impl Suite {
     /// A keyboard shortcut of the Mac app: switches to a tab (0 Start, 1 Filme, 2 Serien, 3 Suche). Only from a base page
     /// (no title page or player in front). Returns whether it switched.
     pub fn goto_tab(&mut self, n: usize, now: f64) -> bool {
+        self.cancel_top_search();
         if n > 4 || self.player.is_some() || self.sheet_modal() {
             return false;
         }
-        let from_downloads = matches!(self.top, Some(Top::Downloads(_)));
-        self.leave_downloads();
+        let from_section = self.leave_sections();
         if n == self.tab {
             // The row of the open section: its pages close, down to the root (`sectionSelect`, "as in Finder").
-            if !from_downloads && self.pop_to_root(now) {
+            if !from_section && self.pop_to_root(now) {
                 return true;
             }
-            if from_downloads && self.reduce_fade() {
-                return true;
+            if from_section {
+                self.enter_section();
             }
-            if from_downloads {
-                self.start_fade(self.tab);
-            }
-            return from_downloads;
+            return from_section;
         }
+        // A title opened from a sidebar bookmark belongs to no area: leaving the area drops it (and what was opened from it)
+        // instead of parking it, or a later click on that area's row would still show it (`onChange(of: section)` clears the mark).
+        if let Some((_, tab, depth, trail)) = self.side_mark.take()
+            && tab == self.tab
+        {
+            self.under.truncate(depth);
+            self.top = self.under.pop();
+            self.trail[tab].truncate(trail);
+            self.slide = None;
+            self.form = None;
+            crate::desk::set_mark(None);
+        }
+        // The bookmark may have been opened over such a section.
+        self.leave_sections();
         // Each area keeps its own pushed pages: park these, bring back the ones of the area we go to.
         self.park_current();
         self.slide = None;
+        self.form = None;
         front!(self, s => s.set_tab(n));
         self.after_base(now);
         self.leaving = None;
@@ -2658,9 +3850,34 @@ impl Suite {
         true
     }
 
-    /// A keyboard shortcut of the Mac app: pushes the settings page. Only from a base page. Returns whether it opened.
+    /// Whether a page is in front that the profile may open over: not the profile or a sign-in page, and nothing modal is open.
+    fn page_can_wait(&self) -> bool {
+        self.env.idiom == swiftly_ui::Idiom::Desktop
+            && !matches!(self.top, None | Some(Top::Settings(_) | Top::Login(_)))
+            && !self.sheet_floats()
+            && !self.sheet_modal()
+            && !self.covered()
+    }
+
+    /// A keyboard shortcut of the Mac app: opens the profile. A page in front waits under it, as with a click on the
+    /// profile picture, and Back leads to it. Returns whether it opened.
     pub fn open_settings(&mut self, now: f64) -> bool {
-        if self.top.is_some() || self.player.is_some() {
+        if self.player.is_some() {
+            return false;
+        }
+        if self.env.idiom == swiftly_ui::Idiom::Desktop && self.top_closing() {
+            // A page on its way out is gone for a click as well ([`Self::press`]).
+            self.finish_pop(false);
+        }
+        if self.page_can_wait()
+            && let Some(mut page) = self.top.take()
+        {
+            Self::close_page_menu(&mut page);
+            self.slide = None;
+            self.form = None;
+            self.under.push(page);
+        }
+        if self.top.is_some() {
             return false;
         }
         let screen = self.settings_screen();
@@ -2668,8 +3885,113 @@ impl Suite {
         true
     }
 
-    /// A finger or button goes down.
+    /// A finger or button goes down. On the desktop a double click in a text field takes the word under it.
     pub fn touch_down(&mut self, x: f32, y: f32, now: f64) {
+        self.press(x, y, now);
+        self.word_press = None;
+        if self.env.idiom != swiftly_ui::Idiom::Desktop {
+            return;
+        }
+        let second = self
+            .last_press
+            .take()
+            .is_some_and(|(t, px, py)| now - t <= DOUBLE_CLICK_MS && near((x, y), (px, py)));
+        if !second {
+            self.last_press = Some((now, x, y));
+            return;
+        }
+        if let Some(ev) = self.word_under(x, y)
+            && self.text_event(&ev)
+        {
+            self.word_press = Some((x, y));
+        }
+    }
+
+    /// The text area of the field with the keyboard, whichever surface it is on: `[x, y, w, h]` in window points, and
+    /// how many of the field's own points one window point is.
+    fn front_field(&self) -> Option<([f32; 4], f32)> {
+        if !self.wants_text() {
+            return None;
+        }
+        if self.top_row.field.focused {
+            return Some((self.top_row.field_area()?, 1.0));
+        }
+        if self.report.open() {
+            return Some((self.report.field_area()?, 1.0));
+        }
+        if self.together_front() {
+            return Some((self.together_ui.field_origin()?, 1.0));
+        }
+        let beside = |f: [f32; 4]| ([f[0] + self.side(), f[1], f[2], f[3]], 1.0);
+        if let Some(Top::Login(l)) = &self.top
+            && self.window_cover()
+        {
+            let f = l.frame_of(swiftly_ui::field::CONTENT_KEY)?;
+            return Some((self.cover_bounds(f), crate::desk::BASE_FACTOR));
+        }
+        match &self.top {
+            Some(Top::Settings(s)) => {
+                let dy = self.profile_press_dy.unwrap_or(self.profile_dy);
+                Some((
+                    profile_bounds(s.field_area()?, dy),
+                    crate::desk::BASE_FACTOR,
+                ))
+            }
+            Some(Top::Login(l)) => l.frame_of(swiftly_ui::field::CONTENT_KEY).map(beside),
+            Some(Top::Live(p)) => p.field_area().map(beside),
+            Some(Top::Page(p)) => p.field_area().map(beside),
+            Some(_) => None,
+            None => Some((self.search.frame_of(swiftly_ui::field::CONTENT_KEY)?, 1.0)),
+        }
+    }
+
+    /// The editor event for the word under `(x, y)` in the field with the keyboard.
+    fn word_under(&self, x: f32, y: f32) -> Option<swiftly_text::TextInputEvent> {
+        let ([fx, fy, _, fh], k) = self.front_field()?;
+        // The line is a little lower than the field around it.
+        if y < fy - 8.0 || y > fy + fh + 8.0 {
+            return None;
+        }
+        swiftly_ui::field::double_click_at(&self.cx, (x - fx) * k, (y - fy) * k)
+    }
+
+    /// What the field with the keyboard shows, and where its letter at byte `at` is in the window (tests).
+    #[doc(hidden)]
+    pub fn front_field_text(&self, at: usize) -> Option<(String, [f32; 2])> {
+        let ([fx, fy, _, fh], k) = self.front_field()?;
+        let (text, style) = self.cx.field_text.borrow().clone()?;
+        let x = self
+            .cx
+            .text
+            .borrow_mut()
+            .layout(&text, &style, None, None, swiftly_text::Align::Start)
+            .caret_rect(at, 1.0)
+            .x;
+        Some((text, [fx + (x + 1.0) / k, fy + fh / 2.0]))
+    }
+
+    fn press(&mut self, x: f32, y: f32, now: f64) {
+        if !self.report.open() {
+            self.report.clicked(x, y);
+        }
+        if !self.delete.open() {
+            self.delete.clicked(x, y);
+        }
+        if !self.together_ui.open() {
+            self.together_ui.clicked(x, y);
+        }
+        if self.top_row.field.focused && self.top_row_hit(x, y) != Some(crate::desk::TopTap::Search)
+        {
+            self.cancel_top_search();
+        }
+        if self.who_open() {
+            if let Some(w) = &mut self.who {
+                let (x, y) = profile_point(x, y, 0.0);
+                w.touch_down(x, y, now);
+            }
+            self.drain_who(now);
+            return;
+        }
         if self.report.open() {
             self.report.touch_down(x, y, now);
             return;
@@ -2679,6 +4001,7 @@ impl Suite {
             return;
         }
         if self.player.is_none() && self.whats_new.open() {
+            let (x, y) = profile_point(x, y, 0.0);
             self.whats_new.touch_down(x, y, now);
             return;
         }
@@ -2686,27 +4009,12 @@ impl Suite {
             self.together_ui.touch_down(x, y, now);
             return;
         }
-        if self.env.idiom == swiftly_ui::Idiom::Desktop {
-            // The caption buttons are not drawn while a player is open, so they must not catch the click either: the
-            // player's own X sits in the same corner and must close the player, not the app.
-            if self.player.is_none()
-                && let Some(b) = self.controls.hit(x, y)
-            {
-                self.controls.press();
-                self.win_press = Some(b);
-                return;
-            }
-            if y < crate::desk::TOOLBAR_H
-                && !crate::desk::NavArrows::hits(x, y)
-                && !(self.first_start_back() && crate::forms::on_back_arrow(x, y))
-                && self.player.is_none()
-            {
-                self.win_action = Some(crate::desk::WinAction::DragMove);
-                return;
-            }
+        if self.remote_front() {
+            self.elsewhere.page.touch_down(x, y, now);
+            return;
         }
-        // A click 60 to 300 ms after Back lands while the page still slides out: the page behind is live at once (the Mac's
-        // stack pops on the click), so the slide ends here and the click goes to what is behind.
+        // A click 60 to 300 ms after Back lands while the page still fades out: the page behind is live at once (the Mac's
+        // stack pops on the click), so the fade ends here and the click goes to what is behind.
         if self.player.is_none() && self.top_closing() && x >= self.side() - 0.5 {
             let was_downloads = false;
             self.finish_pop(was_downloads);
@@ -2717,26 +4025,42 @@ impl Suite {
             p.touch_down(x, y, now);
             return;
         }
-        if x >= off && self.looks_press(x, y) {
+        if x >= off && self.looks_press(x, y, now) {
             return;
         }
         // The Discord card: its button opens the invitation, the X closes it; a click on the card is its own.
-        if self.env.idiom == swiftly_ui::Idiom::Desktop && self.discord.hits(x - self.side(), y) {
-            match self.discord.click(x - self.side(), y) {
+        if self.env.idiom == swiftly_ui::Idiom::Desktop && self.discord.is_open() {
+            let (cx, cy) = profile_point(x, y, 0.0);
+            match self.discord.click(cx, cy) {
                 Some(crate::desk::CardTap::Join) => {
                     crate::effects::post(crate::effects::Effect::OpenUrl(
                         crate::effects::DISCORD_URL.to_owned(),
                     ));
-                    self.discord.set_open(false);
+                    self.discord.close();
                 }
-                Some(crate::desk::CardTap::Close) => self.discord.set_open(false),
+                Some(crate::desk::CardTap::Close) => self.discord.close(),
                 None => {}
             }
             return;
         }
-        // A click on the strip at the bottom of the content withdraws it (`TileMessageStrip`).
-        if self.env.idiom == swiftly_ui::Idiom::Desktop && self.hint.hits(x - self.side(), y) {
-            self.hint.tap(x - self.side(), y);
+        if self.elsewhere_shown() && self.elsewhere.press(x - off, y, now) {
+            return;
+        }
+        if let Some(tap) = self
+            .top_row_hit(x, y)
+            // A sheet is modal: a click beside it closes it, whatever lies there.
+            .filter(|_| !self.sheet_modal())
+            // On the Search page the field under the pointer is the live one: the page takes the click.
+            .filter(|t| !(*t == crate::desk::TopTap::Search && self.has_live_search()))
+        {
+            match tap {
+                crate::desk::TopTap::Search => self.top_row.focus_field(x, y, now),
+                crate::desk::TopTap::Profile => {
+                    // The same signal the profile row of the sidebar raised.
+                    crate::forms::note_tap(&swiftly_ui::Action::from("profile"));
+                    self.after_base(now);
+                }
+            }
             return;
         }
         if self.env.idiom == swiftly_ui::Idiom::Desktop
@@ -2766,10 +4090,25 @@ impl Suite {
             self.note_press_tip(x, y);
             return;
         }
+        self.list_press = self.on_place_list(x);
+        if self.list_press {
+            let (x, y) = profile_point(x, y, self.profile_dy);
+            if let Some(s) = self.place_beside() {
+                s.touch_down(x, y, now);
+            }
+            return;
+        }
+        let (lx, ly) = self.cover_point(x, y);
         if let Some(Top::Login(l)) = &mut self.top {
-            l.pointer_press(x - off, y, false);
+            l.pointer_press(lx, ly, false);
         }
         match &mut self.top {
+            Some(Top::Login(l)) => l.touch_down(lx, ly, now),
+            Some(Top::Settings(s)) if self.env.idiom == swiftly_ui::Idiom::Desktop => {
+                self.profile_press_dy = Some(self.profile_dy);
+                let (x, y) = profile_point(x, y, self.profile_dy);
+                s.touch_down(x, y, now);
+            }
             Some(t) => on_top!(t, s => s.touch_down(x - off, y, now)),
             None => {
                 front!(self, s => s.touch_down(x, y, now));
@@ -2783,23 +4122,28 @@ impl Suite {
     /// A sidebar click while a page is pushed: another tab brings its own stack, the active tab goes to its root, the
     /// footer opens the settings, Meins opens Merkliste or Downloads.
     fn sidebar_done(&mut self, now: f64) {
+        if self.open_bookmark(now) {
+            return;
+        }
         let cur = self.tab;
         let go = crate::desk::take_go();
         let profile = crate::forms::take_profile();
         // The base screen has already moved its own tab; put it back, the suite decides.
         front!(self, s => s.set_tab(cur));
-        // A panel in front: it leaves to the right, the page behind (or the one asked for) travels in from the left.
+        // A panel in front: it leaves, and the page behind it (or the one asked for) is already in place.
         if matches!(self.top, Some(Top::Settings(_) | Top::Login(_)))
-            && self.slide.is_some()
+            && (self.slide.is_some() || self.form.is_some())
             && !self.panel_closing
         {
             use crate::nav_machine::Page;
             let dest = match go {
                 Some(crate::desk::Go::Tab(i)) => Some(Some(Page::Tab(i.min(4) as u8))),
                 Some(crate::desk::Go::Watchlist) => Some(Some(Page::Tab(4))),
-                Some(crate::desk::Go::Downloads) => Some(Some(Page::Downloads)),
                 None if profile => Some(None),
-                Some(crate::desk::Go::Offer | crate::desk::Go::Live) | None => None,
+                Some(
+                    crate::desk::Go::Offer | crate::desk::Go::Live | crate::desk::Go::Requests,
+                )
+                | None => None,
             };
             if let Some(d) = dest {
                 self.close_panel_for(d, now);
@@ -2809,13 +4153,16 @@ impl Suite {
         match go {
             Some(crate::desk::Go::Tab(i)) if i == cur => {
                 // The row of the open section: its pages close down to the root.
-                if !self.pop_to_root(now) {
+                if self.leave_sections() {
+                    self.enter_section();
+                } else if !self.pop_to_root(now) {
                     while self.top.is_some() {
                         if !self.back(now) {
                             break;
                         }
                         self.top = None;
                         self.slide = None;
+                        self.form = None;
                     }
                 }
             }
@@ -2826,14 +4173,13 @@ impl Suite {
             Some(crate::desk::Go::Watchlist) => {
                 self.goto_tab(4, now);
             }
-            Some(crate::desk::Go::Downloads) => {
-                self.run_command("cmd.downloads", now);
-            }
             Some(crate::desk::Go::Live) => {
                 self.run_command("cmd.live_tv", now);
             }
+            Some(crate::desk::Go::Requests) => self.open_requests(now),
             None if profile => {
                 self.slide = None;
+                self.form = None;
                 if let Some(t) = self.top.take() {
                     self.under.push(t);
                 }
@@ -2845,6 +4191,20 @@ impl Suite {
 
     /// The finger moves.
     pub fn touch_move(&mut self, x: f32, y: f32, now: f64) {
+        if let Some(at) = self.word_press {
+            if near((x, y), at) {
+                return;
+            }
+            self.word_press = None;
+        }
+        self.snow.moved(now);
+        if self.who_open() {
+            if let Some(w) = &mut self.who {
+                let (x, y) = profile_point(x, y, 0.0);
+                w.touch_move(x, y, now);
+            }
+            return;
+        }
         if self.report.open() {
             self.report.touch_move(x, y, now);
             return;
@@ -2857,7 +4217,14 @@ impl Suite {
             self.together_ui.touch_move(x, y, now);
             return;
         }
+        if self.remote_front() {
+            self.elsewhere.page.touch_move(x, y, now);
+            return;
+        }
         let off = self.side();
+        if self.elsewhere.drag(x - off, y, now) {
+            return;
+        }
         self.busy_until = self.busy_until.max(now + 2500.0);
         if let Some(p) = &mut self.player {
             p.touch_move(x, y, now);
@@ -2870,10 +4237,23 @@ impl Suite {
             front!(self, s => s.touch_move(x, y, now));
             return;
         }
+        if self.list_press {
+            let (x, y) = profile_point(x, y, self.profile_dy);
+            if let Some(s) = self.place_beside() {
+                s.touch_move(x, y, now);
+            }
+            return;
+        }
+        let (lx, ly) = self.cover_point(x, y);
         if let Some(Top::Login(l)) = &mut self.top {
-            l.pointer_drag(x - off, y);
+            l.pointer_drag(lx, ly);
         }
         match &mut self.top {
+            Some(Top::Login(l)) => l.touch_move(lx, ly, now),
+            Some(Top::Settings(s)) if self.env.idiom == swiftly_ui::Idiom::Desktop => {
+                let (x, y) = profile_point(x, y, self.profile_press_dy.unwrap_or(self.profile_dy));
+                s.touch_move(x, y, now);
+            }
             Some(t) => on_top!(t, s => s.touch_move(x - off, y, now)),
             None => front!(self, s => s.touch_move(x, y, now)),
         }
@@ -2881,6 +4261,18 @@ impl Suite {
 
     /// The finger lifts.
     pub fn touch_up(&mut self, x: f32, y: f32, now: f64) {
+        self.word_press = None;
+        if self.top_row.field.focused {
+            return;
+        }
+        if self.who_open() {
+            if let Some(w) = &mut self.who {
+                let (x, y) = profile_point(x, y, 0.0);
+                w.touch_up(x, y, now);
+            }
+            self.drain_who(now);
+            return;
+        }
         if self.report.open() {
             self.report.touch_up(x, y, now);
             return;
@@ -2890,6 +4282,7 @@ impl Suite {
             return;
         }
         if self.player.is_none() && self.whats_new.open() {
+            let (x, y) = profile_point(x, y, 0.0);
             self.whats_new.touch_up(x, y, now);
             self.pump_gift(now);
             return;
@@ -2898,23 +4291,17 @@ impl Suite {
             self.together_ui.touch_up(x, y, now);
             return;
         }
+        if self.remote_front() {
+            self.elsewhere.page.touch_up(x, y, now);
+            return;
+        }
         if let Some(Top::Login(l)) = &mut self.top {
             l.pointer_release();
         }
-        if let Some(b) = self.win_press.take() {
-            if self.controls.hit(x, y) == Some(b) {
-                self.win_action = Some(match b {
-                    crate::desk::WinButton::Min => crate::desk::WinAction::Minimize,
-                    crate::desk::WinButton::Max => crate::desk::WinAction::ToggleMaximize,
-                    crate::desk::WinButton::Close => {
-                        self.quit = true;
-                        crate::desk::WinAction::Close
-                    }
-                });
-            }
+        let off = self.side();
+        if self.elsewhere.release(x - off, y, now) {
             return;
         }
-        let off = self.side();
         self.busy_until = self.busy_until.max(now + 2500.0);
         if let Some(p) = &mut self.player {
             p.touch_up(x, y, now);
@@ -2926,7 +4313,25 @@ impl Suite {
             self.sidebar_done(now);
             return;
         }
+        if std::mem::take(&mut self.list_press) {
+            let (x, y) = profile_point(x, y, self.profile_dy);
+            if let Some(s) = self.place_beside() {
+                s.touch_up(x, y, now);
+            }
+            self.after_top();
+            return;
+        }
+        let (lx, ly) = self.cover_point(x, y);
         match &mut self.top {
+            Some(Top::Login(l)) => l.touch_up(lx, ly, now),
+            Some(Top::Settings(s)) if self.env.idiom == swiftly_ui::Idiom::Desktop => {
+                let (x, y) = profile_point(
+                    x,
+                    y,
+                    self.profile_press_dy.take().unwrap_or(self.profile_dy),
+                );
+                s.touch_up(x, y, now);
+            }
             Some(t) => on_top!(t, s => s.touch_up(x - off, y, now)),
             None => {
                 front!(self, s => s.touch_up(x, y, now));
@@ -2935,15 +4340,20 @@ impl Suite {
         }
         self.after_top();
         self.check_play(now);
-        self.check_person(now);
+        self.check_detail_links(now);
         self.check_seerr(now);
         self.pump_fresh_season();
     }
 
     /// The touch is cancelled.
     pub fn touch_cancel(&mut self, now: f64) {
+        self.profile_press_dy = None;
+        self.cancel_top_search();
         if let Some(p) = &mut self.player {
             p.touch_cancel(now);
+            return;
+        }
+        if self.elsewhere.cancel(now) {
             return;
         }
         if std::mem::take(&mut self.side_press) {
@@ -2958,6 +4368,16 @@ impl Suite {
 
     /// Arrow, Tab, Enter or Esc on the focus engine.
     pub fn nav_key(&mut self, key: NavKey, down: bool, now: f64) -> Outcome {
+        // "Wer schaut?" covers the window: Escape leaves it, nothing else reaches the page.
+        if self.who_open() {
+            if down
+                && key == NavKey::Escape
+                && let Some(w) = &mut self.who
+            {
+                w.close();
+            }
+            return Outcome::None;
+        }
         // "Problem melden" is modal over the page and the player: Escape closes it, Return sends (a field with the
         // keyboard gets Return as text input instead).
         if self.report.open() {
@@ -3001,11 +4421,23 @@ impl Suite {
             }
             return Outcome::None;
         }
+        if self.remote_front() {
+            if down && key == NavKey::Escape {
+                self.elsewhere.page.close();
+            }
+            return Outcome::None;
+        }
         self.busy_until = self.busy_until.max(now + 2500.0);
         if let Some(p) = &mut self.player {
             let o = p.nav_key(key, down, now);
             self.after_player();
             return o;
+        }
+        if self.top_row.field.focused {
+            if down && matches!(key, NavKey::Escape | NavKey::Tab | NavKey::ShiftTab) {
+                self.cancel_top_search();
+            }
+            return Outcome::None;
         }
         // Tab in the sign-in form moves the keyboard from field to field (the focus engine only knows the buttons).
         if let Some(Top::Login(l)) = &mut self.top
@@ -3028,7 +4460,7 @@ impl Suite {
         };
         self.after_top();
         self.check_play(now);
-        self.check_person(now);
+        self.check_detail_links(now);
         self.check_seerr(now);
         self.pump_fresh_season();
         out
@@ -3036,6 +4468,15 @@ impl Suite {
 
     /// Back (Esc, mouse back button): closes a sheet or the keyboard first, then pops the title page.
     pub fn back(&mut self, now: f64) -> bool {
+        if self.cancel_top_search() {
+            return true;
+        }
+        if self.who_open() {
+            if let Some(w) = &mut self.who {
+                w.close();
+            }
+            return true;
+        }
         if self.report.open() {
             self.report.escape();
             return true;
@@ -3052,9 +4493,17 @@ impl Suite {
             self.together_ui.escape();
             return true;
         }
+        if self.remote_front() {
+            self.elsewhere.page.close();
+            return true;
+        }
         if let Some(p) = &mut self.player {
             p.back(now);
             self.after_player();
+            return true;
+        }
+        if self.discord.is_open() {
+            self.discord.close();
             return true;
         }
         if self.looks_open() {
@@ -3118,20 +4567,24 @@ impl Suite {
         match cmd {
             // The shortcuts on the rows of an open tile menu (the Mac's `keyboardShortcut`): only while a menu of the list
             // in front is open, otherwise the key goes on.
-            "tile.remember" | "tile.watched" | "tile.info" if self.top.is_none() => {
+            "tile.remember" | "tile.watched" if self.top.is_none() => {
                 let Some(entry) = crate::tile_menu::shortcut_entry(cmd) else {
                     return false;
                 };
                 front!(self, s => s.menu_shortcut(&entry))
             }
             "cmd.settings" => self.open_settings(now),
+            "cmd.sidebar" => self.toggle_sidebar(now),
+            // On the desktop the profile, as "cmd.settings", with "Konto" in front.
+            "cmd.profile" if self.env.idiom == swiftly_ui::Idiom::Desktop => {
+                if matches!(self.top, Some(Top::Settings(_))) && !self.sheet_modal() {
+                    self.show_accounts(now);
+                    return true;
+                }
+                self.open_settings(now)
+            }
             "cmd.profile" => {
-                let (env, cx) = (self.env, self.cx.clone());
-                let screen = match &self.core {
-                    Some(core) if self.live.is_some() => accounts_screen(env, cx, core),
-                    _ => LoginScreen::new(env, cx, Start::Accounts),
-                };
-                self.show(Top::Login(Box::new(screen)), now);
+                self.show_accounts(now);
                 true
             }
             "cmd.start" => self.goto_tab(0, now),
@@ -3153,6 +4606,8 @@ impl Suite {
                 if self.live_row() == 0
                     || matches!(self.top, Some(Top::Live(_)))
                     || self.player.is_some()
+                    // A sheet is modal; parked with the page it would come back over another one.
+                    || self.sheet_modal()
                 {
                     return false;
                 }
@@ -3164,6 +4619,7 @@ impl Suite {
                 }
                 self.drop_panels_below();
                 self.slide = None;
+                self.form = None;
                 let screen = crate::live_page::LivePage::new(
                     self.env,
                     self.cx.clone(),
@@ -3194,18 +4650,26 @@ impl Suite {
                 if matches!(self.top, Some(Top::Downloads(_))) || self.player.is_some() {
                     return false;
                 }
-                // Downloads is a page of the sidebar: the pushed titles of this area wait behind it.
+                // Downloads is a section of its own (`swiftlyMacGo`): the pushed titles of this area wait behind it.
                 if !matches!(self.top, Some(Top::Settings(_) | Top::Login(_))) {
                     self.parked[self.tab] = self.top.take();
                 }
                 self.drop_panels_below();
                 self.slide = None;
+                self.form = None;
                 let screen = self.downloads_page();
                 self.show(Top::Downloads(Box::new(screen)), now);
                 true
             }
-            // "Fassung wählen…": the title page in front opens the version list of its Play button (Menu key, Shift+F10,
-            // Ctrl+Enter). False when no page is in front or it has nothing to choose.
+            // The menu key and Shift+F10: the menu of the tile or episode that has the focus; on a title page else the version list.
+            "cmd.context" => match &mut self.top {
+                Some(Top::Detail(d)) => d.open_versions_at_play(true),
+                Some(Top::Series(s)) => s.open_menu_at_focus(now) || s.open_versions_at_play(true),
+                Some(Top::Page(s)) => s.open_menu_at_focus(now),
+                None => front!(self, s => s.open_menu_at_focus(now)),
+                Some(_) => false,
+            },
+            // "Fassung wählen…": the title page in front opens the version list of its Play button (Ctrl+Enter). False when no page is in front or it has nothing to choose.
             "cmd.versions" => match &mut self.top {
                 Some(Top::Detail(d)) => d.open_versions_at_play(true),
                 Some(Top::Series(s)) => s.open_versions_at_play(true),
@@ -3229,11 +4693,6 @@ impl Suite {
     /// The window action the last input asked for since the last call.
     pub fn take_window_action(&mut self) -> Option<crate::desk::WinAction> {
         self.win_action.take()
-    }
-
-    /// The window is (no longer) maximised.
-    pub fn set_maximized(&mut self, on: bool) {
-        self.controls.set_maximized(on);
     }
 
     /// The window should close.
@@ -3263,16 +4722,27 @@ impl Suite {
         }
     }
 
-    /// Whether the wheel may scroll the page in front directly (a base page, no player).
+    /// Whether the foreground page accepts direct mouse-wheel scrolling.
     pub fn wheel_direct(&self) -> bool {
+        if self.remote_front() {
+            return false;
+        }
         // The player takes the wheel only for its episode strip (the volume wheel is handled before).
         if let Some(p) = &self.player {
             return p.episodes_open();
         }
-        matches!(
-            &self.top,
-            None | Some(Top::Detail(_) | Top::Series(_) | Top::Page(_))
-        )
+        match &self.top {
+            Some(Top::Settings(settings)) => {
+                !settings.sheet_open()
+                    && !self.who_open()
+                    && !self.report.open()
+                    && !self.delete.open()
+                    && !self.together_front()
+            }
+            None | Some(Top::Detail(_) | Top::Series(_) | Top::Page(_)) => true,
+            Some(Top::Login(_)) => self.pointer_at.is_some_and(|(x, _)| self.on_place_list(x)),
+            _ => false,
+        }
     }
 
     /// Pushes a page of `kind` (a person, a playlist, a genre, a collection) over the tabs.
@@ -3309,7 +4779,7 @@ impl Suite {
         self.nav.selected()
     }
 
-    /// Whether a push, pop or panel slide is running (tests).
+    /// Whether a form page is travelling (tests): the profile's cover on the desktop.
     pub fn sliding(&self) -> bool {
         self.slide.as_ref().is_some_and(Nav::is_animating)
     }
@@ -3344,6 +4814,14 @@ impl Suite {
     /// The pointer moved with no button held: hover, tooltips, cursor and the rail arrows of the page in front.
     pub fn pointer_move(&mut self, x: f32, y: f32, now: f64) {
         self.pointer_at = Some((x, y));
+        self.pointer_last = self.pointer_at;
+        if self.who_open() {
+            if let Some(w) = &mut self.who {
+                let (x, y) = profile_point(x, y, 0.0);
+                w.pointer_move(x, y, now);
+            }
+            return;
+        }
         // A click that changed the page (a sidebar row) hid its tooltip: the page in front keeps it hidden while the
         // pointer rests on the same spot (the Mac's help tag comes back only after the pointer left the row).
         match self.press_tip.clone() {
@@ -3362,7 +4840,14 @@ impl Suite {
             return;
         }
         if self.player.is_none() && self.whats_new.open() {
+            let (x, y) = profile_point(x, y, 0.0);
             self.whats_new.pointer_move(x, y, now);
+            return;
+        }
+        if self.player.is_none()
+            && let Some(panel) = self.looks.as_mut().filter(|p| p.is_open())
+        {
+            panel.pointer_move(x - off, y, now);
             return;
         }
         if self.together_front() {
@@ -3372,25 +4857,84 @@ impl Suite {
         if self.player.is_some() {
             return;
         }
-        self.controls.pointer(x, y, now);
+        if self.remote_front() {
+            self.elsewhere.page.pointer_move(x, y, now);
+            return;
+        }
+        if self.discord.is_open() {
+            let (x, y) = profile_point(x, y, 0.0);
+            self.discord.pointer_move(x, y, now);
+            return;
+        }
+        if self.elsewhere_shown() && self.elsewhere.hits(x - off, y) {
+            front!(self, s => s.pointer_leave(now));
+            self.top_pointer_leave(now);
+            return;
+        }
         if !self.first_run() && crate::desk::NavArrows::hits(x, y) {
             self.arrows.pointer(x, y, now);
         } else {
             self.arrows.leave(now);
         }
-        if self.top.is_some() && x < off {
-            front!(self, s => s.pointer_move(x, y, now));
+        if self
+            .top_row_hit(x, y)
+            .is_some_and(|tap| tap != crate::desk::TopTap::Search || !self.has_live_search())
+        {
+            front!(self, s => s.pointer_leave(now));
+            self.top_pointer_leave(now);
             return;
         }
+        if self.top.is_some() {
+            // The strip beside the pushed page belongs to the base page, the rest to the pushed one. The pointer can jump
+            // from one to the other in one move (a fast flick, a touch pad): the page it left never sees another move,
+            // so it is told here, or its row stays hovered.
+            let in_side = x < off;
+            if in_side != self.side_hot {
+                self.side_hot = in_side;
+                if in_side {
+                    self.top_pointer_leave(now);
+                } else {
+                    front!(self, s => s.pointer_leave(now));
+                }
+            }
+            if in_side {
+                front!(self, s => s.pointer_move(x, y, now));
+                return;
+            }
+        } else {
+            // Nothing is pushed: the base page has the pointer. When a page (the profile sheet covers the whole window, so
+            // there is no strip) is pushed over it later, the first move into that page tells the base page it left.
+            self.side_hot = true;
+        }
+        let on_list = self.on_place_list(x);
+        if std::mem::replace(&mut self.list_hot, on_list) != on_list {
+            if on_list {
+                self.top_pointer_leave(now);
+            } else if let Some(s) = self.place_beside() {
+                s.pointer_leave(now);
+            }
+        }
+        if on_list {
+            let (x, y) = profile_point(x, y, self.profile_dy);
+            if let Some(s) = self.place_beside() {
+                s.pointer_move(x, y, now);
+            }
+            return;
+        }
+        let (lx, ly) = self.cover_point(x, y);
         match &mut self.top {
             None => front!(self, s => s.pointer_move(x, y, now)),
             Some(Top::Detail(s)) => s.pointer_move(x - off, y, now),
             Some(Top::Series(s)) => s.pointer_move(x - off, y, now),
             Some(Top::Page(s)) => s.pointer_move(x - off, y, now),
+            Some(Top::Settings(s)) if self.env.idiom == swiftly_ui::Idiom::Desktop => {
+                let (x, y) = profile_point(x, y, self.profile_dy);
+                s.pointer_move(x, y, now)
+            }
             Some(Top::Settings(s)) => s.pointer_move(x - off, y, now),
             Some(Top::Downloads(s)) => s.pointer_move(x - off, y, now),
             Some(Top::Live(s)) => s.pointer_move(x - off, y, now),
-            Some(Top::Login(s)) => s.pointer_move(x - off, y, now),
+            Some(Top::Login(s)) => s.pointer_move(lx, ly, now),
         }
     }
 
@@ -3398,16 +4942,40 @@ impl Suite {
     pub fn pointer_leave(&mut self, now: f64) {
         self.pointer_at = None;
         self.arrows.leave(now);
-        self.controls.leave(now);
+        if self.who_open() {
+            if let Some(w) = &mut self.who {
+                w.pointer_leave(now);
+            }
+            return;
+        }
         if self.player.is_some() {
             return;
         }
+        if self.remote_front() {
+            self.elsewhere.page.pointer_leave(now);
+            return;
+        }
+        self.discord.pointer_leave(now);
         if self.top.is_some() {
             // The pointer may have been over the base page beside the pushed one (the sidebar strip).
             front!(self, s => s.pointer_leave(now));
         }
+        self.side_hot = false;
+        if std::mem::take(&mut self.list_hot)
+            && let Some(s) = self.place_beside()
+        {
+            s.pointer_leave(now);
+        }
         match &mut self.top {
             None => front!(self, s => s.pointer_leave(now)),
+            Some(_) => self.top_pointer_leave(now),
+        }
+    }
+
+    /// The pushed page is told the pointer is not on it.
+    fn top_pointer_leave(&mut self, now: f64) {
+        match &mut self.top {
+            None => {}
             Some(Top::Detail(s)) => s.pointer_leave(now),
             Some(Top::Series(s)) => s.pointer_leave(now),
             Some(Top::Page(s)) => s.pointer_leave(now),
@@ -3428,6 +4996,7 @@ impl Suite {
             Some(Top::Detail(s)) => s.cursor(),
             Some(Top::Series(s)) => s.cursor(),
             Some(Top::Page(s)) => s.cursor(),
+            Some(Top::Settings(s)) => s.cursor(),
             Some(_) => swiftly_ui::Cursor::Arrow,
         }
     }
@@ -3436,6 +5005,12 @@ impl Suite {
     #[doc(hidden)]
     pub fn base_tooltip(&mut self, now: f64) -> Option<(String, swiftly_layout::Rect)> {
         front!(self, s => s.visible_tooltip(now))
+    }
+
+    /// How much of the surface of the Start page's node `key` shows (tests: is a sidebar row under the pointer).
+    #[doc(hidden)]
+    pub fn home_highlight(&self, key: &str) -> f32 {
+        self.home.highlight_of(key)
     }
 
     /// The tooltip of the window's history arrows at `now` (tests).
@@ -3460,13 +5035,22 @@ impl Suite {
         if let Some(p) = &mut self.player {
             return p.secondary_click(x, y, now);
         }
+        if self.remote_front() {
+            return false;
+        }
         self.busy_until = self.busy_until.max(now + 2500.0);
         match &mut self.top {
             None => front!(self, s => s.secondary_click(x, y, now)),
             Some(Top::Detail(s)) => s.secondary_click(x - off, y, now),
             Some(Top::Series(s)) => s.secondary_click(x - off, y, now),
+            Some(Top::Downloads(s)) => s.secondary_click(x - off, y, now),
             Some(Top::Page(s)) => s.secondary_click(x - off, y, now),
             Some(Top::Live(s)) => s.secondary_click(x - off, y, now),
+            // Only the desktop has one there.
+            Some(Top::Settings(s)) => {
+                let (x, y) = profile_point(x, y, self.profile_dy);
+                s.secondary_click(x, y, now)
+            }
             Some(_) => false,
         }
     }
@@ -3480,11 +5064,23 @@ impl Suite {
         if let Some(p) = &mut self.player {
             return p.wheel_scroll(x, y, dx, dy, now);
         }
+        self.snow.moved(now);
+        if self.on_place_list(x) {
+            let (x, y) = profile_point(x, y, self.profile_dy);
+            return self
+                .place_beside()
+                .is_some_and(|s| s.wheel_scroll(x, y, dx, dy, now));
+        }
         match &mut self.top {
             None => front!(self, s => s.wheel_scroll(x, y, dx, dy, now)),
             Some(Top::Detail(s)) => s.wheel_scroll(x - off, y, dx, dy, now),
             Some(Top::Series(s)) => s.wheel_scroll(x - off, y, dx, dy, now),
             Some(Top::Page(s)) => s.wheel_scroll(x - off, y, dx, dy, now),
+            Some(Top::Settings(s)) if self.env.idiom == swiftly_ui::Idiom::Desktop => {
+                let (x, y) = profile_point(x, y, self.profile_dy);
+                s.wheel_scroll(x, y, dx, dy, now)
+            }
+            Some(Top::Settings(s)) => s.wheel_scroll(x - off, y, dx, dy, now),
             Some(Top::Live(s)) => s.wheel_scroll(x - off, y, dx, dy, now),
             Some(_) => false,
         }
@@ -3495,12 +5091,49 @@ impl Suite {
         if self.top.is_some() || self.player.is_some() || !self.wheel_direct() {
             return false;
         }
+        self.snow.moved(now);
         front!(self, s => s.scroll_key(key, now))
+    }
+
+    /// Catalyst PadTopSearch: root pages edit locally until there is committed text.
+    fn has_live_search(&self) -> bool {
+        self.tab == 3 && self.top.is_none()
+    }
+
+    pub(crate) fn cancel_top_search(&mut self) -> bool {
+        if !self.top_row.field.focused {
+            return false;
+        }
+        let _ = self.top_row.take_field();
+        true
+    }
+
+    fn edit_top_search(&mut self, ev: &swiftly_text::TextInputEvent) {
+        self.search
+            .edit_top(&mut self.top_row.field, ev, self.clock);
+        // Preedit lives in display(), while text() contains only committed input.
+        if self.top_row.field.editor.text().is_empty() {
+            return;
+        }
+        let field = self.top_row.take_field();
+        // A fresh query must not disappear behind an old result's detail page.
+        let _ = self.goto_tab(3, self.clock);
+        if self.tab == 3 {
+            if self.top.is_some() {
+                self.under.clear();
+                self.trail[3].clear();
+                self.finish_pop(false);
+            }
+            self.search.accept_top(field);
+        }
     }
 
     /// Whether a focused text field takes typed text. The player has none: its keys (Space, arrows, letters) go to the
     /// window rules, so only a real field in front (search, settings, sign-in, a Together code) may swallow keys.
     pub fn wants_text(&self) -> bool {
+        if self.top_row.field.focused {
+            return true;
+        }
         if self.report.wants_text() {
             return true;
         }
@@ -3523,6 +5156,9 @@ impl Suite {
     /// What the input method needs for the screen in front: open only over a text field, a password purpose on a
     /// password field, and the caret's rectangle in window points.
     pub fn ime_state(&self) -> crate::ime::ImeState {
+        if self.top_row.field.focused {
+            return self.top_row.ime_state(self.clock);
+        }
         if self.report.open() {
             return crate::ime::ImeState {
                 allowed: self.report.wants_text(),
@@ -3534,8 +5170,19 @@ impl Suite {
             return crate::ime::ImeState::default();
         }
         match &self.top {
+            Some(Top::Settings(s)) if self.desktop_profile_cover() => {
+                let mut ime = s.ime_state();
+                ime.area = ime.area.map(|b| profile_bounds(b, self.profile_dy));
+                ime
+            }
             Some(Top::Settings(s)) => s.ime_state(),
-            Some(Top::Login(l)) => l.ime_state(),
+            Some(Top::Login(l)) => {
+                let mut ime = l.ime_state();
+                if self.window_cover() {
+                    ime.area = ime.area.map(|b| self.cover_bounds(b));
+                }
+                ime
+            }
             Some(Top::Page(p)) => p.ime_state(),
             Some(Top::Live(p)) => p.ime_state(),
             Some(_) => crate::ime::ImeState::default(),
@@ -3546,6 +5193,10 @@ impl Suite {
 
     /// Typed text for the search field.
     pub fn type_text(&mut self, s: &str) {
+        if self.top_row.field.focused {
+            self.edit_top_search(&swiftly_text::TextInputEvent::Text(s.to_owned()));
+            return;
+        }
         if self.report.open() {
             let _ = self
                 .report
@@ -3579,6 +5230,10 @@ impl Suite {
     /// A full text-input event (composition, caret keys, clipboard, undo) for the field in front. The login form only
     /// takes typed text, Backspace and Return. Returns whether the field used it.
     pub fn text_event(&mut self, ev: &swiftly_text::TextInputEvent) -> bool {
+        if self.top_row.field.focused {
+            self.edit_top_search(ev);
+            return true;
+        }
         if self.report.open() {
             return self.report.text_event(ev);
         }
@@ -3604,8 +5259,39 @@ impl Suite {
         true
     }
 
+    /// Whether something of its own lies over the page in front: a dialog, a card, a panel or another device's player.
+    fn covered(&self) -> bool {
+        self.who_open()
+            || self.report.open()
+            || self.delete.open()
+            || self.whats_new.open()
+            || self.together_ui.open()
+            || self.remote_front()
+            || self.discord.is_open()
+            || self.looks_open()
+    }
+
+    /// Copy and "select all" for the marked text of the page in front (a server log file). Never while a field has the
+    /// keyboard, a player runs or something lies over the page. Returns whether the page used it.
+    pub fn page_text_event(&mut self, ev: &swiftly_text::TextInputEvent) -> bool {
+        if self.wants_text() || self.player.is_some() || self.covered() {
+            return false;
+        }
+        match &mut self.top {
+            Some(Top::Settings(s)) => s.page_text_event(ev),
+            _ => false,
+        }
+    }
+
     /// Backspace in the search field.
     pub fn backspace(&mut self) {
+        if self.top_row.field.focused {
+            self.edit_top_search(&swiftly_text::TextInputEvent::Key(
+                swiftly_text::EditKey::Backspace,
+                swiftly_text::Mods::NONE,
+            ));
+            return;
+        }
         if self.report.open() {
             let _ = self.report.text_event(&swiftly_text::TextInputEvent::Key(
                 swiftly_text::EditKey::Backspace,
@@ -3641,6 +5327,13 @@ impl Suite {
 
     /// Return in the search field.
     pub fn submit(&mut self) {
+        if self.top_row.field.focused {
+            self.edit_top_search(&swiftly_text::TextInputEvent::Key(
+                swiftly_text::EditKey::Enter,
+                swiftly_text::Mods::NONE,
+            ));
+            return;
+        }
         if self.report.open() {
             self.report.enter();
             return;
@@ -3672,23 +5365,53 @@ impl Suite {
 
     /// One frame at `now` ms. Returns the quads and whether another frame is wanted.
     pub fn frame(&mut self, now: f64) -> (DrawList, bool) {
-        // Downloads is a section on the Mac: while it is the page in front, its sidebar row is the active one.
+        if self.top_row.field.focused
+            && (!self.top_row_shown()
+                || self.sheet_modal()
+                || self.together_front()
+                || self.report.open()
+                || self.delete.open()
+                || self.whats_new.open()
+                || self.looks_open())
+        {
+            self.cancel_top_search();
+        }
+        self.sync_sidebar(now);
+        self.sync_live_shelf(now);
+        self.sync_search_channels(now);
+        // Downloads is a section without a sidebar row on the Mac: while it is the page in front, no row is the active one.
         self.resync_nav();
         let sel = self.nav.selected();
         crate::desk::set_downloads_front(
             sel == crate::nav_machine::Selected::Downloads && self.player.is_none(),
         );
+        // The profile cover lies over the page that stays selected behind it (Start keeps its filled row while the profile
+        // slides in and out): the profile row lights only for a panel that sits beside the sidebar.
         crate::desk::set_settings_front(
-            sel == crate::nav_machine::Selected::Settings && self.player.is_none(),
+            sel == crate::nav_machine::Selected::Settings
+                && self.player.is_none()
+                && !self.window_cover(),
         );
+        crate::desk::set_requests_front(self.requests_in_front());
+        crate::tile_menu::pump_writes();
         let t = crate::stats::span("suite frame: pump_support");
         self.pump_support(now);
         drop(t);
         let t = crate::stats::span("suite frame: frame_inner");
         let (mut list, mut more) = self.frame_inner(now);
         drop(t);
+        more |= self.frame_phase(&mut list, now);
+        more |= self.frame_stage(&mut list, now);
+        more |= self.frame_recede(&mut list, now);
         let _t = crate::stats::span("suite frame: frame_report");
         more |= self.frame_report(&mut list, now);
+        if crate::load_sheets::report_failed_starts(now) {
+            // The answer comes between input events.
+            self.busy_until = self.busy_until.max(now + 500.0);
+        }
+        if let Some(tv) = &self.live_tv {
+            tv.tell_answers();
+        }
         // What a page posted while it ran (a play that cannot start) shows in the strip, on the next frame.
         let posted = crate::desk::take_hints();
         let more = more || !posted.is_empty();
@@ -3704,6 +5427,52 @@ impl Suite {
                 || self.film_read.is_some()))
             || matches!(&self.top, Some(Top::Login(l)) if l.pending());
         (list, more || waiting)
+    }
+
+    /// Fades the window of the phase that was left out over the new one. True while it runs.
+    fn frame_phase(&mut self, list: &mut DrawList, now: f64) -> bool {
+        let Some((old, since)) = &mut self.phase else {
+            return false;
+        };
+        let t = (now - *since.get_or_insert(now)).max(0.0) / 1000.0;
+        let id = if self.env.reduce_motion {
+            Id::Reduced
+        } else {
+            Id::Change
+        };
+        let curve = id.curve();
+        if t >= curve.settle_seconds() {
+            self.phase = None;
+            return false;
+        }
+        let mut over = old.clone();
+        over.fade((1.0 - curve.progress(t)).clamp(0.0, 1.0) as f32);
+        over.rebase_scale(list.scale());
+        list.append_shifted(&over, 0.0);
+        true
+    }
+
+    /// The player fades over the page and the page's content steps back under it (`PlayerRecede`). Returns whether another
+    /// frame is wanted.
+    fn frame_recede(&mut self, list: &mut DrawList, now: f64) -> bool {
+        if self.env.idiom != swiftly_ui::Idiom::Desktop {
+            return false;
+        }
+        let drawn = crate::player_recede::Drawn {
+            player: self.drew_player,
+            page: self.page_quads.clone(),
+            left: self.side(),
+            // The card from another device zooms into the player itself.
+            at_once: self.together_ui.receiving(),
+        };
+        self.recede
+            .compose(list, &drawn, now, self.env.reduce_motion);
+        if self.recede.leaving() {
+            // The last picture stays under the interface until the player has faded.
+            self.cx.video.borrow_mut().alive = true;
+        }
+        // The player opened or closed while this frame was built: the next one shows it.
+        self.recede.moving() || self.drew_player != self.player.is_some()
     }
 
     /// "Problem melden": keeps the Seerr desk the rule and the send run on, tells the screens whether the account may
@@ -3754,6 +5523,10 @@ impl Suite {
                     .show(crate::together_ui::Mode::Create { title_id: id, line });
             }
         }
+        // "Server wechseln" of an offline page: the accounts (Catalyst asks "Von \u{2026} abmelden?"; they hold the sign-out too).
+        if crate::desk::take_switch_server() {
+            self.show_accounts(now);
+        }
         for (id, seconds) in crate::desk::take_report_requests() {
             if let (true, Some(desk)) = (offered, &self.report_desk) {
                 self.report.begin(desk, &w.core, &w.account, &id, seconds);
@@ -3793,24 +5566,44 @@ impl Suite {
         more
     }
 
-    /// The support notice at the top of Start (`SupportModel.cardVisible`): feeds the watch time while the player is open,
-    /// decides about once a second (never with the player open), and runs the notice's two buttons.
+    /// Feeds the watch time while the player is open and lets "Was ist neu" have its turn.
     fn pump_support(&mut self, now: f64) {
         let Some(w) = self.live.clone() else { return };
         let wall = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |d| d.as_secs_f64());
         if self.support.is_none() {
+            #[cfg(feature = "share")]
+            {
+                crate::share_link::check_at_start(&w.core);
+                crate::share_give::renew_at_start(&w.core);
+            }
+            // The looks follow the stored status by themselves (`sync_home_settings`).
+            #[cfg(feature = "supporter-key")]
+            {
+                let _ended = crate::support_key::keep_fresh(&w.core);
+                #[cfg(feature = "share")]
+                {
+                    self.key_ended = _ended;
+                }
+            }
             self.support = Some((
                 crate::support_card::SupportCard::new(Arc::clone(&w.core.settings), wall),
-                f64::MIN,
                 false,
             ));
+        }
+        // The key ended, but this device may have a support by connecting as well: that one counts again.
+        #[cfg(feature = "share")]
+        if self
+            .key_ended
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            crate::share_link::check_at_start(&w.core);
         }
         let open = self.player.is_some();
         let playing = open && self.now_playing().is_some_and(|n| n.playing);
         self.pump_whats_new(now);
-        let Some((card, looked, was_open)) = self.support.as_mut() else {
+        let Some((card, was_open)) = self.support.as_mut() else {
             return;
         };
         if open {
@@ -3819,31 +5612,10 @@ impl Suite {
             card.stopped(wall);
         }
         *was_open = open;
-        match self.home.take_support_tap() {
-            Some(crate::home::SupportTap::Open) => {
-                // The same page as the Settings row: the website button and the key field.
-                let mut screen = self.settings_screen();
-                screen.open_support_from_start();
-                self.show(Top::Settings(Box::new(screen)), now);
-                return;
-            }
-            Some(crate::home::SupportTap::Close) => {
-                self.home.set_support(None);
-            }
-            None => {}
-        }
-        if now - *looked >= 1000.0 {
-            *looked = now;
-            // Once shown it stays until it is closed or the app restarts; it is recorded the moment it appears.
-            if !open && self.home.loaded() && !self.home.support_shown() && card.due(false, wall) {
-                card.shown(wall);
-                self.home.set_support(Some(0));
-            }
-        }
     }
 
     /// "Was ist neu" and the gift offer (`GiftFlow.evaluate`): after Start has its rails and stood quiet for
-    /// [`WHATS_NEW_QUIET_MS`], on Start itself, and never with a player, another sheet or the Discord or support card in
+    /// [`WHATS_NEW_QUIET_MS`], on Start itself, and never with a player, another sheet or the Discord card in
     /// view (one big ask a session). The core decides what comes (`gift_flow::evaluate`). `SWIFTLY_WHATSNEW_VERSION`
     /// stands in for the app version and `SWIFTLY_LOOK_DATE` (unix seconds) for the date of the season windows (the proof
     /// runs, like the Mac's `-lookDate`).
@@ -3858,8 +5630,10 @@ impl Suite {
             || self.together_ui.open()
             || self.discord.is_open()
             || self.nudge.is_some()
-            || self.home.support_shown()
             || self.looks_open()
+            // A click into the search field leaves the tab on Start until something is typed: the sheet would take the
+            // field's focus and swallow the words.
+            || self.top_row.field.focused
             || !self.home.loaded();
         if blocked {
             self.whats_new_since = None;
@@ -3870,9 +5644,8 @@ impl Suite {
             return;
         }
         self.whats_new_done = true;
-        let version = std::env::var("SWIFTLY_WHATSNEW_VERSION")
-            .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned());
-        let Some((card, _, _)) = &self.support else {
+        let version = whats_new_version();
+        let Some((card, _)) = &self.support else {
             return;
         };
         let (eval, entry) = card.gift_evaluate(
@@ -3895,6 +5668,23 @@ impl Suite {
         }
     }
 
+    /// "Was ist neu" from its row under "Hilfe" (`HilfeView`: `GiftFlow.show(.whatsNew)`); nothing without an entry for this
+    /// version.
+    fn show_whats_new(&mut self) {
+        let now = crate::looks_panel::now_seconds();
+        let Some((entry, gift)) = self
+            .support
+            .as_ref()
+            .and_then(|(card, _)| card.whats_new(&whats_new_version(), now))
+        else {
+            return;
+        };
+        let language = swiftly_l10n::current_locale().language().to_owned();
+        self.gift
+            .show(swiftly_support::gift_flow::GiftStage::WhatsNew { gift });
+        self.whats_new.show(&entry, &language, gift);
+    }
+
     /// The steps of the gift sheet after a tap or a key: "Hol ihn dir" picks the look up and the app turns to it while the
     /// ring runs, then the looks panel comes (`GiftFlow.grab`); the sheet and the panel closing close the flow.
     fn pump_gift(&mut self, now: f64) {
@@ -3902,7 +5692,7 @@ impl Suite {
             Some(SheetTap::Grab(look)) => {
                 let reduce = self.env.reduce_motion;
                 if let Some(look) = self.gift.grab(look, reduce) {
-                    if let Some((card, _, _)) = &self.support {
+                    if let Some((card, _)) = &self.support {
                         card.claim_gift(&look);
                     }
                     if reduce {
@@ -3953,6 +5743,16 @@ impl Suite {
             && let Some(w) = &self.live
         {
             let (id, _) = w.last_title.borrow().clone();
+            // A zero-size anchor is the spot the card grows from, in window points (the page drew the spot from the field that
+            // opened it, not from the pointer, which has moved on by now); the sheet is drawn in the area right of the
+            // sidebar, so its left edge is taken off.
+            let anchor = anchor.map(|r| {
+                if r.w == 0.0 && r.h == 0.0 {
+                    swiftly_layout::Rect::new(r.x, r.y, 0.0, 0.0)
+                } else {
+                    r
+                }
+            });
             self.film_read = crate::live_downloads::film_read(&w.core, &w.account, &id, anchor);
             self.busy_until = self.busy_until.max(now + 2500.0);
         }
@@ -4021,6 +5821,9 @@ impl Suite {
                 crate::live_downloads::season_read(&w.core, &w.account, &id, &name, anchor);
             self.busy_until = self.busy_until.max(now + 2500.0);
         }
+        if let Some(Top::Downloads(d)) = &mut self.top {
+            crate::live_downloads::read_again(d, &mut self.season_read, &mut self.season_ended);
+        }
         let Some(mut read) = self.season_read.take() else {
             return;
         };
@@ -4037,13 +5840,15 @@ impl Suite {
         }
         if !poll.gone {
             self.season_read = Some(read);
+        } else if poll.finished {
+            self.season_ended = Some(read);
         }
     }
 
     /// "Wieder aufnehmen" on the Downloads page: the server items of the offered files come back as finished downloads.
     fn pump_reclaim_read(&mut self, now: f64) {
-        if let (Some(Top::Downloads(d)), Some(w)) = (&mut self.top, &self.live)
-            && let Some(offers) = d.take_reclaim()
+        let offers = self.downloads().and_then(|d| d.take_reclaim());
+        if let (Some(offers), Some(w)) = (offers, &self.live)
             && self.reclaim_read.is_none()
         {
             self.reclaim_read = crate::live_downloads::reclaim_read(&w.core, &w.account, offers);
@@ -4054,7 +5859,7 @@ impl Suite {
         };
         match rx.try_recv() {
             Ok(items) => {
-                if let Some(Top::Downloads(d)) = &mut self.top {
+                if let Some(d) = self.downloads() {
                     d.reclaim(items);
                 }
             }
@@ -4165,6 +5970,7 @@ impl Suite {
         }
         self.top = None;
         self.slide = None;
+        self.form = None;
         self.parked = Default::default();
         self.parked_under = Default::default();
         self.under.clear();
@@ -4208,6 +6014,10 @@ impl Suite {
                     Some((title, since, None))
                 }
                 E::StartHere { item_id, since } => Some((item_id, since, None)),
+                E::SteerRefused { session } => {
+                    self.elsewhere.refused(&session);
+                    None
+                }
                 E::Play(order) => {
                     let id = order.item_id().map(str::to_owned);
                     id.map(|i| (i, order.start, order.media_source_id.clone()))
@@ -4257,11 +6067,31 @@ impl Suite {
         (sessions, groups)
     }
 
+    /// The pages scroll `room` further than their end while the mini player stands over their foot.
+    fn keep_foot(&mut self, room: f32) {
+        if self.env.foot != room {
+            self.env.foot = room;
+            self.set_env(self.env);
+        }
+    }
+
     /// Once per frame: the offer row of the sidebars, the rows and the state of the panel, what the panel chose and the
     /// requests of the tile menus.
     fn together_tick(&mut self, now: f64) {
         use crate::together_ui::{Act, Mode, PickRow, PickTarget};
         let hub = self.live.as_ref().and_then(|w| w.together());
+        let shown = self.elsewhere_shown();
+        let core = &self.core;
+        let jumps = || {
+            let base = swiftly_vm::PlayerPrefs::default();
+            let p = core.as_ref().map_or(base.clone(), |c| {
+                crate::player_screen::prefs_from_store(&c.settings, &base, None, None)
+            });
+            (p.back_seconds, p.forward_seconds)
+        };
+        self.elsewhere.tick(hub.as_deref(), shown, jumps, now);
+        let room = self.elsewhere.room();
+        self.keep_foot(room);
         let Some(hub) = hub else {
             crate::desk::set_offer(None);
             if self.together_ui.open() {
@@ -4408,8 +6238,6 @@ impl Suite {
         for screen in [&self.movies, &self.series, &self.watch] {
             requests.extend(screen.vm().take_requests());
         }
-        // The Home menu's writes that have been answered no longer need their view model.
-        crate::tile_menu::prune(&mut self.tile_writers);
         for line in self.home.take_requests() {
             let mut parts = line.splitn(3, ':');
             match (parts.next(), parts.next(), parts.next()) {
@@ -4426,7 +6254,7 @@ impl Suite {
                         // is what the row promised, whatever the badge says by now.
                         let favourite = crate::tile_menu::favourite_of_request(flag, &tile);
                         let cx = crate::tile_menu::rail_cx(false, favourite);
-                        let _ = crate::tile_menu::run(&entry, &tile, &cx, &mut self.tile_writers);
+                        let _ = crate::tile_menu::run(&entry, &tile, &cx);
                     }
                 }
                 (Some("Together"), Some(id), _) => requests.push(R::Together { id: id.to_owned() }),
@@ -4457,23 +6285,17 @@ impl Suite {
         self.pump_season_read(now);
         self.pump_reclaim_read(now);
         self.pump_film_read(now);
-        if self.starting.is_none()
-            && let (Some(Top::Downloads(d)), Some(w)) = (&mut self.top, &self.live)
-            && let Some(id) = d.take_opened().pop()
-        {
-            self.starting = Some(if self.file_failed.contains(&id) {
-                // The file did not open before: the stream, from the saved position.
-                w.core.prepare_play(
-                    &w.account,
-                    crate::live_play::PlayRequest {
-                        item_id: id,
-                        since: -1.0,
-                        source_id: None,
-                    },
-                )
-            } else {
-                crate::live_offline::pending_offline(&w.core, &w.account, &id)
-            });
+        // A finished title or a series tapped in Downloads: its own page, Back leads here again.
+        let title = self.downloads().and_then(|d| d.take_titles().pop());
+        if title.is_some() {
+            let prev = self.top.take();
+            self.push(title, now);
+            if let Some(prev) = prev {
+                self.under.push(prev);
+            }
+        }
+        if self.player.is_none() {
+            self.start_asked_play(now);
         }
         let Some(p) = &self.starting else { return };
         let Ok(done) = p.0.try_recv() else { return };
@@ -4538,7 +6360,8 @@ impl Suite {
                 if let Some(w) = &self.live {
                     w.core.after_play().mark_shown(n);
                 }
-                self.discord.set_open(true);
+                let at = self.pointer_last.map(|(x, y)| profile_point(x, y, 0.0));
+                self.discord.open_at(at);
             }
             // No review prompt on the desktop (`AfterPlay` is built without one), so this never comes.
             swiftly_vm::Nudge::Rating => {}
@@ -4548,6 +6371,11 @@ impl Suite {
     /// Whether the Discord card is in view.
     pub fn discord_card_open(&self) -> bool {
         self.discord.is_open()
+    }
+
+    /// Where a part of the Discord card stands in the window (tests).
+    pub fn discord_card_frame(&self, key: &str) -> Option<[f32; 4]> {
+        self.discord.frame_of(key).map(|b| profile_bounds(b, 0.0))
     }
 
     /// Shows `text` in the strip at the bottom of the content for four seconds.
@@ -4571,36 +6399,75 @@ impl Suite {
     }
 
     fn frame_inner(&mut self, now: f64) -> (DrawList, bool) {
+        self.in_snow = None;
+        self.sheet_over = None;
         let (mut list, mut more) = self.frame_pages(now);
-        more |= self.frame_stage(&mut list, now);
+        self.page_quads = self.in_snow.take().unwrap_or(0..list.quads().len());
         more |= self.frame_looks(&mut list, now);
-        if self.player.is_none() {
+        // A player that closed while it was drawn is gone here, but the picture is still its own: what lies over the pages
+        // would be painted into it and stay on the film while it fades.
+        if !self.drew_player {
             let (panel, wants) = self.together_ui.frame(now);
             list.append_shifted(&panel, 0.0);
             more |= wants;
         }
-        if self.env.idiom == swiftly_ui::Idiom::Desktop && self.player.is_none() {
+        if self.env.idiom == swiftly_ui::Idiom::Desktop && !self.drew_player {
             let mut wants = false;
+            let mut row_quads = 0..0;
             if !self.first_run() {
-                let (arrows, w) = self.arrows.frame(self.can_step(), now);
-                list.append_shifted(&arrows, 0.0);
-                wants = w;
+                if crate::desk::ARROWS_SHOWN {
+                    let (arrows, w) = self.arrows.frame(self.can_step(), now);
+                    list.append_shifted(&arrows, 0.0);
+                    wants = w;
+                }
+                if self.top_row_shown() {
+                    self.top_row.set_live(self.has_live_search());
+                    let (row, w) = self.top_row.frame(now);
+                    let from = list.quads().len();
+                    list.append_shifted(&row, 0.0);
+                    row_quads = from..list.quads().len();
+                    wants |= w;
+                }
             }
-            let (bar, bar_wants) = self.controls.frame(now);
-            list.append_shifted(&bar, 0.0);
+            if let Some(sheet) = self.sheet_over.take() {
+                list.append_shifted(&sheet, self.side());
+            }
+            more |= self.frame_who(&mut list, now);
+            if self.who.is_some() {
+                // The flying picture is the one picture until it rests on the header's (`LaunchEntrance.profileHeld`).
+                let [x, y, w, h] = self.top_row.rects().1;
+                for q in &mut list.quads_mut()[row_quads] {
+                    let mid = (q.rect.x + q.rect.w / 2.0, q.rect.y + q.rect.h / 2.0);
+                    if mid.0 >= x && mid.0 <= x + w && mid.1 >= y && mid.1 <= y + h {
+                        q.opacity = 0.0;
+                    }
+                }
+            }
+            let (mini, mini_wants) = self.elsewhere.frame_mini(self.page_env(), now);
+            list.append_shifted(&mini, self.side());
+            wants |= mini_wants;
             self.hint.set_env(self.page_env());
             let (hint, hint_wants) = self.hint.frame(now);
             list.append_shifted(&hint, self.side());
             wants |= hint_wants;
             self.discord_due(now);
-            self.discord.set_env(self.page_env());
-            let (card, card_wants) = self.discord.frame(now);
-            list.append_shifted(&card, self.side());
+            // Like the looks and "Was ist neu" it hangs on the root view, outside `MacScale`: drawn in unscaled points.
+            self.discord.set_env(Self::profile_env(self.env));
+            let (mut card, card_wants) = self.discord.frame(now);
+            card.rebase_scale(self.env.scale);
+            list.append_shifted(&card, 0.0);
             wants |= card_wants || self.nudge.is_some();
-            let (sheet, sheet_wants) = self.whats_new.frame(now);
+            let (remote, remote_wants) = self.elsewhere.page.frame(now);
+            list.append_shifted(&remote, 0.0);
+            wants |= remote_wants;
+            let (mut sheet, sheet_wants) = self.whats_new.frame(now);
+            sheet.rebase_scale(self.env.scale);
             list.append_shifted(&sheet, 0.0);
             wants |= sheet_wants || self.whats_new_since.is_some_and(|_| !self.whats_new_done);
-            return (list, more || wants || bar_wants);
+            return (list, more || wants);
+        }
+        if let Some(sheet) = self.sheet_over.take() {
+            list.append_shifted(&sheet, self.side());
         }
         (list, more)
     }
@@ -4608,10 +6475,12 @@ impl Suite {
     /// The looks panel over the page: opens once the page above Start has slid away, draws over the page and keeps the
     /// glow behind it on what is tried on.
     fn frame_looks(&mut self, list: &mut DrawList, now: f64) -> bool {
-        if self.player.is_some() {
+        if self.drew_player {
             return false;
         }
-        if self.looks_at.is_some_and(|t| now >= t) {
+        // Not while the profile is still leaving: the content column is the whole window until then (no sidebar), so a panel
+        // opened now stood too far left and jumped to the middle when the sidebar came back.
+        if self.looks_at.is_some_and(|t| now >= t) && !self.window_cover() {
             self.looks_at = None;
             self.open_looks();
         }
@@ -4653,90 +6522,100 @@ impl Suite {
     }
 
     /// A press on the looks panel: runs what it hit, nothing reaches the page under it. Returns whether the press was its.
-    fn looks_press(&mut self, x: f32, y: f32) -> bool {
+    fn looks_press(&mut self, x: f32, y: f32, now: f64) -> bool {
         let x = x - self.side();
         let Some(panel) = self.looks.as_mut().filter(|p| p.is_open()) else {
             return false;
         };
         let hit = panel.hit(x, y);
         let swallowed = panel.hits(x, y);
+        let mut enter_key = false;
         if let Some(key) = hit {
             let tap = panel.tap(&key);
-            panel.theme();
-            if tap == Some(crate::looks_panel::LookTap::Support) {
-                crate::effects::post(crate::effects::Effect::OpenUrl(
-                    crate::effects::SUPPORT_URL.to_owned(),
-                ));
+            enter_key = tap == Some(crate::looks_panel::LookTap::Support);
+            if enter_key {
+                panel.close();
             }
+            panel.theme();
+        }
+        if enter_key {
+            let mut screen = self.settings_screen();
+            screen.open_support_from_start();
+            self.show(Top::Settings(Box::new(screen)), now);
         }
         // The page under the panel does not react while it is up (`looksOpen`); a click beside it is its own too.
         let _ = swallowed;
         true
     }
 
-    /// The tab in front, with the content cross fade of an area change (the sidebar stays). The old page stays at full
-    /// strength until the new one, ground included, has faded in over it with the Mac's `easeOut(0.22)`: the area never
-    /// shows the bare ground between two pages (the Mac's out-then-in left a blank gap of a hundred milliseconds).
+    /// The tab in front; after a change of section its content comes in where it stands ([`Self::enter_section`]).
     fn base_frame(&mut self, now: f64) -> (DrawList, bool) {
-        let (list, wants) = front!(self, s => s.frame(now));
-        let off = self.side();
-        let Some((from, t0)) = self.fade else {
-            self.gone_page = None;
-            return (list, wants);
-        };
-        let e = (now - t0) / 1000.0;
-        // The fade-in curve carries the Mac's 0.12 s delay (the old page's time to leave): start it at once.
-        let (out_curve, in_curve) = (Id::SectionOut.curve(), Id::SectionIn.curve());
-        let e_in = e + out_curve.settle_seconds();
-        if off == 0.0 || e_in >= in_curve.settle_seconds() {
-            self.fade = None;
-            self.gone_page = None;
-            return (list, wants);
+        let (mut list, wants) = front!(self, s => s.frame(now));
+        Self::place_section(self.section, &mut list, self.side(), now);
+        self.paint_tab_snow(&mut list, now);
+        (list, wants || self.section.is_some())
+    }
+
+    /// Whether a tab is one of the pages that get the snow: Start, Filme, Serien, Suche (Live TV and Anfragen are pages of
+    /// their own, see `snow_top`). The Merkliste has none.
+    fn snow_tab(tab: usize) -> bool {
+        tab <= 3
+    }
+
+    /// Whether the page pushed in front is one of the sidebar's own pages that get the snow (Live TV, Anfragen at its root).
+    fn snow_top(&self) -> bool {
+        match &self.top {
+            Some(Top::Live(p)) => p.is_root(),
+            Some(Top::Page(p)) => p.is_root(),
+            _ => false,
         }
-        let (w, h) = (self.env.size.w, self.env.size.h);
-        let mut out = list.clone();
-        out.clip_x(0.0, off);
-        // The window ground: the Mac fades over its window background, so the content area never shows the clear colour.
-        let mut ground = list.clone();
-        ground.clear();
-        ground.fill(
-            swiftly_render::Rect::new(off, 0.0, w - off, h),
-            crate::desk::ground(),
-            0.0,
-        );
-        out.append_shifted(&ground, 0.0);
-        // The old page under the new one.
-        if self.fade_in_only {
-            // Leaving Downloads: the page is no longer the one in front, but it is kept for this fade.
-            // It leaves within three frames (the Mac's page goes first), so its text does not show through the new page's
-            // ground while that fades in.
-            if let Some(t) = self.gone_page.as_mut() {
-                let (mut over, _) = on_top!(t, s => s.frame(now));
-                over.fade((1.0 - e / 0.05).clamp(0.0, 1.0) as f32);
-                out.append_shifted(&over, off);
-            }
+    }
+
+    fn paint_tab_snow(&mut self, list: &mut DrawList, now: f64) {
+        if Self::snow_tab(self.tab) {
+            self.paint_snow_at(list, crate::sidebar_width::width(), now);
         } else {
-            let keep = self.tab;
-            self.tab = from;
-            let (mut old, _) = front!(self, s => s.frame(now));
-            self.tab = keep;
-            old.clip_x(off, w);
-            out.append_shifted(&old, 0.0);
+            self.snow.pause();
         }
-        // The new page: its ground and content fade in together over the old one.
-        let mut content = list;
-        content.clip_x(off, w);
-        ground.append_shifted(&content, 0.0);
-        ground.fade(in_curve.progress(e_in) as f32);
-        out.append_shifted(&ground, 0.0);
-        (out, true)
+    }
+
+    /// Whether the snow shows now (Winter worn, the switch on, nothing covering the window). With reduced motion it
+    /// shows as one still picture (`Snow::set_still`).
+    fn snow_allowed(&self) -> bool {
+        self.env.idiom == swiftly_ui::Idiom::Desktop
+            && self.player.is_none()
+            && !self.first_run()
+            && crate::look_glow::snow_enabled()
+    }
+
+    /// The snow field over a page's ground and under its content; `left` is the page's own x (the sidebar's width on a tab).
+    fn paint_snow_at(&mut self, list: &mut DrawList, left: f32, now: f64) {
+        if self.snow_allowed() {
+            self.snow.set_still(self.env.reduce_motion);
+            self.in_snow = Some(self.snow.paint(list, left, now));
+        } else {
+            self.snow.pause();
+        }
     }
 
     fn frame_pages(&mut self, now: f64) -> (DrawList, bool) {
         self.clock = now;
+        // The pictures that failed while the server was away, on whatever page (F-355).
+        let returns = crate::net::server_returns();
+        if std::mem::replace(&mut self.returns, returns) != returns
+            && let Some(hub) = &self.hub
+        {
+            hub.server_back();
+        }
+        self.home.set_front(self.start_seen());
+        self.title_pages_seen();
         let t = crate::stats::span("pages: poll_start");
         self.poll_start(now);
         drop(t);
+        if self.player.is_some() || self.top.is_some() && !self.window_cover() && !self.snow_top() {
+            self.snow.pause();
+        }
+        self.drew_player = self.player.is_some();
         if let Some(p) = &mut self.player {
             let mut r = p.frame(now);
             // The live session is driven on every built frame too (not only on the video-only redraws, which never come
@@ -4746,9 +6625,19 @@ impl Suite {
                 tv.tick();
                 p.set_live_note(tv.after_text());
                 p.set_live_shell(tv.shell());
+                if let Some((first, count)) = p.take_shown_channels() {
+                    tv.vm()
+                        .send_channels(swiftly_vm::channels_vm::ChannelsIntent::Window {
+                            first,
+                            count,
+                        });
+                }
                 if let Some(id) = p.take_picked_channel() {
                     tv.tuned();
                     tv.vm().select(swiftly_livetv::ChannelId(id));
+                }
+                if let Some(ask) = p.take_live_ask() {
+                    tv.answer(ask);
                 }
             }
             // The arriving card lies over the player until its first picture is up, then it zooms into it.
@@ -4773,7 +6662,12 @@ impl Suite {
         self.after_player();
         let t = crate::stats::span("pages: sync_* + hover");
         self.sync_mine(now);
+        self.sync_side();
         let row = self.live_row();
+        // The server's answer can come while the profile is open: its rows and their number follow (only on a change).
+        if let (Some((_, c)), Some(Top::Settings(s))) = (&self.live_avail, &mut self.top) {
+            s.set_live_offered(c.load(std::sync::atomic::Ordering::SeqCst) == 1);
+        }
         crate::desk::set_live_row(
             if row > 0 && matches!(self.top, Some(Top::Live(_))) && self.player.is_none() {
                 2
@@ -4784,6 +6678,9 @@ impl Suite {
         if let Some(Top::Live(p)) = &mut self.top
             && let Some(id) = p.take_play()
         {
+            let _ = self.open_live_tv(Some(&id), now);
+        }
+        if let Some(id) = self.search.take_channel() {
             let _ = self.open_live_tv(Some(&id), now);
         }
         self.sync_home_settings(now);
@@ -4804,23 +6701,92 @@ impl Suite {
         }
         let off = self.side();
         let page_w = self.page_env().size.w;
-        // The add sheet over a title page is done: the title page is in front again.
-        if self.under_sheet.is_some()
-            && !matches!(&self.top, Some(Top::Downloads(d)) if d.load_open())
-        {
+        // The add sheet is done: the page or the tab under it is in front again.
+        if (self.under_sheet.is_some() || self.sheet_floats()) && !self.load_open() {
             self.top = self.under_sheet.take();
             if let Some(page) = self.top.as_mut() {
                 Self::close_page_menu(page);
             }
         }
+        // The profile, and the sign-in pages that lie over the window like it.
+        let profile_cover = self.window_cover();
+        let snow_allowed = self.snow_allowed();
+        let snow_top = self.snow_top();
+        if std::mem::take(&mut self.section_due) {
+            self.section = Some(now);
+        }
+        if self
+            .section
+            .is_some_and(|t| crate::page_recede::section_scale((now - t) / 1000.0).is_none())
+        {
+            self.section = None;
+        }
+        // The add sheet over a tab: the tab is drawn as if nothing were pushed, the sheet comes last (`frame_inner`).
+        if self.under_sheet.is_none()
+            && self.sheet_floats()
+            && let Some(mut sheet) = self.top.take()
+        {
+            let (over, sheet_wants) = on_top!(&mut sheet, s => s.frame(now));
+            if let Some(hub) = &self.hub {
+                hub.set_hidden(None);
+            }
+            let (list, wants) = self.base_frame(now);
+            self.top = Some(sheet);
+            self.sheet_over = Some(over);
+            self.after_top();
+            return (list, wants || sheet_wants);
+        }
+        let section = self.section.filter(|_| !profile_cover);
+        let signed_in = !self.nobody_signed_in();
+        let mut profile_in_motion = false;
+        self.profile_dy = 0.0;
+        self.profile_p = if profile_cover { 1.0 } else { 0.0 };
+        let place = self.place_below();
+        let column_x = self.column_x();
+        // The page of the stack below the one in front; the profile beside a sign-in page is part of that.
+        let lower = place.unwrap_or(self.under.len()).checked_sub(1);
         if let Some(t) = &mut self.top {
             let (over, more_top) = on_top!(t, s => (s.frame(now), s.covers()));
             let ((mut over, mut wants_top), mut covers) = (over, more_top);
+            if profile_cover {
+                over.rebase_scale(self.env.scale);
+            }
             if let Some(u) = self.under_sheet.as_mut() {
                 let ((mut page, w2), c2) = on_top!(u, s => (s.frame(now), s.covers()));
                 page.append_shifted(&over, 0.0);
                 (over, wants_top, covers) = (page, wants_top || w2, c2);
             }
+            if let Some(form) = &mut self.form
+                && matches!(t, Top::Login(_))
+            {
+                let closed = !on_top!(t, s => s.is_open());
+                if closed {
+                    form.retarget(false, now, self.env.reduce_motion);
+                }
+                let shown = form.sample(now).content;
+                if shown < 1.0 {
+                    over.fade(shown);
+                }
+                if profile_cover && self.under.is_empty() {
+                    self.profile_p = shown;
+                }
+                covers = covers && !closed;
+                wants_top = wants_top || form.moving;
+            }
+            // The sign-in stands in the right column of the profile it was opened from.
+            if let Some(u) = place.and_then(|i| self.under.get_mut(i)) {
+                let (mut page, wants) = on_top!(u, s => s.frame(now));
+                page.rebase_scale(self.env.scale);
+                page.append_shifted(&over, column_x / crate::desk::BASE_FACTOR);
+                over = page;
+                wants_top = wants_top || wants;
+            }
+            let title_in_motion = self.env.idiom == swiftly_ui::Idiom::Desktop
+                && matches!(
+                    t,
+                    Top::Detail(_) | Top::Series(_) | Top::Page(_) | Top::Login(_)
+                )
+                && !covers;
             let mut below = match t {
                 Top::Detail(s) => s.below(),
                 Top::Series(s) => s.below(),
@@ -4834,40 +6800,52 @@ impl Suite {
                     nav.pop(now);
                 }
                 nav.update(now);
-                let layers = Layers::at(nav.position(), 2);
-                let style = NavStyle::for_idiom(self.env.idiom);
-                let w = page_w;
-                let place = |i| swiftly_ui::nav::place(style, &layers, i, w);
-                over.shift_all(place(1).x);
-                let b = place(0);
-                // At rest the page below sits where it was (hidden under the page); only a moving push shifts it.
-                below = nav.is_animating().then_some((b.x, b.dim));
+                if profile_cover {
+                    profile_in_motion = nav.is_animating();
+                    let progress = nav.position().clamp(0.0, 1.0) as f32;
+                    self.profile_p = progress;
+                    if self.env.reduce_motion {
+                        over.fade(progress);
+                    } else {
+                        self.profile_dy = (1.0 - progress) * self.env.size.h;
+                        over.shift_down(self.profile_dy);
+                    }
+                } else {
+                    let layers = Layers::at(nav.position(), 2);
+                    let style = NavStyle::for_idiom(self.env.idiom);
+                    let place = |i| swiftly_ui::nav::place(style, &layers, i, page_w);
+                    over.shift_all(place(1).x);
+                    let b = place(0);
+                    below = nav.is_animating().then_some((b.x, b.dim));
+                }
                 covers = covers && !nav.is_animating() && !closed;
                 wants_top = wants_top || nav.is_animating();
             }
 
-            if let (Some(t0), Some(Top::Downloads(_))) = (self.page_fade, &self.top) {
-                // Downloads appears like a section change: its content fades in over the page it replaces.
-                // Like `base_frame`: the curve carries the Mac's 0.12 s delay (the old page's time to leave), and Downloads
-                // has no old page that leaves, so the fade starts at once. With the delay kept the page showed nothing
-                // for 0.12 s and then needed 0.22 s more: a slow, late fade next to the 0.22 s of every other page.
-                let e = (now - t0) / 1000.0 + Id::SectionOut.curve().settle_seconds();
-                let curve = Id::SectionIn.curve();
-                if e < curve.settle_seconds() {
-                    over.fade(curve.progress(e) as f32);
-                    wants_top = true;
-                    covers = false;
+            // A section with a page in front comes in with that page.
+            Self::place_section(section, &mut over, 0.0, now);
+            wants_top = wants_top || section.is_some();
+            // The profile has no snow of its own (it used to paint a second field at its own width, which jumped against the one
+            // of Start when the profile opened and closed): Start's field is drawn on the tab below while the profile
+            // moves and goes on at the same place. Live TV and Anfragen are pages of their own and carry the same field.
+            if snow_top && !profile_cover && !title_in_motion {
+                if snow_allowed {
+                    self.in_snow = Some(self.snow.paint(&mut over, 0.0, now));
                 } else {
-                    self.page_fade = None;
+                    self.snow.pause();
                 }
             }
             // The page below the one in front stays drawn while it slides in or out, at every depth (a title page
             // under a person page, the profile page under the account pages), not the base page of the section. It
             // is drawn before `after_top`: the frame in which the page in front is gone still shows it.
             let under_page = if below.is_some() || !covers {
-                self.under
-                    .last_mut()
-                    .map(|u| on_top!(u, s => s.frame(now)).0)
+                lower.and_then(|i| self.under.get_mut(i)).map(|u| {
+                    let mut page = on_top!(u, s => s.frame(now)).0;
+                    if matches!(u, Top::Settings(_)) || signed_in && matches!(u, Top::Login(_)) {
+                        page.rebase_scale(self.env.scale);
+                    }
+                    page
+                })
             } else {
                 None
             };
@@ -4885,6 +6863,9 @@ impl Suite {
             }
             self.after_top();
             if covers && off == 0.0 {
+                if !profile_cover {
+                    self.snow.pause();
+                }
                 return (over, wants_top);
             }
             // The tab below a page at rest shows only its sidebar: its pictures must not push the page's own out.
@@ -4893,6 +6874,14 @@ impl Suite {
                 hub.set_hidden(hidden.then(|| front!(self, s => s.hub_owner())));
             }
             let (mut list, wants) = front!(self, s => s.frame(now));
+            if profile_cover {
+                let left = crate::sidebar_width::width();
+                Self::place_section(self.section, &mut list, left, now);
+                wants_top = wants_top || self.section.is_some();
+            }
+            if profile_cover && profile_in_motion && under_page.is_none() {
+                self.paint_tab_snow(&mut list, now);
+            }
             if let Some(page) = &under_page {
                 list.append_shifted(page, off);
             }
@@ -4929,7 +6918,27 @@ impl Suite {
                     list.veil(dim);
                 }
             }
+            if (profile_in_motion || title_in_motion)
+                && !self.top_row_shown()
+                && lower.is_none()
+                && under_page.is_none()
+            {
+                // Keep the root toolbar with the page beneath the transition.
+                self.top_row.set_live(self.tab == 3);
+                let (toolbar, toolbar_wants) = self.top_row.frame(now);
+                list.append_shifted(&toolbar, 0.0);
+                wants_top |= toolbar_wants;
+            }
+            // The page in front moves to the end of the list, and what is known of its snow with it.
+            // Counted from both ends: a quad wholly outside the window is dropped on the way.
+            let first = list.quads().len();
             list.append_shifted(&over, off);
+            let (drawn, all) = (list.quads().len(), over.quads().len());
+            self.in_snow = self
+                .in_snow
+                .take()
+                .filter(|_| snow_top && !profile_cover)
+                .map(|r| first + r.start..drawn - (all - r.end));
             return (list, wants || wants_top);
         }
         if let Some(hub) = &self.hub {
@@ -4942,6 +6951,11 @@ impl Suite {
 
     /// What a screen reader gets for the screen in front (player, pushed page or tab), with its window-level title.
     pub fn a11y_nodes(&self) -> (&'static str, Vec<swiftly_ui::a11y::A11yNode>) {
+        if let Some(w) = self.who.as_ref().filter(|w| w.open()) {
+            let mut nodes = w.a11y_nodes();
+            profile_nodes(&mut nodes, 0.0);
+            return (swiftly_l10n::tr("Wer schaut?"), nodes);
+        }
         if self.report.open() {
             return (swiftly_l10n::tr("Problem melden"), self.report.a11y_nodes());
         }
@@ -4952,11 +6966,19 @@ impl Suite {
             );
         }
         if self.player.is_none() && self.whats_new.open() {
-            return (swiftly_l10n::tr("Was ist neu"), self.whats_new.a11y_nodes());
+            let mut nodes = self.whats_new.a11y_nodes();
+            profile_nodes(&mut nodes, 0.0);
+            return (swiftly_l10n::tr("Was ist neu"), nodes);
         }
         // The together panel is modal over the whole window (it takes every click and key): it alone is reachable.
         if self.together_front() {
-            return ("Gemeinsam", self.together_ui.a11y_nodes());
+            return (
+                swiftly_l10n::tr("Gemeinsam schauen"),
+                self.together_ui.a11y_nodes(),
+            );
+        }
+        if self.remote_front() {
+            return (swiftly_l10n::tr("Player"), self.elsewhere.page.a11y_nodes());
         }
         // The looks panel (or its bar) is modal over Start: it takes every click, so it alone is reachable, in window points.
         if self.player.is_none() && self.looks_open() {
@@ -4966,14 +6988,18 @@ impl Suite {
                 .map(|p| p.a11y_nodes())
                 .unwrap_or_default();
             shift_x(&mut nodes, self.side());
-            if self.env.idiom == swiftly_ui::Idiom::Desktop {
-                nodes.extend(self.controls.a11y_nodes());
-            }
             return (swiftly_l10n::tr("Looks"), nodes);
         }
         let (title, mut nodes) = self.a11y_pages();
         // The player covers the whole window: its nodes are already in window points, with no sidebar beside them.
         if self.top_shown() && self.player.is_none() {
+            if self.window_cover() {
+                shift_x(&mut nodes, self.column_x());
+                if let Some(Top::Settings(s)) = self.place_below().and_then(|i| self.under.get(i)) {
+                    collect_side(&s.a11y_nodes(), self.column_x(), &mut nodes);
+                }
+                profile_nodes(&mut nodes, self.profile_dy);
+            }
             shift_x(&mut nodes, self.side());
             // The sidebar stays beside a pushed page and is still the tabs'.
             if self.side() > 0.0 {
@@ -4982,11 +7008,19 @@ impl Suite {
                 nodes.extend(side);
             }
         }
-        if self.env.idiom == swiftly_ui::Idiom::Desktop && self.player.is_none() {
-            nodes.extend(self.controls.a11y_nodes());
-            if !self.first_run() {
+        if self.env.idiom == swiftly_ui::Idiom::Desktop
+            && self.player.is_none()
+            && !self.first_run()
+        {
+            if crate::desk::ARROWS_SHOWN {
                 nodes.extend(self.arrows.a11y_nodes());
             }
+            if self.top_row_shown() {
+                nodes.extend(self.top_row.a11y_nodes());
+            }
+            let mut mini = self.elsewhere.a11y_mini();
+            shift_x(&mut mini, self.side());
+            nodes.extend(mini);
         }
         (title, nodes)
     }
@@ -5038,8 +7072,9 @@ impl Suite {
                 Top::Login(s) => (swiftly_l10n::tr("Anmelden"), s.a11y_nodes()),
                 Top::Page(s) => (s.window_title(), s.a11y_nodes()),
             };
-            // The add sheet floats over a title page: the window is still that page, only its input is the sheet's.
+            // The add sheet floats over a page or a tab: the window is still that one, only its input is the sheet's.
             let title = match &self.under_sheet {
+                None if self.sheet_floats() => self.a11y_tab().0,
                 Some(Top::Detail(_)) => swiftly_l10n::tr("Film"),
                 Some(Top::Series(_)) => swiftly_l10n::tr("Serie"),
                 Some(Top::Page(p)) => p.window_title(),
@@ -5070,12 +7105,20 @@ impl Suite {
         }
     }
 
-    /// The next moment (ms, app clock) the visible page changes without an event or an animation: a blinking caret.
+    /// The next moment (ms, app clock) for a blinking caret or the next snow frame.
     pub fn next_wake(&self, now: f64) -> Option<f64> {
         let sheets = [
+            self.snow.wake(now),
+            self.top_row
+                .field
+                .focused
+                .then(|| swiftly_ui::field::next_blink_at(now, self.top_row.field.last_input_ms)),
             self.report.next_wake(now),
             (self.player.is_none())
                 .then(|| self.together_ui.next_wake(now))
+                .flatten(),
+            (self.player.is_none())
+                .then(|| self.elsewhere.page.next_wake(now))
                 .flatten(),
         ];
         let page = if self.player.is_some() {
@@ -5093,8 +7136,17 @@ impl Suite {
     /// Whether a frame is wanted without a new event.
     pub fn wants_frame(&self) -> bool {
         if self.stage.is_some()
+            || self.phase.is_some()
+            || self.who.is_some()
+            || self.recede.moving()
+            || self.player.is_none() && self.section_running()
+            || crate::sidebar_width::animating()
+            || (self.clock < self.shelf_until && matches!(self.tab, 0 | 3) && self.top.is_none())
+            || crate::tile_menu::writing()
             || self.looks_at.is_some()
             || self.looks_open()
+            || self.whats_new.wants_frame()
+            || self.player.is_none() && self.elsewhere.wants_frame()
             || self.live.is_some()
                 && (self.player.is_none() && self.clock < self.busy_until
                     || self.starting.is_some())
@@ -5119,7 +7171,8 @@ impl Suite {
             .top
             .as_ref()
             .is_some_and(|t| on_top!(t, s => s.wants_frame()))
-            || self.slide.as_ref().is_some_and(Nav::is_animating);
+            || self.slide.as_ref().is_some_and(Nav::is_animating)
+            || self.form.as_ref().is_some_and(|f| f.moving);
         top || match self.tab {
             0 => self.home.wants_frame(),
             1 => self.movies.wants_frame(),
@@ -5127,6 +7180,32 @@ impl Suite {
             4 => self.watch.wants_frame(),
             _ => self.search.wants_frame(),
         }
+    }
+}
+
+/// Two presses within this time and distance are a double click (the Windows and macOS default).
+const DOUBLE_CLICK_MS: f64 = 500.0;
+const DOUBLE_CLICK_PT: f32 = 4.0;
+
+fn near(a: (f32, f32), b: (f32, f32)) -> bool {
+    (a.0 - b.0).abs() <= DOUBLE_CLICK_PT && (a.1 - b.1).abs() <= DOUBLE_CLICK_PT
+}
+
+fn profile_point(x: f32, y: f32, dy: f32) -> (f32, f32) {
+    let k = crate::desk::BASE_FACTOR;
+    (x * k, (y - dy) * k)
+}
+
+fn profile_bounds(b: [f32; 4], dy: f32) -> [f32; 4] {
+    let mut b = b.map(|v| v / crate::desk::BASE_FACTOR);
+    b[1] += dy;
+    b
+}
+
+fn profile_nodes(nodes: &mut [swiftly_ui::a11y::A11yNode], dy: f32) {
+    for n in nodes {
+        n.bounds = n.bounds.map(|b| profile_bounds(b, dy));
+        profile_nodes(&mut n.children, dy);
     }
 }
 
@@ -5188,6 +7267,68 @@ mod player_resize_tests {
         );
     }
 
+    /// F-357: the player closes while its last picture is built. The search field and the profile picture were painted into
+    /// that picture and lay on the film until it had faded.
+    #[test]
+    fn the_last_picture_of_a_player_carries_nothing_of_the_pages() {
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);
+        let mut s = Suite::new(env, Cx::deterministic());
+        let _ = s.frame(0.0);
+        s.show_player(PlayerScreen::new(
+            env,
+            s.cx.clone(),
+            PlayerScenario::Playing,
+            0.0,
+        ));
+        let _ = s.frame(1000.0);
+        s.player().unwrap().window_closing(1010.0);
+        let (last, _) = s.frame_inner(1016.0);
+        assert!(s.player.is_none(), "it closed in this frame");
+        let (page, _) = s.frame_inner(1032.0);
+        let (row, _) = s.top_row.frame(1032.0);
+        assert!(!row.quads().is_empty());
+        let has_row = |list: &DrawList| {
+            row.quads()
+                .iter()
+                .all(|q| list.quads().iter().any(|o| o.rect == q.rect))
+        };
+        assert!(has_row(&page), "the page has its row again");
+        assert!(!has_row(&last), "the film has none");
+    }
+
+    /// F-357: the picture after that is the page's, still under the whole player: the glass of the search field and of the
+    /// strip at the foot must not lie on the film.
+    #[test]
+    fn the_glass_of_the_page_is_not_on_the_film_when_the_player_starts_to_go() {
+        let glass = |list: &DrawList| {
+            list.quads()
+                .iter()
+                .filter(|q| q.kind == swiftly_render::QuadKind::BackdropBlur && q.blur > 0.0)
+                .count()
+        };
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);
+        let mut s = Suite::new(env, Cx::deterministic());
+        let _ = s.frame(0.0);
+        let (page, _) = s.frame(900.0);
+        assert!(glass(&page) > 0, "the page has glass");
+        s.show_player(PlayerScreen::new(
+            env,
+            s.cx.clone(),
+            PlayerScenario::Playing,
+            1000.0,
+        ));
+        let _ = s.frame(1000.0);
+        let _ = s.frame(4000.0);
+        s.player().unwrap().window_closing(4010.0);
+        let (last, _) = s.frame(4016.0);
+        assert!(s.player.is_none(), "it closed in this frame");
+        let (first, _) = s.frame(4032.0);
+        assert!(first.quads().len() > last.quads().len(), "both are drawn");
+        assert_eq!(glass(&first), glass(&last), "only the player's own");
+        let (rest, _) = s.frame(9000.0);
+        assert_eq!(glass(&rest), glass(&page), "the page has it again");
+    }
+
     /// Going fullscreen changes the window size: the open player lays out at the new size (it stayed in the old, small one,
     /// squeezed into the top left corner).
     #[test]
@@ -5214,6 +7355,277 @@ mod sidebar_panel_tests {
     use crate::nav_machine::Selected;
     use swiftly_layout::Size;
     use swiftly_ui::Idiom;
+
+    /// F-394: every sign-out (and every change of account at another scale) cut a new picture region out of the image page
+    /// beside the old one, until neither posters nor new icons had room.
+    #[test]
+    fn a_sign_out_takes_no_new_room_for_pictures() {
+        let dir = std::env::temp_dir().join(format!("swiftly-hub-room-{}", std::process::id()));
+        let core = crate::store::open_in_config_dir(&dir, || {
+            crate::live::Core::open_with(Some(swiftly_net::MockTransport::new()))
+        })
+        .expect("the scripted core");
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);
+        let cx = crate::frame_surface::app_cx();
+        let free = || cx.images.borrow().shelf_free();
+        // Nobody is signed in: each look at the accounts builds the sign-in anew, as a sign-out does.
+        let mut s = Suite::new_live(env, cx.clone(), std::sync::Arc::new(core));
+        let first = free();
+        let hub = s.hub.clone().expect("the sign-in has a hub");
+        s.reload_live();
+        assert_eq!(free(), first, "after a sign-out");
+        s.set_env(Env::new(Size::new(1280.0, 800.0), 2.0, Idiom::Desktop));
+        s.reload_live();
+        // The sign-in's symbols were drawn once more at the new scale; nothing is added after that.
+        let first = free();
+        for round in 0..3 {
+            s.reload_live();
+            assert_eq!(free(), first, "at another scale, sign-out {round}");
+        }
+        let now = s.hub.as_ref().expect("the sign-in has a hub");
+        assert!(Rc::ptr_eq(now, &hub), "a hub with a region of its own");
+        assert_eq!(s.hub.as_ref().map(|h| h.scale()), Some(2.0));
+        crate::live::install(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-394: after the first sign-out and sign-in at 2x every poster stayed grey ("no room in the page (0 placed)").
+    #[test]
+    fn posters_show_after_every_sign_in_at_double_size() {
+        use crate::hub::{ImageHub, RemoteSlot};
+        let cx = crate::frame_surface::app_cx();
+        let poster = swiftly_vm::ImageRef {
+            address: "http://fixture.test/Items/m1/Images/Primary?tag=t&maxHeight=360".to_owned(),
+            kind: swiftly_vm::ImageKind::Poster,
+            wanted_width: 151,
+            wanted_height: 227,
+        };
+        let mut hub = None;
+        // The sign-in and the account behind it each take the next hub.
+        for turn in 0..8 {
+            let loader = swiftly_images::ImageLoader::new(
+                Arc::new(swiftly_images::fixture::FixtureImages),
+                None,
+                swiftly_images::Device::Mac,
+            );
+            let device = swiftly_images::Device::Mac;
+            let next = ImageHub::next(hub.take(), Box::new(loader), &cx, 2.0, device);
+            let ask = || {
+                next.begin_build();
+                next.slot(
+                    Some(&poster),
+                    151.5,
+                    227.0,
+                    swiftly_images::Priority::Visible,
+                )
+            };
+            assert!(matches!(ask(), RemoteSlot::Loading), "turn {turn}");
+            next.settle(0.0);
+            assert!(matches!(ask(), RemoteSlot::Ready { .. }), "turn {turn}");
+            hub = Some(next);
+        }
+    }
+
+    #[test]
+    fn closed_profile_releases_the_toolbar_even_with_pending_input() {
+        let env = Env::new(Size::new(900.0, 560.0), 1.0, Idiom::Desktop);
+        let mut s = Suite::new(env, Cx::deterministic());
+        assert!(s.open_settings(0.0));
+        let _ = s.frame(1000.0);
+        // Keep a press alive while Back closes the cover. This keeps the form
+        // asking for frames, just like an outstanding image in the live hub.
+        let [x, y, w, h] = s.top_frame_of("place:close").expect("visible profile X");
+        s.touch_down(x + w * 0.5, y + h * 0.5, 1010.0);
+        assert!(matches!(&s.top, Some(Top::Settings(p)) if p.wants_frame()));
+        assert!(s.back(1020.0));
+        let _ = s.frame(1030.0);
+        assert_eq!(s.form_open(), Some("settings"), "pop must animate");
+        let _ = s.frame(2000.0);
+        assert_eq!(s.form_open(), None, "invisible profile still owns input");
+        assert!(s.top_row_shown());
+        s.touch_cancel(2001.0);
+        assert!(s.open_settings(2010.0));
+    }
+
+    /// F-287: the server's answer about Live TV comes after the profile was opened: the open list takes "Läuft gerade" in.
+    #[test]
+    fn an_open_profile_follows_a_late_live_tv_answer() {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);
+        let mut s = Suite::new(env, Cx::deterministic());
+        let answer = Arc::new(AtomicU8::new(0));
+        s.live_avail = Some(("account".to_owned(), Arc::clone(&answer)));
+        assert!(s.open_settings(0.0));
+        let live_row = |s: &Suite| {
+            let Some(Top::Settings(p)) = &s.top else {
+                panic!("the profile is open");
+            };
+            let rows = p.vm().home().rows;
+            let at = rows.iter().position(|r| r.id == "live:now").unwrap();
+            assert!(p.frame_of("home.sw.0").is_some(), "the list is drawn");
+            p.frame_of(&format!("home.sw.{at}")).is_some()
+        };
+        if let Some(Top::Settings(p)) = &mut s.top {
+            p.open_page("presentation");
+        }
+        let _ = s.frame(1000.0);
+        let _ = s.frame(2000.0);
+        assert!(!live_row(&s), "no answer yet");
+        answer.store(1, Ordering::SeqCst);
+        let _ = s.frame(2100.0);
+        let _ = s.frame(3000.0);
+        assert!(live_row(&s), "the answer is in");
+    }
+
+    /// F-326: the mini player of another device lay over the button "2 entfernen" of the Downloads page. In edit mode it goes,
+    /// and it comes back when the editing ends; in the profile's column it never shows.
+    #[test]
+    fn the_mini_player_leaves_the_foot_to_the_delete_button_of_downloads() {
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);
+        let mut s = Suite::new(env, Cx::deterministic());
+        let screen = DownloadsScreen::new(s.page_env(), s.cx.clone(), DlScenario::Mixed);
+        s.show_downloads(screen, 0.0);
+        let _ = s.frame(1000.0);
+        assert!(s.elsewhere_shown(), "the page carries it");
+        s.downloads().unwrap().set_editing(true);
+        let _ = s.frame(1100.0);
+        assert!(!s.elsewhere_shown(), "the delete button stands there");
+        s.downloads().unwrap().set_editing(false);
+        assert!(s.elsewhere_shown());
+        // The profile opens only with no page in front: Downloads closes first, as in the window.
+        assert!(s.back(1200.0));
+        for step in 1..=10 {
+            let _ = s.frame(1200.0 + f64::from(step) * 100.0);
+        }
+        assert!(s.downloads().is_none(), "Downloads is closed");
+        assert!(s.open_settings(2210.0));
+        assert!(!s.elsewhere_shown(), "nor over the profile");
+    }
+
+    /// Ctrl+A and Ctrl+C reach the text of an open log file only when no field has the keyboard and no player runs.
+    #[test]
+    fn copy_reaches_a_log_file_but_never_past_a_field_or_the_player() {
+        use swiftly_text::TextInputEvent as E;
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);
+        let mut s = Suite::new(env, Cx::deterministic());
+        assert!(!s.page_text_event(&E::SelectAll), "the home page has none");
+        assert!(s.open_settings(0.0));
+        assert!(!s.page_text_event(&E::SelectAll), "nor has the profile");
+        if let Some(Top::Settings(p)) = &mut s.top {
+            p.open_log("a.log", "eins\nzwei");
+            p.set_clipboard(Box::new(swiftly_text::MemoryClipboard::default()));
+        }
+        let _ = s.frame(1000.0);
+        assert!(!s.page_text_event(&E::Copy), "nothing is marked");
+        assert!(s.page_text_event(&E::SelectAll));
+        assert!(s.page_text_event(&E::Copy));
+        assert!(!s.page_text_event(&E::Paste), "it is no editor");
+        // A right click reaches the text as well.
+        let at = s
+            .top_frame_of("logs-piece:0")
+            .map(|[x, y, ..]| (x + 4.0, y + 4.0));
+        let (x, y) = at.expect("the lines");
+        assert!(s.secondary_click(x, y, 1100.0));
+        assert!(s.back(1110.0), "closes the menu");
+        assert!(matches!(&s.top, Some(Top::Settings(_))));
+
+        // A field has the keyboard: the keys are the field's, as before.
+        s.top_row.field.focused = true;
+        assert!(!s.page_text_event(&E::SelectAll) && !s.page_text_event(&E::Copy));
+        assert!(s.text_event(&E::SelectAll) && s.text_event(&E::Copy));
+        s.top_row.field.focused = false;
+
+        // The player: neither the field path nor the page takes them, so its own keys stay as they are.
+        s.player = Some(Box::new(PlayerScreen::new(
+            env,
+            s.cx.clone(),
+            PlayerScenario::Playing,
+            1000.0,
+        )));
+        assert!(!s.page_text_event(&E::SelectAll) && !s.page_text_event(&E::Copy));
+        assert!(!s.text_event(&E::SelectAll) && !s.text_event(&E::Copy));
+        assert_eq!(s.cursor(), swiftly_ui::Cursor::Arrow);
+    }
+
+    #[test]
+    fn requests_first_frame_never_contains_the_previous_section() {
+        let env = Env::new(Size::new(900.0, 560.0), 1.0, Idiom::Desktop);
+        let mut s = Suite::new(env, Cx::deterministic());
+        let _ = s.frame(1000.0);
+        let mut old = PageScreen::new(s.page_env(), s.cx.clone(), PageKind::Genre, Scenario::Ready);
+        old.open(1000.0);
+        s.under.push(Top::Page(Box::new(old)));
+        let mut root = PageScreen::new(
+            s.page_env(),
+            s.cx.clone(),
+            PageKind::Requests,
+            Scenario::Ready,
+        );
+        root.set_root(true);
+        root.open(2000.0);
+        s.top = Some(Top::Page(Box::new(root)));
+        // Even a pending change of section cannot expose a different root.
+        s.section_due = true;
+        let (first, _) = s.frame(2020.0);
+        assert_eq!(s.under.len(), 1);
+        s.under.clear();
+        let (alone, _) = s.frame(2020.0);
+        assert_eq!(first.quads().len(), alone.quads().len());
+        assert!(first.quads() == alone.quads(), "previous section leaked");
+    }
+
+    /// F-384: Ctrl+comma opens the profile over an open page too, as the click on the profile picture does; Back gives that
+    /// page back as it was. A second press, a sheet over the page and the player leave everything as it is.
+    #[test]
+    fn the_settings_shortcut_opens_the_profile_over_an_open_page() {
+        let settle = |s: &mut Suite, now: &mut f64| {
+            for _ in 0..60 {
+                *now += 16.7;
+                let _ = s.frame(*now);
+            }
+        };
+        let app = || {
+            let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);
+            let mut s = Suite::new(env, Cx::deterministic());
+            let mut now = 0.0;
+            settle(&mut s, &mut now);
+            (s, now)
+        };
+        let front = |s: &Suite| (s.top_kind(), s.form_open(), s.tab());
+        for page in ["film", "series", "downloads"] {
+            let (mut s, mut now) = app();
+            match page {
+                "film" => s.push_page(false, None, None, now),
+                "series" => s.push_page(true, None, None, now),
+                _ => {
+                    let screen = s.downloads_page();
+                    s.show(Top::Downloads(Box::new(screen)), now);
+                }
+            }
+            settle(&mut s, &mut now);
+            let before = (front(&s), s.under.len());
+            assert!(s.top.is_some(), "{page}");
+
+            assert!(s.open_settings(now), "{page}: the shortcut opens it");
+            settle(&mut s, &mut now);
+            assert_eq!(s.form_open(), Some("settings"), "{page}");
+            assert!(!s.open_settings(now), "{page}: once is enough");
+            assert_eq!(s.under.len(), before.1 + 1, "{page}: the page waits");
+
+            assert!(s.back(now), "{page}");
+            settle(&mut s, &mut now);
+            assert_eq!((front(&s), s.under.len()), before, "{page}: back on it");
+        }
+
+        // The add sheet floats over the page: it is modal.
+        let (mut s, now) = app();
+        s.push_page(false, None, None, now);
+        let mut sheet = s.downloads_page();
+        sheet.set_sheet_only(true);
+        s.under_sheet = s.top.replace(Top::Downloads(Box::new(sheet)));
+        assert!(!s.open_settings(now), "not under a sheet");
+        assert!(s.under_sheet.is_some() && s.under.is_empty());
+    }
 
     /// A page pushed over the open Settings panel (Profile > "Meine Anfragen", the management pages) keeps the profile
     /// row selected: the sidebar follows the panel underneath, not the tab behind it.
@@ -5243,5 +7655,170 @@ mod sidebar_panel_tests {
         s.top = s.under.pop();
         s.resync_nav();
         assert_eq!(s.selected(), Selected::Settings, "panel again");
+    }
+
+    /// F-271: a title opened from "Anfragen" keeps that row selected, also when Requests was opened over another section.
+    #[test]
+    fn a_title_opened_from_requests_keeps_requests_selected() {
+        let env = Env::new(Size::new(1280.0, 800.0), 1.5, Idiom::Desktop);
+        let mut s = Suite::new(env, Cx::deterministic());
+        let page = |s: &Suite, kind: PageKind, root: bool| {
+            let mut p = PageScreen::new(s.page_env(), s.cx.clone(), kind, Scenario::Ready);
+            p.set_root(root);
+            p.open(0.0);
+            Top::Page(Box::new(p))
+        };
+        assert!(!s.requests_in_front(), "Start");
+        s.top = Some(page(&s, PageKind::Requests, true));
+        assert!(s.requests_in_front(), "Requests itself");
+        // A title page over it, then a second one from "Ähnliche Titel".
+        for _ in 0..2 {
+            let next = page(&s, PageKind::Genre, false);
+            let prev = s.top.replace(next).expect("the page before");
+            s.under.push(prev);
+            assert!(s.requests_in_front(), "a title over Requests");
+        }
+        let _ = s.frame(1000.0);
+        assert!(crate::desk::side().requests_front, "the sidebar is told");
+        // "Meine Anfragen" from the profile is no section: the profile row stays selected there.
+        s.under.clear();
+        s.top = None;
+        assert!(s.open_settings(2000.0));
+        let settings = s.top.take().expect("the settings panel");
+        s.under.push(page(&s, PageKind::Requests, true));
+        s.under.push(settings);
+        s.top = Some(page(&s, PageKind::Requests, false));
+        assert!(!s.requests_in_front(), "a page over Settings");
+    }
+
+    /// F-80: a title opened from "Anfragen" is gone when another row is clicked, and "Anfragen" does not come up again
+    /// on the row of the tab it was opened over.
+    #[test]
+    fn a_row_leaves_requests_and_the_title_opened_from_it() {
+        let env = Env::new(Size::new(1280.0, 800.0), 1.5, Idiom::Desktop);
+        let mut s = Suite::new(env, Cx::deterministic());
+        let requests = |s: &mut Suite| {
+            for root in [true, false] {
+                let kind = if root {
+                    PageKind::Requests
+                } else {
+                    PageKind::Genre
+                };
+                let mut p = PageScreen::new(s.page_env(), s.cx.clone(), kind, Scenario::Ready);
+                p.set_root(root);
+                p.open(0.0);
+                if let Some(prev) = s.top.replace(Top::Page(Box::new(p))) {
+                    s.under.push(prev);
+                }
+            }
+        };
+        assert!(s.goto_tab(4, 0.0));
+        let _ = s.frame(1000.0);
+        // The row of the tab behind: the Merkliste stands there.
+        requests(&mut s);
+        assert!(s.goto_tab(4, 2000.0));
+        assert!(s.top.is_none() && s.under.is_empty(), "the Merkliste");
+        let _ = s.frame(2100.0);
+        assert_eq!(s.selected(), Selected::Watchlist);
+        assert!(!crate::desk::side().requests_front);
+        // Another row, then the Merkliste again: "Anfragen" was not kept in it.
+        requests(&mut s);
+        assert!(s.goto_tab(2, 3000.0));
+        assert!(s.top.is_none(), "Serien");
+        assert!(s.goto_tab(4, 4000.0));
+        assert!(s.top.is_none() && s.under.is_empty(), "the Merkliste again");
+    }
+
+    /// F-282: Live TV is left for good: neither the row of the tab it was opened over nor a later visit there shows it.
+    #[test]
+    fn a_row_leaves_live_tv() {
+        let env = Env::new(Size::new(1280.0, 800.0), 1.5, Idiom::Desktop);
+        let dir = std::env::temp_dir().join(format!("swiftly-leave-live-{}", std::process::id()));
+        let core = crate::store::open_in_config_dir(&dir, || {
+            crate::live::Core::open_with(Some(swiftly_net::MockTransport::new()))
+        })
+        .expect("the scripted core");
+        let tv = std::sync::Arc::new(
+            core.live_tv(
+                &crate::home_data::account(),
+                std::sync::Arc::new(crate::player_screen::SimEngine::default()),
+                std::sync::Arc::new(crate::player_screen::NoReports),
+                Vec::new(),
+                Vec::new(),
+            )
+            .expect("live tv"),
+        );
+        let mut s = Suite::new(env, Cx::deterministic());
+        // What "cmd.live_tv" does once the server offers Live TV.
+        let live = |s: &mut Suite, now: f64| {
+            s.parked[s.tab] = s.top.take();
+            let page = crate::live_page::LivePage::new(
+                s.env,
+                s.cx.clone(),
+                std::sync::Arc::clone(&tv),
+                crate::live_page::Mode::Guide,
+            );
+            s.show(Top::Live(Box::new(page)), now);
+        };
+        let _ = s.frame(0.0);
+        live(&mut s, 1000.0);
+        assert!(s.goto_tab(1, 2000.0));
+        assert!(s.top.is_none(), "Filme");
+        assert!(s.goto_tab(0, 3000.0));
+        assert!(s.top.is_none(), "Start, not Live TV");
+        // The row of the tab Live TV was opened over, also with "Anfragen" opened from Live TV.
+        live(&mut s, 4000.0);
+        assert!(s.goto_tab(0, 5000.0));
+        assert!(s.top.is_none(), "Start again");
+        live(&mut s, 6000.0);
+        let mut p = PageScreen::new(
+            s.page_env(),
+            s.cx.clone(),
+            PageKind::Requests,
+            Scenario::Ready,
+        );
+        p.set_root(true);
+        let live_page = s.top.replace(Top::Page(Box::new(p))).expect("Live TV");
+        s.under.push(live_page);
+        assert!(s.goto_tab(0, 7000.0));
+        assert!(s.top.is_none() && s.under.is_empty(), "both are left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod add_account_tests {
+    use super::*;
+    use swiftly_jellyfin::ServerKind;
+    use swiftly_uniffi::LoginFlowEntry;
+
+    /// F-270: an Emby account asked for a sign-in without a name instead of who joins.
+    #[test]
+    fn a_second_account_opens_on_the_server_in_use_for_every_kind() {
+        for kind in [
+            ServerKind::Jellyfin,
+            ServerKind::Emby,
+            ServerKind::Swiftly,
+            ServerKind::Plex,
+        ] {
+            let used = swiftly_vm::AccountRef {
+                base_url: "http://one.example:8096".into(),
+                user_id: "u1".into(),
+                token: String::new(),
+                server_kind: kind,
+                device_id: "d".into(),
+                plex_machine_id: None,
+                plex_account_token: None,
+                plex_is_local: None,
+            };
+            assert_eq!(
+                add_account_entry(Some(used)),
+                LoginFlowEntry::AddAccount {
+                    server: "http://one.example:8096".into(),
+                    kind,
+                }
+            );
+        }
+        assert_eq!(add_account_entry(None), LoginFlowEntry::AddServer);
     }
 }

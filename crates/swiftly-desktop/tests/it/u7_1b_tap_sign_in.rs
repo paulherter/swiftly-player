@@ -3,7 +3,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use swiftly_desktop::login_mac::Kind;
-use swiftly_desktop::login_screen::{LoginScreen, Start, Step};
+use swiftly_desktop::login_screen::{LoginScreen, SignInLine, Start, Step};
 use swiftly_layout::Size;
 use swiftly_ui::{Cx, Env, Idiom};
 
@@ -20,7 +20,11 @@ fn tapping_the_needs_sign_in_row_asks_for_that_servers_sign_in_once() {
         0,
     )
     .with_unreadable(
-        vec![("Emby".into(), "Neu anmelden nötig".into())],
+        vec![SignInLine {
+            key: "emby".into(),
+            name: "Emby".into(),
+            under: "Neu anmelden nötig".into(),
+        }],
         Some("Dein Konto bei Emby konnte nicht gelesen werden.".into()),
     );
     assert_eq!(
@@ -28,7 +32,7 @@ fn tapping_the_needs_sign_in_row_asks_for_that_servers_sign_in_once() {
         None,
         "nothing asked before a tap"
     );
-    page.press("needs:0");
+    page.press("needs:emby");
     assert_eq!(page.take_sign_in_again(), Some(Kind::Emby));
     assert_eq!(page.take_sign_in_again(), None, "taken once");
     // The row is tappable although it is drawn dimmed: it has a frame the pointer can hit.
@@ -37,7 +41,7 @@ fn tapping_the_needs_sign_in_row_asks_for_that_servers_sign_in_once() {
         now += 16.0;
         let _ = page.frame(now);
     }
-    assert!(page.frame_of("needs:0").is_some());
+    assert!(page.frame_of("needs:emby").is_some());
 }
 
 #[test]

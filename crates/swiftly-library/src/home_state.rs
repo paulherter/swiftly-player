@@ -255,6 +255,13 @@ impl HomeState {
             && self.library_rails.is_empty()
     }
 
+    /// The server let the account in nowhere (403 to both asking rows, and nothing new came): a child outside its hours, a
+    /// locked account. The page then says why instead of showing rows from before (F-211); they are kept for the next
+    /// answer. Stays true while the page asks again.
+    pub fn refused(&self) -> bool {
+        self.disrupted && self.failure == Some(swiftly_net::ErrorTopic::Forbidden)
+    }
+
     /// The state belongs to a previous account (`outdated`, :86).
     pub fn outdated(&self, account_switch: u64) -> bool {
         self.for_account != account_switch

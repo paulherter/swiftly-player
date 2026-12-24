@@ -1,5 +1,19 @@
 package de.paulherter.swiftly.tv
 
+import de.paulherter.swiftly.design.SwiftlyTokens
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import de.paulherter.swiftly.design.smoothRoundedShape
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -87,6 +101,12 @@ class TvLogServer {
     }.getOrNull()
 }
 
+private val gaps = SwiftlyTokens.TV.Spacing
+/** The code page's measures (tvOS `CodeHost`: text 1100 pt wide, code 360 pt with 24 pt of white around it). */
+private val codeTextWidth = 550.dp
+private val codeSize = 180.dp
+private val codeFrame = tvDp(2 * gaps.md)
+
 /** Mirrors `TVLogLinkHost`: the code while the log is on the network, a line when it could not be put there. */
 @Composable
 fun TvLogLinkPage(app: SwiftlyApplication, back: () -> Unit, body: String? = null, done: (() -> Unit)? = null) {
@@ -104,21 +124,20 @@ fun TvLogLinkPage(app: SwiftlyApplication, back: () -> Unit, body: String? = nul
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
         Column(Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 30.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Text(translated("Protokoll teilen"), style = TvTheme.titleLarge, color = Theme.font)
+            Text(translated("Protokoll teilen"), style = TvTheme.titleLarge, color = Theme.fontText)
             Text(if (failed) translated("Das Protokoll ließ sich nicht bereitstellen. Prüf, ob der Fernseher im WLAN ist.")
                  else translated("Scann den Code mit dem Handy, im selben WLAN wie der Fernseher. Er gilt nur, solange dieses Fenster offen ist."),
                  style = TvTheme.body, color = Theme.fontQuiet, textAlign = TextAlign.Center,
-                 modifier = Modifier.width(560.dp).padding(top = 10.dp))
+                 modifier = Modifier.width(codeTextWidth).padding(top = tvDp(gaps.sm)))
             // The place of the code is reserved while the address is not there, so nothing jumps when it arrives.
-            // The code at the size of the other TV codes (`QrCode`, 176 like 360 pt on tvOS): at 260 the page with two buttons
-            // ran past the 540 dp of a TV screen and cut title and buttons.
-            Box(Modifier.padding(top = 24.dp).size(176.dp + 40.dp), contentAlignment = Alignment.Center) {
-                androidx.compose.animation.AnimatedVisibility(address != null, enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(240)),
+            // At 260 the page with two buttons ran past the 540 dp of a TV screen and cut title and buttons.
+            Box(Modifier.padding(top = tvDp(gaps.xl + gaps.xs)).size(codeSize + codeFrame), contentAlignment = Alignment.Center) {
+                androidx.compose.animation.AnimatedVisibility(address != null, enter = androidx.compose.animation.fadeIn(tvTween(TV_SELECT_MS)),
                                                               exit = androidx.compose.animation.ExitTransition.None) {
-                    address?.let { QrCode(it, description = translated("QR-Code zum Protokoll")) }
+                    address?.let { QrCode(it, codeSize, translated("QR-Code zum Protokoll"), codeFrame) }
                 }
             }
-            TvButton(translated("Zurück"), modifier = Modifier.padding(top = 28.dp).focusRequester(focus)) { back() }
+            TvButton(translated("Zurück"), modifier = Modifier.padding(top = tvDp(gaps.xl)).focusRequester(focus)) { back() }
             // After a crash the page also answers the notice: the report was handed over, so it is done.
             done?.let { TvButton(translated("Fertig"), modifier = Modifier.padding(top = 12.dp)) { it() } }
         }
@@ -149,12 +168,35 @@ fun TvCrashNotice() {
     val focus = firstFocus()
     Box(Modifier.fillMaxSize().background(Theme.reason), contentAlignment = Alignment.Center) {
         Column(Modifier.padding(horizontal = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(translated("Swiftly ist beim letzten Mal abgestürzt"), style = TvTheme.titleLarge, color = Theme.font, textAlign = TextAlign.Center)
+            Text(translated("Swiftly ist beim letzten Mal abgestürzt"), style = TvTheme.titleLarge, color = Theme.fontText, textAlign = TextAlign.Center)
             Text(translated("Den Bericht kannst du teilen. Er enthält Version, System und Fehlerort, keine Zugangsdaten."),
                  style = TvTheme.body, color = Theme.fontQuiet, textAlign = TextAlign.Center,
                  modifier = Modifier.width(560.dp).padding(top = 10.dp))
             TvButton(translated("Bericht teilen"), modifier = Modifier.padding(top = 28.dp).focusRequester(focus)) { showCode = true }
             TvButton(translated("Nicht teilen"), modifier = Modifier.padding(top = 12.dp)) { answer() }
+        }
+    }
+}
+
+/** A QR code: dark modules on a white card with the code's own quiet border ([frame], both sides together), drawn without smoothing. */
+@Composable
+internal fun QrCode(address: String, size: androidx.compose.ui.unit.Dp = 176.dp, description: String,
+                    frame: androidx.compose.ui.unit.Dp = TvSpec.plexQrFrame) {
+    val matrix = remember(address) {
+        runCatching {
+            QRCodeWriter().encode(address, BarcodeFormat.QR_CODE, 0, 0,
+                mapOf(EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M, EncodeHintType.MARGIN to 0))
+        }.getOrNull()
+    } ?: return
+    // The description is generic on purpose: a log link holds a secret, so the address is never read out.
+    Box(Modifier.size(size + frame).clip(smoothRoundedShape(TvTheme.corner)).background(Color.White)
+            .semantics { contentDescription = description; role = androidx.compose.ui.semantics.Role.Image },
+        contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(size)) {
+            val cell = this.size.width / matrix.width
+            for (y in 0 until matrix.height) for (x in 0 until matrix.width) {
+                if (matrix[x, y]) drawRect(Color.Black, Offset(x * cell, y * cell), Size(cell + 0.5f, cell + 0.5f))
+            }
         }
     }
 }

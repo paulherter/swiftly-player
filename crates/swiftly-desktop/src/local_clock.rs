@@ -10,9 +10,7 @@ pub fn day_seconds() -> f64 {
 #[cfg(unix)]
 mod imp {
     pub fn day_seconds() -> f64 {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0.0, |d| d.as_secs_f64());
+        let now = swiftly_vm::wall_secs();
         let t = now.floor() as libc::time_t;
         // SAFETY: `tm` is plain data that `localtime_r` fills; `t` outlives the call.
         let tm = unsafe {

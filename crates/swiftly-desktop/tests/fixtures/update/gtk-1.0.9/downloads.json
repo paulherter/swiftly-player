@@ -1,0 +1,20 @@
+[
+ {
+  "id": "f00dfeed00000000000000000000beef",
+  "konto": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  "art": "film",
+  "titel": "Testfilm",
+  "laufzeitTicks": 60000000,
+  "container": "mkv",
+  "quelle": "f00dfeed00000000000000000000beef",
+  "bytes": 34154,
+  "qualitaet": "original",
+  "geladen": 34154,
+  "stand": "fertig",
+  "gesehen": false,
+  "angelegt": 818000000.0,
+  "nochAufDemServer": true,
+  "stelleTicks": 20000000,
+  "zuletzt": 818000600.0
+ }
+]

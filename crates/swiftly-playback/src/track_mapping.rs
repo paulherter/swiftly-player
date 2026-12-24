@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use swiftly_model::MediaStream;
 use swiftly_rules::language;
 
+use crate::engine::EngineTrack;
 use crate::playback_plan::server_relative;
 use crate::track_label::codec_name_value;
 use crate::track_rule::Subtitle;
@@ -479,6 +480,58 @@ fn arrange(tracks: &[&PlayerTrack], streams: &[&MediaStream]) -> Vec<Option<i64>
             streams[hit].index
         })
         .collect()
+}
+
+/// The server's number of every track the engine lists for a channel (`kind`: "Audio" or "Subtitle"), `None` where none can
+/// be told. The menu shows the server's streams, so a pick has to reach the engine's own number of the same track.
+///
+/// - An engine that numbers a file's tracks by their place in the container (Apple, libmpv) is taken at its word, as long as
+///   language and codec do not contradict. Plex counts by stream id, there the place is `container_index`.
+/// - Any other numbering (Media3 has none of its own) goes by order with the cross-check of [`TrackMapping::compose`].
+/// - A converted stream has other codecs: with as many tracks as the server lists, the order alone decides.
+pub fn live_numbers(
+    tracks: &[EngineTrack],
+    streams: &[MediaStream],
+    kind: &str,
+) -> Vec<Option<i64>> {
+    let feeds: Vec<&MediaStream> = of_type(streams, kind, Some(false))
+        .into_iter()
+        .filter(|s| s.index.is_some())
+        .collect();
+    let mut listed: Vec<PlayerTrack> = tracks
+        .iter()
+        .map(|t| PlayerTrack {
+            identifier: String::new(),
+            name: t.name.clone(),
+            language: t.language.clone().filter(|l| !l.is_empty()),
+            codec: codec_name_value(Some(&t.codec)),
+            channels: None,
+        })
+        .collect();
+    let by_place: Option<Vec<Option<i64>>> = tracks
+        .iter()
+        .zip(&listed)
+        .map(|(t, l)| {
+            feeds
+                .iter()
+                .find(|s| s.container_index.or(s.index) == Some(t.id) && compatible(l, s))
+                .map(|s| s.index)
+        })
+        .collect();
+    if let Some(found) = by_place {
+        return found;
+    }
+    let found = arrange(&listed.iter().collect::<Vec<_>>(), &feeds);
+    if tracks.len() != feeds.len() || found.iter().all(Option::is_some) {
+        return found;
+    }
+    for t in &mut listed {
+        t.codec = None;
+    }
+    if listed.iter().zip(&feeds).all(|(t, s)| compatible(t, s)) {
+        return feeds.iter().map(|s| s.index).collect();
+    }
+    found
 }
 
 fn compatible(track: &PlayerTrack, feed: &MediaStream) -> bool {

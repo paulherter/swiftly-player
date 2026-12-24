@@ -40,8 +40,12 @@ extension PlayRequest {
                         sourceID: String? = nil,
                         model: AppModel, prepares: Binding<Bool>,
                         missing: @escaping () -> Void = {},
+                        file: String = #fileID, line: Int = #line,
                         play: @escaping (PlayRequest) -> Void) {
         guard !prepares.wrappedValue else { return }
+        #if os(iOS) && (DEBUG || DEVLOG)
+        TurnReport.tap(file, line)
+        #endif
         prepares.wrappedValue = true
         Task {
             defer { prepares.wrappedValue = false }

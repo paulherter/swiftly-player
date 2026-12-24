@@ -7,6 +7,7 @@ mod device_language;
 mod fill;
 mod format;
 mod livetv_texts;
+mod package_errors;
 mod plural;
 mod plural_lint;
 mod screen_text;

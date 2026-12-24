@@ -1,10 +1,6 @@
 package de.paulherter.swiftly
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -31,7 +27,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.swiftlyText
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
@@ -68,11 +68,12 @@ fun PlayerLockOverlay(unlock: () -> Unit, modifier: Modifier = Modifier) {
             contentDescription = translated("Bildschirm gesperrt") + ". " + gesturesText
             customActions = listOf(CustomAccessibilityAction(translated("Entsperren")) { unlock(); true })
         }) {
-        AnimatedVisibility(hint, Modifier.align(Alignment.Center), enter = fadeIn(tween(150)), exit = fadeOut(tween(200))) {
-            Row(Modifier.height(40.dp).clip(CircleShape).background(Theme.raised).padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Symbol(Glyph.Padlock, 14.dp, color = Theme.font, strength = Strength.Semibold)
-                Text(gesturesText, style = Theme.listTitle, color = Theme.font, maxLines = 1)
+        PlayerFade(hint, SwiftlyMotion.Role.Toggle, Modifier.align(Alignment.Center), exit = SwiftlyMotion.Role.Select) {
+            Row(Modifier.height(SwiftlyTokens.Size.playerGlass.dp).clip(CircleShape).background(Theme.raised).padding(horizontal = SwiftlyTokens.Spacing.lg.dp),
+                horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp), verticalAlignment = Alignment.CenterVertically) {
+                Symbol(Glyph.Padlock, SwiftlyTokens.TypeScale.labelActionSmall.size.dp, color = Theme.font, strength = Strength.Semibold, filled = true)
+                Text(gesturesText, style = swiftlyText(SwiftlyTokens.TypeScale.labelActionSmall, fixed = true).copy(letterSpacing = TextUnit.Unspecified),
+                     color = Theme.font, maxLines = 1)
             }
         }
     }

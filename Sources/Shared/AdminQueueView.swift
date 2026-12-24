@@ -27,8 +27,7 @@ struct AdminQueueView: View {
     var body: some View {
         if embedded {
             content
-                .opacity(flow.settled ? 1 : 0)
-                .animation(Theme.reveal, value: flow.settled)
+                .arrives(flow.settled)
                 .hubSheet(id: "decline") { DeclineHost(opened: $declineOpen, title: declining?.title ?? "") { decline() } }
                 .task { await flow.load(model) }
         } else {
@@ -46,8 +45,7 @@ struct AdminQueueView: View {
             Theme.reason.ignoresSafeArea()
             ScrollView {
                 content
-                    .opacity(flow.settled ? 1 : 0)
-                    .animation(Theme.reveal, value: flow.settled)
+                    .arrives(flow.settled)
             }
             .scrollIndicators(.hidden)
             .fadingUnderSubpageHeader(title: String(localized: "Verwaltung")) { back() }
@@ -74,7 +72,7 @@ struct AdminQueueView: View {
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 if flow.tabs.count > 1, !embedded {
-                    PageTab(title: flow.tabs.map { LocalizedStringKey("\($0.title) \($0.count)") }, selected: $tab)
+                    PageTab(title: flow.tabs.map { LocalizedStringKey("\($0.title) \($0.count.formatted())") }, selected: $tab)
                         .padding(.bottom, SwiftlyTokens.Spacing.xs)
                 }
                 switch embedded ? .requests : current {
@@ -90,7 +88,11 @@ struct AdminQueueView: View {
     }
 
     @ViewBuilder private var queue: some View {
-        if let info = flow.queue {
+        if let error = flow.queueError {
+            SwiftlyStatusPage(.offline, symbol: "wifi.slash", title: "Seerr antwortet gerade nicht", text: LocalizedStringKey(error),
+                       quiet: ("Erneut versuchen", { Task { await flow.load(model) } }))
+                .frame(minHeight: 420)
+        } else if let info = flow.queue {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     ForEach(info.pills, id: \.pill) { pill in
@@ -115,10 +117,15 @@ struct AdminQueueView: View {
                     approve: { Theme.jerk(.medium); Task { await flow.approve(row.id) } },
                     decline: { declining = row; declineOpen = true },
                     retry: { Theme.jerk(.medium); Task { await flow.retry(row.id) } })
-                    .transition(.opacity)
+                    .transition(.swiftlyFadeAsOne)
             }
             // A row that left the filter closes up with the page's change motion.
             .animation(Theme.reveal, value: info.rows.map(\.id))
+        } else if flow.settled {
+            // Seerr answered, but the queue is not this account's (any more).
+            SwiftlyStatusPage(symbol: "tray", title: "Nichts zu verwalten",
+                       text: "Hier erscheint, worüber du bei Seerr entscheidest.")
+                .frame(minHeight: 420)
         }
     }
 }

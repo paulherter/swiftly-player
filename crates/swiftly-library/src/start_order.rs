@@ -145,7 +145,8 @@ impl StartOrder {
     }
 
     /// [`Self::applicable_for`] with the rows of the switchable features: with `live` (Live TV is on) the row
-    /// [`LIVE_ROW`] is part of the list, behind Continue watching and Next episode until the user places it.
+    /// [`LIVE_ROW`] is part of the list, behind Continue watching and Next episode until the user places it. A TV's
+    /// Start page has no such shelf (its Live TV tab is one press away), so it is no row there.
     pub fn applicable_with_live(
         stored: &[String],
         disconnected: bool,
@@ -168,7 +169,7 @@ impl StartOrder {
                     .map(|s| (*s).to_owned()),
             );
         }
-        if live {
+        if live && form != HomeForm::Tv {
             all.push(LIVE_ROW.to_owned());
         }
         let valid: HashSet<&str> = all.iter().map(String::as_str).collect();
@@ -524,6 +525,22 @@ mod tests {
                 .iter()
                 .any(|r| r == LIVE_ROW)
         );
+    }
+
+    #[test]
+    fn a_tv_lists_no_live_row_because_its_start_page_has_none() {
+        // A device from before the rule may have the row stored at a place of its own.
+        for stored in [
+            v(&[]),
+            v(&["weiterschauen", "naechsteFolge", "live:now", "neuzugaenge"]),
+        ] {
+            let rows =
+                |form| StartOrder::applicable_with_live(&stored, false, &[], false, form, true);
+            assert!(!rows(HomeForm::Tv).iter().any(|r| r == LIVE_ROW));
+            for form in [HomeForm::Handheld, HomeForm::Desktop] {
+                assert!(rows(form).iter().any(|r| r == LIVE_ROW), "{form:?}");
+            }
+        }
     }
 
     #[test]

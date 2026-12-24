@@ -70,6 +70,14 @@ class PlayPurchasesTest {
 }
 
 class PlayPlanPriorityTest {
+    /** What proves the support to the other devices: plans only, the best one first. */
+    @Test fun onlyPlansProveTheSupport() {
+        val tip = listOf("de.paulherter.swiftly.tip.cake")
+        val all = listOf(tip, listOf("supporter"), listOf("supporter_lifetime"))
+        assertEquals(listOf(listOf("supporter_lifetime"), listOf("supporter")), PlayPurchases.plansFirst(all) { it })
+        assertTrue(PlayPurchases.plansFirst(listOf(tip)) { it }.isEmpty())
+    }
+
     @Test fun lifetimeBeatsSubscriptionBeatsTip() {
         val tip = listOf("de.paulherter.swiftly.tip.cake")
         val sub = listOf("supporter")

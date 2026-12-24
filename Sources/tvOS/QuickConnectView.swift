@@ -13,6 +13,8 @@ struct QuickConnectView: View {
     @State private var withPassword = false
     @State private var user = ""
     @State private var passphrase = ""
+    @FocusState private var onSignIn: Bool
+    @FocusState private var onUser: Bool
 
     var body: some View {
         ZStack {
@@ -65,12 +67,18 @@ struct QuickConnectView: View {
                 }
                 .padding(.top, SwiftlyTokens.TV.Spacing.xl)
             }
+            // The form lies over the whole page: focus belongs to it, also when it opened by itself.
+            .disabled(withPassword)
         }
         .overlay { if withPassword { passwordForm } }
+        // The pressed button is switched off with its page, and the focus system keeps holding it: ask anew (`TVFocusGuard.refocus`).
+        .onChange(of: withPassword) { _, _ in TVFocusGuard.refocus() }
+        // Switched off on the server: no dead page first, name and password at once (F-263).
+        .onChange(of: state.switchedOff) { _, off in if off { withPassword = true } }
         .task { await state.newStart(model) }
         .onDisappear { state.halt() }
         .onExitCommand {
-            if withPassword {
+            if withPassword, !state.switchedOff {
                 withPassword = false
                 Task { await state.newStart(model) }
             } else {
@@ -96,7 +104,7 @@ struct QuickConnectView: View {
                     .font(Theme.titleLarge)
                     .foregroundStyle(Theme.font)
                 VStack(spacing: TVSpec.loginFieldSpacing) {
-                    InputField(placeholder: "Benutzername", text: $user, content: .username)
+                    InputField(placeholder: "Benutzername", text: $user, content: .username, outer: $onUser)
                     InputField(placeholder: "Kennwort", text: $passphrase,
                                safe: true, content: .password, completion: signIn)
                 }
@@ -114,14 +122,30 @@ struct QuickConnectView: View {
                     Button(model.isWorking ? "Anmelden…" : "Anmelden", action: signIn)
                         .buttonStyle(.tv())
                         .disabled(user.isEmpty || model.isWorking)
-                    Button("Lieber Quick Connect") {
-                        withPassword = false
-                        Task { await state.newStart(model) }
+                        .focused($onSignIn)
+                    if state.switchedOff {
+                        Button("Zurück", action: close)
+                            .buttonStyle(.tv())
+                    } else {
+                        Button("Lieber Quick Connect") {
+                            withPassword = false
+                            Task { await state.newStart(model) }
+                        }
+                        .buttonStyle(.tv())
                     }
-                    .buttonStyle(.tv())
                 }
+                // Down from the password goes to "Anmelden", not to the wider button beside it that lies nearer.
+                .focusSection()
+                .defaultFocus($onSignIn, true, priority: .userInitiated)
                 .padding(.top, SwiftlyTokens.TV.Spacing.xl)
             }
+        }
+        // The first field, said outright: opened from "Lieber Name und Passwort" no field had focus and the keyboard never came (F-354).
+        .defaultFocus($onUser, true)
+        .task {
+            onUser = true
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled, !onUser, !onSignIn { onUser = true }
         }
     }
 

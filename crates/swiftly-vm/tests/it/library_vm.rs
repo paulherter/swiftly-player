@@ -1104,3 +1104,107 @@ fn the_filter_sheet_picks_combine_remember_and_name_the_pill() {
     });
     assert_eq!(first.pill_text(), "Ungesehen");
 }
+
+/// F-426: "Folgenbild in Listen" reaches a grid that is already loaded, without a new question to the server. The switch is
+/// process-wide, so the test runs in a process of its own.
+#[test]
+fn the_episode_picture_switch_changes_the_loaded_grid_at_once() {
+    if swiftly_test_support::alone(
+        module_path!(),
+        "the_episode_picture_switch_changes_the_loaded_grid_at_once",
+    ) {
+        return;
+    }
+    let net = Script::new(|r| {
+        if !r.url.path().ends_with("/Items") {
+            return Some("{}".into());
+        }
+        let episode = serde_json::json!({"Id": "e1", "Name": "Folge", "Type": "Episode",
+            "SeriesId": "ser", "SeriesName": "Serie", "SeriesPrimaryImageTag": "poster",
+            "ImageTags": {"Primary": "still"}, "UserData": {"Played": false, "IsFavorite": true}});
+        Some(list(&[episode], 1))
+    });
+    let vm = vm(&net, &Arc::new(MemoryKeyValue::new()), spec(None, None));
+    vm.send(LibraryIntent::Load);
+    wait_for("the grid", || ready(&vm) && vm.grid().tiles.len() == 1);
+    let picture = || vm.grid().tiles[0].image.as_ref().unwrap().address.clone();
+    assert!(picture().contains("/Items/ser/"), "{}", picture());
+    let asked = net.urls().len();
+
+    swiftly_model::switches::set_episode_images_in_lists(true);
+    assert!(picture().contains("/Items/e1/"), "{}", picture());
+    swiftly_model::switches::set_episode_images_in_lists(false);
+    assert!(picture().contains("/Items/ser/"), "{}", picture());
+    assert_eq!(net.urls().len(), asked, "nothing asked");
+}
+
+/// F-426: "Leere Serien ausblenden" reaches a loaded grid as far as it is shown, also when the server's total stays the same. The
+/// grid stands meanwhile, and stays when the server is away.
+#[test]
+fn the_empty_series_switch_changes_the_loaded_grid() {
+    if swiftly_test_support::alone(
+        module_path!(),
+        "the_empty_series_switch_changes_the_loaded_grid",
+    ) {
+        return;
+    }
+    let net = Script::new(|r| {
+        if !r.url.path().ends_with("/Items") {
+            return Some("{}".into());
+        }
+        let number =
+            |name: &str, or: usize| param(r, name).and_then(|v| v.parse().ok()).unwrap_or(or);
+        let page: Vec<_> = (0..N)
+            .map(|n| {
+                let mut m = movie(n);
+                if n == 3 || n == 120 {
+                    m["Type"] = "Series".into();
+                    m["ChildCount"] = 0.into();
+                }
+                m
+            })
+            .skip(number("StartIndex", 0))
+            .take(number("Limit", 100))
+            .collect();
+        Some(list(&page, N))
+    });
+    let vm = vm(&net, &Arc::new(MemoryKeyValue::new()), spec(None, None));
+    vm.send(LibraryIntent::SetSorting {
+        sorting: Sorting::Latest,
+    });
+    wait_for("the first page", || {
+        ready(&vm) && !vm.grid().tiles.is_empty()
+    });
+    vm.send(LibraryIntent::LoadMore);
+    wait_for("the second page", || {
+        ready(&vm) && vm.grid().tiles.len() > 100
+    });
+    vm.send(LibraryIntent::LoadMore);
+    wait_for("the third page", || {
+        ready(&vm) && vm.grid().tiles.len() > 130
+    });
+    let has = |id: &str| {
+        let grid = vm.grid();
+        assert!(grid.tiles.len() > 130, "the grid stands");
+        grid.tiles.iter().any(|t| t.id == id)
+    };
+    assert!(!has("m3") && !has("m120"));
+
+    swiftly_model::switches::set_hide_empty_series(false);
+    wait_for("the empty series", || has("m3") && has("m120"));
+    wait_for("settled", || ready(&vm));
+    swiftly_model::switches::set_hide_empty_series(true);
+    wait_for("without them", || !has("m3") && !has("m120"));
+    wait_for("settled", || ready(&vm));
+
+    net.offline.store(true, Ordering::SeqCst);
+    let asked = net.urls().len();
+    swiftly_model::switches::set_hide_empty_series(false);
+    wait_for("asked", || {
+        net.urls().len() > asked && !vm.status().refreshing
+    });
+    assert!(!has("m3"), "what is shown stays");
+    net.offline.store(false, Ordering::SeqCst);
+    vm.send(LibraryIntent::Load);
+    wait_for("the next load brings them", || has("m3"));
+}

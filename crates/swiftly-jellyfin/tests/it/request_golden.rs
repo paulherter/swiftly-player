@@ -270,6 +270,23 @@ fn user_views() {
     );
 }
 
+#[test]
+fn user_views_leave_out_books_and_photos_only() {
+    let answer = r#"{"Items":[
+        {"Id":"1","Name":"Movies","CollectionType":"movies"},
+        {"Id":"2","Name":"Mixed"},
+        {"Id":"3","Name":"Home videos","CollectionType":"homevideos"},
+        {"Id":"4","Name":"Books","CollectionType":"books"},
+        {"Id":"5","Name":"Photos","CollectionType":"photos"},
+        {"Id":"6","Name":"Something new","CollectionType":"later"}]}"#;
+    let c = jf(MockTransport::new().route("UserViews", 200, answer));
+    for hidden in [false, true] {
+        let views = block_on(c.user_views(hidden)).expect("views");
+        let ids: Vec<_> = views.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(ids, ["1", "2", "3", "6"]);
+    }
+}
+
 // ---- :449-531 --------------------------------------------------------------------------
 
 const FIELDS_LIST: &str = "Overview,PrimaryImageAspectRatio,ProviderIds,SortName,DateCreated,ChildCount,RecursiveItemCount";
@@ -845,6 +862,27 @@ fn jellyfin_keeps_flat_paths_and_apikey() {
     )
     .expect("client");
     assert_eq!(plex.server_kind(), ServerKind::Jellyfin);
+}
+
+/// Screens that ask Jellyfin's own calls build this client for every account. A Plex server answers none of them, and its
+/// address may be plain http.
+///
+/// Red without the `ServerKind::Plex` branch in `JellyfinClient::set_session`:
+/// `cargo test -p swiftly-jellyfin --test it the_token_of_a_plex_account_never_leaves_through_this_client`.
+#[test]
+fn the_token_of_a_plex_account_never_leaves_through_this_client() {
+    let c = client_with(MockTransport::new(), ServerKind::Plex, true);
+    let _ = block_on(c.resume_items(5));
+    assert_eq!(last(&c).header("Authorization"), Some(AUTH));
+    assert!(!last(&c).url.as_str().contains("TOKEN"));
+    assert_eq!(c.authorization_header(), AUTH);
+    let movie: swiftly_model::Item =
+        serde_json::from_str(r#"{"Id":"8","Name":"M","Type":"Movie","ImageTags":{"Primary":"p"}}"#)
+            .expect("item");
+    let picture = c.image_url(&movie, 480).map(String::from);
+    assert!(picture.is_none_or(|p| !p.contains("TOKEN")));
+    let socket = c.socket_url("dev").map(String::from);
+    assert!(socket.is_ok_and(|s| !s.contains("TOKEN")));
 }
 
 #[test]

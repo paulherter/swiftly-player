@@ -161,7 +161,7 @@ impl SettingsSync {
     pub const SEERR_CHANGED_KEY: &'static str = "swiftly.seerrChanged";
 
     /// The synced keys (same list and order as Swift).
-    pub const ENTRIES: [Entry; 51] = [
+    pub const ENTRIES: [Entry; 52] = [
         e!("tonSprache", Text, false),
         e!("utSprache", Text, false),
         e!("utAuto", Bool, false),
@@ -183,6 +183,7 @@ impl SettingsSync {
         e!("startGenres", List, false),
         e!("startBibliotheken", Json, true),
         e!("seerrServer", Json, true),
+        e!("seerrModus", Text, true),
         e!("droppedneedleServer", Json, true),
         // Music (new in Rust): per user, independent of the device.
         e!("playback.loudness_levelling", Bool, false),
@@ -392,12 +393,17 @@ impl SettingsSync {
     }
 
     /// The Seerr connection travels as one JSON value with its own change time.
+    ///
+    /// `local_changed` below zero: since that time (without the sign) what the device holds is its own doing, no person's: it
+    /// gave the connection up, or moved it to https. It then only takes what is newer and never writes: an empty connection
+    /// signs the other devices out, and another address costs them the session they have.
     pub fn seerr_step(
         prefs: &BTreeMap<String, String>,
         local_changed: Option<f64>,
         has_local: bool,
     ) -> SeerrStep {
-        let none_or_push = if has_local {
+        let own_doing = local_changed.is_some_and(|t| t < 0.0);
+        let none_or_push = if has_local && !own_doing {
             SeerrStep::Push
         } else {
             SeerrStep::Nothing
@@ -428,8 +434,9 @@ impl SettingsSync {
                 SeerrStep::Adopt(access, theirs)
             };
         };
-        match ms(theirs).cmp(&ms(mine)) {
+        match ms(theirs).cmp(&ms(mine.abs())) {
             std::cmp::Ordering::Greater => SeerrStep::Adopt(access, theirs),
+            std::cmp::Ordering::Less if own_doing => SeerrStep::Nothing,
             std::cmp::Ordering::Less => SeerrStep::Push,
             std::cmp::Ordering::Equal => SeerrStep::Nothing,
         }

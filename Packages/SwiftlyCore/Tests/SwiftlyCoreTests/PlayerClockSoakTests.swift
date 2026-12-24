@@ -60,7 +60,7 @@ final class CountingNames: LanguageNames {
         let port = RecordingPort()
         let driver = PlayerEngineDriver(port: port)
         let vm = try core.playerVmShared(
-            account: CorePlaybackReportTests.account, accountKey: "u1", locale: "de",
+            owner: PlayerAccount(account: CorePlaybackReportTests.account, key: "u1", locale: "de"),
             start: Self.filmStart(subtitles: 40), prefs: playerPrefs, engine: driver, reporter: reporter)
         let model = PlayerModel(vm: vm)
         // The depth of the stack where the driver hands an event to the core: the same place the app's closure runs.

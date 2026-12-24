@@ -425,6 +425,17 @@ public enum DownloadRules {
             .min { ($0.created, $0.id) < ($1.created, $1.id) }
     }
 
+    // MARK: Without the server
+
+    /// The finished episodes of a series on this device: what the series page lists while the server does not answer.
+    /// With `season` only that season, plus the episodes whose season is not known. The order is the caller's (core rule).
+    public static func episodesHere(from entries: [DownloadItem], series: String, season: Int?) -> [DownloadItem] {
+        entries.filter {
+            $0.state == .done && $0.art == .episode && $0.seriesIdentifier == series
+                && (season == nil || $0.season == nil || $0.season == season)
+        }
+    }
+
     // MARK: Cellular
 
     /// May anything be loaded at all?
@@ -613,7 +624,7 @@ public enum DownloadRules {
                                    locale: Locale = .current) -> (loaded: String, total: String) {
         let (divider, unit, set): (Double, String, Int) =
             total >= 1_000_000_000 ? (1e9, "GB", 2)
-            : total >= 1_000_000 ? (1e6, "MB", 0) : (1e3, "KB", 0)
+            : total >= 1_000_000 ? (1e6, "MB", 0) : (1e3, "kB", 0)
         func figure(_ b: Int64) -> String {
             (Double(max(b, 0)) / divider).formatted(
                 .number.precision(.fractionLength(set)).locale(locale))
@@ -808,6 +819,13 @@ public struct ProgressEstimator: Sendable {
     private var shown: Int64 = 0
 
     public init() {}
+
+    /// What a page finds when it opens beside a running transfer. When these bytes came is not known, so no pace is computed
+    /// from here to the next report.
+    public mutating func begin(_ loaded: Int64, total: Int64, um time: Date) {
+        report(loaded, total: total, um: time)
+        halt()
+    }
 
     public mutating func report(_ loaded: Int64, total: Int64, um time: Date) {
         self.total = total

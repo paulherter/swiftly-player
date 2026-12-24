@@ -2,7 +2,6 @@
 //! with a clock passed in. The value is a closed form of the time since the animation began, so any frame rate gives
 //! the same path; a spring interrupted by a spring keeps position and velocity, a tween restarts from the current value.
 
-use crate::tuning;
 use swiftly_motion::catalogue::{self, Id};
 pub use swiftly_motion::curve::{Curve, Ease, Kind};
 use swiftly_motion::{Blend, Spring};
@@ -67,13 +66,13 @@ impl Motion {
         })
     }
 
-    /// Under Reduce Motion every moving curve becomes linear [`tuning::REDUCE_MOTION_SECONDS`].
+    /// Under Reduce Motion every moving curve becomes the short fade of the catalogue (`Id::Reduced`).
     pub fn resolved(self, reduce: bool) -> Motion {
         match self {
             Motion::Instant => Motion::Instant,
             // A pulse is off under Reduce Motion (the Mac stops it).
             Motion::Pulse(_) if reduce => Motion::Instant,
-            _ if reduce => Motion::Linear(tuning::REDUCE_MOTION_SECONDS),
+            _ if reduce => Motion::of(Id::Reduced),
             m => m,
         }
     }
@@ -249,10 +248,11 @@ mod tests {
     }
 
     #[test]
-    fn reduce_motion_turns_every_moving_curve_linear_and_keeps_instant() {
+    fn reduce_motion_turns_every_moving_curve_into_the_short_fade_and_keeps_instant() {
+        // `SwiftlyMotion.reducedFade`: the design's ease-out over the 0.14 s of `motion.reduced`.
         assert_eq!(
-            Motion::Spring(Spring::smooth()).resolved(true),
-            Motion::Linear(tuning::REDUCE_MOTION_SECONDS)
+            Motion::Spring(Spring::smooth()).resolved(true).curve(),
+            Some(Curve::tween(Ease::DesignOut, 0.14))
         );
         assert_eq!(Motion::Instant.resolved(true), Motion::Instant);
         assert_eq!(Motion::EaseOut(0.3).resolved(false), Motion::EaseOut(0.3));
@@ -323,35 +323,51 @@ mod tests {
     #[test]
     fn design_tokens_equal_the_catalogue() {
         use crate::feel;
-        use swiftly_design::tokens::desktop::motion as tok;
-        for (token, id) in [
-            (tok::HOVER, Id::Float),
-            (tok::TOGGLE, Id::Toggle),
-            (tok::LEAP, Id::Leap),
-            (tok::CHANGE, Id::Change),
-            (tok::SELECT, Id::Select),
-            (tok::SHEET, Id::Sheet),
-            (tok::LAND, Id::Land),
-            (tok::PAGE, Id::Page),
+        use swiftly_design::look_generated::motion as role;
+        let spring = |response: f64, damping: f64| {
+            Some(Curve::spring(Spring::from_response_damping(
+                response, damping,
+            )))
+        };
+        for (motion, r) in [
+            (feel::hover(), role::QUICK),
+            (feel::press_release(), role::PRESS),
+            (feel::toggle(), role::TOGGLE),
+            (feel::leap(), role::LEAP),
+            (feel::change(), role::STANDARD),
+            (feel::reveal(), role::STANDARD),
+            (feel::tile_hover(), role::STANDARD),
+            (feel::select(), role::SELECT),
+            (feel::controls_in(), role::SELECT),
+            (feel::controls_out(), role::EMPHASIZED),
+            (feel::sheet(), role::SHEET),
+            (feel::account_picker(), role::SHEET),
+            (feel::land(), role::EMPHASIZED_LAND),
+            (feel::page(), role::PAGE),
+            (feel::section(), role::SECTION),
+            (feel::veil(), role::BLUR_IN),
         ] {
-            let c = feel::from_curve(token).curve().expect("a moving curve");
-            assert_eq!(catalogue::find(&c), Some(id), "{id:?}");
+            assert_eq!(motion.curve(), spring(r.response, r.damping), "{}", r.name);
         }
-        assert_eq!(feel::hover().curve(), Some(Id::Float.curve()));
+        // A menu is quicker in a desktop window (`motion.menu`, desktop 0.16), a sheet leaves quicker than it came
+        // (`motion.sheet`, exit 0.21), and a picture fades with the design's ease-out as long as `motion.select`.
+        assert_eq!(feel::menu().curve(), spring(0.16, 1.0));
+        assert_eq!(feel::sheet_exit().curve(), spring(0.21, 1.0));
         assert_eq!(
-            feel::reveal().curve(),
-            Some(Curve::tween(Ease::InOut, 0.28))
+            feel::picture().curve(),
+            Some(Curve::tween(Ease::DesignOut, role::SELECT.response))
         );
         assert_eq!(
             feel::pages_push().curve(),
             Some(Curve::tween(Ease::InOut, 0.45))
         );
-        // The stiffness of `.snappy(duration: 0.22)` is (2 pi / 0.22)^2 = 815.7 (D section 2.2).
+        // The stiffness of a response of 0.22 s is (2 pi / 0.22)^2 = 815.7, without overshoot 4 pi / 0.22 = 57.12.
         let s = feel::leap()
             .curve()
             .and_then(|c| c.as_spring())
             .expect("spring");
         assert!((s.stiffness - 815.7).abs() < 0.5, "{}", s.stiffness);
+        assert!((s.damping - 57.12).abs() < 0.05, "{}", s.damping);
         assert_eq!(feel::pulse(), Motion::Pulse(0.9));
     }
 }

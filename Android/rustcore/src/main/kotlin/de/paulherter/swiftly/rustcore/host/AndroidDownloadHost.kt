@@ -67,6 +67,9 @@ class AndroidDownloadHost(
     /** Told at every progress step (the foreground notification). */
     @Volatile var onProgress: ((id: String, loaded: Long, total: Long) -> Unit)? = null
 
+    /** Told when an image file is in place: a page that drew its row before that shows it now. */
+    @Volatile var onImage: ((name: String) -> Unit)? = null
+
     private class Running(val generation: Long, val file: String, val job: Job)
     private val running = HashMap<String, MutableList<Running>>()
 
@@ -239,13 +242,15 @@ class AndroidDownloadHost(
         if (target.exists()) return
         scope.launch {
             runCatching {
-                val c = URL(url).openConnection() as HttpURLConnection
+                // A Plex address may still wait for the server to prove itself.
+                val real = de.paulherter.swiftly.rustcore.settledPicture(url) ?: return@runCatching
+                val c = URL(real).openConnection() as HttpURLConnection
                 try {
                     c.connectTimeout = 15000; c.readTimeout = 30000
                     hooks.prepare(c)
                     val new = File(target.path + ".neu")
                     val ok = c.responseCode in 200..299 && c.inputStream.use { i -> new.outputStream().use { i.copyTo(it) } } > 0
-                    if (ok) new.renameTo(target) else new.delete()
+                    if (!ok) new.delete() else if (new.renameTo(target)) onImage?.invoke(name)
                 } finally { c.disconnect() }
             }
         }

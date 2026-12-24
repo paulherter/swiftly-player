@@ -8,7 +8,7 @@
 ## "Funktionen" footer=None badge=None
 - liveAktiv | "Live TV (Beta)" | under=Some("Dieser Server hat kein Live TV.") | switch false | dimmed
 ## "" footer=None badge=None
-- startseite | "Startseite" | under=None | link Home Some("5 Reihen") None
+- startseite | "Startseite" | under=None | link Home Some("4 Reihen") None
 - wiedergabe | "Wiedergabe" | under=None | link Playback Some("Original") None
 - kachelnUndListen | "Kacheln und Listen" | under=None | link Tiles None None
 - serverUndAbgleich | "Server und Abgleich" | under=None | link ServerSync None None
@@ -23,7 +23,7 @@
 - version | "Version" | under=None | Version { text: "Swiftly Player 1.1.2", supporter: false }
 # Home "Startseite" sub=None load=Ready
 ## "Reihen" footer=None badge=None
-- reihen | "Reihen" | under=None | reorder [weiterschauen:Weiterschauen+, naechsteFolge:Nächste Folge+, live:now:Läuft gerade+, neueFilme:Neue Filme+, neueSerien:Neue Serien+]
+- reihen | "Reihen" | under=None | reorder [weiterschauen:Weiterschauen+, naechsteFolge:Nächste Folge+, neueFilme:Neue Filme+, neueSerien:Neue Serien+]
 - reiheHinzufuegen | "Reihe hinzufügen" | under=None | link HomeAddRow None None
 ## "Anzeige" footer=None badge=None
 - neuGetrennt | "Neuzugänge trennen" | under=None | switch true
@@ -54,8 +54,8 @@
 - utFarbe | "Farbe" | under=None | choice white (Weiß) [white=Weiß, yellow=Gelb, grey=Grau]
 - utRand | "Rand" | under=None | choice normal (Normal) [off=Aus, thin=Dünn, normal=Normal]
 - utSchatten | "Schatten" | under=None | switch false
-- utHintergrund | "Dunkler Hintergrund" | under=None | switch false
-- utHintergrundStaerke | "Deckkraft" | under=None | choice medium (Mittel) [light=Leicht, medium=Mittel, strong=Stark] | dimmed
+- utHintergrund | "Dunkler Hintergrund" | under=None | switch true
+- utHintergrundStaerke | "Deckkraft" | under=None | choice medium (Mittel) [light=Leicht, medium=Mittel, strong=Stark]
 - utPosition | "Position" | under=None | choice bottom (Unten) [bottom=Unten, raised=Höher]
 ## "Aufwendige Untertitel" footer=None badge=None
 - utDateiStil | "Gestaltung aus der Datei übernehmen" | under=None | switch true

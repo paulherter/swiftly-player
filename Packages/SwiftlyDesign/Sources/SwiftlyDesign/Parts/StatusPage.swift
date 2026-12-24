@@ -180,6 +180,8 @@ public struct SwiftlyStatusPage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(tvOS)
     @Namespace private var actions
+    @Environment(\.swiftlyStatusTakesFocus) private var takesFocus
+    @FocusState private var landed: SwiftlyButtonMode?
     #endif
 
     public init(_ mode: SwiftlyStatusMode, placement: SwiftlyStatusPlacement = .page, size: SwiftlyStatusSize? = nil,
@@ -237,7 +239,8 @@ public struct SwiftlyStatusPage: View {
         }
     }
 
-    @ViewBuilder private func words(alignment: HorizontalAlignment, textAlignment: TextAlignment, titleToken: TypeToken) -> some View {
+    @ViewBuilder private func words(alignment: HorizontalAlignment, textAlignment: TextAlignment, titleToken: TypeToken,
+                                    hugs: Bool = false) -> some View {
         VStack(alignment: alignment, spacing: m.titleGap) {
             if let title {
                 title.partText(titleToken).foregroundStyle(look.title)
@@ -248,7 +251,7 @@ public struct SwiftlyStatusPage: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(maxWidth: m.textWidth)
+        .frame(maxWidth: hugs ? nil : m.textWidth)
     }
 
     private var hasButtons: Bool { primary != nil || secondary != nil || quiet != nil }
@@ -279,21 +282,34 @@ public struct SwiftlyStatusPage: View {
         .disabled(busy && !isQuiet)
         #if os(tvOS)
         .prefersDefaultFocus(!isQuiet, in: actions)
+        .focused($landed, equals: mode)
         #endif
     }
 
     // MARK: Placements
 
+    /// Phone landscape: between the symbol and the words beside it.
+    private static let besideGap = SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.xs
+
     @ViewBuilder private var page: some View {
         let content = Group {
             #if os(iOS)
             if vertical == .compact && (size ?? .platform) == .phone {
-                HStack(spacing: SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.xs) {
-                    disc
-                    VStack(alignment: .leading, spacing: m.titleGap) {
-                        words(alignment: .leading, textAlignment: .leading, titleToken: SwiftlyTokens.TypeScale.headingState)
-                        if hasButtons { buttons.padding(.top, SwiftlyTokens.Spacing.sm) }
+                // The spacers take the room like the upright page's: without them the row kept its natural height and stuck to
+                // the top of a top-aligned parent (the player). The words hug their text, so symbol, words and buttons are
+                // centred as one block and share the leading edge.
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    HStack(spacing: Self.besideGap) {
+                        disc
+                        VStack(alignment: .leading, spacing: m.titleGap) {
+                            words(alignment: .leading, textAlignment: .leading, titleToken: SwiftlyTokens.TypeScale.headingState,
+                                  hugs: true)
+                            if hasButtons { buttons.padding(.top, SwiftlyTokens.Spacing.sm) }
+                        }
                     }
+                    .frame(maxWidth: m.disc + Self.besideGap + m.textWidth)
+                    Spacer(minLength: 0)
                 }
             } else { stacked }
             #else
@@ -318,6 +334,11 @@ public struct SwiftlyStatusPage: View {
             .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: SwiftlyPartsTheme.statusEntryScale)))
             #if os(tvOS)
             .focusScope(actions)
+            .task {
+                guard takesFocus, hasButtons else { return }
+                let first: SwiftlyButtonMode = primary != nil ? .primary : secondary != nil ? .secondary : .quiet
+                await swiftlyTakeFocus(free: { landed == nil }) { landed = first }
+            }
             #endif
     }
 
@@ -380,3 +401,21 @@ public struct SwiftlyStatusPage: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+#if os(tvOS)
+extension EnvironmentValues {
+    /// A status page that is all there is on the screen takes the focus for its first button. Off by default: a page inside
+    /// a tab must not pull the focus out of the tab bar.
+    @Entry public var swiftlyStatusTakesFocus: Bool = false
+}
+
+/// Takes the focus for a view that fades in. A view at opacity 0 cannot be focused, and the focus engine does not look again
+/// once it is visible: the page then stands there with nothing marked (F-345). So it asks a few times, until the focus is there.
+@MainActor public func swiftlyTakeFocus(free: () -> Bool, _ take: () -> Void) async {
+    for pause in [0, 100, 200, 300, 400, 500] {
+        try? await Task.sleep(for: .milliseconds(pause))
+        guard !Task.isCancelled, free() else { return }
+        take()
+    }
+}
+#endif

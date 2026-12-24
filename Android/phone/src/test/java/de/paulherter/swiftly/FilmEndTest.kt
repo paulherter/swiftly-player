@@ -20,10 +20,12 @@ class FilmEndTest {
     }
 
     @Test fun theEndStandsOnceAndOnlyWithoutANextEpisode() {
-        assertTrue(FilmEnd.standsAtEnd(fileEnded = true, hasNext = false, shown = false))
-        assertFalse(FilmEnd.standsAtEnd(fileEnded = true, hasNext = false, shown = true))
-        assertFalse(FilmEnd.standsAtEnd(fileEnded = true, hasNext = true, shown = false))
-        assertFalse(FilmEnd.standsAtEnd(fileEnded = false, hasNext = false, shown = false))
+        assertTrue(FilmEnd.standsAtEnd(fileEnded = true, hasNext = false, shown = false, keptOpen = false))
+        assertFalse(FilmEnd.standsAtEnd(fileEnded = true, hasNext = false, shown = true, keptOpen = false))
+        assertFalse(FilmEnd.standsAtEnd(fileEnded = true, hasNext = true, shown = false, keptOpen = false))
+        // An open menu waits: the core closes the player, or the controls come up, once it is gone.
+        assertFalse(FilmEnd.standsAtEnd(fileEnded = true, hasNext = false, shown = false, keptOpen = true))
+        assertFalse(FilmEnd.standsAtEnd(fileEnded = false, hasNext = false, shown = false, keptOpen = false))
     }
 
     @Test fun playingAgainEndsTheEnd() {

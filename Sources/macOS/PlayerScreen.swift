@@ -621,8 +621,8 @@ struct PlayerScreen: View {
             // device. The Mac was missing the second half entirely.
             model.remoteCommand = execute
             holder.setPlayer(true)
-            // The poll rests while a player is open; one question for "Übergeben an …".
-            Task { await PlayOutputs.shared.refresh(model) }
+            // The poll rests while a player is open; the player asks for "Übergeben an …" itself, every few seconds.
+            PlayOutputs.shared.watch(model)
         }
     }
 
@@ -739,6 +739,7 @@ struct PlayerScreen: View {
             holder.cleanUp()
             hub.handIn()
             model.remoteCommand = nil
+            PlayOutputs.shared.stopWatching()
             // Closing means leaving (design A).
             if sharedAn { gemeinsam.detach() }
             // Without closing `finish()`: window closed, account or server switch. A running
@@ -1306,10 +1307,10 @@ struct PlayerScreen: View {
     /// the controls. Not a control themselves: no clicks.
     private var keyHints: some View {
         HStack(spacing: SwiftlyTokens.Spacing.lg) {
-            KeyHint(key: "←", text: Text(verbatim: "\(model.backSeconds) s"))
+            KeyHint(key: "←", text: Text("\(model.backSeconds) s"))
             KeyHint(key: String(localized: "Leertaste"),
                     text: Text(runsNow ? "Pause" : "Abspielen"))
-            KeyHint(key: "→", text: Text(verbatim: "\(model.forwardSeconds) s"))
+            KeyHint(key: "→", text: Text("\(model.forwardSeconds) s"))
         }
         .font(.swiftly(SwiftlyTokens.TypeScale.captionSmall))
         .foregroundStyle(Theme.fontQuiet)
@@ -2260,6 +2261,7 @@ struct MacVideoSurface: NSViewRepresentable {
     let whenCreating: (VLCPlayerView) -> Void
 
     func makeNSView(context: Context) -> VLCPlayerView {
+        // lint-components: allow the one player's own video view, not a second player
         let viewRef = VLCPlayerView()
         viewRef.isHidden = covered
         viewRef.buffer = buffer
@@ -2651,7 +2653,7 @@ private struct JumpMark: View {
                 .font(.app(size: 32, weight: .medium))
                 .symbolEffect(.bounce, options: .speed(1.7),
                               value: Theme.motionReduced ? false : rotated)
-            Text(verbatim: "\(seconds) s").font(Theme.tile)
+            Text("\(seconds) s").font(Theme.tile)
         }
         .foregroundStyle(.white)
         .frame(width: 108, height: 108)

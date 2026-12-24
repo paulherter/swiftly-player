@@ -103,6 +103,19 @@ fn every_text_the_code_looks_up_is_an_english_key_or_allow_listed() {
 }
 
 #[test]
+fn no_error_of_the_core_carries_a_sentence_past_the_catalogue() {
+    let Some(tr) = translations() else { return };
+    let allow = allow();
+    let known = scan::Known::from_translations(&tr);
+    let found: Vec<Finding> = scan::scan_repo(&root(), &known)
+        .into_iter()
+        .filter(|f| !allow.allows(&f.key))
+        .collect();
+    let found = of(&found, Category::ErrorText);
+    assert!(found.is_empty(), "{}\n{}", found.len(), found.join("\n"));
+}
+
+#[test]
 fn no_shipped_catalogue_text_is_empty() {
     let mut empty = Vec::new();
     for e in Catalog::builtin().entries() {

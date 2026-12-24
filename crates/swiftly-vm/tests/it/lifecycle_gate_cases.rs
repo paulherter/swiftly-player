@@ -1,6 +1,6 @@
 //! The cases of the deleted Swift `LifecyclePauseTests`, now against the core machine.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use swiftly_vm::lifecycle_gate::{AppState, Decision, Event, Gate, JUMP_BACK, Phase};
+use swiftly_vm::lifecycle_gate::{AppState, Decision, Event, Gate, Phase};
 
 fn left(state: AppState, playing: bool, kept_alive: bool, now: f64) -> Event {
     Event::Left {
@@ -32,9 +32,7 @@ fn background_pauses_a_playing_title_and_the_return_plays_it() {
     assert!(g.app_paused());
     assert_eq!(
         g.reduce(Event::Returned { now: 130.0 }),
-        Decision::Play {
-            jump_back: JUMP_BACK
-        }
+        Decision::Play { jump_back: 0.0 }
     );
     assert_eq!(g.phase, Phase::Idle);
 }
@@ -81,8 +79,27 @@ fn a_second_background_while_app_paused_does_not_pause_twice_and_keeps_the_first
     assert_eq!(g.phase, Phase::AppPaused { since: 100.0 });
     assert_eq!(
         g.reduce(Event::Returned { now: 560.0 }),
-        Decision::Play {
-            jump_back: JUMP_BACK
-        }
+        Decision::Play { jump_back: 0.0 }
     );
+}
+
+/// F-28: Notification Center or Control Center pulled down for a moment arrives as a background transition. The film
+/// goes on where it stopped, glance after glance; it used to lose five seconds each time.
+#[test]
+fn a_glance_at_the_control_center_never_sets_the_film_back() {
+    let mut g = Gate::new();
+    let mut now = 100.0;
+    for away in [1.0, 5.0, 40.0, 599.0] {
+        g.reduce(Event::Inactive);
+        assert_eq!(
+            g.reduce(left(AppState::Background, true, false, now)),
+            Decision::Pause
+        );
+        now += away;
+        assert_eq!(
+            g.reduce(Event::Returned { now }),
+            Decision::Play { jump_back: 0.0 },
+            "away for {away} s"
+        );
+    }
 }

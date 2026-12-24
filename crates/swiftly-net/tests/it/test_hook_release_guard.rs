@@ -13,11 +13,17 @@ const HOOKED: bool = cfg!(any(debug_assertions, feature = "test-hooks"));
 
 fn run_child(test: &str) {
     let out = Command::new(std::env::current_exe().expect("test exe"))
-        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            &swiftly_test_support::test_name(module_path!(), test),
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("SWIFTLY_TEST_PUBLIC_HOSTS", "10.0.2.2, example.local")
         .env(CHILD, "1")
         .output()
         .expect("spawn child");
+    swiftly_test_support::assert_one_test_ran(&out);
     assert!(
         out.status.success(),
         "child failed:\n{}",

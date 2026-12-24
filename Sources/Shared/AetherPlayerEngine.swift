@@ -6,6 +6,7 @@ import JellyfinKit
 import SwiftUI
 import SwiftlyAether
 import SwiftlyCore
+import SwiftlyDesign
 #if canImport(UIKit)
 import UIKit
 #else
@@ -69,11 +70,28 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     private var bag = Set<AnyCancellable>()
     private var loadTask: Task<Void, Never>?
     private var sentry: Task<Void, Never>?
+    /// The core's count of loads (one per `load` it ordered); its events carry this number.
     private var attempt = 0
+    /// Every opening of the address, also the one for another sound of a channel (`openForSound`), which the core does not count.
+    private var opening = 0
+    /// The core heard of the first picture of its load.
+    private var firstFrameReported = false
+    /// A running channel is being opened anew for another sound: whether it plays afterwards (a pause pressed meanwhile counts).
+    private var soundSwapPlays: Bool?
+    /// A sound picked while the channel was paused: it is fetched with the next Play.
+    private var soundWaits = false
+    /// The engine did not take the picked sound of a channel: the engine's number of the one that plays, and how many it lists.
+    var soundKept: (@MainActor (_ playing: Int, _ listed: [Int]) -> Void)?
+    #if DEBUG
+    /// Tests only: the engine is opened without the wish, as if it could not play that sound.
+    var refusesSounds = false
+    #endif
 
     /// The start position or an outstanding seek; shown instead of the engine's clock until the
     /// seek has landed.
     private(set) var seekTarget: Double?
+    /// Which jump is the running one: a replaced one must not land for it (`SeekTurns`).
+    private var seekTurns = SeekTurns()
     /// The lead (seconds) of the last "Puffer" line while paused; the next line follows a growth of 2 s.
     private var loggedPausedLead = 0.0
     private var lastPosition: Double = 0
@@ -81,6 +99,9 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     private var lastBeat = -1
     private var ended = false
     private(set) var pictureShown = false
+    /// The engine's session stands: `load` returned or the first picture is there. Until then a subtitle track inside the file
+    /// is not handed over (`checkTracks`).
+    private var sessionReady = false
     private var stopped = false
     private var running = false
     private var tempoValue: Float = 1
@@ -222,7 +243,10 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         health.enteredBackground(at: Date(), playing: engine.state == .playing,
                                  pictureInPicture: engine.pictureInPictureActive, externalPlayback: route)
         AppLog.writeOut("[Lebenslage] Hintergrund · Engine \(engine.state) · PiP \(engine.pictureInPictureActive) · AirPlay \(route) → \(action)")
-        if action == .pause { engine.pause() }
+        if action == .pause {
+            if soundSwapPlays != nil { soundSwapPlays = false }
+            engine.pause()
+        }
     }
     #endif
 
@@ -342,14 +366,35 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     func load(start: Double) {
         guard !stopped else { return }
         attempt += 1
-        let mine = attempt
+        firstFrameReported = false
+        soundSwapPlays = nil
+        open(start: start)
+    }
+
+    /// Another sound on a running channel. The engine reads a channel forwards only and ignores `selectAudioTrack` there, so the
+    /// same address is opened once more with the wish; the core's load goes on under its number. Paused, it waits for Play.
+    private func openForSound() {
+        guard running || soundSwapPlays != nil else { soundWaits = true; return }
+        AppLog.writeOut("[Aether] Sender neu öffnen für Ton \(audioIndex ?? -1)")
+        soundSwapPlays = soundSwapPlays ?? true
+        open(start: 0)
+    }
+
+    private func open(start: Double) {
+        opening += 1
+        let mine = opening, reported = attempt
+        let forSound = soundSwapPlays != nil
+        soundWaits = false
         ended = false
         pictureShown = false
+        sessionReady = false
         lastPosition = start
         tracksChecked = false
         audioApplied = nil
         subtitleApplied = nil
         failureReported = false
+        // A jump still on its way belongs to the old load.
+        _ = seekTurns.begin()
         seekTarget = start > 0.5 ? start : nil
         // A picture that would come out green is worse than a message (see the property). A transcode by the server
         // (the plan asked for one) has no Dolby Vision left, so it plays; the message stays for a server that cannot.
@@ -372,6 +417,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             }
             // The fonts of ASS subtitles are not used (the app draws its own look): do not read them.
             options.skipsContainerAttachments = true
+            if forSound { options.audioDelaySeconds = Double(self.audioDelay.milliseconds) / 1000 }
             // "Use the file's subtitle style": the engine then hands ASS / SSA cues over as raw event lines
             // (tags intact) and the header with the styles, and the overlay draws what the file says.
             self.markupPreserved = self.overlay.keepsFileStyle
@@ -412,11 +458,14 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             options.externalSubtitles = self.request.transcoded ? [] : tracks
             // The wanted audio track goes in with the load: a selection afterwards reloads the session.
             var firstAudio: Int?
-            if let want = self.audioIndex, (self.request.source.mediaStreams ?? [])
+            if let want = self.audioIndex, forSound || (self.request.source.mediaStreams ?? [])
                 .contains(where: { $0.type == "Audio" && $0.index == want }) {
                 firstAudio = self.engineTrackID(forServerIndex: want)
                 self.audioApplied = want
             }
+            #if DEBUG
+            if forSound, self.refusesSounds { firstAudio = nil }
+            #endif
             #if os(tvOS)
             // The Match Content switch of the box; the engine drives the display mode itself.
             let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -431,20 +480,25 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
                 _ = try await self.engine.load(url: self.url, startPosition: start > 0.5 ? start : nil,
                                                options: options,
                                                audioSourceStreamIndex: firstAudio.map(Int32.init))
-                guard !Task.isCancelled, !self.stopped, self.attempt == mine else { return }
+                guard !Task.isCancelled, !self.stopped, self.opening == mine else { return }
                 for track in afterLoad { self.engine.addExternalSubtitleTrack(track) }
-                self.engine.play()
+                let plays = self.soundSwapPlays ?? true
+                self.soundSwapPlays = nil
+                if plays { self.engine.play() } else { self.engine.pause() }
                 if self.tempoValue != 1 { self.engine.setRate(self.tempoValue) }
                 self.engine.videoGravity = self.fillOn ? .resizeAspectFill : .resizeAspect
                 self.seekTarget = nil
                 AppLog.writeOut("[Aether] bereit · \(Int(self.durationSeconds)) s · "
                     + "\(self.engine.videoRoute.rawValue) · Ton \(self.engine.audioDelivery.rawValue)")
-                self.reportLoaded(mine)
+                self.reportLoaded(reported)
+                self.sessionReady = true
+                if forSound { self.settleSound() }
                 self.checkTracks()
             } catch is CancellationError {
                 // A newer load or a stop took over; that one reports.
             } catch {
-                guard !self.stopped, self.attempt == mine else { return }
+                guard !self.stopped, self.opening == mine else { return }
+                self.soundSwapPlays = nil
                 if self.runtimeRetryDue(error.localizedDescription) {
                     AppLog.writeOut("[Aether] Datei ohne Laufzeit im Kopf: zweiter Versuch mit \(Int(self.runtime)) s")
                     self.declaresRuntime = true
@@ -453,7 +507,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
                 }
                 let kind = self.engine.errorInfo.map { " (\($0.kind.rawValue))" } ?? ""
                 if self.events != nil {
-                    self.emit(.loadFailed(attempt: UInt32(mine), message: "Laden: \(error.localizedDescription)\(kind)",
+                    self.emit(.loadFailed(attempt: UInt32(reported), message: "Laden: \(error.localizedDescription)\(kind)",
                                           kind: self.engine.errorInfo?.kind.rawValue))
                 } else {
                     self.failed("Laden: \(error.localizedDescription)\(kind)")
@@ -465,17 +519,23 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     /// **No picture within 30 s counts as a failure**, like the AVPlayer path: the host then
     /// shows the start error.
     private func watchStart(_ mine: Int) {
+        let reported = attempt
         sentry?.cancel()
         sentry = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(PlayerStartTimeout.seconds))
-            guard !Task.isCancelled, let self, self.attempt == mine, !self.stopped,
+            guard !Task.isCancelled, let self, self.opening == mine, !self.stopped,
                   !self.pictureShown else { return }
-            if self.events != nil { self.emit(.startWatchdog(attempt: UInt32(mine))); return }
+            // The core had its picture already and ignores the watchdog then; a channel that stays dark is a lost one.
+            if self.firstFrameReported { self.failed("kein Bild nach \(PlayerStartTimeout.seconds) s"); return }
+            if self.events != nil { self.emit(.startWatchdog(attempt: UInt32(reported))); return }
             self.failed("kein Bild nach \(PlayerStartTimeout.seconds) s")
         }
     }
 
     private func watch() {
+        engine.setSoftwareVideoFrameTimeObserver { [steppedFrame] frame in
+            steppedFrame.note(frame.presentation.seconds)
+        }
         engine.$state.sink { [weak self] state in
             self?.stateSwitched(state)
         }.store(in: &bag)
@@ -484,7 +544,10 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             self.pictureShown = true
             self.sentry?.cancel()
             AppLog.writeOut("[Aether] erstes Bild")
-            self.emit(.firstFrame)
+            if !self.firstFrameReported {
+                self.firstFrameReported = true
+                self.emit(.firstFrame)
+            }
             // **The first picture settles the start.** When the engine rebuilds itself for the
             // chosen audio track right after `load`, the original `load` call never reports back
             // (measured: no "bereit" line, the loading screen stayed until a seek). The picture is
@@ -496,8 +559,9 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
                 AppLog.writeOut("[Aether] Start gelandet · erstes Bild · \(Int(self.durationSeconds)) s · "
                     + "\(self.engine.videoRoute.rawValue) · Ton \(self.engine.audioDelivery.rawValue)")
                 self.reportLoaded(self.attempt)
-                self.checkTracks()
             }
+            self.sessionReady = true
+            self.checkTracks()
         }.store(in: &bag)
         engine.clock.$currentTime.sink { [weak self] seconds in
             guard let self, !self.stopped else { return }
@@ -512,8 +576,14 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             // Four times a second is plenty: the core ticks on its own clock.
             if self.events != nil, Date().timeIntervalSince(self.lastClockEvent) >= 0.25 {
                 self.lastClockEvent = Date()
+                self.emitSupply(waiting: self.engine.isBuffering)
                 self.emit(.clock(position: self.position, sourceTime: self.engine.clock.sourceTime))
             }
+        }.store(in: &bag)
+        // The engine stays "playing" while it waits for data; only this flag says so.
+        engine.$isBuffering.removeDuplicates().dropFirst().sink { [weak self] waiting in
+            guard let self, !self.stopped else { return }
+            self.emitSupply(waiting: waiting)
         }.store(in: &bag)
         // The lead grows on while the title is paused (the window fills up to the level's limit): one line per growth.
         engine.clock.$bufferedPosition.sink { [weak self] buffered in
@@ -528,8 +598,10 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         }.store(in: &bag)
         engine.$audioTracks.sink { [weak self] _ in self?.checkTracks() }.store(in: &bag)
         engine.$subtitleTracks.sink { [weak self] _ in self?.checkTracks() }.store(in: &bag)
-        engine.$subtitleCues.sink { [weak self] cues in
-            self?.chainEnds = Self.shownEnds(ids: cues.map(\.id), starts: cues.map(\.startTime), ends: cues.map(\.endTime))
+        // One turn later: a change is announced before `engine.subtitleCues` holds it, and the two calls below read it there.
+        // While paused nothing asks again, so a line that arrived after a jump stayed away until playback ran on.
+        engine.$subtitleCues.receive(on: DispatchQueue.main).sink { [weak self] cues in
+            self?.chainEnds = Self.shownEnds(ids: cues.map(\.id), starts: cues.map(\.startTime), ends: Self.trueEnds(cues))
             self?.refreshSubtitle()
             self?.emitCues()
         }.store(in: &bag)
@@ -553,6 +625,8 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         guard !stopped else { return }
         // The internal play/pause of a paused-seek frame (`PausedSeekFrame`) is not the user's: the screen stays paused.
         if nudge != nil { return }
+        // Paused while another sound is fetched: the engine's own start is not the user's.
+        if soundSwapPlays == false, case .playing = state { return }
         #if canImport(UIKit)
         if case .error(let message) = state, recoverFromError(message) { return }
         #endif
@@ -560,6 +634,8 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         switch state {
         case .playing:
             runChanged(true)
+            // Started by something else than our Play (the small window's own button).
+            if soundWaits { openForSound() }
         case .paused:
             runChanged(false)
         case .ended:
@@ -578,11 +654,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         guard go != running else { return }
         running = go
         if events == nil { host?.avRunning(go) }
-        #if canImport(UIKit)
-        if UIApplication.shared.isIdleTimerDisabled != go { UIApplication.shared.isIdleTimerDisabled = go }
-        #else
         PlaybackWake.shared.hold(go)
-        #endif
         #if os(iOS) || os(macOS)
         pip?.invalidatePlaybackState()
         #endif
@@ -617,6 +689,17 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     /// The failure is the missing-duration one of a built download and the retry with the stored runtime is still due.
     private func runtimeRetryDue(_ reason: String) -> Bool {
         RuntimeRetry.isDue(isFileURL: url.isFileURL, storedRuntime: runtime, alreadyDeclared: declaresRuntime, reason: reason)
+    }
+
+    /// What there is to show, for the core's rule about a clock without a picture: after a jump on a dead server the engine's
+    /// software clock runs on to the end with nothing behind it. Only that route reports its frames; on the others the clock
+    /// stands when the data does, so nothing is counted there.
+    private func emitSupply(waiting: Bool) {
+        guard events != nil else { return }
+        let counts = engine.videoRoute == .software && !engine.isLive
+        let lead = engine.clock.bufferedPosition - engine.clock.currentTime
+        emit(.supply(pictures: counts ? steppedFrame.count : nil, ahead: lead.isFinite ? max(lead, 0) : nil,
+                     bytes: engine.liveTelemetry.map { UInt64(max($0.demuxerBytesFetched, 0)) }, waiting: waiting))
     }
 
     private func emitState(_ state: PlaybackState) {
@@ -670,7 +753,8 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
 
     private func emitCues() {
         guard events != nil else { return }
-        emit(.cues(cues: engine.subtitleCues.map { cue in
+        let cues = engine.subtitleCues
+        emit(.cues(cues: zip(cues, Self.trueEnds(cues)).map { cue, end in
             let body: SwiftlyCore.PlayerCueBody
             switch cue.body {
             case .text(let text): body = .text(text: text)
@@ -680,7 +764,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
                               width: image.position.width, height: image.position.height,
                               canvasWidth: image.canvasSize.width, canvasHeight: image.canvasSize.height)
             }
-            return SwiftlyCore.PlayerCue(id: Int64(cue.id), start: cue.startTime, end: cue.endTime, body: body)
+            return SwiftlyCore.PlayerCue(id: Int64(cue.id), start: cue.startTime, end: end, body: body)
         }))
     }
 
@@ -699,6 +783,10 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     }
 
     var isPlaying: Bool { running }
+    /// What the engine really plays (its own track numbers), not what was asked for.
+    var playingSound: Int? { engine.activeAudioTrackIndex }
+    var playingSubtitle: Int? { engine.activeSubtitleTrackIndex }
+    var soundOffset: Double { engine.audioDelaySeconds }
     var startSettled: Bool { seekTarget == nil }
     var lastGood: Double { lastPosition }
 
@@ -712,12 +800,13 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         if ended { reload(at: target); return }
         // A newer seek ends the frame step of the previous one (paused scrubbing never stacks plays).
         endNudge()
+        let turn = seekTurns.begin()
         seekTarget = target
         lastPosition = target
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.engine.seek(to: target)
-            guard self.seekTarget == target else { return }
+            guard self.seekTurns.isCurrent(turn) else { return }
             self.seekTarget = nil
             self.refreshSubtitle()
             self.emit(.seekLanded(target: target))
@@ -741,7 +830,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         let volume: Float
     }
     private var nudge: Nudge?
-    /// Set by the frame-time observer on the decode thread, read by the step.
+    /// Set by the frame-time observer on the decode thread, read by the step and by `emitSupply`.
     private let steppedFrame = FrameGate()
 
     private func showFrameWhilePaused(at target: Double) {
@@ -752,9 +841,6 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         guard !stopped, !running, nudge == nil, engine.state == .paused,
               engine.videoRoute == .software, !engine.isLive else { return }
         steppedFrame.arm(target: target)
-        engine.setSoftwareVideoFrameTimeObserver { [steppedFrame] frame in
-            steppedFrame.note(frame.presentation.seconds)
-        }
         let saved = engine.volume
         engine.volume = 0
         let task = Task { @MainActor [weak self] in
@@ -766,9 +852,10 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
                 try? await Task.sleep(for: .milliseconds(8))
             }
             guard !Task.isCancelled else { return }
+            let came = self.steppedFrame.frame != nil
             let drift = self.engine.clock.currentTime - target
             self.endNudge()
-            AppLog.writeOut("[Aether] Einzelbild beim Pausen-Sprung \(String(format: "%.2f", target)) s, Drift \(String(format: "%.3f", drift)) s")
+            AppLog.writeOut("[Aether] Einzelbild beim Pausen-Sprung \(String(format: "%.2f", target)) s, Drift \(String(format: "%.3f", drift)) s\(came ? "" : " · kein Bild in der Frist")")
         }
         nudge = Nudge(task: task, volume: saved)
         AppLog.writeOut("[Aether] Einzelbild-Schritt ab \(String(format: "%.2f", target)) s")
@@ -780,7 +867,6 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         step.task.cancel()
         engine.pause()
         engine.volume = step.volume
-        engine.setSoftwareVideoFrameTimeObserver(nil)
         nudge = nil
         // A step that ran into the end of the file left the engine somewhere else than paused: the screen hears that.
         if engine.state != .paused { stateSwitched(engine.state) }
@@ -792,7 +878,6 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         nudge = nil
         step.task.cancel()
         engine.volume = step.volume
-        engine.setSoftwareVideoFrameTimeObserver(nil)
         stateSwitched(engine.state)
     }
 
@@ -802,12 +887,23 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         load(start: seconds)
     }
 
+    /// Play or pause while another sound of the channel is fetched: kept for the end of it, and said at once.
+    private func swapTransport(plays: Bool) -> Bool {
+        guard soundSwapPlays != nil else { return false }
+        soundSwapPlays = plays
+        if !plays { engine.pause() }
+        runChanged(plays)
+        emitState(plays ? .playing : .paused)
+        return true
+    }
+
     func pause() {
         endNudge()
         #if canImport(UIKit)
         restore.pausePressed()
         lifecycle.userChose()
         #endif
+        if swapTransport(plays: false) { return }
         Self.timed("port-pause", running: false) { engine.pause() }
     }
 
@@ -828,7 +924,15 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         lifecycle.userChose()
         #endif
         if ended { reload(at: 0); return }
+        if swapTransport(plays: true) { return }
+        if soundWaits {
+            soundSwapPlays = true
+            openForSound()
+            return
+        }
         #if canImport(UIKit)
+        // Play from the lock screen after a long pause: the producer is gone and `becameActive` has not run yet.
+        health.playPressed(at: Date())
         // A press that comes before the rebuild is through: the rebuild plays when it is done.
         if needsRebuild || restore.isRestoring {
             #if DEBUG
@@ -922,7 +1026,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         guard surface.transform != target else { return }
         surface.superview?.clipsToBounds = true
         if animated, !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
+            UIView.animate(withDuration: SwiftlyMotion.token(for: .emphasizedLand).response, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) { self.surface.transform = target }
         } else {
             surface.transform = target
@@ -1012,10 +1116,20 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         adoptEngineTracks(audio: audio, subtitles: subtitles)
         emitTracks()
         if let want = audioIndex, audioApplied != want, !audio.isEmpty {
-            audioApplied = want
             let wanted = engineTrackID(forServerIndex: want)
+            let freshly = liveProfile != nil && engine.videoRoute != .remoteBypass
+            // A channel that is still opening is asked again when it stands; the last pick is the one that counts then.
+            if freshly, !sessionReady { return }
+            audioApplied = want
             if audio.contains(where: { $0.id == wanted }) {
-                if engine.activeAudioTrackIndex != wanted { engine.selectAudioTrack(index: wanted) }
+                if engine.activeAudioTrackIndex == wanted {
+                    soundWaits = false
+                } else if freshly {
+                    openForSound()
+                    if !sessionReady { return }
+                } else {
+                    engine.selectAudioTrack(index: wanted)
+                }
             } else {
                 AppLog.writeOut("[Aether] Tonspur \(want) nicht in der Liste der Engine")
             }
@@ -1030,6 +1144,11 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
                 // subtitle showed only after switching to another track and back (which resets the memo). Every tracks change,
                 // the end of the load and the first picture ask again, and the call is made whenever the engine's active track
                 // is not the wanted one.
+                // **A track inside the file waits for the session.** Selected while the engine still loads, the track is marked
+                // active, but the engine's reader that fetches the lines ahead has no session to write to and is never started
+                // later (`startSubtitleForwardPrefetcher`). On the software route nothing else delivers the lines: the
+                // track picked at the start never showed one, and picking it again by hand changed nothing (F-288).
+                if wanted < AetherEngine.externalSubtitleTrackIDBase, !sessionReady { return }
                 if engine.activeSubtitleTrackIndex != wanted {
                     // The engine's own stream table next to the server number: a wrong place shows here (Plex counts by id).
                     AppLog.writeOut("[Spuren] Untertitel Server \(subtitleIndex) -> Engine \(wanted) (aktiv: \(engine.activeSubtitleTrackIndex.map(String.init) ?? "keiner")); Engine kennt "
@@ -1050,6 +1169,20 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             // decided already.
             if engine.activeSubtitleTrackIndex != nil { engine.clearSubtitle() }
         }
+    }
+
+    /// The channel was opened anew for a sound. If the engine plays another one all the same, that one is the choice from here on:
+    /// the mark must not stand on a sound nobody hears, and nothing is opened a second time for the same wish.
+    private func settleSound() {
+        guard let want = audioIndex, audioApplied == want, let playing = engine.activeAudioTrackIndex,
+              playing != engineTrackID(forServerIndex: want) else { return }
+        AppLog.writeOut("[Aether] Ton \(want) nicht genommen, es läuft \(playing)")
+        audioIndex = (request.source.mediaStreams ?? []).first {
+            $0.type == "Audio" && $0.index.map(engineTrackID(forServerIndex:)) == playing
+        }?.index ?? playing
+        audioApplied = audioIndex
+        emitTracks()
+        soundKept?(playing, engine.audioTracks.map(\.id))
     }
 
     /// The number the engine knows a track under: an external file's engine id, else the stream's place in the file
@@ -1140,6 +1273,13 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
 
     /// The end each cue is shown until, by cue id: the core's answer for the whole list, made when the list changes.
     private var chainEnds: [Int: Double] = [:]
+
+    /// The engine's ends, with those of picture cues it closed at their own packet put right (`PictureCueEnds`).
+    private static func trueEnds(_ cues: [SwiftlyAether.SubtitleCue]) -> [Double] {
+        PictureCueEnds.repaired(starts: cues.map(\.startTime), ends: cues.map(\.endTime), pictures: cues.map {
+            if case .image = $0.body { return true } else { return false }
+        })
+    }
 
     private static func shownEnds(ids: [Int], starts: [Double], ends: [Double]) -> [Int: Double] {
         let shown = subtitleChainEnds(starts: starts, ends: ends)
@@ -1235,8 +1375,14 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
 
     var pipPossible: Bool { pip?.isPictureInPicturePossible ?? false }
     func startPiP() {
-        // Before the system decides: the engine must keep the pipeline for the window.
+        #if os(iOS)
+        // Before the system decides: the engine must keep the pipeline for the window (the window may open only after the
+        // app went to the background).
         pictureInPictureSubtitles(true)
+        #endif
+        // **On the Mac the mode is switched on only when the window really opens** (`DidStart`). The app is never suspended
+        // there, so nothing needs the early switch, and a start the system never answers must not leave the engine drawing
+        // every cue into the frames next to the app's own overlay (the same line twice, a little offset).
         pip?.startPictureInPicture()
         releaseUnusedPiPSubtitles()
     }
@@ -1253,8 +1399,6 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             guard let self, !self.stopped, self.engine.pictureInPictureActive, self.pip?.isPictureInPictureActive != true else { return }
             #if canImport(UIKit)
             guard UIApplication.shared.applicationState == .active else { return }
-            #else
-            guard NSApp.isActive else { return }
             #endif
             AppLog.writeOut("[Untertitel] Fenster nicht geöffnet · Bildmodus der Untertitel wieder aus")
             self.pictureInPictureSubtitles(false)
@@ -1322,12 +1466,9 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         #if os(iOS) || os(tvOS)
         if resetDisplay { Self.releaseSessionQuietly() }
         #endif
+        engine.setSoftwareVideoFrameTimeObserver(nil)
         engine.stop(resetDisplayCriteria: resetDisplay)
-        #if canImport(UIKit)
-        if UIApplication.shared.isIdleTimerDisabled { UIApplication.shared.isIdleTimerDisabled = false }
-        #else
         PlaybackWake.shared.hold(false)
-        #endif
         surface.removeFromSuperview()
         overlay.layer.removeFromSuperlayer()
         #if !canImport(UIKit)
@@ -1388,19 +1529,22 @@ extension AetherPlayerEngine: @MainActor AVPictureInPictureControllerDelegate {
 #endif
 
 /// The first frame at or after the target of a paused-seek frame step, as the decode thread reports it
-/// (`setSoftwareVideoFrameTimeObserver`); read by the step on the main actor.
+/// (`setSoftwareVideoFrameTimeObserver`); read by the step on the main actor. It also counts every frame.
 final class FrameGate: @unchecked Sendable {
     private let lock = NSLock()
     private var floor = 0.0
     private var first: Double?
+    private var frames: UInt64 = 0
 
     func arm(target: Double) {
         lock.lock(); floor = target - 0.02; first = nil; lock.unlock()
     }
 
     func note(_ pts: Double) {
-        lock.lock(); if first == nil, pts.isFinite, pts >= floor { first = pts }; lock.unlock()
+        lock.lock(); frames += 1; if first == nil, pts.isFinite, pts >= floor { first = pts }; lock.unlock()
     }
 
     var frame: Double? { lock.lock(); defer { lock.unlock() }; return first }
+    /// Frames handed to the display since this engine exists.
+    var count: UInt64 { lock.lock(); defer { lock.unlock() }; return frames }
 }

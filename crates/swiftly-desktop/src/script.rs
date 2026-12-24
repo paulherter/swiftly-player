@@ -5,6 +5,7 @@
 //! wait MS                  pause the script
 //! until player MS          wait until the player screen is open (at most MS, then the script stops)
 //! move FX FY               pointer to a fraction of the window (0.5 0.5 = centre)
+//! move-right DX DY        pointer DX points left of the window's right edge and DY points below its top (the caption strip's buttons)
 //! move-label TEXT          pointer to the centre of the control whose accessible name contains TEXT (`#KEY`: the control
 //!                          with that stable test key, e.g. `#btn-decline-confirm`, when several controls share a word)
 //! anchor TEXT             remember the centre of the control named TEXT (window points); it stays while rows move
@@ -37,8 +38,17 @@ pub enum Step {
     Wait(f64),
     /// Wait for the player screen, with a time limit.
     UntilPlayer(f64),
+    /// `wait-images <ms>`: wait until every picture the page asked for is loaded and the pictures stood still for a
+    /// settle window; gives up after the limit (see [`Step::ImagesFailed`]). Render scripts put it before every `shot`
+    /// when `SWIFTLY_SHOT_IMAGES_MS` is set.
+    UntilImages(f64),
+    /// Produced by a `wait-images` that gave up (or saw failed loads with `SWIFTLY_SHOT_IMAGES_FAIL_ON_ERROR`): pending
+    /// and failed picture counts. The app prints `IMAGES NOT LOADED` and saves the next shot as `<name>.FAILED.png`.
+    ImagesFailed(usize, usize),
     /// Pointer to a fraction of the window.
     Move(f64, f64),
+    /// Pointer to a spot measured from the window's right edge and top, in window points.
+    MoveRight(f64, f64),
     /// Pointer to the centre of a control by its accessible name.
     MoveLabel(String),
     /// Remember the centre of a control (window points) as the anchor of later `move-from` steps.
@@ -139,8 +149,22 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             continue;
         }
         let num = |s: &str| s.trim().parse::<f64>().map_err(|_| bad());
+        if word == "shot" && !rest.is_empty() {
+            // Render runs wait for the pictures before every shot (`SWIFTLY_SHOT_IMAGES_MS`, set by desktop-live-run.sh).
+            if let Some(ms) = std::env::var("SWIFTLY_SHOT_IMAGES_MS")
+                .ok()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+            {
+                out.push(Step::UntilImages(ms));
+            }
+        }
         out.push(match word {
             "wait" => Step::Wait(num(rest)?),
+            "wait-images" => Step::UntilImages(if rest.trim().is_empty() {
+                20000.0
+            } else {
+                num(rest)?
+            }),
             "until" => {
                 let (what, ms) = rest.split_once(' ').ok_or_else(bad)?;
                 if what != "player" {
@@ -151,6 +175,10 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             "move" => {
                 let (x, y) = rest.split_once(' ').ok_or_else(bad)?;
                 Step::Move(num(x)?, num(y)?)
+            }
+            "move-right" => {
+                let (x, y) = rest.split_once(' ').ok_or_else(bad)?;
+                Step::MoveRight(num(x)?, num(y)?)
             }
             "move-label" if !rest.is_empty() => Step::MoveLabel(rest.to_owned()),
             "anchor" if !rest.is_empty() => Step::Anchor(rest.to_owned()),
@@ -204,6 +232,8 @@ pub struct Script {
     hold_until: Option<f64>,
     /// For `until player`: the time it gives up (ms).
     give_up_at: Option<f64>,
+    /// For `wait-images`: since when no picture has been pending (ms).
+    idle_since: Option<f64>,
 }
 
 impl Script {
@@ -239,6 +269,19 @@ impl Script {
         player_open: bool,
         has_label: &dyn Fn(&str) -> bool,
     ) -> Vec<Step> {
+        self.due_full(now, player_open, has_label, &|| (0, 0))
+    }
+
+    /// Like [`Script::due_with`], with `images` answering (pending, failed) picture loads of the app now.
+    pub fn due_full(
+        &mut self,
+        now: f64,
+        player_open: bool,
+        has_label: &dyn Fn(&str) -> bool,
+        images: &dyn Fn() -> (usize, usize),
+    ) -> Vec<Step> {
+        /// The pictures must stand still this long (ms) before a shot (a fade is 280 ms).
+        const IMAGES_SETTLE_MS: f64 = 700.0;
         let mut out = Vec::new();
         while let Some(step) = self.steps.get(self.next) {
             if let Some(t) = self.hold_until {
@@ -262,6 +305,28 @@ impl Script {
                         out.push(Step::Quit);
                         self.next = self.steps.len();
                         break;
+                    } else {
+                        break;
+                    }
+                }
+                Step::UntilImages(limit) => {
+                    let deadline = *self.give_up_at.get_or_insert(now + limit);
+                    let (pending, failed) = images();
+                    let strict = std::env::var_os("SWIFTLY_SHOT_IMAGES_FAIL_ON_ERROR")
+                        .is_some_and(|v| v != "0");
+                    if pending > 0 {
+                        self.idle_since = None;
+                    } else {
+                        self.idle_since.get_or_insert(now);
+                    }
+                    let settled = self.idle_since.is_some_and(|t| now - t >= IMAGES_SETTLE_MS);
+                    if settled || now >= deadline {
+                        self.give_up_at = None;
+                        self.idle_since = None;
+                        self.next += 1;
+                        if pending > 0 || (strict && failed > 0) {
+                            out.push(Step::ImagesFailed(pending, failed));
+                        }
                     } else {
                         break;
                     }

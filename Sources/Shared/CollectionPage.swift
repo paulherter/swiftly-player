@@ -30,6 +30,9 @@ struct CollectionView: View {
     @Environment(\.wide) private var wide
     @State private var state: LibraryModel
     @State private var offset: CGFloat = 0
+    /// The finger's path for the title: the big one leaves with it and the small one takes its place in the bar. Only the
+    /// title reads it. Without it the big title stood on the posters (F-224).
+    @State private var titleTravel = ScrollDistance()
     @State private var filterListOpen = false
     @State private var sortListOpen = false
     /// The letter strip, as on the library page: where to scroll, which titles are on
@@ -90,6 +93,9 @@ struct CollectionView: View {
         .background(SwipeBack())
         #endif
         .task(id: "\(state.identifier)|\(model.accountSwitch)") { await state.load(model, from: source) }
+        .asksWhenServerSilent(model, silent: state.waitsForServer) {
+            await state.askAgain(model, from: { source }) { await state.load(model, from: source, quiet: true) }
+        }
         .task(id: "\(collection.id)|\(model.seerr.connected)") { await loadSeerrCards() }
         .task(id: "\(state.identifier)|\(model.accountSwitch)|\(model.alphabetShown)") {
             guard model.alphabetShown else { return }
@@ -137,7 +143,7 @@ struct CollectionView: View {
     private var header: some View {
         BlurHeader(offset: offset) {
             VStack(alignment: .leading, spacing: 0) {
-                SubpageHeader(title: collection.name, back: { back() }, bottom: 0) {
+                ScrollingSubpageHeader(title: collection.name, back: { back() }, distance: titleTravel, bottom: 0) {
                     if wide, state.countShown != nil || state.loads { CountMark(count: state.countShown) }
                 }
                 .padding(.horizontal, -Theme.margin(wide: wide))
@@ -200,6 +206,7 @@ struct CollectionView: View {
         .scrollDistance {
             let clamped = min(max($0, 0), Theme.valueRailsDistance)
             if clamped != offset { offset = clamped }
+            titleTravel.setDown($0, until: SwiftlyHeaderTheme.stackedTravel)
         }
         // Not moved sideways (``ScrollJump/anchor(index:columns:leading:trailing:usable:spacing:)``).
         .onChange(of: jump) { _, new in
@@ -227,6 +234,7 @@ struct CollectionView: View {
         }
         // The top edge is the veil's alone (the header draws it; no system shade under the status bar).
         .swiftlyTopEdgeIsOurs()
+        .modifier(SubpageTitleRest())
         .safeAreaInset(edge: .top, spacing: 0) { header }
         }
     }

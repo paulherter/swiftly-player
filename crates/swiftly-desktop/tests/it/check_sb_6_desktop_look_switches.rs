@@ -1,7 +1,8 @@
 //! sB-6: the desktop Settings page shows the switches "Fortschritt auf Kacheln" (fortschritt), "Alphabetische Suche in Listen"
 //! (alphabetAn) and "Titel als Logo" (titelAlsLogo). A visible switch must do something on the desktop: either a desktop
 //! source file reads it (the icon table in settings_screen.rs does not count), or the real desktop page does not show the
-//! row (a host without the feature hides it, e.g. there is no title logo on the desktop title page).
+//! row. Changed with "reference is now Catalyst build 61": Catalyst shows "Titel als Logo", so the desktop shows it and
+//! `live::title_logo_shown` (read by the title page hero) is its reader; the test itself is unchanged.
 #![allow(clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};
@@ -45,7 +46,10 @@ fn every_shown_look_switch_has_a_desktop_reader() {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "every_shown_look_switch_has_a_desktop_reader",
+                &swiftly_test_support::test_name(
+                    module_path!(),
+                    "every_shown_look_switch_has_a_desktop_reader",
+                ),
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -53,6 +57,7 @@ fn every_shown_look_switch_has_a_desktop_reader() {
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),

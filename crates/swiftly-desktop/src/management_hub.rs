@@ -19,13 +19,13 @@ pub enum Dest {
 }
 
 impl Dest {
-    /// Where `section` is drawn; `None` for the account's own reports (no desktop page for them).
+    /// Where `section` is drawn.
     pub fn of(section: &HubSection) -> Option<Dest> {
         match section.kind {
             HubSectionKind::Requests if section.manage => Some(Dest::Queue),
             HubSectionKind::Requests => Some(Dest::Requests),
-            HubSectionKind::Issues if section.manage => Some(Dest::Reports),
-            HubSectionKind::Issues => None,
+            // Reference is now Catalyst build 61: the account's own reports are a tab too ("Meldungen", `AdminIssuesView`).
+            HubSectionKind::Issues => Some(Dest::Reports),
             HubSectionKind::Server => Some(Dest::Server),
         }
     }
@@ -118,12 +118,12 @@ mod tests {
         let e = entry(vec![s(HubSectionKind::Server, true)]);
         assert!(tabs(&e, Dest::Server).is_empty());
         assert_eq!(first(&e), Dest::Server);
-        // Own reports have no desktop page: they do not count as a tab.
+        // Reference is now Catalyst build 61: the account's own reports are a tab next to its own requests.
         let e = entry(vec![
             s(HubSectionKind::Requests, false),
             s(HubSectionKind::Issues, false),
         ]);
-        assert!(tabs(&e, Dest::Requests).is_empty());
+        assert_eq!(tabs(&e, Dest::Requests).len(), 2);
         assert_eq!(first(&e), Dest::Requests);
     }
 }

@@ -176,6 +176,8 @@ struct SupporterKeyTests {
         for text in SupportCopy.directOnly {
             #expect(!text.de.contains("!") && !text.en.contains("!"))
         }
+        // The extra app icons never existed; no text promises them.
+        for text in SupportCopy.directOnly + SupportCopy.all { #expect(!text.de.contains("App-Icons")) }
         // Store builds must never carry these; the shared list must not either.
         for text in SupportCopy.all {
             #expect(!text.en.contains("swiftlyplayer.com") && !text.en.lowercased().contains("supporter key"))

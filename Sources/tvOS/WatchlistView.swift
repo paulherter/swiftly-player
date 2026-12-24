@@ -77,6 +77,7 @@ struct WatchlistView: View {
                     .padding(.bottom, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.xs)
                     .padding(.horizontal, Theme.edgePage)
                 }
+                .shadesTabs(.watchlist)
                 // The look's glow, the same on every main page; goes up with the content.
                 .lookGlow(image: state.items.first.flatMap { model.gridTileImageURL($0) } ?? StartGlow.image)
             }
@@ -102,6 +103,7 @@ struct WatchlistView: View {
         .onDisappear { panelOpen.wrappedValue = false }
         .animation(Theme.reveal, value: state.items.isEmpty)
         .task(id: "\(state.identifier)|\(model.accountSwitch)|\(model.listenRefresh)") { await state.load(model) }
+        .asksWhenServerSilent(model, silent: state.waitsForServer) { await state.askAgain(model) }
     }
 
     private var chipRail: some View {

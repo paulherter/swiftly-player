@@ -207,8 +207,10 @@ struct DownloadRow: View {
                 row(loaded: now.loaded)
             }
         }
-        .onChange(of: now.loaded, initial: true) { _, new in
-            estimator.s.report(new, total: now.bytes, um: Date())
+        .onChange(of: now.loaded, initial: true) { old, new in
+            // Only the first call has no change in it: the row found this number, it did not just arrive.
+            if old == new { estimator.s.begin(new, total: now.bytes, um: Date()) }
+            else { estimator.s.report(new, total: now.bytes, um: Date()) }
             if !comesWas { estimator.s.halt() }
         }
         .onChange(of: comesWas) { _, an in
@@ -547,7 +549,8 @@ struct DownloadsView: View {
                          plan: wish.plan, startAt: wish.startAt)
         }
         #endif
-        .sectionBar(hidden: subpage)
+        // The remove bar stands where the mini player for another device floats: while editing it makes room.
+        .sectionBar(hidden: subpage, miniAway: edit)
         // **After the bar, not before.** Overlays lie in the order they are attached;
         // attached before, the area bar cut the sheet's lower edge off. The same order
         // is used in the other root views.
@@ -674,7 +677,7 @@ struct DownloadsView: View {
     @ViewBuilder
     private var editButton: some View {
         if !management.entries.isEmpty {
-            DownloadsEditToggle(edit: $edit, selected: $selected)
+            DownloadsEditToggle(glass: subpage, edit: $edit, selected: $selected)
         }
     }
 
@@ -714,31 +717,41 @@ struct DownloadsView: View {
     }
 }
 
-/// Pencil and cross at the top right - the same button on the download list
-/// and on the page of a downloaded series.
-/// Pencil and cross at the top right - the same toggle on the download list and on the page of a downloaded series.
-/// A header glyph with the package press, like the search and bookmark glyphs of the tab header.
+/// Pencil and cross at the top right of the download list.
+/// On the tab page a header glyph with the package press, like the search and bookmark glyphs beside it. On the subpage
+/// the glass circle of the way back and of the X (`PlaceClose.button`) in its 44 pt slot.
 struct DownloadsEditToggle: View {
+    let glass: Bool
     @Binding var edit: Bool
     @Binding var selected: Set<String>
 
     var body: some View {
-        Button {
-            // The same curve as the sheets: the rows glide.
-            withAnimation(Theme.sheetMotion) {
-                edit.toggle()
-                if !edit { selected = [] }
+        if glass {
+            SwiftlyPlayerCircle(symbol: edit ? "xmark" : "pencil.fill", label: label,
+                                icon: { Image(icon: $0, size: $1) }, action: toggle)
+                .frame(width: SwiftlyTokens.Size.controlHeight, height: SwiftlyTokens.Size.controlHeight)
+        } else {
+            Button(action: toggle) {
+                // Filled and the same size as the bookmark in the header.
+                Image(icon: edit ? "xmark" : "pencil.fill", size: Theme.actionSymbol)
+                    .font(.app(size: Theme.actionSymbol))
+                    .foregroundStyle(edit ? Theme.accent : Theme.font)
+                    // The visible glyph width at 22 pt (pencil 22, cross 14) through the header rule, never an own 44 frame.
+                    .headerSlot(width: edit ? 14 : 22)
             }
-        } label: {
-            // Filled and the same size as the bookmark in the header.
-            Image(icon: edit ? "xmark" : "pencil.fill", size: Theme.actionSymbol)
-                .font(.app(size: Theme.actionSymbol))
-                .foregroundStyle(edit ? Theme.accent : Theme.font)
-                // The visible glyph width at 22 pt (pencil 22, cross 14) through the header rule, never an own 44 frame.
-                .headerSlot(width: edit ? 14 : 22)
+            .buttonStyle(Theme.PressButton())
+            .accessibilityLabel(label)
         }
-        .buttonStyle(Theme.PressButton())
-        .accessibilityLabel(edit ? Text("Fertig") : Text("Bearbeiten"))
+    }
+
+    private var label: Text { edit ? Text("Fertig") : Text("Bearbeiten") }
+
+    private func toggle() {
+        // The same curve as the sheets: the rows glide.
+        withAnimation(Theme.sheetMotion) {
+            edit.toggle()
+            if !edit { selected = [] }
+        }
     }
 }
 
@@ -764,252 +777,5 @@ struct DeleteBar: View {
             .reduce(Int64(0)) { $0 + $1.bytes }
         return String(localized: "\(selected.count) entfernen")
             + " · " + DownloadRules.size(bytes)
-    }
-}
-
-// MARK: - The episodes of a downloaded series
-
-struct DownloadSeriesRoute: Hashable {
-    let seriesIdentifier: String
-    let title: String
-}
-
-/// **The series on the device, as a detail page.**
-///
-/// This was a bare list under series name and "N episodes - X GB". Wanted:
-/// what the rest of the app has: the large image on top, the name, a play
-/// button, below the episodes by season. Built from the series page's
-/// components (`Heldbild`, `HeroRunOut`, `PrimaryButtonStyle`, `DetailHeaderReader`)
-/// - no own design.
-///
-/// **Everything from disk.** Whoever is here may have no network: the image is
-/// the saved landscape image of the next episode, otherwise the series poster,
-/// and only then a server URL. The button plays the file via `model.plan`, which
-/// takes disk first.
-struct DownloadSeriesView: View {
-    let model: AppModel
-    let route: DownloadSeriesRoute
-
-    @Environment(\.dismiss) private var close
-    @Environment(\.wide) private var wide
-    /// See `SeriesDetailView.distance` - as an `@State` number every scroll step
-    /// rebuilt the page.
-    @State private var distance = ScrollDistance()
-    @State private var play: PlayRequest?
-    @State private var edit = false
-    @State private var selected: Set<String> = []
-    @State private var deleteSheet = false
-    @Environment(\.displayScale) private var pixelMetric
-    @State private var pagesWidth: CGFloat = 0
-    /// The header image fetched later, once it is available.
-    @State private var caughtUp: URL?
-
-    private func playItem(_ p: DownloadItem) {
-        Task {
-            guard let plan = await model.plan(for: p.id) else { return }
-            // At the remembered position - the same with and without network.
-            play = PlayRequest(item: p.asItem, plan: plan,
-                                      startAt: model.downloads.entries(for: p.id)?.resumeFrom ?? 0)
-        }
-    }
-
-    private var episodes: [DownloadItem] {
-        // The play order is the core rule, not a sort of our own.
-        CoreDownloadOrder.sorted(model.downloads.entries.filter { $0.seriesIdentifier == route.seriesIdentifier })
-    }
-
-    /// By season, in the order of the seasons.
-    private var seasons: [(number: Int?, episodes: [DownloadItem])] {
-        var rail: [Int?] = []
-        var je: [Int?: [DownloadItem]] = [:]
-        for p in episodes {
-            if je[p.season] == nil { rail.append(p.season) }
-            je[p.season, default: []].append(p)
-        }
-        return rail.map { ($0, je[$0] ?? []) }
-    }
-
-    private var next: DownloadItem? { CoreDownloadOrder.next(from: episodes) }
-
-    /// **First the series' large header image** - it loads with the first download
-    /// at screen resolution. Before, this showed the episode's landscape image (220
-    /// high) or the poster (300 high), both measured for rows and visibly soft in
-    /// the header.
-    private var headerImage: URL? {
-        guard let p = next ?? episodes.first else { return nil }
-        if let large = caughtUp ?? model.downloads.headerImage(series: route.seriesIdentifier, account: p.account) {
-            return large
-        }
-        return model.downloads.image(for: p)
-            ?? model.downloads.image(for: p, asGroup: true)
-            ?? model.posterURL(itemID: p.seriesIdentifier ?? p.id)
-    }
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            Theme.reason.ignoresSafeArea()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    // **Wide, the same header as on the series page** - `HeroHeader` with poster next
-                    // to name and button. A 300 pt strip across the whole iPad width is no hero
-                    // image anymore; the reasoning is there.
-                    HeroImage(url: headerImage)
-                        .overlay(alignment: .bottom) { HeroRunOut() }
-                        .overlay(alignment: .bottomLeading) { titleBlock }
-
-                    primaryButton
-                        .padding(.horizontal, Theme.margin(wide: wide))
-                        .padding(.top, SwiftlyTokens.Spacing.md)
-                        .padding(.bottom, SwiftlyTokens.Spacing.xl)
-
-                    ForEach(seasons, id: \.number) { season in
-                        if let n = season.number {
-                            GroupsTitle(text: "Staffel \(n)")
-                                .padding(.horizontal, Theme.margin(wide: wide) - Theme.edgeSpacing)
-                                .padding(.top, SwiftlyTokens.Spacing.xs)
-                        }
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(season.episodes) { p in episodeRow(p) }
-                        }
-                        .padding(.bottom, SwiftlyTokens.Spacing.lg)
-                    }
-                }
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)
-            }
-            .scrollIndicators(.hidden)
-            .coordinateSpace(.named("blatt"))
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, new in
-                distance.setDown(new)
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pagesWidth = $0 }
-            .ignoresSafeArea(edges: .top)
-            .heroEdgeFree()
-
-            DetailHeaderReader(title: route.title, distance: distance, back: { close() }) {
-                DownloadsEditToggle(edit: $edit, selected: $selected)
-            }
-        }
-        .task(id: pagesWidth > 0) { await headerImageCatchUp() }
-        .safeAreaInset(edge: .bottom) {
-            if edit {
-                DeleteBar(title: DeleteBar.title(selected, in: model.downloads),
-                             active: !selected.isEmpty) { deleteSheet = true }
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            SwiftlySheet(opened: $deleteSheet,
-                           title: DeleteBar.title(selected, in: model.downloads),
-                           actions: [
-                TitleAction(symbol: "trash", text: "Entfernen", cautionary: true) {
-                    remove(Array(selected))
-                    selected = []
-                    withAnimation(Theme.sheetMotion) { edit = false }
-                }
-            ])
-        }
-        // **Last episode gone, page gone.** A series page without episodes has nothing
-        // left to show; back to the list.
-        .onChange(of: episodes.isEmpty) { _, empty in if empty { close() } }
-        #if os(iOS)
-        .toolbar(.hidden, for: .navigationBar)
-        .background(SwipeBack())
-        .playerCover(item: $play) { wish in
-            PlayerScreen(model: model, item: wish.item,
-                         plan: wish.plan, startAt: wish.startAt)
-        }
-        #endif
-    }
-
-    /// **Three ways to remove, as usual in iOS.** The ring on each episode did not
-    /// work as a delete path - it is none, it pauses and resumes. Now: swipe left,
-    /// long press, or Edit at the top with selection circles and the button below,
-    /// like in the list.
-    ///
-    /// The swipe row runs the full width so the red goes to the edge; the row itself
-    /// carries the side margin. Tapping happens in the row (`start`, in edit mode
-    /// the selection) - the swipe row itself does nothing on tap.
-    private func episodeRow(_ p: DownloadItem) -> some View {
-        SwipeRow(symbol: "trash", label: "Entfernen", color: Theme.error,
-                   action: { remove([p.id]) }, onTap: {}) {
-            DownloadRow(model: model, entries: p, edit: edit,
-                          selected: Binding(
-                            get: { selected.contains(p.id) },
-                            set: { an in if an { selected.insert(p.id) } else { selected.remove(p.id) } }),
-                          start: p.state == .done ? { playItem(p) } : nil)
-                .padding(.horizontal, Theme.margin(wide: wide))
-        }
-        .swiftlyContextMenu {
-            Button(role: .destructive) { Theme.jerk(.medium); remove([p.id]) } label: {
-                Label("Download entfernen", icon: "trash")
-            }
-        }
-    }
-
-    private func remove(_ ids: [String]) {
-        withAnimation(Theme.reveal) { model.downloads.remove(ids) }
-    }
-
-    /// **Earlier downloads have no large header image** - with network it is
-    /// fetched once here. Offline the request fails silently, and the image from
-    /// disk stays.
-    private func headerImageCatchUp() async {
-        guard pagesWidth > 0, let p = episodes.first,
-              model.downloads.headerImage(series: route.seriesIdentifier, account: p.account) == nil,
-              let series = await model.item(id: route.seriesIdentifier) else { return }
-        // Wide, the header is at least `heroHeightWide` high.
-        let points = max(pagesWidth, Theme.heroHeightValue * 16 / 9)
-        guard let address = model.headerImageURL(for: series,
-                                              width: Int((points * pixelMetric).rounded(.up)))
-        else { return }
-        caughtUp = await model.downloads.headerImageCatchUp(series: route.seriesIdentifier,
-                                                             account: p.account, from: address)
-    }
-
-    /// „12 Folgen · 18,4 GB".
-    private var detail: String {
-        String(localized: "\(episodes.count) Folgen") + " · "
-            + DownloadRules.size(episodes.reduce(0) { $0 + $1.bytes })
-    }
-
-    /// The series poster from disk - for the wide header.
-    private var poster: URL? {
-        guard let p = episodes.first else { return nil }
-        return model.downloads.image(for: p, asGroup: true)
-            ?? model.posterURL(itemID: p.seriesIdentifier ?? p.id)
-    }
-
-    /// Name and details at the bottom of the image - like on the series page.
-    private var titleBlock: some View {
-        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
-            Text(verbatim: route.title)
-                .font(Theme.title)
-                .tracking(Theme.lockTitle)
-                .foregroundStyle(Theme.font)
-            Text(verbatim: detail)
-                .growing(12)
-                .monospacedDigit()
-                .foregroundStyle(Theme.fontQuiet)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, Theme.margin(wide: wide))
-        .padding(.bottom, SwiftlyTokens.Spacing.lg)
-    }
-
-    /// **The next unwatched episode**, otherwise from the start - the rule is in
-    /// core `downloadNextEpisode`. Labeled as on the series page ("Play S2 the one-main-button rule").
-    private var primaryButton: some View {
-        Button {
-            if let next { playItem(next) }
-        } label: {
-            HStack(spacing: SwiftlyTokens.Spacing.sm) {
-                Image(icon: "play.fill", size: 15).font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size))
-                    .accessibilityHidden(true)
-                Text(verbatim: Item.seriesButton(episode: next?.asItem, loads: false))
-            }
-        }
-        .buttonStyle(.primary(stretches: true))
-        .disabled(next == nil)
     }
 }

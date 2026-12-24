@@ -34,6 +34,8 @@ pub struct ImageStore {
     kept_rows: u32,
     /// The kept shelf for the player's episode stills (see [`ImageStore::keep_preview`]).
     stills: Option<StillShelf>,
+    /// The kept shelf for the pictures a page reads from its own files (see [`ImageStore::keep_covers`]).
+    covers: Option<StillShelf>,
 }
 
 /// A bump shelf of its own for the episode stills of the player's layer: it is emptied as a whole when the layer takes
@@ -55,6 +57,9 @@ pub const PREVIEW_MAX: (u32, u32) = (640, 360);
 /// Rows the page keeps for the episode stills of the player's layer (about two rows of ten cards at 4K).
 pub const STILL_ROWS: u32 = 640;
 
+/// Rows the page keeps for the covers of the downloads (about two rows of 28 posters and one of stills at 2x).
+pub const COVER_ROWS: u32 = 640;
+
 impl ImageStore {
     /// An empty `size x size` page.
     pub fn new(size: u32) -> ImageStore {
@@ -72,6 +77,7 @@ impl ImageStore {
             preview_at: None,
             kept_rows: 0,
             stills: None,
+            covers: None,
         }
     }
 
@@ -85,6 +91,19 @@ impl ImageStore {
     /// The shelf cursor `(x, y, row height)` (tests, measuring how full the page is).
     pub fn cursor(&self) -> (u32, u32, u32) {
         (self.x, self.y, self.row_h)
+    }
+
+    /// Whether [`ImageStore::add`] has room for a `w x h` picture now.
+    pub fn fits(&self, w: u32, h: u32) -> bool {
+        let (pw, ph) = self.page.size();
+        let pad = u32::from(w + 2 <= pw);
+        let (fw, fh) = (w + 2 * pad, h + 2 * pad);
+        let y = if self.x + fw > pw {
+            self.y + self.row_h
+        } else {
+            self.y
+        };
+        fw <= pw && y + fh <= ph - self.kept_rows
     }
 
     /// Copies a `w x h` straight-alpha RGBA picture into the page. `None` when the page is full.
@@ -106,18 +125,10 @@ impl ImageStore {
         {
             return None;
         }
-        let (w_us, h_us) = (w as usize, h as usize);
-        let mut framed = vec![0_u8; fw as usize * fh as usize * 4];
-        for row in 0..fh as usize {
-            let src_row = row.saturating_sub(pad as usize).min(h_us.saturating_sub(1));
-            for col in 0..fw as usize {
-                let src_col = col.saturating_sub(pad as usize).min(w_us.saturating_sub(1));
-                let from = (src_row * w_us + src_col) * 4;
-                let to = (row * fw as usize + col) * 4;
-                framed[to..to + 4].copy_from_slice(&rgba[from..from + 4]);
-            }
-        }
-        if !self.page.put(self.x, self.y, fw, fh, &framed) {
+        if !self
+            .page
+            .put(self.x, self.y, fw, fh, &framed(w, h, pad, rgba))
+        {
             return None;
         }
         let uv = self.page.uv(self.x + pad, self.y + pad, w, h);
@@ -125,6 +136,45 @@ impl ImageStore {
         self.row_h = self.row_h.max(fh);
         Some(ImageId { uv })
     }
+
+    /// Puts another `w x h` picture into the room [`ImageStore::add`] gave `id`, its frame included; `false` if the size
+    /// differs.
+    pub fn replace(&mut self, id: &ImageId, w: u32, h: u32, rgba: &[u8]) -> bool {
+        let (pw, ph) = self.page.size();
+        let pad = u32::from(w + 2 <= pw);
+        let (x, y) = (
+            (id.uv[0] * pw as f32).round() as u32,
+            (id.uv[1] * ph as f32).round() as u32,
+        );
+        x >= pad
+            && y >= pad
+            && rgba.len() >= w as usize * h as usize * 4
+            && self.page.uv(x, y, w, h) == id.uv
+            && self.page.put(
+                x - pad,
+                y - pad,
+                w + 2 * pad,
+                h + 2 * pad,
+                &framed(w, h, pad, rgba),
+            )
+    }
+}
+
+/// `rgba` in a frame of `pad` texels that repeat its own edge.
+fn framed(w: u32, h: u32, pad: u32, rgba: &[u8]) -> Vec<u8> {
+    let (w_us, h_us, pad) = (w as usize, h as usize, pad as usize);
+    let (fw, fh) = (w_us + 2 * pad, h_us + 2 * pad);
+    let mut framed = vec![0_u8; fw * fh * 4];
+    for row in 0..fh {
+        let src_row = row.saturating_sub(pad).min(h_us.saturating_sub(1));
+        for col in 0..fw {
+            let src_col = col.saturating_sub(pad).min(w_us.saturating_sub(1));
+            let from = (src_row * w_us + src_col) * 4;
+            let to = (row * fw + col) * 4;
+            framed[to..to + 4].copy_from_slice(&rgba[from..from + 4]);
+        }
+    }
+    framed
 }
 
 impl ImageStore {
@@ -163,6 +213,46 @@ impl ImageStore {
             y: 0,
             row_h: 0,
         });
+    }
+
+    /// Keeps [`COVER_ROWS`] of room for the covers of the downloads, once, while the page is still empty enough. They were
+    /// added to what posters and icons had left: on a full page one cover took the room of another that was on screen.
+    pub fn keep_covers(&mut self) {
+        let (_, ph) = self.page.size();
+        if self.covers.is_some() || ph < COVER_ROWS + self.kept_rows + self.y + self.row_h {
+            return;
+        }
+        self.kept_rows += COVER_ROWS;
+        self.covers = Some(StillShelf {
+            y0: ph - self.kept_rows,
+            h: COVER_ROWS,
+            x: 0,
+            y: 0,
+            row_h: 0,
+        });
+    }
+
+    /// Like [`ImageStore::add`] on the shelf kept for covers; `None` when there is none or it is full.
+    pub(crate) fn add_cover(&mut self, w: u32, h: u32, rgba: &[u8]) -> Option<ImageId> {
+        let (pw, _) = self.page.size();
+        let sh = self.covers.as_mut()?;
+        let (fw, fh) = (w + 2, h + 2);
+        let (x, y, row_h) = if sh.x + fw > pw {
+            (0, sh.y + sh.row_h, 0)
+        } else {
+            (sh.x, sh.y, sh.row_h)
+        };
+        if fw > pw || y + fh > sh.h || rgba.len() < w as usize * h as usize * 4 {
+            return None;
+        }
+        let top = sh.y0 + y;
+        if !self.page.put(x, top, fw, fh, &framed(w, h, 1, rgba)) {
+            return None;
+        }
+        (sh.x, sh.y, sh.row_h) = (x + fw, y, row_h.max(fh));
+        Some(ImageId {
+            uv: self.page.uv(x + 1, top + 1, w, h),
+        })
     }
 
     /// Empties the kept still shelf: the stills handed out before are gone. The layer calls it before it takes a new set.
@@ -204,6 +294,27 @@ impl ImageStore {
             }
         }
         self.reserve(w, h)
+    }
+
+    /// A black `w x h` region for the still of the next-episode card: the room beside the trickplay still, in the same
+    /// kept rows. The still shelf is no place for it: a season of cards fills it, and a new set of cards empties it.
+    pub fn reserve_card_still(&mut self, w: u32, h: u32) -> Option<ImageSlot> {
+        let (pw, _) = self.page.size();
+        let x = PREVIEW_MAX.0 + 1;
+        let (y, fw) = match self.preview_at {
+            Some((_, y)) if w > 0 && h > 0 && h <= PREVIEW_MAX.1 && x + w < pw => (y, w + 2),
+            _ => return self.reserve_still(w, h),
+        };
+        let black: Vec<u8> = [0, 0, 0, 255].repeat(fw as usize * h as usize);
+        self.page.put(x - 1, y, fw, h, &black).then(|| ImageSlot {
+            id: ImageId {
+                uv: self.page.uv(x, y, w, h),
+            },
+            x,
+            y,
+            w,
+            h,
+        })
     }
 
     /// A black `w x h` region for the trickplay still: the kept one when it fits ([`ImageStore::keep_preview`]), else a
@@ -289,11 +400,32 @@ impl ImageStore {
         wanted == id.uv && self.page.put(x, y, w, h, rgba)
     }
 
+    /// Puts a `w x h` picture that is no larger than the region into its top left corner and returns what to draw; `None`
+    /// if it is larger. For a cell that shows one picture after another.
+    pub fn fill(&mut self, slot: &ImageSlot, w: u32, h: u32, rgba: &[u8]) -> Option<ImageId> {
+        if w == 0 || h == 0 || w > slot.w || h > slot.h {
+            return None;
+        }
+        if (w, h) != (slot.w, slot.h) {
+            // Nothing of the picture before may show at the edges of a smaller one.
+            let black: Vec<u8> = [0, 0, 0, 255].repeat(slot.w as usize * slot.h as usize);
+            self.page.put(slot.x, slot.y, slot.w, slot.h, &black);
+        }
+        self.page.put(slot.x, slot.y, w, h, rgba).then(|| ImageId {
+            uv: self.page.uv(slot.x, slot.y, w, h),
+        })
+    }
+
     /// Overwrites a reserved region with a `w x h` picture of the same size; `false` if the size differs.
     pub fn rewrite(&mut self, slot: &ImageSlot, w: u32, h: u32, rgba: &[u8]) -> bool {
         w == slot.w && h == slot.h && self.page.put(slot.x, slot.y, w, h, rgba)
     }
 }
+
+/// A text placed in its own natural width must fit: the engine proposes that width again after adding and taking off the
+/// padding around it, and the float rounding of the round trip can leave it a hair short ("Serien" became "Seri…").
+/// Far below a pixel, far above the rounding of an `f32` in a window.
+const FIT_SLACK_PT: f32 = 0.01;
 
 /// Fonts, glyph atlas and a cache of text layouts.
 pub struct TextSystem {
@@ -376,6 +508,8 @@ pub struct VideoHandoff {
     pub alive: bool,
     /// A new play starts: the host drops the picture of the old one.
     pub reset: bool,
+    /// The share the picture is drawn smaller by, about its middle (0 as it fits).
+    pub shrink: f32,
 }
 
 impl VideoHandoff {
@@ -400,6 +534,8 @@ pub struct Cx {
     pub memo: Rc<RefCell<PictureSets>>,
     /// Rasterised icons by `(name, pixel size)`, see `memo` for the idea.
     pub icon_cache: Rc<RefCell<IconCache>>,
+    /// Pictures read from the app's own files, by name, shared by every screen (see [`crate::kept`]).
+    pub kept: Rc<RefCell<crate::kept::KeptPictures>>,
     /// The video hand-over to a host with a GPU layer.
     pub video: Rc<RefCell<VideoHandoff>>,
     /// Pixels per point of the surface the icons are rasterised for. The window's scale can change after the screens
@@ -407,6 +543,14 @@ pub struct Cx {
     /// monitor); every screen's `Icons` reads it from here, so the next layout rasterises at the new scale instead of
     /// stretching 1x pictures.
     pub scale: Rc<Cell<f32>>,
+    /// The text and its style of the field with the keyboard, as `field::field_content` drew it last. A pointer press
+    /// finds the letter under it here, for every field of every screen.
+    pub field_text: Rc<RefCell<Option<(String, swiftly_text::TextStyle)>>>,
+    /// The width that text wraps at in a field of several lines; `None` for a field of one line.
+    pub field_wrap: Rc<Cell<Option<f32>>>,
+    /// The press that is down comes from a mouse button (the shell says so). A held mouse button stays a click; only a
+    /// finger's long press opens a menu, the mouse has its right button for that.
+    pub mouse_press: Rc<Cell<bool>>,
 }
 
 impl Cx {
@@ -430,8 +574,12 @@ impl Cx {
             images: Rc::new(RefCell::new(ImageStore::new(2048))),
             memo: Rc::new(RefCell::new(HashMap::new())),
             icon_cache: Rc::new(RefCell::new(HashMap::new())),
+            kept: Rc::default(),
             video: Rc::new(RefCell::new(VideoHandoff::default())),
             scale: Rc::new(Cell::new(1.0)),
+            field_text: Rc::new(RefCell::new(None)),
+            field_wrap: Rc::new(Cell::new(None)),
+            mouse_press: Rc::new(Cell::new(false)),
         }
     }
 
@@ -441,6 +589,7 @@ impl Cx {
         self.images = Rc::new(RefCell::new(ImageStore::new(size)));
         self.icon_cache = Rc::new(RefCell::new(HashMap::new()));
         self.memo = Rc::new(RefCell::new(HashMap::new()));
+        self.kept = Rc::default();
         self
     }
 
@@ -449,6 +598,7 @@ impl Cx {
         self.images = Rc::new(RefCell::new(ImageStore::with_size(width, height)));
         self.icon_cache = Rc::new(RefCell::new(HashMap::new()));
         self.memo = Rc::new(RefCell::new(HashMap::new()));
+        self.kept = Rc::default();
         self
     }
 
@@ -466,7 +616,9 @@ impl Cx {
         lines: Option<usize>,
         p: Proposal,
     ) -> Size {
-        let width = p.w.filter(|w| w.is_finite()).map(|w| w.max(1.0));
+        let width =
+            p.w.filter(|w| w.is_finite())
+                .map(|w| w.max(1.0) + FIT_SLACK_PT);
         let l = self
             .text
             .borrow_mut()

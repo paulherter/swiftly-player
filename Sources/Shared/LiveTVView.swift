@@ -10,6 +10,8 @@ import SwiftlyDesign
 struct LiveTVView: View {
     let model: AppModel
     @Environment(\.wide) private var wide
+    /// False while another section is in front of this one.
+    @Environment(\.sectionActive) private var inFront
     @State private var store: LiveStore?
     /// The programme sheet (L4). `detail` stays set while the sheet slides out, so its content never empties mid-way.
     @State private var detail: LiveCellDetail?
@@ -44,8 +46,14 @@ struct LiveTVView: View {
         .navigationDestination(isPresented: $gridOpen) {
             if let store {
                 Subpage(title: String(localized: "Programm"), back: { gridOpen = false }) {
-                    LiveGuideGrid(store: store, showDetail: { detail = $0; gridDetailOpen = true }, showChannel: { page = LiveChannelPageRef(id: $0) }, portrait: true)
+                    LiveGuideGrid(store: store, openDetail: { detail = $0; gridDetailOpen = true }, showChannel: { page = LiveChannelPageRef(id: $0) },
+                                  editChannels: { editing = true }, portrait: true)
                 }
+                // The page under this one goes away as it opens; without its own hold the guide's clock stood still here.
+                .onAppear { store.startObserving("grid"); store.open(guide: "grid") }
+                .onDisappear { store.close(guide: "grid"); store.stopObserving("grid") }
+                .onChange(of: inFront) { _, now in if now { store.open(guide: "grid") } else { store.close(guide: "grid") } }
+                .showsChannelList("grid", host: store)
                 .swiftlySheet(opened: $gridDetailOpen) { [detail, store] in
                     if let detail {
                         LiveDetailBody(detail: detail, progress: detail.airing ? store.row(of: detail.channelId)?.progress.map(Double.init) : nil) {
@@ -59,8 +67,15 @@ struct LiveTVView: View {
             if abs(width - contentWidth) > 0.5 { contentWidth = width }
         }
         .task(id: model.session?.accountKey) { store = LiveStore.shared(app: model) }
-        .task(id: store != nil) { if let store { store.startObserving("page"); store.open() } }
-        .onDisappear { store?.close(); store?.stopObserving("page") }
+        .task(id: store != nil) { if let store { store.startObserving("page"); store.open(guide: "page") } }
+        .onDisappear { store?.close(guide: "page"); store?.stopObserving("page") }
+        // The page stays built behind the other sections, so coming back is no new appearance: a guide that failed while the
+        // server was away is asked for again here (F-42 b).
+        .onChange(of: inFront) { _, now in
+            guard let store, !gridOpen else { return }
+            if now { store.open(guide: "page") } else { store.close(guide: "page") }
+        }
+        .showsChannelList("page", host: store)
         // A second tap on the tab: to the top (`toTop`) and the time row back to "Jetzt".
         .onChange(of: anotherTime) { _, _ in withAnimation(SwiftlyMotion.resolve(SwiftlyMotion.select, reduceMotion: Theme.motionReduced)) { slot = nil } }
         #if DEBUG
@@ -96,7 +111,7 @@ struct LiveTVView: View {
             // (`LiveChannelActions`, the one the rows and grid cells use) stand in a card over the first channel.
             if LiveDebug.gate == "context", let store, let row = store.channelRows.first {
                 VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
-                    LiveChannelActions(store: store, row: row, info: { _ in }, program: { _ in })
+                    LiveChannelActions(store: store, row: row, info: { _ in }, program: { _ in }, edit: {})
                 }
                 .font(Theme.small).foregroundStyle(Theme.font)
                 .padding(SwiftlyTokens.Spacing.lg).frame(maxWidth: 300, alignment: .leading)
@@ -127,7 +142,7 @@ struct LiveTVView: View {
         // No magnifier here (decision 02.12.): channels and programmes are found by the normal Search page.
         // The top glow like Start: the first channel's logo colour, else Start's first picture.
         let glow = store.channelRows.first?.channel.logo.flatMap { URL(string: $0.url) } ?? StartGlow.image
-        return TabPage(Text("Live TV"), model: model, titleless: true, glowImage: glow, glowError: isError(shownPage(store)),
+        return TabPage(Text("Live TV"), model: model, order: store.activeGroup, staysInside: true, titleless: true, glowImage: glow, glowError: isError(shownPage(store)),
                 trailing: { EmptyView() }, below: { _ in
             // The page's fixed rows under the title (A1).
             VStack(alignment: .leading, spacing: 0) {
@@ -141,6 +156,9 @@ struct LiveTVView: View {
         }, content: {
             ScrollView {
                 pageContent(store)
+            }
+            .onScrollTargetVisibilityChange(idType: String.self) { ids in
+                store.visibleChannelRows(ids)
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
@@ -169,10 +187,11 @@ struct LiveTVView: View {
                 ForEach(Array(rows.sections.enumerated()), id: \.offset) { _, section in
                     if let title = section.title { LiveListHeader(text: title) }
                     ForEach(section.channelIds, id: \.self) { id in
-                        if let row = byId[id] { portraitRow(row, store) }
+                        if let row = byId[id] { portraitRow(row, store).id(id) }
                     }
                 }
             }
+            .scrollTargetLayout()
             // A later time: the rows cross-fade in place (`motion.standard`); the scroll position stays.
             .animation(SwiftlyMotion.resolve(SwiftlyMotion.select, reduceMotion: Theme.motionReduced), value: slot)
         case .search(let results):
@@ -272,7 +291,7 @@ struct LiveTVView: View {
         }
         .buttonStyle(Theme.PressRow())
         .accessibilityIdentifier("live-row")
-        .swiftlyContextMenu { LiveChannelActions(store: store, row: row, info: { show($0) }, program: { page = LiveChannelPageRef(id: $0) }) }
+        .swiftlyContextMenu { LiveChannelActions(store: store, row: row, info: { show($0) }, program: { page = LiveChannelPageRef(id: $0) }, edit: { editing = true }) }
     }
 
     /// On air: tune, like any title opens its player. A later time: what the core says for that cell (the sheet).
@@ -371,8 +390,8 @@ struct LiveTVView: View {
                             // it got an unbounded height and hung under the header.
                             wholePage(store, state).frame(maxWidth: .infinity, maxHeight: .infinity)
                         case .rows, .search:
-                            LiveGuideGrid(store: store, showDetail: { show($0) }, showChannel: { page = LiveChannelPageRef(id: $0) },
-                                          portrait: portrait)
+                            LiveGuideGrid(store: store, openDetail: { show($0) }, showChannel: { page = LiveChannelPageRef(id: $0) },
+                                          editChannels: { editing = true }, portrait: portrait)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -497,27 +516,29 @@ extension LiveCellDetail: @retroactive Identifiable {
     public var id: String { channelId + title + timeText }
 }
 
-/// The long-press menu of one channel (the five entries of the contract), icons from the app's set like a tile's menu.
+/// The long-press menu of one channel: the entries, their words and icons are the core's (`channelMenu`), the same on every system.
 struct LiveChannelActions: View {
     let store: LiveStore
     let row: LiveChannelRow
     var info: (LiveCellDetail) -> Void
     var program: (String) -> Void
+    /// Opens "Sender bearbeiten", where a hidden channel is shown again.
+    var edit: () -> Void
     var body: some View {
-        entry("Einschalten", "play.fill") { store.select(row.channel.id) }
-        entry(row.channel.favourite ? "Aus Favoriten" : "Zu Favoriten", row.channel.favourite ? "heart.slash" : "heart") {
-            store.toggleFavourite(row.channel.id)
+        ForEach(store.channelMenu(row), id: \.action) { entry in
+            Button { perform(entry.action) } label: { Label { Text(verbatim: entry.label) } icon: { Image(icon: entry.symbol) } }
         }
-        if row.now != nil {
-            entry("Infos zur Sendung", "info.circle") {
-                if let shown = store.nowInfo(row.channel.id) { info(shown) }
-            }
-        }
-        entry("Programm von \(row.channel.name)", "list.bullet") { program(row.channel.id) }
-        entry("Sender ausblenden", "eye.slash") { store.hide(row.channel.id) }
     }
-    private func entry(_ title: LocalizedStringKey, _ icon: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Label { Text(title) } icon: { Image(icon: icon) } }
+    private func perform(_ action: LiveChannelAction) {
+        let id = row.channel.id
+        switch action {
+        case .tune: store.select(id)
+        case .favourite: store.toggleFavourite(id)
+        case .info: if let shown = store.nowInfo(id) { info(shown) }
+        case .programme: program(id)
+        case .hide: store.hide(id)
+        case .edit: edit()
+        }
     }
 }
 
@@ -544,6 +565,7 @@ struct LivePortraitRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var textWidth: CGFloat = 0
     private var lines: Int { typeSize.isAccessibilitySize ? 2 : 1 }
+    private var longNumber: Bool { row.channel.number.count > 3 }
     private var later: (now: LiveGuideCell?, next: LiveGuideCell?)? {
         slot.map { store.programmes(of: row.channel.id, at: $0) }
     }
@@ -552,8 +574,12 @@ struct LivePortraitRow: View {
         HStack(spacing: 0) {
             Text(row.channel.number).growing(12).monospacedDigit()
                 .foregroundStyle(current ? Theme.font : Theme.fontVeryQuiet).fontWeight(current ? .semibold : .regular)
-                .lineLimit(lines).minimumScaleFactor(0.8)
-                .frame(width: 44, alignment: .trailing).padding(.trailing, SwiftlyTokens.Spacing.sm)
+                .lineLimit(lines).minimumScaleFactor(longNumber ? 0.5 : 0.8)
+                // Up to three digits end 8 before the logo. A longer number starts at the page margin instead of left of it: it
+                // takes half of that gap and gets a little smaller.
+                .frame(width: longNumber ? 48 - Theme.margin(wide: false) : 44, alignment: .trailing)
+                .padding(.leading, longNumber ? Theme.margin(wide: false) : 0)
+                .padding(.trailing, longNumber ? SwiftlyTokens.Spacing.xs : SwiftlyTokens.Spacing.sm)
             LiveLogoImage(channel: row.channel, serverURL: nil, width: 64, height: 40)
             VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) { text }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
@@ -779,9 +805,8 @@ extension AppModel {
         guard let session,
               let made = try? AppCore.shared.liveChannels(session: session, favourites: [], hidden: [])
         else { liveTvOffered = false; liveTvOn = false; return }
-        liveTvOffered = (try? await made.live.availability())?.enabled ?? false
-        liveTvOn = liveTvOffered && (UserDefaults.standard.object(forKey: "liveAktiv") as? Bool ?? true)
-        UserDefaults.standard.set(liveTvOffered, forKey: AppModel.liveTvKey(session))
+        let offered = (try? await made.live.availability())?.enabled ?? false
+        noteLiveTv(offered, of: session)
     }
 }
 #endif
@@ -796,7 +821,7 @@ struct LiveChannelPageRef: Identifiable, Hashable { let id: String }
 struct LiveChannelPage: View {
     let store: LiveStore
     let channelId: String
-    var showDetail: (LiveCellDetail) -> Void
+    var openDetail: (LiveCellDetail) -> Void
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
 
@@ -847,9 +872,11 @@ struct LiveChannelPage: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(cells, id: \.offset) { entry in
                     Button {
-                        switch store.activate(row: UInt32(index), cell: UInt32(entry.offset)) {
+                        // The channel's row now: the list may have changed since the page was drawn.
+                        guard let row = liveGuidePlace(of: channelId, drawnAt: index, in: store.guideRows) else { return }
+                        switch store.activate(row: UInt32(row), cell: UInt32(entry.offset)) {
                         case .tune(let id): store.select(id)
-                        case .detail(let detail): showDetail(detail)
+                        case .detail(let detail): openDetail(detail)
                         case .nothing: break
                         }
                     } label: {

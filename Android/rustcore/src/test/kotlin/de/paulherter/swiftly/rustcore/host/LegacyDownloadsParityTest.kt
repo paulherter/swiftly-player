@@ -63,7 +63,7 @@ class LegacyDownloadsParityTest {
         )
         val failures = cases.mapNotNull { (name, new) ->
             File("/tmp/andscr-new-$name.json").writeText(new)
-            val old = File(golden!!, "$name.json").readText()
+            val old = GoldenSince.old(name, File(golden!!, "$name.json").readText(), "")
             val diff = if (old.trimStart().startsWith("{") || old.trimStart().startsWith("[")) JsonParity.diff(old, new)
                        // 1966ee3d6 (u7-5): a refused token says to sign in again; the old Swift text blamed a wrong password
                        else if (name == "dl-error-401" && new == "Your sign-in is no longer valid.") null

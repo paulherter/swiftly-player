@@ -104,6 +104,7 @@ struct SeerrDetailView: View {
 
     private func load() async {
         guard model.seerr.connected else { return }
+        await model.seerr.start.wait()
         let made = flow ?? SeerrTitleFlow(hub: model.seerr.hub, art: hit.art, tmdb: Int64(hit.id))
         flow = made
         await made.start()

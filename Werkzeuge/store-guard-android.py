@@ -6,6 +6,8 @@
     python3 Werkzeuge/store-guard-android.py --build         builds bundlePlayRelease and
                                                              assembleDirectRelease first
     python3 Werkzeuge/store-guard-android.py --direct-only <direct.apk>   (sideload-apk.sh)
+    python3 Werkzeuge/store-guard-android.py --texts         only the source of the texts, no build needed
+    python3 Werkzeuge/store-guard-android.py --self-test     planted texts must be found, a clean package must stay clean
 
 **Why this exists.** Google Play refuses apps that point to payment outside Play Billing
 (AnkiDroid, 2026: a donation link alone). The Play flavor (`src/play`) must therefore contain
@@ -16,7 +18,9 @@ the **built** artifact: every DEX file, the resource table, the manifest, every 
 native library (`.so`, including the Swift core), as UTF-8 and as UTF-16.
 
 Forbidden in the Play build: `pay.paulherter`, `swiftlyplayer.com/supporter`, `Stripe`,
-`supporter key` (any case), `Unterstützer-Schlüssel`, `SupporterKey`. A hit is an error.
+`supporter key` (any case), `Unterstützer-Schlüssel`, `SupporterKey`, and the sentence about a purchase of the
+website. A hit is an error. So is a text about support or connecting devices that names a foreign system
+(iPhone, Mac, Windows ...), see `store_words.py`.
 (The shared text catalogue of the Rust core lists the direct-only texts in `crates/swiftly-l10n/direct-only.txt` and
 emits them only with its `supporter-key` feature, which the Play core is built without; this guard is the last proof.)
 
@@ -28,15 +32,18 @@ Without arguments it takes the newest `bundle/playRelease/*.aab` (or `apk/play/r
 and the newest `apk/direct/release/*.apk` under `Android/phone/build/outputs`. Exit 1 on any hit
 or when no Play artifact exists.
 """
-import os, re, subprocess, sys, zipfile
+import json, os, re, subprocess, sys, tempfile, zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import store_words
 
 root = Path(__file__).resolve().parent.parent
 outputs = root / "Android/phone/build/outputs"
 sdk = Path(os.environ.get("ANDROID_HOME") or Path.home() / "Library/Android/sdk")
 
 WORDS = [("pay.paulherter", False), ("swiftlyplayer.com/supporter", False), ("Stripe", False),
-         ("supporter key", True), ("Unterstützer-Schlüssel", False), ("SupporterKey", False)]
+         ("supporter key", True), ("Unterstützer-Schlüssel", False), ("SupporterKey", False), ("kann diesen Kauf nicht übernehmen", False)]
 
 def tool(name):
     found = sorted(sdk.glob(f"build-tools/*/{name}"), key=lambda p: [int(x) for x in re.findall(r"\d+", p.parent.name)])
@@ -74,6 +81,10 @@ def scan(artifact: Path):
                 continue
             data = z.read(name)
             checked += 1
+            # The text tables of the app: `<lang>.json` holds everything, `<lang>.share.json` only connecting devices.
+            if re.search(r"(^|/)assets/texts/[^/]+\.json$", name):
+                for key, system in store_words.foreign_in(json.loads(data), "android", name.endswith(".share.json")):
+                    hits.append(f"{name}: names {system}: {key[:60]}")
             for word, encoding, rx in needles():
                 for m in rx.finditer(data):
                     start = max(0, m.start() - 40)
@@ -100,11 +111,58 @@ def check_direct(apk: Path) -> list:
                 problems.append(f"Billing classes in {name}")
     return problems
 
+def self_test() -> int:
+    """A package per planted text, and one with words that only look alike."""
+    problems = []
+    with tempfile.TemporaryDirectory() as folder:
+        def found(name, entries):
+            made = Path(folder) / f"{name}.aab"
+            with zipfile.ZipFile(made, "w") as z:
+                for path, data in entries.items():
+                    z.writestr(path, data)
+            return scan(made)[1]
+
+        for i, (word, _) in enumerate(WORDS):
+            for encoding in ("utf-8", "utf-16-le"):
+                if not found(f"{i}-{encoding}", {"base/dex/classes.dex": b"\x00 " + word.encode(encoding) + b" \x00"}):
+                    problems.append(f"{word} ({encoding}) not found")
+        texts = "base/assets/texts/de"
+        for i, (path, key, text) in enumerate([
+            (f"{texts}.json", "Hol dir deine Looks auch auf dem iPhone.", "x"),
+            (f"{texts}.json", "Danke für deinen Kauf.", "Also on your Mac."),
+            (f"{texts}.share.json", "Gerät verbinden", "Connect a Mac"),
+        ]):
+            if not found(f"foreign-{i}", {path: json.dumps({key: text})}):
+                problems.append(f"foreign system not found: {key}")
+        clean = found("clean", {
+            "base/dex/classes.dex": b"Lcom/google/common/cache/Striped64;",
+            f"{texts}.json": json.dumps({"Titel auf diesen Mac laden": "x", "Danke": "Machine"}),
+            f"{texts}.share.json": json.dumps({"Gerät verbinden": "Connect a device"}),
+        })
+        problems += [f"false finding: {h}" for h in clean]
+    print("store-guard-android self-test:", "; ".join(problems) if problems else "every probe as expected")
+    return 1 if problems else 0
+
+def check_texts() -> bool:
+    """Whether `translations/` is free of foreign systems."""
+    named = store_words.foreign_in_sources("android")
+    for file, key, system in named:
+        print(f"{file}: names {system}: {key}")
+    return not named
+
 def main():
     args = sys.argv[1:]
+    if args == ["--self-test"]:
+        sys.exit(self_test())
+    if args == ["--texts"]:
+        clean = check_texts()
+        print("Play texts: " + ("clean." if clean else "foreign systems named."))
+        sys.exit(0 if clean else 1)
     if "--build" in args:
         args.remove("--build")
         env = dict(os.environ)
+        if subprocess.run([sys.executable, "Werkzeuge/ffi-arity-check.py"], cwd=root).returncode != 0:
+            sys.exit("An exported core function has too many arguments, nothing built.")
         r = subprocess.run(["bash", "-c", f"source '{root}/Werkzeuge/android-environment.sh' >/dev/null && cd '{root}/Android' "
                             "&& ./gradlew -q :phone:bundlePlayRelease :phone:assembleDirectRelease"], env=env)
         if r.returncode != 0:
@@ -127,7 +185,7 @@ def main():
         sys.exit("No play release build under Android/phone/build/outputs; run with --build "
                  "(:phone:bundlePlayRelease).")
 
-    error = False
+    error = not check_texts()
     checked, hits = scan(play)
     print(f"Play build {play.name}: {checked} entries searched for {', '.join(w for w, _ in WORDS)}.")
     if hits:

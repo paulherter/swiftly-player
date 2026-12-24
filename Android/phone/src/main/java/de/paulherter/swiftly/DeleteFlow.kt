@@ -1,5 +1,10 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.design.parts.SwiftlySheetTitle
+import de.paulherter.swiftly.design.SwiftlyTokens
+import androidx.compose.ui.text.style.TextOverflow
+import de.paulherter.swiftly.design.parts.SwiftlyPartsTheme
+import de.paulherter.swiftly.design.parts.SwiftlySpinner
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -19,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.rustcore.DeletePhase
 import de.paulherter.swiftly.rustcore.SeerrAdminScreen
@@ -27,7 +31,6 @@ import de.paulherter.swiftly.rustcore.SeerrDeleteInfo
 import de.paulherter.swiftly.rustcore.SeerrMenuKind
 import de.paulherter.swiftly.rustcore.StepState
 import de.paulherter.swiftly.shared.Glyph
-import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Texts
 import de.paulherter.swiftly.shared.Theme
@@ -42,7 +45,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * **"Vom Server löschen"** (iPhone `DeleteFlowSheet`): confirm with one row per version, then the core's steps with
- * their state, "Nochmal versuchen" resumes at the failed step. The state machine, the ticks, the steps and the words
+ * their state, "Erneut versuchen" resumes at the failed step. The state machine, the ticks, the steps and the words
  * are the core's (`SeerrAdminScreen.deleteInfo()` / `deleteToggle` / `deleteRunChosen` / `deleteRetry`); this only draws
  * `info` and forwards the taps. Only admins and only with "Löschen vom Server sperren" off get the entry (core rule).
  */
@@ -51,7 +54,7 @@ internal const val MORE_DELETE = "vom-server-loeschen"
 /** The delete entry of a title's Mehr menu in the core's words, or none (no Seerr, no right, device lock on). */
 internal suspend fun seerrDeleteEntry(app: SwiftlyApplication): String? = withContext(Dispatchers.IO) {
     try {
-        val hub = app.seerr.hub()
+        val hub = app.seerr.ready().hub()
         if (hub.ensureAvailable()) hub.titleMenu().firstOrNull { it.kind == SeerrMenuKind.DELETE_FROM_SERVER }?.text else null
     } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 }
@@ -61,12 +64,12 @@ internal suspend fun deleteFlowOpen(app: SwiftlyApplication, itemId: String, fin
     val account = app.rk.account() ?: return false
     val (screen, info) = withContext(Dispatchers.IO) {
         try {
-            val screen = SeerrAdminScreen(app.seerr.hub())
+            val screen = SeerrAdminScreen(app.seerr.ready().hub())
             screen to app.rk.core().deletePrepareItem(screen, account, Texts.language, itemId)
         } catch (e: CancellationException) { throw e } catch (_: Exception) { null to null }
     }
     if (screen == null || info == null) return false
-    app.sheet.value = SheetRequest(translated("Vom Server löschen"), emptyList(), null, content = { close -> DeleteContent(screen, info, close, finished) }) {}
+    app.sheet.value = SheetRequest("", emptyList(), null, content = { close -> DeleteContent(screen, info, close, finished) }) {}
     return true
 }
 
@@ -88,15 +91,17 @@ private fun ColumnScope.DeleteContent(screen: SeerrAdminScreen, first: SeerrDele
     }
 
     if (info.phase == DeletePhase.CONFIRM) {
-        DeleteText(info.title, semibold = true)
+        SwiftlySheetTitle(translated("Vom Server löschen"))
+        androidx.compose.material3.Text(info.title, style = Theme.buttonText, color = Theme.font, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing))
         androidx.compose.material3.Text(translated("Die Dateien werden gelöscht. Das lässt sich nicht zurücknehmen."), style = Theme.small, color = Theme.fontQuiet,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(top = 4.dp, bottom = 10.dp))
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(top = SwiftlyTokens.Spacing.xs.dp, bottom = SwiftlyTokens.Spacing.sm.dp))
         info.versions.forEach { v ->
             Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).pressRow { info = screen.deleteToggle(v.is4k) }
                     .padding(horizontal = Theme.edgeSpacing).semantics { contentDescription = "delete-version-${v.label}" },
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
                 Symbol(if (v.chosen) Glyph.CheckboxFilled else Glyph.Checkbox, 17.dp, color = if (v.chosen) Theme.accent else Theme.fontVeryQuiet)
-                androidx.compose.material3.Text(v.label, style = Theme.body, color = Theme.font, modifier = Modifier.weight(1f))
+                androidx.compose.material3.Text(v.label, style = Theme.body, color = Theme.font, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f))
                 v.size?.let { androidx.compose.material3.Text(it, style = Theme.small, color = Theme.fontVeryQuiet) }
             }
         }
@@ -112,15 +117,15 @@ private fun ColumnScope.DeleteContent(screen: SeerrAdminScreen, first: SeerrDele
         return
     }
 
-    DeleteText(info.headline ?: info.title, semibold = true)
+    SwiftlySheetTitle(info.headline ?: info.title)
     info.steps.forEach { step ->
         Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(horizontal = Theme.edgeSpacing)
                 .semantics { contentDescription = "delete-step-${step.kind.name.lowercase()}-${step.state.name.lowercase()}" },
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
             Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
                 when (step.state) {
                     StepState.DONE -> Symbol(Glyph.CheckmarkCircleFilled, 19.dp, color = Theme.accent)
-                    StepState.RUNNING -> Spinner(16.dp)
+                    StepState.RUNNING -> SwiftlySpinner(diameter = SwiftlyPartsTheme.spinnerSmall)
                     StepState.FAILED -> Symbol(Glyph.Warning, 18.dp, color = Theme.warning)
                     StepState.PENDING -> Symbol(Glyph.Ring, 17.dp, color = Theme.fontVeryQuiet)
                 }
@@ -130,14 +135,14 @@ private fun ColumnScope.DeleteContent(screen: SeerrAdminScreen, first: SeerrDele
     }
     info.error?.let {
         androidx.compose.material3.Text(it, style = Theme.small, color = Theme.warning,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing, vertical = 10.dp).semantics { contentDescription = "delete-error" })
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing, vertical = SwiftlyTokens.Spacing.sm.dp).semantics { contentDescription = "delete-error" })
     }
     if (info.phase != DeletePhase.RUNNING) {
         SheetLine()
         if (info.canRetry) {
             Box(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight).pressRow { follow { screen.deleteRetry() } }
                     .semantics { contentDescription = "delete-retry" }, contentAlignment = Alignment.Center) {
-                androidx.compose.material3.Text(translated("Nochmal versuchen"), style = Theme.buttonText, color = Theme.accent)
+                androidx.compose.material3.Text(translated("Erneut versuchen"), style = Theme.buttonText, color = Theme.accent)
             }
             SheetLine()
         }
@@ -147,9 +152,3 @@ private fun ColumnScope.DeleteContent(screen: SeerrAdminScreen, first: SeerrDele
         }
     }
 }
-
-@Composable
-private fun DeleteText(text: String, semibold: Boolean = false, loose: Boolean = false) =
-    androidx.compose.material3.Text(text, style = Theme.body.copy(fontWeight = if (semibold) FontWeight.SemiBold else FontWeight.Normal),
-        color = Theme.font, maxLines = 2,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(vertical = if (loose) 8.dp else 2.dp))

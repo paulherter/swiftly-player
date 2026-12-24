@@ -4,16 +4,22 @@ use std::collections::HashSet;
 
 use crate::library_filter::Sorting;
 
-/// A row appears only with at least this many titles; fewer look half empty.
+/// An automatic row appears only with at least this many titles; fewer look half empty.
 pub const MIN_TILES: usize = 3;
-/// The home page shows at most this many rows (the live shelf does not count).
+/// The home page shows at most this many automatic rows. The live shelf does not count, nor do the genres, libraries and
+/// collections the user chose: those always show.
 pub const MAX_RAILS: usize = 8;
 /// A server with fewer distinct titles than this shows one row with everything instead of several thin ones.
 pub const SMALL_LIBRARY: usize = 12;
 
-/// Whether a row of `len` titles is shown.
+/// Whether an automatic row of `len` titles is shown.
 pub fn rail_shows(len: usize) -> bool {
     len >= MIN_TILES
+}
+
+/// Whether a row the user chose (a genre, a library, a collection) of `len` titles is shown: from its first title on.
+pub fn chosen_rail_shows(len: usize) -> bool {
+    len > 0
 }
 
 /// The id of the one row a small server shows.
@@ -260,6 +266,8 @@ mod tests {
         assert!(!rail_shows(0));
         assert!(!rail_shows(2));
         assert!(rail_shows(3));
+        assert!(!chosen_rail_shows(0));
+        assert!(chosen_rail_shows(1));
     }
 
     #[test]

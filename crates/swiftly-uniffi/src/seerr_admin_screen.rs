@@ -3,11 +3,11 @@
 //! desktop runs; the delete flow (files, Seerr, Jellyfin rescan, verify) is `swiftly_vm::SeerrDeleteScreen`
 //! too, here only given the host's library handle.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use swiftly_seerr::issues::IssueKind;
 use swiftly_vm::{
-    AdminTab, IssuePill, RequestPill, SeerrDeleteInfo, SeerrDetailRow, SeerrIssueDetail,
+    AdminTab, IssuePill, ListLoad, RequestPill, SeerrDeleteInfo, SeerrDetailRow, SeerrIssueDetail,
     SeerrIssuesInfo, SeerrRequestRow, SeerrRequestsInfo, SeerrTabInfo,
 };
 
@@ -25,11 +25,30 @@ pub struct SeerrRequestDetail {
     pub rows: Vec<SeerrDetailRow>,
 }
 
+/// A problem with a title to report (`SeerrAdminScreen::report_issue`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SeerrIssueReport {
+    pub art: String,
+    pub tmdb: i64,
+    pub kind: IssueKind,
+    pub message: String,
+    /// 0 = none.
+    pub season: i64,
+    /// 0 = none.
+    pub episode: i64,
+    /// The position ("23:14") the player was at.
+    pub at: Option<String>,
+}
+
+type CoreScreen = swiftly_vm::SeerrAdminScreen<CoreTransport, JarAdapter>;
+
 /// The admin screens of one hub.
 #[derive(uniffi::Object)]
 pub struct SeerrAdminScreen {
     hub: Arc<SeerrHub>,
-    core: Arc<swiftly_vm::SeerrAdminScreen<CoreTransport, JarAdapter>>,
+    core: Arc<CoreScreen>,
+    // The page `restore_all` painted, over the same connection as `hub`; gone once `load_all` is through (F-439).
+    stale: Mutex<Option<Arc<CoreScreen>>>,
     delete: Arc<swiftly_vm::SeerrDeleteScreen<CoreTransport, JarAdapter>>,
 }
 
@@ -67,6 +86,16 @@ impl SeerrAdminScreen {
     pub(crate) fn set_on_deleted(&self, hook: Arc<dyn Fn() + Send + Sync>) {
         self.delete.set_on_done(hook);
     }
+
+    /// The painted page while the live list has not been read (`load`, `rows`): it answers for the live one until then.
+    fn painted(&self, load: ListLoad, rows: usize) -> Option<Arc<CoreScreen>> {
+        let unread = matches!(load, ListLoad::Idle | ListLoad::Loading) && rows == 0;
+        self.stale().clone().filter(|_| unread)
+    }
+
+    fn stale(&self) -> std::sync::MutexGuard<'_, Option<Arc<CoreScreen>>> {
+        self.stale.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 #[uniffi::export]
@@ -81,6 +110,7 @@ impl SeerrAdminScreen {
         Arc::new(Self {
             core: swiftly_vm::SeerrAdminScreen::new(Arc::clone(&hub.core)),
             hub,
+            stale: Mutex::new(None),
             delete,
         })
     }
@@ -103,7 +133,9 @@ impl SeerrAdminScreen {
     /// the other); read the results with `tabs`, `requests`, `issues`.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn load_all(&self) -> Result<Vec<SeerrTabInfo>, CoreError> {
-        Ok(self.core.load_all().await)
+        let tabs = self.core.load_all().await;
+        *self.stale() = None;
+        Ok(tabs)
     }
 
     /// What the page showed at its last visit, from the stash and without a call (`None`: nothing stored, or not
@@ -136,6 +168,7 @@ impl SeerrAdminScreen {
             .iter()
             .any(|t| t.tab == AdminTab::Issues)
             .then(|| twin.core.issues());
+        *self.stale() = Some(Arc::clone(&twin.core));
         Ok(Some(SeerrAdminStale {
             tabs,
             queue,
@@ -152,7 +185,11 @@ impl SeerrAdminScreen {
 
     /// The queue now.
     pub fn requests(&self) -> SeerrRequestsInfo {
-        self.core.requests()
+        let live = self.core.requests();
+        match self.painted(live.load, live.rows.len()) {
+            Some(page) => page.requests(),
+            None => live,
+        }
     }
 
     /// Reads all requests (managers see everyone's).
@@ -163,7 +200,11 @@ impl SeerrAdminScreen {
 
     /// Picks a filter pill.
     pub fn select_pill(&self, pill: RequestPill) -> SeerrRequestsInfo {
-        self.core.select_pill(pill)
+        let live = self.core.select_pill(pill);
+        match self.painted(live.load, live.rows.len()) {
+            Some(page) => page.select_pill(pill),
+            None => live,
+        }
     }
 
     /// "Freigeben": the row reads "Wird freigegeben…" until the server answers.
@@ -207,7 +248,11 @@ impl SeerrAdminScreen {
 
     /// The issue list now.
     pub fn issues(&self) -> SeerrIssuesInfo {
-        self.core.issues()
+        let live = self.core.issues();
+        match self.painted(live.load, live.rows.len()) {
+            Some(page) => page.issues(),
+            None => live,
+        }
     }
 
     /// Reads the issues (everyone's for issue managers, else the account's own).
@@ -218,7 +263,11 @@ impl SeerrAdminScreen {
 
     /// Picks an issue pill.
     pub fn select_issue_pill(&self, pill: IssuePill) -> SeerrIssuesInfo {
-        self.core.select_issue_pill(pill)
+        let live = self.core.select_issue_pill(pill);
+        match self.painted(live.load, live.rows.len()) {
+            Some(page) => page.select_issue_pill(pill),
+            None => live,
+        }
     }
 
     /// Opens one issue with its thread.
@@ -255,20 +304,18 @@ impl SeerrAdminScreen {
         Ok(self.core.reopen_issue().await)
     }
 
-    /// Reports a problem with a title. `season` / `episode` 0 = none; `at` is the position
-    /// ("23:14") the player was at. Returns the error text when it did not work.
+    /// Reports a problem with a title. Returns the error text when it did not work.
     #[uniffi::method(async_runtime = "tokio")]
-    #[allow(clippy::too_many_arguments)]
-    pub async fn report_issue(
-        &self,
-        art: String,
-        tmdb: i64,
-        kind: IssueKind,
-        message: String,
-        season: i64,
-        episode: i64,
-        at: Option<String>,
-    ) -> Result<Option<String>, CoreError> {
+    pub async fn report_issue(&self, issue: SeerrIssueReport) -> Result<Option<String>, CoreError> {
+        let SeerrIssueReport {
+            art,
+            tmdb,
+            kind,
+            message,
+            season,
+            episode,
+            at,
+        } = issue;
         Ok(self
             .core
             .report_issue(art, tmdb, kind, message, season, episode, at)
@@ -317,7 +364,7 @@ impl SeerrAdminScreen {
         Ok(self.delete.run_chosen().await)
     }
 
-    /// "Nochmal versuchen": resumes at the failed step.
+    /// "Erneut versuchen": resumes at the failed step.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn delete_retry(&self) -> Result<SeerrDeleteInfo, CoreError> {
         Ok(self.delete.retry().await)

@@ -104,7 +104,7 @@ struct PlaybackSettingsView: View {
 
     /// The core's tree page of playback: the merged pickers "Qualität" and "Sprungweite" live there.
     private func treeChoice(_ key: String) -> (title: String, shown: String, options: [SwiftlyCore.SettingsOption], selected: String, enabled: Bool)? {
-        guard let page = feed.core.page(.playback, input: SettingsTreeView.input(model)) else { return nil }
+        guard let page = feed.core.page(.playback, input: SettingsTreeFacts.make(model)) else { return nil }
         for section in page.sections {
             for row in section.rows where row.key == key {
                 if case .choice(let selected, let shown, let options) = row.control {
@@ -116,7 +116,7 @@ struct PlaybackSettingsView: View {
     }
 
     private func treeLink(_ key: String) -> (title: String, value: String?)? {
-        guard let page = feed.core.page(.playback, input: SettingsTreeView.input(model)) else { return nil }
+        guard let page = feed.core.page(.playback, input: SettingsTreeFacts.make(model)) else { return nil }
         for section in page.sections {
             for row in section.rows where row.key == key {
                 if case .link(_, let value, _) = row.control { return (row.title, value) }
@@ -139,7 +139,7 @@ struct PlaybackSettingsView: View {
             treeRow("tonSprache", .audio, symbol: SettingsRowsFeed.symbol("tonSprache"))
             treeRow("subtitles", .subtitle, symbol: SettingsRowsFeed.symbol("utSprache"))
             // The page for size, colour, outline and so on (spec: subtitle look, section 1).
-            NavigationLink(value: SubtitleLookRoute()) {
+            PlacePushLink(value: SubtitleLookRoute()) {
                 // Title and summary from the core's tree page ("Untertitel-Aussehen").
                 if let row = treeLink("utAussehen") {
                     SwiftlyRow(.navigation, symbol: SettingsRowsFeed.symbol("utAussehen"), title: Text(verbatim: row.title),

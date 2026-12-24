@@ -97,6 +97,13 @@ final class ScrollMeter: NSObject {
     private weak var scroller: UIScrollView?
     private var start: CFTimeInterval = 0, last: CFTimeInterval = 0
     private var origin: CGFloat = 0, range: CGFloat = 0
+    private var sideways = false
+    private var cpuStart = 0.0
+    /// Process CPU seconds (user + system): unlike the hitch ratio it does not grow when other jobs load the Mac.
+    private static func cpuSeconds() -> Double {
+        var u = rusage(); getrusage(RUSAGE_SELF, &u)
+        return Double(u.ru_utime.tv_sec) + Double(u.ru_utime.tv_usec) / 1e6 + Double(u.ru_stime.tv_sec) + Double(u.ru_stime.tv_usec) / 1e6
+    }
     private var frames = 0, late = 0
     private var lateness = 0.0, longest = 0.0, nominal = 1.0 / 60
     private var worst: [(ms: Double, at: Double)] = []
@@ -114,11 +121,18 @@ final class ScrollMeter: NSObject {
     private func begin() {
         guard let s = ScrollProbe.frontScroller() else { return }
         scroller = s
-        origin = -s.adjustedContentInset.top
-        range = max(0, min(s.contentSize.height - s.bounds.height + s.adjustedContentInset.bottom - origin, 3000))
+        // `-SwiftlyScrollMeterAxis x` drives the sideways direction (the Live TV guide's time axis) instead of down/up.
+        sideways = ProcessInfo.processInfo.arguments.contains("-SwiftlyScrollMeterAxis") && ProcessInfo.processInfo.arguments.last(where: { $0 == "x" }) != nil
+        if sideways {
+            origin = -s.adjustedContentInset.left
+            range = max(0, min(s.contentSize.width - s.bounds.width + s.adjustedContentInset.right - origin, 3000))
+        } else {
+            origin = -s.adjustedContentInset.top
+            range = max(0, min(s.contentSize.height - s.bounds.height + s.adjustedContentInset.bottom - origin, 3000))
+        }
         guard range > 50 else { NSLog("ScrollMeter: page does not scroll (range \(range))"); return }
         frames = 0; late = 0; lateness = 0; longest = 0; worst = []
-        start = CACurrentMediaTime(); last = 0
+        start = CACurrentMediaTime(); last = 0; cpuStart = Self.cpuSeconds()
         let l = CADisplayLink(target: self, selector: #selector(tick(_:)))
         l.add(to: .main, forMode: .common)
         link = l
@@ -138,14 +152,14 @@ final class ScrollMeter: NSObject {
         guard let s = scroller, t < 6 else { finish(); return }
         // Triangle wave: down for 3 s, up for 3 s, 1200 pt/s but never past the page.
         let travel = min(1200 * (t < 3 ? t : 6 - t), Double(range))
-        s.setContentOffset(CGPoint(x: s.contentOffset.x, y: origin + travel), animated: false)
+        s.setContentOffset(sideways ? CGPoint(x: origin + travel, y: s.contentOffset.y) : CGPoint(x: s.contentOffset.x, y: origin + travel), animated: false)
     }
 
     private func finish() {
         link?.invalidate(); link = nil
         let ms = nominal * 1000
-        let line = String(format: "ScrollMeter: %d frames, nominal %.1f ms, late %d, hitch %.1f ms/s, longest %.1f ms, worst %@, range %.0f, %@",
-                          frames, ms, late, lateness * 1000 / 6, longest * 1000,
+        let line = String(format: "ScrollMeter: %d frames, nominal %.1f ms, late %d, hitch %.1f ms/s, cpu %.0f ms/s, longest %.1f ms, worst %@, range %.0f, %@",
+                          frames, ms, late, lateness * 1000 / 6, (Self.cpuSeconds() - cpuStart) * 1000 / 6, longest * 1000,
                           worst.sorted { $0.ms > $1.ms }.prefix(8).map { String(format: "%.0f@%.1fs", $0.ms, $0.at) }.joined(separator: ","),
                           Double(range), scroller.map { "\(type(of: $0))" } ?? "-")
         NSLog("%@", line)

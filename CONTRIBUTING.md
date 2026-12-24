@@ -39,8 +39,8 @@ cargo xtask fixture-server --port 8096 --real-shapes        # a fake Jellyfin se
 
 Apple platforms (Xcode 26 or newer): `Werkzeuge/rust-kern.sh` builds the core
 framework and runs `xcodegen`; then open `Swiftly.xcodeproj` and build the scheme
-for your platform. `Werkzeuge/check.sh` runs the package tests and the Apple
-builds in one command.
+for your platform. `scripts/check.sh` runs the fast checks; the Apple build
+commands are in `Documentation/Building.md`.
 
 Android: `Werkzeuge/rust-kern-android.sh`, then
 `cd Android && ./gradlew :phone:assembleDirectDebug` (JDK, Android SDK and NDK;
@@ -94,8 +94,10 @@ not need to know the code to fix or add a language.
 ```
 translations/en/app.json      texts of all apps (English, the source)
 translations/en/direct.json   texts that only exist in the direct-download builds
+translations/en/share.json    texts for connecting devices to one's support
+translations/en/share-receive.json   the same on the device that is connected
 translations/en/system.json   texts the system shows (permission prompts, app name)
-translations/de/ ru/ ...      the same three files per language
+translations/de/ ru/ ...      the same files per language
 translations/notes.json       hints for translators (key -> note)
 ```
 
@@ -115,7 +117,7 @@ English text alone.
 force one. A text that is missing in a language is shown in English.
 
 **Fix a wrong text.** Edit the value in `translations/<lang>/app.json` (or
-`direct.json`, `system.json`) and open a pull request. Change only values.
+`direct.json`, `share.json`, `system.json`) and open a pull request. Change only values.
 
 **Add a text (code contributors).** Add the key to `translations/en/app.json` and
 `translations/de/app.json`, use it in the code, then run `generate` (below). The

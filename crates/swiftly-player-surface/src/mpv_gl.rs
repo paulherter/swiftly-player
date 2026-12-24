@@ -893,9 +893,6 @@ mod tests {
     #[test]
     fn the_fourcc_is_abgr8888() {
         // fourcc_code('A', 'B', '2', '4'), little endian
-        assert_eq!(
-            super::FOURCC_ABGR8888,
-            u32::from_le_bytes([b'A', b'B', b'2', b'4'])
-        );
+        assert_eq!(super::FOURCC_ABGR8888, u32::from_le_bytes(*b"AB24"));
     }
 }

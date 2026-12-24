@@ -34,12 +34,15 @@
 "Das kann ein Plex-Server nicht."	package
 "Datei"	both
 "Dein Server verlangt eine Zwei-Faktor-Bestätigung."	both
+"Deine Seerr-Anmeldung gilt nicht mehr."	both
 "Dem Zertifikat des Servers wird nicht vertraut."	package
 "Der Code ist abgelaufen oder falsch."	package
 "Der Code ist abgelaufen."	both
+"Der Code ist zu kurz."	both
 "Der Plex-Server antwortet unter keiner seiner Adressen."	package
 "Der Server findet keine Fassung für dieses Gerät."	both
 "Der Server hat Quick Connect abgeschaltet."	package
+"Der Server hat die Anfrage abgelehnt"	both
 "Der Server hat einen Fehler gemeldet."	both
 "Der Server hat mit %lld geantwortet."	both
 "Der Server hat nicht geantwortet."	both
@@ -79,6 +82,7 @@
 "Folge"	both
 "Folge %lld"	both
 "Fortsetzen %@"	both
+"Fähigkeiten konnten nicht gemeldet werden."	both
 "Geht weiter"	both
 "Gemeinsam schauen ist für dein Konto auf dem Server nicht freigegeben."	both
 "Gesprungen"	both
@@ -97,6 +101,7 @@
 "Merkliste"	both
 "Mono"	package
 "Nach Name"	package
+"Name oder Passwort stimmen nicht."	both
 "Nicht angemeldet."	both
 "Noch %lld Min."	both
 "Noch %lld Minuten"	both
@@ -109,6 +114,8 @@
 "S%lld · F%lld"	both
 "S%lld • F%lld"	package
 "Schlechte Verbindung"	package
+"Seerr antwortet gerade nicht."	both
+"Seerr hat keine Sitzung mitgegeben."	both
 "Sehr schlechte Verbindung"	package
 "Serie"	both
 "Serien"	both
@@ -119,6 +126,7 @@
 "Transkodiert"	both
 "Unbegrenzt"	both
 "Ungesehen"	both
+"Unter dieser Adresse antwortet kein Seerr."	both
 "Unter dieser Adresse ist kein Server erreichbar."	both
 "Unter dieser Adresse meldet sich ein anderer Server."	package
 "Untertitel"	both

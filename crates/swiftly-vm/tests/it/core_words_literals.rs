@@ -53,6 +53,11 @@ const OTHER_VOCABULARY: &[(&str, &str, &str)] = &[
         "`art` of a handoff animation the UI sends in, not a first-frame advice",
     ),
     (
+        "swiftly-support/src/supporter_keeper.rs",
+        "ended",
+        "`state` the shop answers for a supporter key, not a playback word",
+    ),
+    (
         "swiftly-hardening/src/inputs/downloads.rs",
         "network",
         "sample text of a hardening input, not a `liveCause`",

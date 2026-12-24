@@ -179,6 +179,7 @@ fn a_touch_during_a_fling_stops_it_without_a_jump_and_without_a_tap() {
 
 #[test]
 fn press_inside_a_scroll_view_shows_after_150_ms_and_outside_on_the_first_frame() {
+    // Scale only, no dimming (`SwiftlyTokens.State.pressedScale` 0.97, `pressedOpacity` 1, `SwiftlyPressStyle`).
     let mut rail = rail_harness(12);
     rail.play(&Trace::new().down(10.0, 60.0, ROW_Y));
     rail.advance_to(60.0);
@@ -187,7 +188,7 @@ fn press_inside_a_scroll_view_shows_after_150_ms_and_outside_on_the_first_frame(
     rail.advance_to(170.0);
     let v = rail.ui.node_values(0_usize).expect("tile 0");
     assert!(
-        (v.scale - 0.97).abs() < 1e-9 && (v.opacity - 0.85).abs() < 1e-9,
+        (v.scale - 0.97).abs() < 1e-9 && (v.opacity - 1.0).abs() < 1e-9,
         "{v:?}"
     );
 
@@ -196,7 +197,7 @@ fn press_inside_a_scroll_view_shows_after_150_ms_and_outside_on_the_first_frame(
     let _ = b.frame_at(10.0 + 1000.0 / 120.0);
     let v = b.ui.node_values("play").expect("button");
     assert!(
-        (v.scale - 0.97).abs() < 1e-9 && (v.opacity - 0.85).abs() < 1e-9,
+        (v.scale - 0.97).abs() < 1e-9 && (v.opacity - 1.0).abs() < 1e-9,
         "first frame: {v:?}"
     );
 }
@@ -209,40 +210,50 @@ fn moving_more_than_ten_points_cancels_the_press() {
             .down(10.0, 60.0, 50.0)
             .move_to(30.0, 75.0, 50.0),
     );
-    b.advance_to(30.0 + 130.0);
+    b.advance_to(30.0 + 250.0);
     let v = b.ui.node_values("play").expect("button");
     assert!(
         (v.scale - 1.0).abs() < 1e-9 && !v.pressed,
         "released: {v:?}"
     );
-    b.play(&Trace::new().up(200.0, 75.0, 50.0));
+    b.play(&Trace::new().up(300.0, 75.0, 50.0));
     assert!(b.events.is_empty(), "no tap after moving away");
 }
 
 #[test]
-fn releasing_a_press_eases_out_in_120_ms() {
+fn releasing_a_press_springs_back_with_the_press_role() {
     let mut b = button_harness(false);
     b.play(&Trace::new().down(10.0, 60.0, 50.0).up(100.0, 60.0, 50.0));
     assert_eq!(b.events, vec![UiEvent::Tap(Action(7))]);
     b.advance_to(100.0 + 60.0);
     let mid = b.ui.node_values("play").expect("button").scale;
-    assert!(mid > 0.97 && mid < 1.0, "halfway back, got {mid}");
-    b.advance_to(100.0 + 130.0);
+    // `motion.press`: response 0.14, no overshoot. After 60 ms a quarter of the way is left.
+    let want = 1.0
+        - 0.03
+            * swiftly_motion::catalogue::Id::PressRelease
+                .curve()
+                .displacement(0.06);
+    assert!(mid > 0.97 && mid < 1.0, "on its way back, got {mid}");
+    assert!((mid - want).abs() < 0.002, "{mid} against {want}");
+    b.advance_to(100.0 + 250.0);
     assert_eq!(b.ui.node_values("play").expect("button").scale, 1.0);
 }
 
+/// `SwiftlyMotion.pressScale`: no scale at all under Reduce Motion, neither held nor on the way back.
 #[test]
-fn reduce_motion_makes_the_release_linear_over_140_ms() {
+fn reduce_motion_never_changes_the_size_of_a_pressed_button() {
     let mut b = button_harness(true);
-    b.play(&Trace::new().down(10.0, 60.0, 50.0).up(100.0, 60.0, 50.0));
-    b.advance_to(100.0 + 70.0);
-    let mid = b.ui.node_values("play").expect("button").scale;
-    assert!(
-        (mid - 0.985).abs() < 0.001,
-        "linear midpoint of 0.97..1.0, got {mid}"
-    );
-    b.advance_to(100.0 + 145.0);
-    assert_eq!(b.ui.node_values("play").expect("button").scale, 1.0);
+    b.play(&Trace::new().down(10.0, 60.0, 50.0));
+    b.advance_to(60.0);
+    let held = b.ui.node_values("play").expect("button");
+    assert!(held.pressed && held.scale == 1.0, "held: {held:?}");
+    b.play(&Trace::new().up(100.0, 60.0, 50.0));
+    for ms in [20.0, 70.0, 145.0] {
+        b.advance_to(100.0 + ms);
+        let v = b.ui.node_values("play").expect("button");
+        assert_eq!(v.scale, 1.0, "{ms} ms after the release");
+    }
+    assert_eq!(b.events, vec![UiEvent::Tap(Action(7))]);
 }
 
 #[test]
@@ -257,6 +268,22 @@ fn a_long_press_fires_after_half_a_second_and_cancels_the_tap() {
     assert_eq!(b.events, vec![UiEvent::LongPress(Action(9))]);
     b.play(&Trace::new().up(600.0, x, 50.0));
     assert_eq!(b.events.len(), 1, "no tap after the long press");
+}
+
+#[test]
+fn a_held_mouse_button_stays_a_click() {
+    let mut b = button_harness(false);
+    b.ui.cx().mouse_press.set(true);
+    let x = 200.0;
+    b.play(&Trace::new().down(10.0, x, 50.0));
+    b.advance_to(1500.0);
+    assert!(b.events.is_empty(), "{:?}", b.events);
+    b.play(&Trace::new().up(1600.0, x, 50.0));
+    assert!(
+        matches!(b.events.as_slice(), [UiEvent::Tap(_)]),
+        "{:?}",
+        b.events
+    );
 }
 
 #[test]
@@ -363,7 +390,7 @@ fn the_draw_list_of_the_rail_at_rest_has_the_ground_posters_edges_and_glyphs() {
 }
 
 #[test]
-fn a_pressed_tile_is_drawn_smaller_and_faded() {
+fn a_pressed_tile_is_drawn_smaller_and_not_dimmed() {
     let mut h = rail_harness(12);
     let rest = h.frame_at(0.0);
     let p_rest = rest
@@ -381,7 +408,7 @@ fn a_pressed_tile_is_drawn_smaller_and_faded() {
     let r = p_rest.expect("poster at rest");
     // Edges snap to device pixels, so the width is the 0.97 scale within one pixel.
     assert!((img.rect.w - r.w * 0.97).abs() <= 1.0);
-    assert!((img.opacity - 0.85).abs() < 1e-6);
+    assert!((img.opacity - 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -440,4 +467,78 @@ fn goldens_poster_rail_at_rest_mid_drag_and_mid_fling() {
         h.render_at(122.0 + 180.0, clear)
     };
     check_golden("rail_mid_fling", &fling);
+}
+
+/// A page can be built while it does not show yet (it fades in): its lists have their items in the first frame it shows,
+/// without anything else that builds it again.
+#[test]
+fn a_list_of_a_page_that_was_built_unseen_has_its_items_when_the_page_shows() {
+    use swiftly_layout::{Axis, Size};
+    use swiftly_ui::{Cx, Env, Fade, Node, Ui};
+    let fade = Fade::new(0.0);
+    let drive = fade.clone();
+    let mut ui = Ui::new(
+        move |_: &(), _: &Env, _: &Cx| {
+            let rows = Node::lazy_stack(
+                Axis::Vertical,
+                8.0,
+                200,
+                Size::new(300.0, 40.0),
+                0.0,
+                0.0,
+                |i| {
+                    let white = Color::new(1.0, 1.0, 1.0, 1.0);
+                    Node::rect(white, 0.0).key(format!("row:{i}").as_str())
+                },
+            );
+            Node::scroll(Axis::Vertical, None, rows).driven_by(std::rc::Rc::new(drive.clone()))
+        },
+        (),
+        Env::new(Size::new(300.0, 400.0), 1.0, Idiom::Desktop),
+        Cx::deterministic(),
+    );
+    let _ = ui.frame(0.0);
+    assert_eq!(ui.built_items(), 0, "nothing shows");
+    fade.set(0.1);
+    let list = ui.frame(16.0);
+    assert_eq!(ui.view_runs(), 1, "the view is not built again");
+    assert!(ui.frame_of("row:0").is_some(), "no items");
+    assert!(ui.built_items() < 60, "only what is near the window");
+    assert!(list.quads().len() > 5, "and they are drawn");
+}
+
+/// A row that does not fit beside its title goes under it, and both versions carry the same keys: the frame of a key is the
+/// one on screen, so a click in its middle hits it.
+#[test]
+fn the_frame_of_a_key_is_the_version_that_fits() {
+    use swiftly_layout::{Align, Alignment, Axes, Size};
+    use swiftly_ui::{Cx, Env, Node, Ui};
+    let mut ui = Ui::new(
+        |_: &(), _: &Env, _: &Cx| {
+            let block = |w: f32, h: f32| {
+                Node::rect(Color::new(1.0, 1.0, 1.0, 1.0), 0.0).frame(
+                    Some(w),
+                    Some(h),
+                    Alignment::TOP_LEADING,
+                )
+            };
+            let button = || block(100.0, 40.0).key("button").on_tap("button");
+            let beside = Node::hstack(Align::Start, Some(0.0), vec![block(150.0, 40.0), button()]);
+            let under = Node::vstack(Align::Start, Some(0.0), vec![block(150.0, 40.0), button()]);
+            Node::view_that_fits(Axes::HORIZONTAL, vec![beside, under]).frame(
+                Some(200.0),
+                Some(200.0),
+                Alignment::TOP_LEADING,
+            )
+        },
+        (),
+        Env::new(Size::new(200.0, 200.0), 1.0, Idiom::Desktop),
+        Cx::deterministic(),
+    );
+    let _ = ui.frame(0.0);
+    let [x, y, w, h] = ui.frame_of("button").expect("the button is drawn");
+    assert_eq!([x, y, w, h], [0.0, 40.0, 100.0, 40.0]);
+    ui.touch_down(x + w / 2.0, y + h / 2.0, 10.0);
+    ui.touch_up(x + w / 2.0, y + h / 2.0, 60.0);
+    assert_eq!(ui.take_events(), vec![UiEvent::Tap(Action::from("button"))]);
 }

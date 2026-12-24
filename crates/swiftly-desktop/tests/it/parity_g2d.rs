@@ -36,6 +36,7 @@ fn start_draws_the_look_glow_only_while_a_look_has_one() {
         tone: 0x00D4FF,
         tint: Some(0xFF00AA),
         strength: 200,
+        dynamic: false,
     });
     let mut s = home();
     let (list, _) = s.frame(1000.0);
@@ -102,14 +103,15 @@ fn pushed_pages_are_in_the_accessibility_tree() {
     }
 }
 
-/// Quads that look like the keyboard focus ring: an accent coloured inside border.
+/// Quads that look like the keyboard focus ring: an accent coloured inside border, as strong as it is drawn (the click below
+/// plays a title: the page it leaves, ring included, fades out under the player).
 fn ring_quads(list: &swiftly_render::DrawList) -> usize {
     list.quads()
         .iter()
         .filter(|q| {
             q.border_width > 0.0
                 && (q.border_color.g - 0.835).abs() < 0.02
-                && q.border_color.a > 0.3
+                && q.border_color.a * q.opacity > 0.3
         })
         .count()
 }
@@ -141,6 +143,8 @@ fn the_keyboard_focus_mark_shows_after_a_key_and_goes_with_a_click() {
     let after_click = ring_quads(&frame(&mut s, &mut now));
     assert!(
         after_click <= quiet,
-        "a click hides the mark: {quiet} -> {shown} -> {after_click}"
+        "a click hides the mark: {quiet} -> {shown} -> {after_click}, in front: {:?}, looks: {}",
+        s.a11y_nodes().0,
+        s.looks_open()
     );
 }

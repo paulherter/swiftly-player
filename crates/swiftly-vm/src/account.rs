@@ -21,6 +21,9 @@ pub struct AccountRef {
     /// Plex only: the plex.tv token, needed to ask for the server's addresses again. Never
     /// logged: `Debug` hides it.
     pub plex_account_token: Option<String>,
+    /// Plex only: whether `base_url` is in the server's home network, as plex.tv said when it was chosen. `None`: not known,
+    /// then the address itself decides ([`Self::is_at_home`]).
+    pub plex_is_local: Option<bool>,
 }
 
 impl AccountRef {
@@ -50,6 +53,17 @@ impl AccountRef {
             ),
         };
         format!("{prefix}{identity}|{}", self.user_id)
+    }
+
+    /// Whether the address counts as the home network, where http is used as it is. A private address or home name does when
+    /// the account does not say.
+    pub(crate) fn is_at_home(&self) -> bool {
+        self.plex_is_local.unwrap_or_else(|| {
+            swiftly_net::Url::parse(&self.base_url)
+                .ok()
+                .and_then(|u| u.host_str().map(swiftly_net::starts_on_http))
+                .unwrap_or(false)
+        })
     }
 
     /// The key of the stored home page preview: address and user, no token

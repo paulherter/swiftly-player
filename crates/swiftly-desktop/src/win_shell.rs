@@ -77,7 +77,7 @@ pub fn cancel_modal_loop(window: &winit::window::Window) {
 pub fn set_fullscreen_frame(window: &winit::window::Window, fullscreen: bool) {
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+        DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
     };
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let Ok(handle) = window.window_handle() else {
@@ -90,7 +90,7 @@ pub fn set_fullscreen_frame(window: &winit::window::Window, fullscreen: bool) {
     let corner: i32 = if fullscreen {
         DWMWCP_DONOTROUND
     } else {
-        DWMWCP_DEFAULT
+        DWMWCP_ROUND
     };
     let border: u32 = if fullscreen {
         DWMWA_COLOR_NONE
@@ -332,21 +332,28 @@ pub fn place_in_work_area(window: &winit::window::Window, min: (f64, f64)) {
         return;
     };
     // The minimum size must fit the work area too (see `min_size_for_work`), or the clamp below is overruled by it.
-    let m = min_size_for_work(min, work, window.scale_factor());
-    window.set_min_inner_size(Some(LogicalSize::new(m.0, m.1)));
     let outer = window.outer_size();
     let inner = window.inner_size();
     let fit = fit_to_work_area((outer.width as i32, outer.height as i32), work);
-    // Frame (zero for this frameless window, kept for safety) stays around the inner size.
+    // The native caption and borders belong to the outer work area, not to the app.
     let frame = (
         outer.width.saturating_sub(inner.width),
         outer.height.saturating_sub(inner.height),
     );
+    let m = minimum_client(min, work, frame, window.scale_factor());
+    window.set_min_inner_size(Some(LogicalSize::new(m.0, m.1)));
     let _ = window.request_inner_size(PhysicalSize::new(
         (fit.w as u32).saturating_sub(frame.0),
         (fit.h as u32).saturating_sub(frame.1),
     ));
     window.set_outer_position(PhysicalPosition::new(fit.x, fit.y));
+}
+
+#[cfg(any(test, all(feature = "window", target_os = "windows")))]
+fn minimum_client(min: (f64, f64), mut work: Rect, frame: (u32, u32), scale: f64) -> (f64, f64) {
+    work.w = (work.w - frame.0 as i32).max(1);
+    work.h = (work.h - frame.1 as i32).max(1);
+    min_size_for_work(min, work, scale)
 }
 
 #[cfg(test)]
@@ -359,6 +366,17 @@ mod tests {
         w: 1280,
         h: 752,
     };
+
+    #[test]
+    fn native_caption_is_subtracted_once_before_the_dpi_conversion() {
+        let min = (900., 560.);
+        assert_eq!(minimum_client(min, WORK_1280X800, (16, 48), 1.), min);
+        assert_eq!(
+            minimum_client(min, WORK_1280X800, (24, 72), 1.5),
+            (837., 453.)
+        );
+        assert_eq!(minimum_client(min, WORK_1280X800, (0, 0), 2.), (640., 376.));
+    }
 
     /// Issue 65: 2560x1440 monitor, 48 px taskbar. The released build refitted the fullscreen window on its resize
     /// event: the monitor-sized window clamped to the work area and centred is exactly 0,0,2560,1392, the rectangle

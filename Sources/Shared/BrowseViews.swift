@@ -198,6 +198,7 @@ struct ItemDetailView: View {
         .tvPlayForward($play)
         #endif
         .catchUp(at: model.pagesRefresh) { page?.model.refresh() }
+        .asksWhenServerSilent(model, silent: page?.model.waitsForServer == true) { page?.model.askAgain() }
         // The core loads the title with its plan, then cast, extras, similar and collections, and keeps the page
         // current. Cancelled (page covered) is not a failure; the task restarts on return.
         .task(id: seerrKey) { await loadSeerrSimilar() }
@@ -414,6 +415,7 @@ struct ItemDetailView: View {
             // never existed. A tap opens the person: what exists for them on the
             // server, and with Seerr what can be requested. Reported by a tester.
             RailSection(title: "Besetzung") {
+                // lint-components: allow gap of the cast tiles; the general scale has no 14
                 HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
                     ForEach(folks, id: \.rowKey) { person in
                         NavigationLink(value: PersonRoute(person: Person(core: person), origin: current.name)) {
@@ -462,6 +464,7 @@ struct ItemDetailView: View {
 
     private func loadSeerrSimilar() async {
         guard model.seerr.connected, let tmdb = seerrTmdb else { return }
+        await model.seerr.start.wait()
         await seerrSimilar.load(hub: model.seerr.hub, art: "movie", tmdb: tmdb)
     }
 

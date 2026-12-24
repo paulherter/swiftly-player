@@ -104,6 +104,13 @@ fn reset_all_settings_keeps_every_account() {
 
 #[test]
 fn the_reset_runs_only_after_a_yes_and_tells_the_sync() {
+    // It moves a process-wide switch, and the pages of the tests beside it would load again.
+    if swiftly_test_support::alone(
+        module_path!(),
+        "the_reset_runs_only_after_a_yes_and_tells_the_sync",
+    ) {
+        return;
+    }
     let store = lived_in();
     let seen: Arc<Mutex<Vec<SettingsEffect>>> = Arc::default();
     let sink = Arc::clone(&seen);

@@ -36,7 +36,8 @@ impl LegacyLibrary {
         Ok(self
             .inner
             .library_views()
-            .await?
+            .await
+            .map_err(|e| CoreError::page(&e))?
             .into_iter()
             .map(|(id, name, kind)| crate::settings::SettingsLibrary { id, name, kind })
             .collect())
@@ -44,7 +45,10 @@ impl LegacyLibrary {
     /// `Kern.startSelection`: libraries and collections still offered as own home rows.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn start_selection(&self, selected: String) -> Result<String, CoreError> {
-        Ok(self.inner.start_selection(&selected).await?)
+        self.inner
+            .start_selection(&selected)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.sectionOffering`.
     #[uniffi::method(async_runtime = "tokio")]
@@ -53,7 +57,10 @@ impl LegacyLibrary {
         art: String,
         remembered: String,
     ) -> Result<String, CoreError> {
-        Ok(self.inner.section_offering(&art, &remembered).await?)
+        self.inner
+            .section_offering(&art, &remembered)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// The source the library grid (`LibraryVm`) reads for the page's choice; `None` when the choice shows cards.
     #[uniffi::method(async_runtime = "tokio")]
@@ -62,7 +69,10 @@ impl LegacyLibrary {
         art: String,
         choice: String,
     ) -> Result<Option<swiftly_library::ShelfSource>, CoreError> {
-        Ok(self.inner.section_source(&art, &choice).await?)
+        self.inner
+            .section_source(&art, &choice)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.sectionPage`.
     #[uniffi::method(async_runtime = "tokio")]
@@ -120,12 +130,18 @@ impl LegacyLibrary {
 
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn collections(&self, art: String) -> Result<String, CoreError> {
-        Ok(self.inner.collections(&art).await?)
+        self.inner
+            .collections(&art)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.playlists`.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn playlists(&self, art: String) -> Result<String, CoreError> {
-        Ok(self.inner.playlists(&art).await?)
+        self.inner
+            .playlists(&art)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.playlistPage`.
     #[uniffi::method(async_runtime = "tokio")]

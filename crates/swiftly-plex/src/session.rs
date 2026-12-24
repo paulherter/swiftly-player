@@ -77,6 +77,12 @@ impl PlexSessionDetails {
         }
     }
 
+    /// Whether a stored `address` should be chosen anew before it is used: http and not on the home network. The server may
+    /// have https by now; every request carries the token.
+    pub fn on_public_http(&self, address: &str) -> bool {
+        !self.is_local && url::Url::parse(address).is_ok_and(|u| u.scheme() == "http")
+    }
+
     /// The same details after the client moved to another address (:49).
     pub fn moved(&self, connection: &PlexChosenConnection) -> Self {
         Self {

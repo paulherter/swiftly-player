@@ -21,8 +21,8 @@ import org.json.JSONObject
  * and turns the answers into Compose state.
  *
  * **Two ways, chosen at build time** (`FlavorSupport` in `src/play` and `src/direct`): Google Play
- * Billing in the Play build, the website in the direct APK. Nothing here
- * names either.
+ * Billing in the Play build; the direct APK sells nothing and only takes a key somebody already has.
+ * Nothing here names either.
  */
 class Support(private val app: SwiftlyApplication) {
     /** When this process started; the package asks for quiet in the first 60 seconds. */
@@ -65,6 +65,12 @@ class Support(private val app: SwiftlyApplication) {
     /** Whether "Support Swiftly" may show at all. False on a Play build without Play (no link then). */
     val available: Boolean get() = channel.available.value
 
+    /** The title of the entry in a build that sells nothing; null where the store sells. Such a build never asks for support. */
+    val keyEntry: String? get() = channel.keyEntry?.let { translated(it) }
+
+    /** The word on every button that leads from a locked look to the way of unlocking it. */
+    val joinTitle: String get() = keyEntry ?: translated("Unterstützer werden")
+
     private fun record(key: String): String = app.store.rememberValue(key).orEmpty()
 
     /** When the support began (the record's `since`, seconds), in milliseconds; null without one. */
@@ -85,12 +91,13 @@ class Support(private val app: SwiftlyApplication) {
             store(LAUNCHES, KernRules.supportCountLaunch(record(LAUNCHES)))
             app.rk.supportWatchBegin(record(USAGE))
         }.onFailure { log("start: $it") }
+        de.paulherter.swiftly.share.Share.start(app)
         channel.connect()
     }
 
     /** Whether the profile's welcome sheet may show now (the core's rule: from the 10th start, once). */
     fun profileIntroDue(shown: Boolean): Boolean =
-        runCatching { KernRules.supportProfileIntroDue(record(LAUNCHES), usedBeforeThisLaunch, isSupporter, shown) }.getOrDefault(false)
+        channel.keyEntry == null && runCatching { KernRules.supportProfileIntroDue(record(LAUNCHES), usedBeforeThisLaunch, isSupporter, shown) }.getOrDefault(false)
 
     /** Store counted watch time; `force` at the end of playback. Cheap when nothing is due. */
     fun watchSave(force: Boolean) {
@@ -100,14 +107,18 @@ class Support(private val app: SwiftlyApplication) {
 
     /** What the package decides right now. */
     fun decide(): SupportDecision = runCatching {
+        val asks = available && channel.keyEntry == null
         val o = JSONObject(KernRules.supportDecide(record(STATUS), record(USAGE), record(HISTORY),
             app.play.value != null, (SystemClock.elapsedRealtime() - launchedAt) / 1000.0, app.isTv,
             System.currentTimeMillis()))
-        SupportDecision(o.getBoolean("showsHeart") && available, o.getBoolean("showsCard") && available, o.getInt("watchedHours"))
-    }.getOrDefault(SupportDecision(false, false, 0))
+        SupportDecision(o.getBoolean("showsHeart") && asks, o.getBoolean("showsCard") && asks)
+    }.getOrDefault(SupportDecision(false, false))
 
     /** The rare notice at the top of Home is showing (set once the package says it is due; closed with its cross). */
     val noticeOpen = androidx.compose.runtime.mutableStateOf(false)
+
+    /** Home shows the notice: it is open, and nobody became a supporter meanwhile. */
+    val noticeShows: Boolean get() = noticeOpen.value && !isSupporter
 
     /** `shown`: the notice appeared, so the next one comes 60 days later at the earliest. */
     fun answer(kind: String) {
@@ -162,7 +173,7 @@ class Support(private val app: SwiftlyApplication) {
     }
 }
 
-data class SupportDecision(val showsHeart: Boolean, val showsCard: Boolean, val watchedHours: Int)
+data class SupportDecision(val showsHeart: Boolean, val showsCard: Boolean)
 
 /** `titleKey` is the German catalog key (`SupportCopy.tipCoffee` …). */
 data class SupportTipInfo(val productId: String, val titleKey: String, val emoji: String)
@@ -173,6 +184,9 @@ data class TipOffer(val productId: String, val price: String, val owned: Boolean
 /** A plan as the store sells it: `plan` is "monthly" or "lifetime". */
 data class PlanOffer(val productId: String, val plan: String, val price: String)
 
+/** A plan bought in the store as the store signs it: the proof of a purchase. */
+class StorePurchase(val json: String, val signature: String)
+
 /** TV panels: the ask, then the thanks. The direct build adds its own steps through `FlavorSupport`. */
 enum class TvSupportPanel { Ask, Thanks, Key }
 
@@ -180,16 +194,20 @@ enum class TvSupportPanel { Ask, Thanks, Key }
  * **What a build can do to say thanks.** Implemented per flavor (`FlavorSupport.channel`).
  *
  * Play: `available` only with a working Billing connection and known products; otherwise the entry
- * points stay hidden and nothing points elsewhere. Direct: always available, no offers.
+ * points stay hidden and nothing points elsewhere. Direct: always available, no offers, only `keyEntry`.
  */
 private val NoPricesProblem: State<Boolean> = androidx.compose.runtime.mutableStateOf(false)
 
 interface SupportChannel {
     val available: State<Boolean>
+    /** Catalogue key of the entry title in a build that sells nothing (the direct build); null where the store sells. */
+    val keyEntry: String? get() = null
     /** Priced tips, smallest first; empty in the direct build. */
     val offers: State<List<TipOffer>>
     /** The monthly and lifetime plans with prices; empty in the direct build. */
     val plans: State<List<PlanOffer>>
+    /** The plans this store account owns right now, the best one first; tips do not count. Empty in the direct build. */
+    val planPurchases: List<StorePurchase> get() = emptyList()
     /** Billing works but Play delivered no prices: the sheet shows a "prices unavailable" card instead of plans. */
     val pricesUnavailable: State<Boolean> get() = NoPricesProblem
     /** Asks the store again (on start and when the app returns to the front). */

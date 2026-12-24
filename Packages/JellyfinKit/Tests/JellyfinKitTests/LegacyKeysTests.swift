@@ -11,7 +11,7 @@ import Testing
 /// property renamed without a matching `CodingKeys` raw value fails here: the old key is
 /// dropped on decode, the new one appears on encode.
 ///
-/// `Werkzeuge/codable-keys-check.py` guards the same thing statically for every Codable type
+/// A static key check of the maintainers guards the same thing for every Codable type
 /// on all platforms; these tests prove it at runtime for the types the package persists or
 /// exchanges.
 @Suite struct LegacyKeysTests {

@@ -1,5 +1,5 @@
-//! Pointer interaction of the engine: hover, the three press styles, secondary click, cursor, tooltip, disabled and selected,
-//! wheel and keyboard scrolling, popover menus. Numbers are the Mac's (`swiftly_ui::feel`); goldens are written on first run
+//! Pointer interaction of the engine: hover, the press styles, secondary click, cursor, tooltip, disabled and selected,
+//! wheel and keyboard scrolling, popover menus. Numbers are the app's (`swiftly_ui::feel`); goldens are written on first run
 //! (`UPDATE_GOLDENS=1` rewrites them).
 
 use crate::common;
@@ -7,13 +7,15 @@ use crate::common;
 use common::check_golden;
 use swiftly_design::tokens::colour;
 use swiftly_layout::{Align, Alignment, Axis, EdgeInsets, Point, Rect};
+use swiftly_motion::catalogue::Id;
 use swiftly_render::{Color, QuadKind};
 use swiftly_ui::components::color;
+use swiftly_ui::feel;
 use swiftly_ui::popover::{
     Anchor, DISMISS, MenuController, MenuEntry, MenuItem, MenuKey, MenuOutcome,
 };
 use swiftly_ui::shortcuts::ScrollKey;
-use swiftly_ui::{Action, Cursor, Cx, Env, Idiom, Node, PressStyle, Ui, UiEvent};
+use swiftly_ui::{Action, Cursor, Cx, Env, Idiom, NavKey, Node, PressStyle, Ui, UiEvent};
 
 const CLEAR: Color = Color {
     r: 0.0627451,
@@ -50,7 +52,7 @@ fn view(scene: &Scene, env: &Env, cx: &Cx) -> Node {
     let items = vec![
         row(vec![
             block(120.0, 80.0, Some(raised))
-                .hover_scale(1.04)
+                .hover_scale(feel::HOVER_TILE_SCALE)
                 .on_hover("tile-hover")
                 .on_hover_rest("tile-rest")
                 .on_tap("tile")
@@ -71,7 +73,7 @@ fn view(scene: &Scene, env: &Env, cx: &Cx) -> Node {
                 .key("text"),
             block(120.0, 44.0, Some(raised))
                 .on_tap("off")
-                .hover_scale(1.04)
+                .hover_scale(feel::HOVER_TILE_SCALE)
                 .disabled(true)
                 .key("off"),
         ]),
@@ -155,36 +157,103 @@ fn menu_entries() -> Vec<MenuEntry> {
     ]
 }
 
+/// `swiftlyHoverGrow`: 1.025 (`SwiftlyTileTheme.padHoverScale`) with `SwiftlyMotion.standard`, a spring without overshoot.
 #[test]
-fn a_hovered_tile_grows_to_1_04_in_120_ms_ease_out_and_returns() {
+fn a_hovered_tile_grows_to_1_025_with_the_standard_spring_and_returns() {
+    let grow = Id::TileHover.curve();
     let mut u = ui();
     let _ = u.frame(0.0);
     u.pointer_move(50.0, 50.0, 0.0);
     let _ = u.frame(0.0);
-    let _ = u.frame(30.0);
-    let early = u.node_values("tile").unwrap().scale;
-    assert!(early > 1.0 && early < 1.04, "moving: {early}");
-    assert!(
-        early > 1.0 + 0.04 * 0.3,
-        "ease-out is ahead of linear at 30 ms: {early}"
-    );
-    let _ = u.frame(130.0);
-    assert!((u.node_values("tile").unwrap().scale - 1.04).abs() < 1e-6);
-    u.pointer_leave(200.0);
-    let _ = u.frame(200.0);
-    let _ = u.frame(330.0);
+    for ms in [30.0, 60.0, 120.0] {
+        let _ = u.frame(ms);
+        let scale = u.node_values("tile").unwrap().scale;
+        let want = 1.0 + 0.025 * grow.progress(ms / 1000.0);
+        assert!(scale > 1.0 && scale < 1.025, "moving: {scale}");
+        assert!((scale - want).abs() < 1e-6, "{ms} ms: {scale} vs {want}");
+    }
+    let _ = u.frame(500.0);
+    assert!((u.node_values("tile").unwrap().scale - 1.025).abs() < 1e-6);
+    u.pointer_leave(600.0);
+    let _ = u.frame(600.0);
+    let _ = u.frame(660.0);
+    let back = u.node_values("tile").unwrap().scale;
+    let want = 1.0 + 0.025 * grow.displacement(0.06);
+    assert!((back - want).abs() < 1e-6, "on its way back: {back}");
+    let _ = u.frame(1100.0);
     assert!((u.node_values("tile").unwrap().scale - 1.0).abs() < 1e-6);
     assert!(!u.needs_frame(), "idle again");
 }
 
+/// `SwiftlySwitcherPress(.scale)` (`Switcher.swift`): under the pointer the person stands at 1.06, held at 0.97 without the
+/// growth, released at 1.06 again; under Reduce Motion the size never changes.
 #[test]
-fn reduce_motion_makes_hover_linear_014() {
+fn a_held_stage_picture_lets_go_of_its_growth_and_takes_it_back() {
+    let scale_at = |reduce: bool| {
+        let mut env = Env::new(swiftly_layout::Size::new(200.0, 200.0), 1.0, Idiom::Desktop);
+        env.reduce_motion = reduce;
+        let mut u = Ui::new(
+            |_: &(), _: &Env, _: &Cx| {
+                block(100.0, 100.0, None)
+                    .on_tap("person")
+                    .press_style(PressStyle::Stage)
+                    .hover_scale(1.06)
+                    .key("person")
+                    .frame(Some(200.0), Some(200.0), Alignment::TOP_LEADING)
+            },
+            (),
+            env,
+            Cx::deterministic(),
+        );
+        let _ = u.frame(0.0);
+        let mut seen = Vec::new();
+        let mut rest = |u: &mut Ui<()>, t: f64| {
+            let _ = u.frame(t);
+            seen.push(u.node_values("person").unwrap().scale);
+        };
+        u.pointer_move(50.0, 50.0, 0.0);
+        rest(&mut u, 1000.0);
+        u.touch_down(50.0, 50.0, 1000.0);
+        rest(&mut u, 2000.0);
+        u.touch_up(50.0, 50.0, 2000.0);
+        rest(&mut u, 4000.0);
+        u.pointer_leave(4000.0);
+        rest(&mut u, 5000.0);
+        seen
+    };
+    for (reduce, want) in [(false, [1.06, 0.97, 1.06, 1.0]), (true, [1.0; 4])] {
+        for (got, want) in scale_at(reduce).into_iter().zip(want) {
+            assert!((got - want).abs() < 1e-3, "{reduce}: {got} vs {want}");
+        }
+    }
+}
+
+/// Under Reduce Motion nothing grows or shrinks (`SwiftlyHoverGrow`, `SwiftlyMotion.pressScale`); what still changes, a
+/// surface or an opacity, runs the design's ease-out over 0.14 s (`SwiftlyMotion.reducedFade`), 96.6 % done at half its time.
+#[test]
+fn reduce_motion_keeps_the_size_and_fades_in_014() {
     let mut u = ui_sized(640.0, 420.0, true);
     let _ = u.frame(0.0);
     u.pointer_move(50.0, 50.0, 0.0);
     let _ = u.frame(70.0);
-    let mid = u.node_values("tile").unwrap().scale;
-    assert!((mid - 1.02).abs() < 1e-3, "half of 0.14 s: {mid}");
+    let v = u.node_values("tile").unwrap();
+    assert_eq!(v.scale, 1.0, "a hovered tile keeps its size");
+    let lit = f64::from(v.highlight);
+    assert!((lit - 0.966).abs() < 1e-3, "half of 0.14 s: {lit}");
+    let _ = u.frame(141.0);
+    let v = u.node_values("tile").unwrap();
+    assert!((v.highlight - 1.0).abs() < 1e-6 && v.scale == 1.0);
+    // PressText comes back from 0.6 on the same curve.
+    u.touch_down(180.0, 125.0, 300.0);
+    let _ = u.frame(300.0);
+    assert!((u.node_values("text").unwrap().opacity - 0.6).abs() < 1e-9);
+    u.touch_up(180.0, 125.0, 400.0);
+    let _ = u.frame(400.0);
+    let _ = u.frame(470.0);
+    let back = u.node_values("text").unwrap().opacity;
+    assert!((back - (0.6 + 0.4 * 0.966)).abs() < 1e-3, "{back}");
+    let _ = u.frame(541.0);
+    assert_eq!(u.node_values("text").unwrap().opacity, 1.0);
 }
 
 #[test]
@@ -200,18 +269,18 @@ fn the_hover_surface_is_white_6_percent_and_follows_the_pointer() {
 }
 
 #[test]
-fn the_three_press_styles() {
+fn the_press_styles_of_buttons_text_and_rows() {
     let mut u = ui();
     let _ = u.frame(0.0);
-    // PressButton: 0.97 and 0.85 at once, released over 0.12 s.
+    // PressButton: 0.97 at once and no dimming (`State.pressedScale`, `pressedOpacity` 1), back with `motion.press`.
     u.touch_down(60.0, 130.0, 10.0);
     let _ = u.frame(10.0);
     let v = u.node_values("button").unwrap();
-    assert!((v.scale - 0.97).abs() < 1e-9 && (v.opacity - 0.85).abs() < 1e-9 && v.pressed);
+    assert!((v.scale - 0.97).abs() < 1e-9 && (v.opacity - 1.0).abs() < 1e-9 && v.pressed);
     u.touch_up(60.0, 130.0, 60.0);
     assert_eq!(u.take_events(), vec![UiEvent::Tap(Action::from("button"))]);
     let _ = u.frame(60.0);
-    let _ = u.frame(190.0);
+    let _ = u.frame(280.0);
     let v = u.node_values("button").unwrap();
     assert!((v.scale - 1.0).abs() < 1e-9 && (v.opacity - 1.0).abs() < 1e-9);
     // PressText: opacity 0.6, no scale.
@@ -221,15 +290,46 @@ fn the_three_press_styles() {
     assert!((v.scale - 1.0).abs() < 1e-9 && (v.opacity - 0.6).abs() < 1e-9);
     u.touch_up(180.0, 125.0, 320.0);
     let _ = u.take_events();
-    // PressRow: the white 6 % surface, no scale and no opacity change.
+    // PressRow: the surface of the pointer (white 6 %) 1.6 times as strong (`SwiftlyWashPressStyle.wash`), no scale and
+    // no opacity change; what is drawn on the row is lit no further than under the pointer.
     let _ = u.frame(500.0);
     u.touch_down(170.0, 25.0, 600.0);
     let on = px(&mut u, 600.0, 170, 25);
-    assert!((29..=32).contains(&on), "{on}");
+    assert!((37..=41).contains(&on), "16 + 239 x 0.096 = 39: {on}");
     let v = u.node_values("row").unwrap();
     assert!((v.scale - 1.0).abs() < 1e-9 && (v.opacity - 1.0).abs() < 1e-9);
+    assert!((v.highlight - 1.0).abs() < 1e-6, "{}", v.highlight);
     u.touch_up(170.0, 25.0, 650.0);
     assert_eq!(px(&mut u, 900.0, 170, 25), 16, "released");
+}
+
+/// A row of the sidebar shows the surface of the pointer while it is held, not a stronger one (`TabBar.swift`).
+#[test]
+fn a_held_sidebar_row_is_as_strong_as_under_the_pointer() {
+    let mut u = Ui::new(
+        |_: &(), _: &Env, _: &Cx| {
+            let row = block(200.0, 44.0, None)
+                .hover_area()
+                .press_style(PressStyle::Side)
+                .on_tap("side")
+                .key("side");
+            Node::zstack(Alignment::TOP_LEADING, vec![row])
+        },
+        (),
+        Env::new(swiftly_layout::Size::new(300.0, 100.0), 1.0, Idiom::Desktop),
+        Cx::deterministic(),
+    );
+    let _ = u.frame(0.0);
+    u.touch_down(20.0, 20.0, 10.0);
+    let list = u.frame(10.0);
+    let on = u.render(&list, CLEAR).pixel(100, 20)[0];
+    assert!((29..=32).contains(&on), "16 + 239 x 0.06 = 30: {on}");
+    let v = u.node_values("side").unwrap();
+    assert!((v.scale - 1.0).abs() < 1e-9 && (v.opacity - 1.0).abs() < 1e-9);
+    u.touch_up(20.0, 20.0, 60.0);
+    let list = u.frame(400.0);
+    let off = u.render(&list, CLEAR).pixel(100, 20)[0];
+    assert_eq!(off, 16, "released");
 }
 
 #[test]
@@ -344,7 +444,45 @@ fn a_secondary_click_reports_its_place_and_ignores_nodes_without_one() {
         }]
     );
     assert!(!u.secondary_click(50.0, 50.0, 20.0));
+    assert!(!u.secondary_at_focus(30.0), "no focus is shown");
     assert!(u.take_events().is_empty());
+}
+
+/// A tile's picture has the focus while the tile around it has the menu: the menu key finds it, at the picture.
+#[test]
+fn the_menu_key_takes_the_secondary_click_of_the_node_around_the_focus() {
+    let mut u = Ui::new(
+        |_: &(), _: &Env, _: &Cx| {
+            let pic = |k: &str| block(100.0, 60.0, None).focusable(k, None).key(k);
+            Node::hstack(
+                Align::Start,
+                Some(0.0),
+                vec![
+                    Node::vstack(Align::Start, Some(0.0), vec![pic("a")]).on_secondary("menu"),
+                    pic("b"),
+                ],
+            )
+        },
+        (),
+        Env::new(swiftly_layout::Size::new(400.0, 300.0), 1.0, Idiom::Desktop),
+        Cx::deterministic(),
+    );
+    let _ = u.frame(0.0);
+    let mut seen = Vec::new();
+    for i in 0..2 {
+        let now = 20.0 + f64::from(i) * 20.0;
+        let _ = u.nav_key(NavKey::Tab, true, now);
+        let _ = u.nav_key(NavKey::Tab, false, now + 8.0);
+        let _ = u.take_events();
+        let took = u.secondary_at_focus(now + 10.0);
+        let menu = u.take_events().iter().any(
+            |e| matches!(e, UiEvent::Secondary { action, .. } if *action == Action::from("menu")),
+        );
+        assert_eq!(took, menu);
+        seen.push(took);
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, [false, true], "only the picture inside the tile");
 }
 
 #[test]
@@ -462,6 +600,9 @@ fn a_popover_grows_out_of_its_corner_taps_choose_and_the_catcher_dismisses() {
     run(&mut u, 1000.0, 1100.0);
     let v1 = u.node_values("menu-panel").unwrap();
     assert!(v1.scale > 0.94 && v1.opacity > 0.3, "{v1:?}");
+    // `motion.menu` in a desktop window: response 0.16.
+    let want = Id::Menu.curve().progress(0.1);
+    assert!((v1.opacity - want).abs() < 0.01, "{v1:?} against {want}");
     run(&mut u, 1100.0, 1700.0);
     let v2 = u.node_values("menu-panel").unwrap();
     assert!((v2.scale - 1.0).abs() < 1e-3 && (v2.opacity - 1.0).abs() < 1e-3);
@@ -598,8 +739,7 @@ fn panel_quad(list: &swiftly_render::DrawList) -> Option<(f32, f32)> {
 }
 
 #[test]
-fn a_closing_menu_plays_the_leap_exit_and_is_gone_afterwards() {
-    use swiftly_motion::catalogue::Id;
+fn a_closing_menu_leaves_with_quick_and_is_gone_afterwards() {
     let mut u = ui_sized(800.0, 600.0, false);
     let _ = u.frame(0.0);
     let mut menu = MenuController::new();
@@ -613,18 +753,19 @@ fn a_closing_menu_plays_the_leap_exit_and_is_gone_afterwards() {
     run(&mut u, 0.0, 800.0);
     let (open_opacity, open_w) = panel_quad(&u.frame(800.0)).expect("the open menu is drawn");
     assert!((open_opacity - 1.0).abs() < 1e-3);
-    // Close: the panel does not vanish, it shrinks to 0.94 and fades out with the `leap` curve.
+    // Close: the panel does not vanish, it shrinks to 0.94 and fades out with
+    // `SwiftlyMotion.quick`, quicker than it came (`SwiftlyDesign/Parts/MenuHost.swift`).
     u.set_parts(Scene {
         menu: MenuController::new(),
     });
-    let leap = Id::Leap.curve();
+    let quick = Id::Float.curve();
     let mut worst: f32 = 0.0;
     let mut saw_ghost = false;
     for ms in (8..=200).step_by(8) {
         let list = u.frame(800.0 + f64::from(ms));
         if let Some((o, w)) = panel_quad(&list) {
             saw_ghost = true;
-            let want = leap.displacement(f64::from(ms) / 1000.0) as f32;
+            let want = quick.displacement(f64::from(ms) / 1000.0) as f32;
             worst = worst.max((o - want).abs());
             assert!(w <= open_w + 0.01, "the closing panel only shrinks");
         }
@@ -632,7 +773,7 @@ fn a_closing_menu_plays_the_leap_exit_and_is_gone_afterwards() {
     assert!(saw_ghost, "the panel stays drawn while it fades out");
     assert!(
         worst < 0.01,
-        "exit opacity follows the leap curve, off by {worst}"
+        "exit opacity follows the quick spring, off by {worst}"
     );
     run(&mut u, 1000.0, 1800.0);
     assert!(
@@ -665,7 +806,6 @@ fn reopening_a_menu_during_its_exit_takes_the_ghost_over() {
 
 #[test]
 fn a_context_menu_opens_at_once_and_fades_out_with_the_native_curve() {
-    use swiftly_motion::catalogue::Id;
     let mut u = ui_sized(800.0, 600.0, false);
     let _ = u.frame(0.0);
     let mut menu = MenuController::new();
@@ -696,4 +836,77 @@ fn a_context_menu_opens_at_once_and_fades_out_with_the_native_curve() {
         worst = worst.max((o - fade.displacement(f64::from(ms) / 1000.0) as f32).abs());
     }
     assert!(worst < 0.01, "fade off by {worst}");
+}
+
+/// The tip a node over a button has earned after a full second of rest.
+fn earned(button: impl Fn(&Cx) -> Node + 'static) -> Option<String> {
+    let mut u = Ui::new(
+        move |_: &(), _: &Env, cx: &Cx| {
+            Node::zstack(Alignment::TOP_LEADING, vec![button(cx).key("button")])
+        },
+        (),
+        Env::new(swiftly_layout::Size::new(300.0, 100.0), 1.0, Idiom::Desktop),
+        Cx::deterministic(),
+    );
+    let _ = u.frame(0.0);
+    u.pointer_move(10.0, 10.0, 0.0);
+    let _ = u.frame(1000.0);
+    u.visible_tooltip(1000.0).map(|(t, _)| t)
+}
+
+fn word(cx: &Cx, text: &str) -> Node {
+    Node::text(
+        cx,
+        text,
+        &swiftly_text::TextStyle::new(13.0, 500),
+        Color::WHITE,
+        Some(1),
+        swiftly_text::Align::Start,
+    )
+}
+
+/// A tip names a button that shows no word. A button that already says its name gets none, whatever the tip says; the name
+/// for assistive tools is not touched by that.
+#[test]
+fn a_tooltip_shows_only_on_a_button_without_a_visible_label() {
+    let glyph = || block(44.0, 44.0, Some(color(colour::RAISED)));
+    assert_eq!(
+        earned(move |_| glyph().tooltip("Zeit anpassen")).as_deref(),
+        Some("Zeit anpassen"),
+        "a glyph alone needs its name"
+    );
+    let pill = move |cx: &Cx| {
+        Node::hstack(
+            Align::Center,
+            Some(8.0),
+            vec![glyph(), word(cx, "Zeit anpassen")],
+        )
+    };
+    assert_eq!(earned(move |cx| pill(cx).tooltip("Zeit anpassen")), None);
+    assert_eq!(
+        earned(move |cx| pill(cx).tooltip("Zeit anpassen\u{1f}T")),
+        None,
+        "nor with its key"
+    );
+    // `.help` of the Mac's "Zum Kopieren klicken": it says what a click does, the visible word is not the button's name.
+    assert_eq!(
+        earned(move |cx| pill(cx).help("Zum Kopieren klicken")).as_deref(),
+        Some("Zum Kopieren klicken")
+    );
+}
+
+/// The click hid a tip and opened another page under the resting pointer: the new page's same tip stays away until the
+/// pointer left the button.
+#[test]
+fn a_tip_hidden_on_the_page_before_stays_hidden_until_the_pointer_leaves() {
+    let mut u = ui();
+    let _ = u.frame(0.0);
+    u.inherit_dismissed_tooltip(Some("Abspielen".into()));
+    u.pointer_move(250.0, 200.0, 0.0);
+    let _ = u.frame(900.0);
+    assert_eq!(u.visible_tooltip(900.0), None, "born hidden");
+    u.pointer_leave(1000.0);
+    u.pointer_move(250.0, 200.0, 1100.0);
+    let _ = u.frame(1700.0);
+    assert!(u.visible_tooltip(1700.0).is_some(), "earned again");
 }

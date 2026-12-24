@@ -59,8 +59,8 @@ public enum EmbyPaths {
 
 extension ServerKind {
 
-    /// **What the app offers on an Emby server**: only what was measured against Emby 4.10.2
-    /// (`Notizen/Mehrserver/EMBY.md`). Left out on purpose:
+    /// **What the app offers on an Emby server**: only what was measured against Emby 4.10.2.
+    /// Left out on purpose:
     /// - `quickConnect`: `QuickConnect/Enabled` is 404.
     /// - `syncPlay`: `SyncPlay/List` and `GetUtcTime` are 404.
     /// - `remoteControl`, `playOnOtherDevice`: the Jellyfin socket protocol and session

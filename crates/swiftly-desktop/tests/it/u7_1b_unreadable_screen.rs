@@ -5,7 +5,7 @@
 
 use swiftly_accounts::{Account, ServerBundles, add_account, bundle_storage_key, save_bundles};
 use swiftly_desktop::live::Core;
-use swiftly_desktop::login_screen::LoginScreen;
+use swiftly_desktop::login_screen::{LoginScreen, SignInLine};
 use swiftly_jellyfin::{ServerKind, Session};
 use swiftly_layout::Size;
 use swiftly_ui::{Cx, Env, Idiom};
@@ -28,13 +28,17 @@ fn a_broken_emby_bundle_is_told_and_listed() {
         let out = std::process::Command::new(std::env::current_exe().expect("exe"))
             .args([
                 "--exact",
-                "a_broken_emby_bundle_is_told_and_listed",
+                &swiftly_test_support::test_name(
+                    module_path!(),
+                    "a_broken_emby_bundle_is_told_and_listed",
+                ),
                 "--nocapture",
             ])
             .env("SWIFTLY_CONFIG_DIR", &dir)
             .output()
             .expect("child");
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         assert!(
             out.status.success(),
             "{}{}",
@@ -69,7 +73,11 @@ fn a_broken_emby_bundle_is_told_and_listed() {
         0,
     )
     .with_unreadable(
-        vec![("Emby".into(), "Neu anmelden nötig".into())],
+        vec![SignInLine {
+            key: "emby".into(),
+            name: "Emby".into(),
+            under: "Neu anmelden nötig".into(),
+        }],
         Some(notice.clone()),
     );
     let mut now = 0.0;

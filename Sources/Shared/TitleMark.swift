@@ -20,21 +20,25 @@ final class TitleLogoCache {
     private var empty: Set<URL> = []
     private var ongoing: [URL: Task<TitleLogo?, Never>] = [:]
 
-    func available(_ url: URL) -> TitleLogo? { known[url] }
+    /// The name without the token: a held address and the real one are the same logo.
+    private func name(_ url: URL) -> URL { URL(string: ImageKey.of(url)) ?? url }
+
+    func available(_ url: URL) -> TitleLogo? { known[name(url)] }
 
     func load(_ url: URL) async -> TitleLogo? {
-        if let present = known[url] { return present }
-        if empty.contains(url) { return nil }
-        if let run = ongoing[url] { return await run.value }
+        let name = name(url)
+        if let present = known[name] { return present }
+        if empty.contains(name) { return nil }
+        if let run = ongoing[name] { return await run.value }
         let run = Task<TitleLogo?, Never> {
-            guard let (data, answer) = try? await URLSession.shared.data(for: .withOwnHeaders(url)),
+            guard let (data, answer) = try? await URLSession.shared.data(for: .settled(url)),
                   (answer as? HTTPURLResponse)?.statusCode == 200 else { return nil }
             return await Task.detached(priority: .userInitiated) { Self.gauge(data) }.value
         }
-        ongoing[url] = run
+        ongoing[name] = run
         let result = await run.value
-        ongoing[url] = nil
-        if let result { known[url] = result } else { empty.insert(url) }
+        ongoing[name] = nil
+        if let result { known[name] = result } else { empty.insert(name) }
         return result
     }
 
@@ -72,7 +76,7 @@ final class TitleLogoCache {
 /// server has one, the logo.
 ///
 /// The logo is cropped to the text edge and sized to the same visual weight
-/// (`TitleMarksMetric`); mostly dark logos are shown as a light silhouette.
+/// (`TitleMarksMetric`); mostly dark logos are lifted to a light version (brightness, halo).
 /// Until cropping and measuring are done the text stays in place; if the fetch
 /// fails, it stays. Off: plain text, no fetch.
 ///
@@ -104,6 +108,8 @@ struct TitleMark: View {
     @Environment(\.arrivalFades) private var arrivalFades
     @State private var mark: TitleLogo?
     @State private var width: CGFloat = 0
+    /// The fetch for this logo is over (it came, or it did not): only then the text may stand in for it.
+    @State private var settled = false
 
     init(title: String, logo: URL?, row: CGFloat = 28, slot: Space = .page) {
         self.title = title
@@ -123,10 +129,11 @@ struct TitleMark: View {
                 .accessibilityAddTraits(.isHeader)
                 .task(id: logo) {
                     guard let logo else { return }
-                    if let present = TitleLogoCache.shared.available(logo) { mark = present; return }
+                    if let present = TitleLogoCache.shared.available(logo) { mark = present; settled = true; return }
                     mark = nil
+                    settled = false
                     let loaded = await TitleLogoCache.shared.load(logo)
-                    withAnimation(.arrival(arrivalFades)) { mark = loaded }
+                    withAnimation(.arrival(arrivalFades)) { mark = loaded; settled = true }
                 }
         }
     }
@@ -134,7 +141,9 @@ struct TitleMark: View {
     @ViewBuilder
     private var frameRect: some View {
         let content = ZStack(alignment: .leading) {
-            text.opacity(ready == nil ? 1 : 0)
+            // The text stays only as the fallback for a logo that does not come (or does not exist): while the logo is on its way
+            // the slot is empty (it keeps the text's size), so the text does not flash before the logo.
+            text.opacity(ready == nil && settled ? 1 : 0)
             if let ready {
                 drawing(ready.0, ready.1)
                     .transition(.opacity)
@@ -180,7 +189,10 @@ struct TitleMark: View {
         let image = Image(decorative: mark.image, scale: 1).resizable()
         Group {
             if mark.dark {
-                image.renderingMode(.template).foregroundStyle(Theme.font)
+                // **A dark logo is lifted, not turned into a white silhouette.** The silhouette threw away everything inside the
+                // logo (an opaque ground became a white block, inner detail was lost). Lifting the brightness keeps the drawing
+                // and its colours readable on the dark page; the soft halo separates the edge.
+                image.brightness(0.8).shadow(color: .white.opacity(0.25), radius: 4)
             } else {
                 image
             }

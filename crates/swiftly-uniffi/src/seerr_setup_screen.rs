@@ -11,8 +11,13 @@
 use std::sync::Arc;
 
 use swiftly_jellyfin::OwnHeader;
-use swiftly_seerr::{SeerrAccess, SeerrServerConfig, SignInKind, SignInMethod};
-use swiftly_vm::{SeerrSetupInfo, SeerrSetupVm, SetupEntry, SetupMethodRow, SetupPhase};
+use swiftly_seerr::{
+    MovedSessions, SeerrAccess, SeerrMode, SeerrServerConfig, SignInKind, SignInMethod,
+};
+use swiftly_vm::{
+    LinkState, SeerrLinkInfo, SeerrModeRow, SeerrSetupInfo, SeerrSetupVm, SetupEntry,
+    SetupMethodRow, SetupPhase,
+};
 
 use crate::error::CoreError;
 use crate::seerr::{JarAdapter, SeerrConnection, SeerrCookieJar, SeerrPasswordSource};
@@ -23,6 +28,71 @@ pub enum SignInMethod {
     Jellyfin,
     Local,
     Plex,
+}
+
+/// Who finds Seerr and signs in: `Auto` is the default.
+#[uniffi::remote(Enum)]
+pub enum SeerrMode {
+    Auto,
+    Manual,
+}
+
+#[uniffi::remote(Enum)]
+pub enum LinkState {
+    Detecting,
+    SignedIn,
+    Failed,
+    NeedsPassword,
+    NeedsAddress,
+    Unreachable,
+    Manual,
+}
+
+#[uniffi::remote(Record)]
+pub struct SeerrModeRow {
+    pub mode: SeerrMode,
+    pub title: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct SeerrLinkInfo {
+    pub asks_address: bool,
+    pub asks_password: bool,
+    pub state: LinkState,
+    pub mode: SeerrMode,
+    pub user: Option<String>,
+    pub status: String,
+    pub detail: Option<String>,
+    pub address: Option<String>,
+    pub modes: Vec<SeerrModeRow>,
+}
+
+/// What opens the settings page in a mode (`SeerrSetupScreen::start_linked`). No `Debug`: it carries the plex.tv token.
+#[derive(uniffi::Record, Clone)]
+pub struct SeerrLinkStart {
+    pub mode: SeerrMode,
+    /// Where the media server lives; Seerr is looked for next to it.
+    pub media_address: Option<String>,
+    pub is_admin: bool,
+    /// The setting `seerrServer`.
+    pub config: Option<String>,
+    /// The profile's stored session.
+    pub stored: Option<SeerrConnection>,
+    /// The media server account's name.
+    pub user: Option<String>,
+    pub plex_token: Option<String>,
+}
+
+/// The mode stored in the setting `seerrModus` (`None` or anything unknown: automatic).
+#[uniffi::export]
+pub fn seerr_mode_from_setting(value: Option<String>) -> SeerrMode {
+    SeerrMode::from_setting(value.as_deref())
+}
+
+/// The value to store for a mode.
+#[uniffi::export]
+pub fn seerr_mode_setting(mode: SeerrMode) -> String {
+    mode.setting().to_string()
 }
 
 #[uniffi::remote(Enum)]
@@ -62,12 +132,17 @@ pub struct SeerrSetupInfo {
     pub not_set_up: Option<String>,
     pub server_config: Option<String>,
     pub quick_connect_note: Option<String>,
+    pub forget_server_config: bool,
+    pub forget_session: bool,
+    pub moved: bool,
 }
 
 /// The Seerr sign-in and setup screen.
 #[derive(uniffi::Object)]
 pub struct SeerrSetupScreen {
     vm: SeerrSetupVm<CoreTransport, JarAdapter>,
+    /// What became of the http sessions of this run; every request of the core asks here.
+    moved: Arc<MovedSessions>,
 }
 
 impl SeerrSetupScreen {
@@ -77,7 +152,9 @@ impl SeerrSetupScreen {
         locale: &str,
     ) -> Arc<Self> {
         Arc::new(Self {
-            vm: SeerrSetupVm::new(transport, JarAdapter(jar), locale),
+            moved: Arc::clone(&transport.moved),
+            vm: SeerrSetupVm::new(transport.clone(), JarAdapter(jar), locale)
+                .with_sessions(Arc::clone(&transport.moved)),
         })
     }
 }
@@ -118,6 +195,62 @@ impl SeerrSetupScreen {
             })
             .await;
         // Seerr refused the stored password: delete it; the form shows and the next typed one is remembered.
+        if refused && let Some(store) = store {
+            store.forget();
+        }
+        Ok(())
+    }
+
+    /// What the settings page's status row and mode picker show; poll it after every await.
+    pub fn link(&self) -> SeerrLinkInfo {
+        self.vm.link_info()
+    }
+
+    /// Opens the settings page in a mode. Automatic: with no address set up for the server, Seerr is looked for
+    /// next to the media server (`media_address`) and, when found, handed back in `info().server_config` to
+    /// store per server; the media server account (`user` plus the password of `secret`) signs in by itself.
+    /// Manual: everyone may type the address and the login. Afterwards `link()` has the status. An http session that moved to
+    /// https here is followed by every screen of the core that was built with it; `info().moved` tells the host to keep the
+    /// new one without telling the settings sync.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn start_linked(
+        &self,
+        start: SeerrLinkStart,
+        secret: Option<Arc<dyn SeerrPasswordSource>>,
+    ) -> Result<(), CoreError> {
+        let SeerrLinkStart {
+            mode,
+            media_address,
+            is_admin,
+            config,
+            stored,
+            user,
+            plex_token,
+        } = start;
+        let config = config.and_then(|c| SeerrServerConfig::from_json(c.as_bytes()));
+        let stored = stored.map(|c| SeerrAccess::new(&c.address, &c.cookie, &c.headers));
+        let store = secret.clone();
+        let refused = self
+            .vm
+            .start_linked(
+                mode,
+                media_address.as_deref(),
+                is_admin,
+                config,
+                stored,
+                move || {
+                    if let (Some(user), Some(secret)) = (user, secret)
+                        && let Some(password) = secret.password()
+                    {
+                        return Some(SignInKind::Jellyfin { user, password });
+                    }
+                    plex_token.map(|token| SignInKind::Plex { token })
+                },
+            )
+            .await;
+        if let Some((old, end)) = self.vm.left() {
+            self.moved.keep(&old, &end);
+        }
         if refused && let Some(store) = store {
             store.forget();
         }

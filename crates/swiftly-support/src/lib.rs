@@ -6,10 +6,11 @@
 //!
 //! - [`look`], [`season`], [`try_on`], [`gift`], [`look_store`]: the look system.
 //! - [`support`], [`copy`]: status, usage, prompt rules, watch-time feed, German/English copy,
-//!   tips, product ids, supporter icons.
+//!   tips, product ids.
 //! - [`subtitle`]: `SubtitleLook`, its VLC options and the mpv mapping.
 //! - [`licenses`]: the typed `LICENSES/components.json`.
 
+pub mod base32;
 pub mod copy;
 pub mod crash_report;
 pub mod discord;
@@ -23,6 +24,7 @@ pub mod look_store;
 pub mod marks;
 pub mod season;
 pub mod subtitle;
+pub mod subtitle_box;
 pub mod support;
 #[cfg(feature = "supporter-key")]
 pub mod supporter_keeper;
@@ -31,7 +33,7 @@ pub mod supporter_key;
 pub mod time;
 pub mod try_on;
 
-pub use copy::{SupportCopy, SupportProductId, SupportTip, SupporterIcon};
+pub use copy::{SupportCopy, SupportProductId, SupportTip};
 pub use gift::{
     BatBlock, EffectContext, EffectPage, GiftContext, LookEffects, LookGift, LookProfileEntry,
 };

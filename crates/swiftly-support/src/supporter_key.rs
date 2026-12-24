@@ -9,6 +9,7 @@
 //! 0 to 48 bytes), then 64 bytes Ed25519 signature over "SS2" + everything before it.
 //! `SS1`: version (1), flags, app, issue day (2), order id (8), name, signature over "SS1" + payload.
 
+pub use crate::base32::decode as base32_decode;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 
 /// `SupporterKey.publicKeyBase64` (production). The Kotlin and Swift tests pin the same value.
@@ -40,6 +41,10 @@ pub enum Failure {
     BadName,
     UnknownPlan,
     Expired,
+    /// The key counts, but the disk is full: it could not be kept.
+    DiskFull,
+    /// The key counts, but it could not be kept.
+    NotSaved,
 }
 
 impl Failure {
@@ -60,6 +65,8 @@ impl Failure {
             Failure::BadName => "badName",
             Failure::UnknownPlan => "unknownPlan",
             Failure::Expired => "expired",
+            Failure::DiskFull => "diskFull",
+            Failure::NotSaved => "notSaved",
         }
     }
 }
@@ -240,31 +247,4 @@ fn signature_ok(signature: &[u8], message: &[u8], key: &[u8; 32]) -> bool {
         return false;
     };
     vk.verify(message, &sig).is_ok()
-}
-
-/// RFC 4648 Base32 without padding; skips dashes and whitespace, refuses non-zero trailing bits.
-pub fn base32_decode(text: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let (mut buffer, mut bits) = (0u32, 0u32);
-    for &b in text {
-        if matches!(b, b'-' | b' ' | b'\n' | b'\r' | b'\t') {
-            continue;
-        }
-        let value = match b.to_ascii_uppercase() {
-            u @ b'A'..=b'Z' => u - b'A',
-            u @ b'2'..=b'7' => u - b'2' + 26,
-            _ => return None,
-        } as u32;
-        buffer = (buffer << 5) | value;
-        bits += 5;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buffer >> bits) as u8);
-        }
-        buffer &= (1 << bits) - 1;
-    }
-    if bits >= 5 || buffer != 0 {
-        return None;
-    }
-    Some(out)
 }

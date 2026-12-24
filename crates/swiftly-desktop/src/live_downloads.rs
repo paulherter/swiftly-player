@@ -8,9 +8,9 @@ use crate::load_sheets::Look;
 use crate::load_sheets::Pictures;
 use crate::net_watch::{Pump, SystemWatcher};
 use crate::store::config_dir;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use swiftly_downloads::{
@@ -29,9 +29,14 @@ pub type Resolver = Arc<
         + Sync,
 >;
 
-/// The lookup of a title's subtitle files never reached the server (or got no usable answer).
+/// The lookup of a title's subtitle files brought no list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LookupFailed;
+pub enum LookupFailed {
+    /// The request did not reach the server.
+    Silent,
+    /// The server answered, but not with a list.
+    Refused,
+}
 
 /// The subtitle files of a finished title (id, media source, whether the file is a server-built copy): the server's
 /// numbering, the full address, the file ending and what the file is (language, title, flags). `Err` when the server
@@ -59,8 +64,95 @@ pub type SubtitleLister = Arc<
         + Sync,
 >;
 
+/// Counts the covers saved since the app started: a page that shows covers draws again when it moves.
+static COVERS_SAVED: AtomicU64 = AtomicU64::new(0);
+/// Covers being fetched right now.
+static COVERS_COMING: AtomicUsize = AtomicUsize::new(0);
+/// The longest one cover may take; the page keeps drawing only that long for it.
+const COVER_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How many covers have been saved so far (see [`save_cover`]).
+pub(crate) fn covers_saved() -> u64 {
+    COVERS_SAVED.load(Ordering::SeqCst)
+}
+
+/// Whether a cover is on its way.
+pub(crate) fn covers_coming() -> bool {
+    COVERS_COMING.load(Ordering::SeqCst) > 0
+}
+
+/// Saves a cover, whole or not at all (the page may read the folder at any moment), and tells the pages that show covers.
+pub(crate) fn save_cover(dir: &Path, name: &str, bytes: &[u8]) {
+    let _ = std::fs::create_dir_all(dir);
+    if swiftly_atomic::write(&dir.join(name), bytes).is_ok() {
+        COVERS_SAVED.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// What became of asking for one cover.
+#[derive(Debug, PartialEq, Eq)]
+enum CoverAnswer {
+    Saved,
+    /// The server says it has none (4xx).
+    Without,
+    /// No answer, or the server failed: worth asking again later.
+    Failed,
+}
+
+/// Fetches one cover into `dir`.
+async fn fetch_cover(http: &reqwest::Client, dir: &Path, name: &str, url: &str) -> CoverAnswer {
+    struct Coming;
+    impl Drop for Coming {
+        fn drop(&mut self) {
+            COVERS_COMING.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    COVERS_COMING.fetch_add(1, Ordering::SeqCst);
+    let _coming = Coming;
+    // A Plex address may still wait for the server to prove itself.
+    let real = match swiftly_images::Url::parse(url) {
+        Ok(url) => swiftly_vm::settled_picture(&url).await,
+        Err(_) => None,
+    };
+    let Some(url) = real else {
+        return CoverAnswer::Failed;
+    };
+    let answer = tokio::time::timeout(COVER_TIMEOUT, async {
+        let r = http.get(url).send().await?;
+        let status = r.status();
+        Ok::<_, reqwest::Error>((status, r.bytes().await?))
+    });
+    match answer.await {
+        Ok(Ok((status, bytes))) if status.is_success() => {
+            save_cover(dir, name, &bytes);
+            CoverAnswer::Saved
+        }
+        Ok(Ok((status, _))) if status.is_client_error() => CoverAnswer::Without,
+        _ => CoverAnswer::Failed,
+    }
+}
+
 /// How long a transfer may stay silent before it counts as failed.
 const STALL: Duration = Duration::from_secs(60);
+
+/// Fetches one small file whole. A server that says nothing for [`STALL`] counts as silent, so a lookup always ends.
+async fn fetch_whole(http: &reqwest::Client, address: &str) -> Result<Vec<u8>, LookupFailed> {
+    let mut answer = match tokio::time::timeout(STALL, http.get(address).send()).await {
+        Ok(Ok(answer)) => answer,
+        _ => return Err(LookupFailed::Silent),
+    };
+    if !answer.status().is_success() {
+        return Err(LookupFailed::Refused);
+    }
+    let mut body = Vec::new();
+    loop {
+        match tokio::time::timeout(STALL, answer.chunk()).await {
+            Ok(Ok(Some(piece))) => body.extend_from_slice(&piece),
+            Ok(Ok(None)) => return Ok(body),
+            _ => return Err(LookupFailed::Silent),
+        }
+    }
+}
 
 /// The folder of the downloaded files.
 pub fn downloads_dir() -> PathBuf {
@@ -72,6 +164,43 @@ struct Ctl {
     stop: AtomicBool,
     /// Set by a pause: the generation the resume data is reported under.
     resume_generation: Mutex<Option<i64>>,
+}
+
+/// The subtitle lookups of this engine, by title.
+#[derive(Default)]
+struct SubtitleDebts {
+    /// On their way: a second request for the same title is not sent.
+    asking: HashSet<String>,
+    /// Ended without an answer from the server (a refusal is an answer).
+    silent: HashSet<String>,
+}
+
+/// When an open engine asks again for what its finished titles still owe (F-432): once when a silent server is back, and
+/// by itself on the shared schedule while a lookup met silence, because on a page that asks nothing nobody notices the return.
+struct CatchUp {
+    returns: u64,
+    recovery: crate::library_screen::Recovery,
+}
+
+impl CatchUp {
+    /// How often the engine looks.
+    const EVERY: Duration = Duration::from_secs(1);
+
+    fn new(returns: u64) -> Self {
+        Self {
+            returns,
+            recovery: crate::library_screen::Recovery::default(),
+        }
+    }
+
+    /// Whether to ask now (`now` in ms). `returns`: [`crate::net::server_returns`].
+    fn due(&mut self, returns: u64, answer: crate::library_screen::Answer, now: f64) -> bool {
+        if std::mem::replace(&mut self.returns, returns) != returns {
+            self.recovery = crate::library_screen::Recovery::default();
+            return true;
+        }
+        self.recovery.retry_due(answer, now)
+    }
 }
 
 struct Inner {
@@ -87,6 +216,7 @@ struct Inner {
     /// any more, neither files nor `liste.json`.
     closed: AtomicBool,
     tasks: Mutex<HashMap<String, Arc<Ctl>>>,
+    debts: Mutex<SubtitleDebts>,
 }
 
 /// Transfers and file services of the downloads (a handle, cheap to clone).
@@ -215,32 +345,35 @@ impl Inner {
             item.source.clone(),
             item.streamed(),
         );
+        if !self.lock_debts().asking.insert(id.clone()) {
+            return;
+        }
         self.rt.spawn(async move {
             let files = match lister(id.clone(), source, converted).await {
                 Ok(files) => files,
-                Err(LookupFailed) => {
-                    // The server was not asked: the flag stays, the next catch-up asks again.
-                    me.engine(Intent::SubtitlesFetched { id, ok: false });
+                Err(failure) => {
+                    // No list: the flag stays, the next catch-up asks again.
+                    me.subtitles_ended(id, false, failure == LookupFailed::Silent);
                     return;
                 }
             };
             if files.is_empty() {
                 // The server answered: this title has none.
-                me.engine(Intent::SubtitlesFetched { id, ok: true });
+                me.subtitles_ended(id, true, false);
                 return;
             }
             let _ = std::fs::create_dir_all(&folder);
             let mut loaded = 0;
+            let mut silent = false;
             let mut metas = Vec::new();
             for (index, address, ext, meta) in &files {
-                let Ok(answer) = me.http.get(address).send().await else {
-                    continue;
-                };
-                if !answer.status().is_success() {
-                    continue;
-                }
-                let Ok(body) = answer.bytes().await else {
-                    continue;
+                let body = match fetch_whole(&me.http, address).await {
+                    Ok(body) => body,
+                    Err(LookupFailed::Silent) => {
+                        silent = true;
+                        continue;
+                    }
+                    Err(LookupFailed::Refused) => continue,
                 };
                 if !body.is_empty()
                     && std::fs::write(folder.join(format!("{index}.{ext}")), &body).is_ok()
@@ -251,11 +384,68 @@ impl Inner {
             }
             swiftly_vm::subtitle_sidecar::write(&folder, &metas);
             eprintln!("downloads: subtitles of {id}: {loaded} of {}", files.len());
-            me.engine(Intent::SubtitlesFetched {
-                id,
-                ok: loaded == files.len(),
-            });
+            me.subtitles_ended(id, loaded == files.len(), silent);
         });
+    }
+
+    /// The end of one lookup: `ok` when nothing is owed any more, `silent` when the server gave no answer.
+    fn subtitles_ended(&self, id: String, ok: bool, silent: bool) {
+        {
+            let mut debts = self.lock_debts();
+            debts.asking.remove(&id);
+            if silent {
+                debts.silent.insert(id.clone());
+            } else {
+                debts.silent.remove(&id);
+            }
+        }
+        self.engine(Intent::SubtitlesFetched { id, ok });
+    }
+
+    /// What the retry schedule needs to know: whether a title that is still here waits for a silent server.
+    fn subtitles_answer(&self) -> crate::library_screen::Answer {
+        use crate::library_screen::Answer;
+        let (silent, asking) = {
+            let debts = self.lock_debts();
+            (debts.silent.clone(), !debts.asking.is_empty())
+        };
+        let Some(vm) = self.vm() else {
+            return Answer::Settled;
+        };
+        if !silent
+            .iter()
+            .any(|id| vm.item(id).is_some_and(|i| i.subtitles_pending))
+        {
+            Answer::Settled
+        } else if asking {
+            Answer::Pending
+        } else {
+            Answer::Offline
+        }
+    }
+
+    /// Asks for owed subtitles as long as the engine is open (see [`CatchUp`]).
+    fn watch_debts(self: &Arc<Self>) {
+        let engine = Arc::downgrade(self);
+        let mut catch_up = CatchUp::new(crate::net::server_returns());
+        let began = Instant::now();
+        self.rt.spawn(async move {
+            loop {
+                tokio::time::sleep(CatchUp::EVERY).await;
+                let Some(me) = engine.upgrade() else { return };
+                if me.closed.load(Ordering::SeqCst) {
+                    return;
+                }
+                let now = began.elapsed().as_secs_f64() * 1000.0;
+                if catch_up.due(crate::net::server_returns(), me.subtitles_answer(), now) {
+                    me.engine(Intent::SectionsCatchUp);
+                }
+            }
+        });
+    }
+
+    fn lock_debts(&self) -> std::sync::MutexGuard<'_, SubtitleDebts> {
+        self.debts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock_tasks(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Ctl>>> {
@@ -422,16 +612,7 @@ impl Inner {
     fn fetch_image(self: &Arc<Self>, name: String, url: String) {
         let me = Arc::clone(self);
         self.rt.spawn(async move {
-            let Ok(r) = me.http.get(&url).send().await else {
-                return;
-            };
-            if !r.status().is_success() {
-                return;
-            }
-            if let Ok(bytes) = r.bytes().await {
-                let _ = std::fs::create_dir_all(&me.dir);
-                let _ = std::fs::write(me.dir.join(&name), &bytes);
-            }
+            let _ = fetch_cover(&me.http, &me.dir, &name, &url).await;
         });
     }
 
@@ -441,8 +622,10 @@ impl Inner {
         }
         let existing = read_list(&self.dir);
         let all = merge_for_write(existing, &self.account, items);
-        if let Ok(bytes) = encode_list(&all) {
-            let _ = swiftly_atomic::write(&self.list_path(), &bytes);
+        if let Ok(bytes) = encode_list(&all)
+            && let Err(e) = swiftly_atomic::write(&self.list_path(), &bytes)
+        {
+            crate::crash::note_error("download list write failed", &e.to_string());
         }
     }
 }
@@ -608,6 +791,7 @@ pub fn build_with(
         vm: Mutex::new(None),
         closed: AtomicBool::new(false),
         tasks: Mutex::new(HashMap::new()),
+        debts: Mutex::new(SubtitleDebts::default()),
     });
     // Exactly one engine per account and folder: an older one is retired before this one reads the list.
     all_engines().push(Arc::downgrade(&inner));
@@ -654,6 +838,7 @@ pub fn build_with(
     ] {
         let _ = vm.send(DownloadsIntent::Engine(Box::new(intent)));
     }
+    files.0.watch_debts();
     vm
 }
 
@@ -829,6 +1014,7 @@ pub fn shared(core: &Core, account: &AccountRef) -> DownloadsVm<Dyn> {
         && *k == key
     {
         catch_up_covers(core, account, vm);
+        catch_up_states(core, account, vm);
         return vm.clone();
     }
     // A switch of account retires the engine of the one before: its transfers stop and nothing of it writes again.
@@ -845,9 +1031,135 @@ pub fn shared(core: &Core, account: &AccountRef) -> DownloadsVm<Dyn> {
     );
     // The stored "Nur über WLAN" and "Nächste Folge laden" go to the engine (`AppModel.init` does this on the Mac).
     crate::settings_run::push_download_settings(&vm, &*core.settings);
+    // The watcher looks every few seconds; an app that starts without a network says so from the first page on.
+    let _ = Pump::new().poll(&SystemWatcher, &vm);
     catch_up_covers(core, account, &vm);
+    catch_up_states(core, account, &vm);
     *slot = Some((key, vm.clone()));
     vm
+}
+
+/// The engine of `account` when it already runs; this never opens one.
+fn running(account: &str) -> Option<DownloadsVm<Dyn>> {
+    let slot = SHARED.get()?.lock().unwrap_or_else(PoisonError::into_inner);
+    slot.as_ref()
+        .filter(|(key, _)| key == account)
+        .map(|(_, vm)| vm.clone())
+}
+
+/// What a series page shows of this device (`SeriesView.episodeRow`): no network at all, and the titles that lie here.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Device {
+    pub offline: bool,
+    pub done: HashSet<String>,
+    /// The finished downloads themselves, for a series page the server gives no episodes for.
+    pub loaded: Vec<DownloadItem>,
+    /// The folder with the pictures saved beside them.
+    pub covers: PathBuf,
+}
+
+impl Device {
+    /// Offline only the loaded episodes play: the row of any other one recedes and takes no click.
+    pub(crate) fn out_of_reach(&self, id: &str) -> bool {
+        self.offline && !self.done.contains(id)
+    }
+
+    /// The picture saved with the download `id`, cut to `space` pixels (`DownloadManager.image(for:)`).
+    pub(crate) fn picture(
+        &self,
+        cx: &swiftly_ui::Cx,
+        id: &str,
+        space: (u32, u32),
+    ) -> Option<swiftly_ui::ImageId> {
+        let item = self.loaded.iter().find(|i| i.id == id)?;
+        let file = DownloadItem::image_name(&item.account, id);
+        let stamp = file_stamp(&self.covers.join(&file))?;
+        saved_picture(cx, &self.covers, &file, stamp, space)
+    }
+}
+
+/// A number that moves whenever [`device`] may have a new answer.
+pub(crate) fn device_version(account: &str) -> u64 {
+    running(account).map_or(0, |vm| vm.version().wrapping_add(1))
+}
+
+/// [`Device`] for `account`. An account with downloads gets its engine here, as the Mac's app has one from its start: it
+/// also hears of a network that goes away. So does one that `may_load`: its page says "Du bist offline" too. For everyone
+/// else nothing is opened.
+pub(crate) fn device(core: &Core, account: &AccountRef, may_load: bool) -> Device {
+    engine_for(core, account, may_load).map_or_else(Device::default, |vm| {
+        let loaded: Vec<DownloadItem> = vm
+            .entries()
+            .into_iter()
+            .filter(|i| i.state == swiftly_downloads::DownloadState::Done)
+            .collect();
+        Device {
+            offline: vm.storage().offline,
+            done: loaded.iter().map(|i| i.id.clone()).collect(),
+            loaded,
+            covers: downloads_dir(),
+        }
+    })
+}
+
+/// The engine of `account`: the running one, or a new one when the account has downloads (or `may_load`).
+fn engine_for(core: &Core, account: &AccountRef, may_load: bool) -> Option<DownloadsVm<Dyn>> {
+    let key = account.key();
+    running(&key).or_else(|| {
+        let has_some = || read_list(&downloads_dir()).iter().any(|i| i.account == key);
+        (may_load || has_some()).then(|| shared(core, account))
+    })
+}
+
+/// The download of title `id` in whatever state it is (`DownloadManager.entries(for:)`), for the "Laden" field of its page.
+pub(crate) fn entry(core: &Core, account: &AccountRef, id: &str) -> Option<DownloadItem> {
+    engine_for(core, account, false)?.item(id)
+}
+
+/// What a press on a download's ring does (`ringTap`): loading pauses; waiting, paused and failed go on; a finished one stays.
+pub(crate) fn ring_press(state: swiftly_vm::RowState, id: &str) -> Option<DownloadsIntent> {
+    use swiftly_vm::RowState as S;
+    match state {
+        S::Loading => Some(DownloadsIntent::Pause(id.to_owned())),
+        S::Waiting | S::Paused | S::Failed => Some(DownloadsIntent::Resume(id.to_owned())),
+        S::Done => None,
+    }
+}
+
+/// A number that changes with the file: its length and the moment it was written.
+pub(crate) fn file_stamp(path: &Path) -> Option<u64> {
+    let m = std::fs::metadata(path).ok()?;
+    let at = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64);
+    Some(at.wrapping_mul(31).wrapping_add(m.len()))
+}
+
+/// The saved picture `file` in `dir`, cut to the shape of `space` in pixels and never squeezed into it. Decoded once and
+/// kept with the services (`Cx::kept`), for every page that shows it.
+pub(crate) fn saved_picture(
+    cx: &swiftly_ui::Cx,
+    dir: &Path,
+    file: &str,
+    stamp: u64,
+    space: (u32, u32),
+) -> Option<swiftly_ui::ImageId> {
+    let name = format!("{file}@{}x{}", space.0, space.1);
+    let known = cx.kept.borrow_mut().get(&name, stamp);
+    known.or_else(|| {
+        let bytes = std::fs::read(dir.join(file)).ok()?;
+        let whole = swiftly_images::decode::decode(&bytes, u32::MAX).ok()?;
+        let d = crate::hub::fit_fill(&whole, space.0, space.1);
+        cx.kept.borrow_mut().put(
+            &mut cx.images.borrow_mut(),
+            &name,
+            stamp,
+            (d.width, d.height),
+            &d.rgba,
+        )
+    })
 }
 
 /// The poster of title `id` as the Mac's fallback asks for it (`AppModel.posterURL(itemID:)`: the primary picture, 300 high,
@@ -856,10 +1168,9 @@ fn bare_poster_address<T: swiftly_net::HttpTransport + 'static>(
     server: &ServerClient<T>,
     id: &str,
 ) -> Option<String> {
-    use swiftly_images::{ImageAddress, ImageKind, ImageMetric, Url};
-    let token = server.current_session()?.access_token;
-    let base = Url::parse(&server.base_url()).ok()?;
-    ImageAddress::new(base, Some(token), server.kind())
+    use swiftly_images::{ImageKind, ImageMetric};
+    server
+        .image_addresses()?
         .construct(id, ImageKind::Poster, None, ImageMetric::AtMostHigh(300))
         .map(|u| u.to_string())
 }
@@ -888,7 +1199,7 @@ fn missing_covers(
 }
 
 /// Saves the online poster of every download that has no saved cover (see [`missing_covers`]), in the background. The page
-/// reads the file from disk, so the row shows the picture from the next look on, and offline from then on too.
+/// reads the file from disk, so the row shows the picture as soon as it is there, and offline from then on too.
 fn catch_up_covers(core: &Core, account: &AccountRef, vm: &DownloadsVm<Dyn>) {
     static ASKED: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
     let Ok(server) = core.server_for(account) else {
@@ -915,16 +1226,16 @@ fn catch_up_covers(core: &Core, account: &AccountRef, vm: &DownloadsVm<Dyn>) {
             .timeout(Duration::from_secs(60))
             .build()
             .unwrap_or_default();
+        let mut lost = false;
         for (name, url) in lacking {
-            let Ok(r) = http.get(&url).send().await else {
-                continue;
-            };
-            if !r.status().is_success() {
-                continue;
-            }
-            if let Ok(bytes) = r.bytes().await {
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = swiftly_atomic::write(&dir.join(&name), &bytes);
+            // One without an answer: the server is away, the others would only wait for it too.
+            lost = lost || fetch_cover(&http, &dir, &name, &url).await == CoverAnswer::Failed;
+            if lost {
+                // Asked again the next time the page opens, not only after a restart of the app.
+                asked
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&name);
             }
         }
     });
@@ -976,6 +1287,115 @@ pub fn finished(dir: &Path, account: &str, id: &str) -> Option<(DownloadItem, Pa
     })?;
     let path = dir.join(item.file_name());
     path.is_file().then_some((item, path))
+}
+
+/// Downloads whose file did not open: they stream from then on, until the app starts again (`playFailed`).
+static FILE_FAILED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Notes that the file of title `id` did not open.
+pub fn note_file_failed(id: &str) {
+    let mut all = FILE_FAILED.lock().unwrap_or_else(PoisonError::into_inner);
+    if !all.iter().any(|i| i == id) {
+        all.push(id.to_owned());
+    }
+}
+
+/// The finished download `id` of `account`, as long as its file has not failed to open.
+pub fn playable(dir: &Path, account: &str, id: &str) -> Option<(DownloadItem, PathBuf)> {
+    let failed = FILE_FAILED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|i| i == id);
+    (!failed).then(|| finished(dir, account, id)).flatten()
+}
+
+/// A title of `account` was played on this device up to `ticks`: its download keeps the position and the watched mark.
+pub fn remember_stop(account: &str, id: &str, ticks: i64) {
+    let slot = SHARED
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, vm)) = slot.as_ref().filter(|(key, _)| key == account) {
+        let vm = vm.clone();
+        drop(slot);
+        let _ = vm.send(DownloadsIntent::Engine(Box::new(
+            Intent::PlaybackRemembered {
+                id: id.to_owned(),
+                ticks,
+                now: now(),
+            },
+        )));
+        return;
+    }
+    // No engine runs for the account (Downloads was not opened yet): the list itself. The lock keeps one from starting.
+    let dir = downloads_dir();
+    let mut all = read_list(&dir);
+    let Some(item) = all.iter_mut().find(|i| i.account == account && i.id == id) else {
+        return;
+    };
+    *item = item.post_playback(ticks, now());
+    if let Ok(bytes) = encode_list(&all) {
+        let _ = swiftly_atomic::write(&dir.join("liste.json"), &bytes);
+    }
+}
+
+/// Brings the downloads up to date with the server (`AppModel.downloadsCatchUp`): first the kept stops go out, then the
+/// list takes over what the server says, then what was watched here and the server has not seen. Without an answer
+/// everything stays as it is.
+fn catch_up_states(core: &Core, account: &AccountRef, vm: &DownloadsVm<Dyn>) {
+    static LAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+    let ids: Vec<String> = vm.entries().iter().map(|e| e.id.clone()).collect();
+    if ids.is_empty() || core.is_scripted() {
+        return;
+    }
+    let key = account.key();
+    {
+        let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+        if last
+            .as_ref()
+            .is_some_and(|(k, at)| *k == key && at.elapsed() < Duration::from_secs(20))
+        {
+            return;
+        }
+        *last = Some((key.clone(), Instant::now()));
+    }
+    let Ok(server) = core.server_for(account) else {
+        return;
+    };
+    let (vm, settings) = (vm.clone(), Arc::clone(&core.settings));
+    core.spawn(async move {
+        crate::live_play::submit_pending(&server, &settings, &key).await;
+        let mut available = std::collections::HashSet::new();
+        let mut states = HashMap::new();
+        for piece in ids.chunks(100) {
+            let query = swiftly_jellyfin::ItemsQuery {
+                limit: i64::try_from(piece.len()).unwrap_or(100),
+                ids: piece.to_vec(),
+                ..swiftly_jellyfin::ItemsQuery::default()
+            };
+            let answer = match &server {
+                ServerClient::Jellyfin(c) => c.items(&query).await,
+                ServerClient::Plex(c) => MediaServer::items(&**c, &query).await,
+            };
+            let Ok(answer) = answer else { return };
+            for title in answer.items {
+                if let Some(data) = title.user_data {
+                    states.insert(title.id.clone(), data);
+                }
+                available.insert(title.id);
+            }
+        }
+        let unsent = vm.unreported_progress(&key, &states);
+        let _ = vm.send(DownloadsIntent::Engine(Box::new(Intent::ServerFollow {
+            available,
+            watch_state: states,
+        })));
+        for report in unsent {
+            crate::live_play::keep_stop(&settings, report);
+        }
+        crate::live_play::submit_pending(&server, &settings, &key).await;
+    });
 }
 
 // ---- the season sheet of a series ------------------------------------------------------------------------------------
@@ -1069,6 +1489,19 @@ pub struct SeasonRead {
     opened: bool,
 }
 
+/// Starts the read again when "Erneut versuchen" was pressed. The button shows as soon as the first season failed, while
+/// others are still on their way: the press waits for that read to end instead of getting lost.
+pub fn read_again(
+    d: &mut crate::downloads_screen::DownloadsScreen,
+    read: &mut Option<SeasonRead>,
+    ended: &mut Option<SeasonRead>,
+) {
+    if read.is_none() && d.take_season_retry() {
+        d.season_restarted();
+        *read = ended.take().map(SeasonRead::again);
+    }
+}
+
 impl SeasonRead {
     /// Starts reading the seasons of series `id` off-thread.
     pub fn start(
@@ -1106,6 +1539,15 @@ impl SeasonRead {
             answered: 0,
             opened: false,
         }
+    }
+
+    /// The same read once more for the sheet that is still open ("Erneut versuchen"): every season is asked for again.
+    #[must_use]
+    pub fn again(mut self) -> SeasonRead {
+        while self.rx.try_recv().is_ok() {}
+        self.requested.clear();
+        self.answered = 0;
+        self
     }
 
     /// Takes what has arrived. `sheet_open` and `pending` (`season_pending` flattened) are the Downloads page's state
@@ -1289,10 +1731,8 @@ fn picture_address<T: swiftly_net::HttpTransport + 'static>(
     item: &swiftly_model::Item,
     look: Look,
 ) -> Option<String> {
-    use swiftly_images::{ImageAddress, ImageKind, ImageMetric, ImageSelection, Url};
-    let token = server.current_session()?.access_token;
-    let base = Url::parse(&server.base_url()).ok()?;
-    let addresses = ImageAddress::new(base, Some(token), server.kind());
+    use swiftly_images::{ImageKind, ImageMetric, ImageSelection};
+    let addresses = server.image_addresses()?;
     match look {
         Look::Poster => ImageSelection::portrait(item, &addresses, 600),
         Look::Header => ImageSelection::header(item, &addresses, HEADER_PIXELS),
@@ -1448,6 +1888,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `SeriesView.episodeRow`: with a network every episode plays, without one only those that lie here.
+    #[test]
+    fn offline_only_the_loaded_episodes_are_in_reach() {
+        let done = HashSet::from(["e1".to_owned()]);
+        let online = Device {
+            offline: false,
+            done: done.clone(),
+            loaded: Vec::new(),
+            covers: PathBuf::new(),
+        };
+        assert!(!online.out_of_reach("e1") && !online.out_of_reach("e2"));
+        let offline = Device {
+            offline: true,
+            done,
+            loaded: Vec::new(),
+            covers: PathBuf::new(),
+        };
+        assert!(!offline.out_of_reach("e1"));
+        assert!(offline.out_of_reach("e2"));
+    }
+
+    /// The series page draws the picture saved beside a download, and only that title's own.
+    #[test]
+    fn a_downloaded_episode_shows_its_saved_picture() {
+        let dir = std::env::temp_dir().join(format!("swiftly-stills-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut file = Vec::new();
+        let mut e = png::Encoder::new(&mut file, 16, 9);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        let mut w = e.write_header().unwrap();
+        w.write_image_data(&[200u8; 16 * 9 * 4]).unwrap();
+        drop(w);
+        std::fs::write(dir.join(DownloadItem::image_name("acc", "e1")), file).unwrap();
+        let entry = |id: &str| DownloadItem::new(id, "acc", Art::Episode, "Folge", 1, 1.0);
+        let device = Device {
+            offline: true,
+            done: HashSet::from(["e1".to_owned(), "e2".to_owned()]),
+            loaded: vec![entry("e1"), entry("e2")],
+            covers: dir.clone(),
+        };
+        let cx = swiftly_ui::Cx::deterministic();
+        let first = device.picture(&cx, "e1", (148, 83));
+        assert!(first.is_some());
+        assert_eq!(device.picture(&cx, "e1", (148, 83)), first, "read once");
+        assert_eq!(device.picture(&cx, "e2", (148, 83)), None, "no file");
+        assert_eq!(device.picture(&cx, "e3", (148, 83)), None, "not loaded");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_film_request_carries_size_source_and_audio_of_the_live_item() {
         let item: swiftly_model::Item = serde_json::from_str(
@@ -1563,6 +2053,51 @@ mod tests {
         .unwrap();
     }
 
+    /// The server refuses the file at once: the Mac says so in its strip (`DownloadManager.immediateFailed`), here only the
+    /// row in Downloads told it. A title that had failed before is not announced again, and the watch ends after 4 s.
+    #[test]
+    fn a_start_that_fails_at_once_is_said_in_the_strip() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v.mkv", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let _ = s.read(&mut [0u8; 4096]);
+                let _ = s.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let (_rt, _dir, vm) = setup(url, "fails-at-once");
+        let failed = |v: &DownloadsVm<Dyn>| state(v) == Some(RowState::Failed);
+        let press = || {
+            crate::load_sheets::AddSheet::new(
+                "Film".into(),
+                vec![item("m1", 1000)],
+                HashMap::new(),
+                false,
+                Vec::new(),
+                None,
+                None,
+            )
+            .act("load.go", &vm)
+        };
+        let _ = crate::desk::take_hints();
+        assert_eq!(press(), Some(true));
+        assert!(crate::load_sheets::report_failed_starts(0.0) || failed(&vm));
+        wait(&vm, "the refusal", failed);
+        crate::load_sheets::report_failed_starts(100.0);
+        let said = crate::desk::take_hints();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("Der Download ist gescheitert. "));
+        assert!(
+            !crate::load_sheets::report_failed_starts(200.0),
+            "said once"
+        );
+        press();
+        assert!(!crate::load_sheets::report_failed_starts(300.0));
+        assert!(crate::desk::take_hints().is_empty());
+    }
+
     /// u2-15: starting a download is a click on the UI thread; the address lookup (Plex waits for the server) must not
     /// run there. The fake resolver is slow and refuses the UI thread the way the real Plex lookup does.
     #[test]
@@ -1589,6 +2124,16 @@ mod tests {
             "Start blocked the UI thread for {took:?}"
         );
         wait(&vm, "done", |v| state(v) == Some(RowState::Done));
+    }
+
+    #[test]
+    fn a_press_on_the_ring_pauses_resumes_or_leaves_a_finished_copy_alone() {
+        use DownloadsIntent as I;
+        assert!(matches!(ring_press(RowState::Loading, "m1"), Some(I::Pause(id)) if id == "m1"));
+        for state in [RowState::Waiting, RowState::Paused, RowState::Failed] {
+            assert!(matches!(ring_press(state, "m1"), Some(I::Resume(id)) if id == "m1"));
+        }
+        assert!(ring_press(RowState::Done, "m1").is_none());
     }
 
     fn state(vm: &DownloadsVm<Dyn>) -> Option<RowState> {
@@ -1661,6 +2206,22 @@ mod tests {
             "the pending subtitle fetch ran again"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-432: a return asks once whatever is owed; only silence asks by itself, after 3 s, then 6 s.
+    #[test]
+    fn owed_subtitles_are_asked_for_on_a_return_and_on_the_schedule() {
+        use crate::library_screen::Answer::{Offline, Settled};
+        let mut c = CatchUp::new(4);
+        assert!(!c.due(4, Settled, 0.0));
+        assert!(!c.due(4, Settled, 60_000.0), "nothing is owed");
+        assert!(c.due(5, Settled, 61_000.0), "the server is back");
+        assert!(!c.due(5, Settled, 62_000.0), "once");
+        assert!(!c.due(5, Offline, 63_000.0));
+        assert!(!c.due(5, Offline, 65_000.0));
+        assert!(c.due(5, Offline, 66_000.0));
+        assert!(!c.due(5, Offline, 71_000.0));
+        assert!(c.due(5, Offline, 72_000.0));
     }
 
     #[test]

@@ -14,6 +14,7 @@ final class FixtureServer: Sendable {
     private struct State {
         var seen: [Seen] = []
         var hold = false
+        var away = false
         var emptyLists = false
         var groups = "[]"
         var parked: [@Sendable () -> Void] = []
@@ -70,6 +71,10 @@ final class FixtureServer: Sendable {
     /// Plain item lists (no search, no ids) come back empty: a person or playlist without titles.
     func answerEmptyLists() { state.withLock { $0.emptyLists = true } }
 
+    /// The server is away: every connection breaks off without an answer, until `comeBack()`.
+    func goAway() { state.withLock { $0.away = true } }
+    func comeBack() { state.withLock { $0.away = false } }
+
     /// Answers wait until `release()`.
     func hold() { state.withLock { $0.hold = true } }
 
@@ -104,6 +109,7 @@ final class FixtureServer: Sendable {
     }
 
     private func respond(_ connection: NWConnection, head: String) {
+        if state.withLock({ $0.away }) { return connection.cancel() }
         let lines = head.components(separatedBy: "\r\n")
         let target = lines.first?.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
         let authorization =

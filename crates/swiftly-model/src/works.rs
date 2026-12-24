@@ -99,7 +99,7 @@ impl Items {
                 };
                 serial_numbers(
                     series_list.get(series),
-                    &format!("folge:{season}:{episode}"),
+                    &format!("episode:{season}:{episode}"),
                 )
             }
             _ => Vec::new(),

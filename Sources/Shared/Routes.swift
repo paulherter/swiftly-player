@@ -49,9 +49,12 @@ struct QuickConnectRoute: Hashable {}
 /// known server**; empty means "new server".
 ///
 /// `kind` is the kind of that known server, so the page needs no picker.
+///
+/// `user` is who was signed in there ("Neu anmelden nötig"); `nil` for a new account.
 struct ServerRoute: Hashable {
     var preset: URL?
     var kind: ServerKind?
+    var user: String?
 }
 
 
@@ -66,12 +69,6 @@ struct SubtitleLookRoute: Hashable {}
 /// does not. That was never visible until someone wants to jump there from
 /// a second place, because a built-in link belongs to the row it sits in.
 struct SeerrRoute: Hashable {}
-
-/// Profile > "Meine Anfragen": what the account asked Seerr for.
-struct SeerrRequestsRoute: Hashable {}
-
-/// Profile > "Meine Meldungen": the problems the account reported (the page comes with the administration slice).
-struct SeerrIssuesRoute: Hashable {}
 
 /// Profile > "Verwaltung" and the Home line "Wartet auf dich": requests and problems for those who may decide.
 struct SeerrAdminRoute: Hashable {}

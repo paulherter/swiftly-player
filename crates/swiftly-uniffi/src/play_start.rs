@@ -542,6 +542,20 @@ pub(crate) async fn play_plan(
     ))
 }
 
+/// What `Core::play_plan_only` asks for.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct PlanOnlyRequest {
+    pub item_id: String,
+    /// The version the user picked.
+    pub source_id: Option<String>,
+    /// The device decodes AV1 in hardware.
+    pub hardware_av1: bool,
+    pub max_bitrate: i64,
+    /// The track a running transcode must now show or drop (the `reloadForSubtitle` effect): the plan comes with it
+    /// burned in or out.
+    pub subtitle: Option<i64>,
+}
+
 /// The plan of a title alone (`AppModel.plan` / `JellyfinClient.playbackPlan`).
 #[derive(uniffi::Enum, Clone, Debug)]
 pub enum PlanOnly {
@@ -575,27 +589,22 @@ pub(crate) fn plan_ready(plan: &PlaybackPlan) -> PlanOnly {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // mirrors the exported method
 pub(crate) async fn play_plan_only(
     transport: &ForeignTransport,
     host: &Host,
     account: &AccountRef,
-    item_id: &str,
-    source_id: Option<&str>,
-    hardware_av1: bool,
-    max_bitrate: i64,
-    subtitle: Option<i64>,
+    request: &PlanOnlyRequest,
 ) -> Result<PlanOnly, CoreError> {
     let answer = swiftly_vm::play_plan_only(
         Arc::new(transport.clone()),
         host,
         account,
-        item_id,
+        &request.item_id,
         Flavour::Aether,
-        hardware_av1,
-        max_bitrate,
-        source_id,
-        subtitle,
+        request.hardware_av1,
+        request.max_bitrate,
+        request.source_id.as_deref(),
+        request.subtitle,
     )
     .await;
     Ok(match answer {

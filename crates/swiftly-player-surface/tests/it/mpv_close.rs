@@ -59,10 +59,10 @@ fn guarded(name: &str, body: impl FnOnce() + Send + 'static) {
     });
     if rx.recv_timeout(Duration::from_secs(20)).is_err() {
         // A body that panicked (a failed assert, a skip under SWIFTLY_REQUIRE=1) dropped the sender: show its own message, not a hang.
-        if handle.is_finished() {
-            if let Err(panic) = handle.join() {
-                std::panic::resume_unwind(panic);
-            }
+        if handle.is_finished()
+            && let Err(panic) = handle.join()
+        {
+            std::panic::resume_unwind(panic);
         }
         panic!("HANG in scenario {name_owned}");
     }
@@ -71,7 +71,7 @@ fn guarded(name: &str, body: impl FnOnce() + Send + 'static) {
 fn engine() -> Option<Arc<MpvEngine>> {
     match MpvEngine::new() {
         Ok(e) => Some(Arc::new(e)),
-        Err(m) => swiftly_test_support::skip!(None; format!("{m}")),
+        Err(m) => swiftly_test_support::skip!(None; m.to_string()),
     }
 }
 

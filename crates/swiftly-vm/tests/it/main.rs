@@ -2,7 +2,10 @@
 //! (`Werkzeuge/check-test-mods.py` fails on a file that is not listed here).
 
 mod common;
+#[path = "../../../swiftly-net/tests/it/local_services.rs"]
+mod local_services;
 mod u1_rig;
+mod update_profile_values;
 mod vod_rig;
 
 mod account_directory;
@@ -43,14 +46,18 @@ mod home_vm;
 mod home_vm_differential;
 mod home_waves;
 mod lean_tile_equality;
+mod legacy_audio_switch;
 mod legacy_page_failure;
 mod legacy_player_episodes;
 mod legacy_progress;
 mod legacy_pure;
+mod legacy_quality_limit;
 mod legacy_section_scope;
 mod legacy_seed;
+mod legacy_slab_badge;
 mod legacy_stops;
 mod legacy_switch;
+mod library_reload_long;
 mod library_vm;
 mod lifecycle_gate_cases;
 mod lifecycle_gate_live;
@@ -77,6 +84,7 @@ mod player_lock;
 mod player_start;
 mod player_vm;
 mod plex_legacy;
+mod plex_route;
 mod plex_vm;
 mod pv_secret_scope;
 mod pv_title_change_resets_engine;
@@ -85,6 +93,9 @@ mod reset_and_sign_out;
 mod search_vm;
 mod secrets;
 mod seerr_admin_io;
+mod seerr_counts;
+mod seerr_https;
+mod seerr_recent;
 mod seerr_report_io;
 mod seerr_request_post;
 mod seerr_requests_stash;
@@ -96,6 +107,9 @@ mod server_admin_vm;
 mod server_factory;
 mod settings_confirms;
 mod settings_effect;
+mod settings_features_order;
+mod settings_home_names;
+mod settings_swift_keys;
 mod settings_sync_footer;
 mod settings_sync_recorded;
 mod settings_tree_genres;

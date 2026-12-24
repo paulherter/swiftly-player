@@ -54,8 +54,12 @@ The binary is `target/release/swiftly-desktop`.
 ### Packages
 
 ```bash
-Werkzeuge/package-desktop.sh
+SWIFTLY_FINAL=1 Werkzeuge/package-desktop.sh   # the finished version
+SWIFTLY_BETA=9 Werkzeuge/package-desktop.sh    # beta 9 of it
 ```
+
+One of the two is required: a beta is packed as `<version>~beta9`, so that the
+finished version replaces it later.
 
 Run on Linux, it writes to `target/desktop-dist`:
 
@@ -102,8 +106,7 @@ xcodebuild -project Swiftly.xcodeproj -scheme Swiftly-iOS \
 
 The Apple player, AetherEngine, and its FFmpeg frameworks come in as Swift
 packages (`Packages/SwiftlyAether`) and are resolved by Xcode on the first
-build. The Swift package tests run with `cd Packages/JellyfinKit && swift test`,
-and `Werkzeuge/check.sh` runs them together with the Apple builds.
+build. The Swift package tests run with `cd Packages/JellyfinKit && swift test`.
 
 <br>
 

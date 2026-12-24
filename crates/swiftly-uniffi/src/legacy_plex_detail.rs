@@ -26,17 +26,23 @@ impl LegacyPlexDetail {
     /// `Kern.title`.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn title(&self, id: String) -> Result<String, CoreError> {
-        Ok(self.inner.title(&id).await?)
+        self.inner.title(&id).await.map_err(|e| CoreError::page(&e))
     }
     /// `Kern.series`.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn series(&self, id: String) -> Result<String, CoreError> {
-        Ok(self.inner.series(&id).await?)
+        self.inner
+            .series(&id)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.episodes`.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn episodes(&self, series: String, season: String) -> Result<String, CoreError> {
-        Ok(self.inner.episodes(&series, &season).await?)
+        self.inner
+            .episodes(&series, &season)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.playerEpisodes`: the player's episode strip, without placeholders for missing episodes.
     #[uniffi::method(async_runtime = "tokio")]
@@ -45,12 +51,18 @@ impl LegacyPlexDetail {
         series: String,
         season: String,
     ) -> Result<String, CoreError> {
-        Ok(self.inner.player_episodes(&series, &season).await?)
+        self.inner
+            .player_episodes(&series, &season)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.titleField`: similar titles and extras.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn title_field(&self, id: String) -> Result<String, CoreError> {
-        Ok(self.inner.title_field(&id).await?)
+        self.inner
+            .title_field(&id)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.trailers`.
     #[uniffi::method(async_runtime = "tokio")]
@@ -60,7 +72,10 @@ impl LegacyPlexDetail {
     /// `Kern.person`.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn person(&self, id: String) -> Result<String, CoreError> {
-        Ok(self.inner.person(&id).await?)
+        self.inner
+            .person(&id)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.episodeAfter`.
     #[uniffi::method(async_runtime = "tokio")]
@@ -107,12 +122,13 @@ impl LegacyPlexDetail {
         quality: String,
         audio_index: Option<i64>,
     ) -> Result<String, CoreError> {
-        Ok(self
-            .inner
+        self.inner
             .download_address(&id, source.as_deref(), &quality, audio_index)
-            .await?)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// The external subtitle files that go with a finished download: `[{"index","adresse","endung"}]`.
+    /// Empty text when the server could not be asked: the download stays open, never "this title has none" (`[]`).
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn download_subtitle_files(
         &self,
@@ -122,8 +138,9 @@ impl LegacyPlexDetail {
     ) -> Result<String, CoreError> {
         Ok(self
             .inner
-            .download_subtitle_files(&id, source.as_deref(), converted)
-            .await)
+            .download_subtitle_files_checked(&id, source.as_deref(), converted)
+            .await
+            .unwrap_or_default())
     }
     /// The stored segments for `DownloadsIntent::SectionsFetched`; `None` is no answer.
     #[uniffi::method(async_runtime = "tokio")]
@@ -181,7 +198,10 @@ impl LegacyPlexDetail {
         series: String,
         season: String,
     ) -> Result<String, CoreError> {
-        Ok(self.inner.load_selection_episodes(&series, &season).await?)
+        self.inner
+            .load_selection_episodes(&series, &season)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.downloadItem` for Plex: `[{"posten","bild","serienbild"}]`.
     #[uniffi::method(async_runtime = "tokio")]

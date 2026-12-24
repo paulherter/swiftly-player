@@ -9,20 +9,30 @@
 //! assert_eq!(ru.plural("%lld Folgen", 5, &[]), "5 эпизодов");
 //! ```
 
+// The generator, the checks and the source scanner belong to the `l10n` tool, which runs on a computer. The iPhone, iPad,
+// Apple TV and Mac (Catalyst counts as iOS) apps never call them, so their core is built without them and their word lists.
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 pub mod android;
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 pub mod apple;
 pub mod catalog;
 #[rustfmt::skip]
 mod catalog_data;
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 pub mod check;
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 pub mod codegen;
 pub mod error_text;
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 pub mod files;
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 pub mod fill;
 pub mod format;
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 pub mod lint;
 pub mod locale;
 pub mod plural;
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 pub mod source;
 pub mod update;
 pub mod version_number;
@@ -177,7 +187,14 @@ pub fn tr(key: &'static str) -> &'static str {
         }
     };
     if locale.language() == Locale::SOURCE_LANGUAGE {
-        return key;
+        // A key with a context suffix ("Anfragen (Bereich)") carries its own German text.
+        return match Catalog::builtin()
+            .get(key)
+            .and_then(|e| e.langs.iter().find(|(l, _)| *l == Locale::SOURCE_LANGUAGE))
+        {
+            Some((_, Text::Simple(text))) => text,
+            _ => key,
+        };
     }
     match Catalog::builtin().lookup(locale, key).text {
         Some(Text::Simple(text)) => text,

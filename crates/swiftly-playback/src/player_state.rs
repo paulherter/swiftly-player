@@ -22,13 +22,15 @@ use swiftly_livetv::LiveLostCause;
 use swiftly_model::MediaStream;
 use swiftly_rules::buffer_level::BufferLevel;
 use swiftly_rules::delay::Delay;
+use swiftly_rules::episodes_end;
 
+use crate::engine::Supply;
 use crate::engine::{
     AudioDelivery, Cue, CueBody, EngineEvent, EngineLoad, EngineState, EngineTrack,
     ExternalSubtitle, LiveLoad, PictureMode, PipCmd, PlaybackEngine, Rect, Route,
 };
 use crate::live_state::{LiveEvent, LivePlayback};
-use crate::track_mapping::SubtitleFile;
+use crate::track_mapping::{SubtitleFile, live_numbers};
 
 /// Seconds without a picture before the start counts as failed (AetherPlayerEngine.swift:191).
 /// The ONE start timeout of every host: Swift reads it as `PlayerStartTimeout.seconds` (Sources/Shared), pinned by a test below.
@@ -40,6 +42,16 @@ pub const START_THRESHOLD: f64 = 0.5;
 /// A clock this close to the engine's duration is the end of the file, even when the engine never reports `Ended`
 /// (AVPlayer's end notification does not always come; a tap on the centre button then did nothing).
 pub const END_REACHED_TOLERANCE: f64 = 0.25;
+/// Seconds of clock without a new picture (and with nothing ready) before the clock no longer counts.
+pub const PICTURE_GAP: f64 = 2.0;
+/// This little ahead of the clock is nothing.
+const NOTHING_AHEAD: f64 = 0.05;
+/// A clock this far past a jump's target runs.
+const CLOCK_STEP: f64 = 0.05;
+/// A clock this far past a jump's target played something there (an engine that cannot count its pictures).
+const JUMP_PLAYED: f64 = 0.25;
+/// A jump this close to the end aims at the end itself.
+const JUMP_END_MARGIN: f64 = 2.0;
 
 /// The speed while a hold on the picture runs (the "hold for 2x" gesture of every host).
 pub const HOLD_RATE: f32 = 2.0;
@@ -265,12 +277,37 @@ pub struct PlayerState {
     engine_subtitles: Vec<EngineTrack>,
     active_audio: Option<i64>,
     active_subtitle: Option<i64>,
+    /// A channel's tracks as `(server number, engine number)`, audio and subtitles; the engine lists above then carry the
+    /// server's numbers. Empty for films: every engine numbers those as the server does.
+    live_audio_numbers: Vec<(i64, i64)>,
+    live_subtitle_numbers: Vec<(i64, i64)>,
     cues: Vec<Cue>,
     route: Route,
     pip_possible: bool,
     pip_active: bool,
     /// `Some` while a live channel plays: no duration, no end, no resume.
     live: Option<LiveLoad>,
+    /// What the engine has to show ([`EngineEvent::Supply`]); all unknown until it says so.
+    supply: Supply,
+    /// A jump went out and no picture came since.
+    awaits_picture: bool,
+    /// Where the clock stood at the last new picture.
+    pictured_at: f64,
+    /// The clock runs without a picture: it counts neither as played nor as the end.
+    clock_empty: bool,
+    /// The target of a jump that landed in an engine that cannot count its pictures, until its clock moves on from there.
+    /// libmpv lands on a dead server too, and then says that the file is over.
+    landed: Option<f64>,
+    /// Where the title stood when such an engine sought without being asked, until its clock runs on from there. libmpv does
+    /// so when a jump finds no data: it seeks to the last frame and says its time is the full length, though nothing played
+    /// ("seeking to last frame"). It never does at the real end.
+    unasked: Option<f64>,
+    /// The time such a seek threw the clock to: nobody watched up to it.
+    thrown: Option<f64>,
+    /// The engine says the file is over, but the stream broke off ([`Self::ends_early`]): it waits like a stalled one.
+    cut_off: bool,
+    /// Where the title last really played: a jump alone does not move it, a new load of the same title neither.
+    seen: f64,
     /// The seekable live window `(start, end)` and the seconds behind live, from the last `Live` event.
     live_window: Option<LiveWindow>,
     live_playback: LivePlayback,
@@ -290,6 +327,40 @@ pub struct LiveWindow {
 fn finite_ok(seconds: f64) -> bool {
     seconds.is_finite() && seconds >= 0.0
 }
+
+/// Gives `tracks` and `active` the server's numbers and returns the pairs `(server, engine)`.
+fn renumber(
+    tracks: &mut [EngineTrack],
+    active: &mut Option<i64>,
+    streams: &[MediaStream],
+    kind: &str,
+) -> Vec<(i64, i64)> {
+    if !streams.iter().any(|s| s.type_.as_deref() == Some(kind)) {
+        return Vec::new();
+    }
+    let numbers = live_numbers(tracks, streams, kind);
+    let playing = tracks.iter().position(|t| Some(t.id) == *active);
+    let mut pairs = Vec::new();
+    for (track, number) in tracks.iter_mut().zip(numbers) {
+        if let Some(server) = number {
+            pairs.push((server, track.id));
+        }
+        track.id = number.unwrap_or(UNKNOWN_TRACK);
+    }
+    *active = active.map(|_| playing.map_or(UNKNOWN_TRACK, |p| tracks[p].id));
+    pairs
+}
+
+/// The engine's own number of a track the server counts as `server`.
+fn engine_number(pairs: &[(i64, i64)], server: i64) -> i64 {
+    pairs
+        .iter()
+        .find(|(s, _)| *s == server)
+        .map_or(server, |(_, e)| *e)
+}
+
+/// The number of an engine track of a channel that is none of the server's: no pick ever means it.
+const UNKNOWN_TRACK: i64 = i64::MIN;
 
 /// Whether an engine load error says the server no longer has the stream (HTTP 404 or 410).
 fn stale_stream(message: &str) -> bool {
@@ -333,11 +404,22 @@ impl PlayerState {
             engine_subtitles: Vec::new(),
             active_audio: None,
             active_subtitle: None,
+            live_audio_numbers: Vec::new(),
+            live_subtitle_numbers: Vec::new(),
             cues: Vec::new(),
             route: Route::Local,
             pip_possible: false,
             pip_active: false,
             live: None,
+            supply: Supply::default(),
+            awaits_picture: false,
+            pictured_at: 0.0,
+            clock_empty: false,
+            landed: None,
+            unasked: None,
+            thrown: None,
+            cut_off: false,
+            seen: 0.0,
             live_window: None,
             live_playback: LivePlayback::Tuning,
         }
@@ -391,7 +473,10 @@ impl PlayerState {
         if let Some(t) = self.seek_target {
             return t;
         }
-        if finite_ok(self.clock) {
+        if self.cut_off || self.thrown.is_some() {
+            return self.last_position;
+        }
+        if finite_ok(self.clock) && !self.clock_empty {
             self.clock
         } else {
             self.last_position
@@ -415,12 +500,150 @@ impl PlayerState {
         )
     }
 
-    /// The engine loads or seeks right now (its own state, not the screen's): a stall once the picture is there.
+    /// Whether the title is at its end, whichever way it was noticed.
+    pub fn is_ended(&self) -> bool {
+        self.ended
+    }
+
+    /// The length the title should have, whatever the engine says once it stopped: a conversion's own length only grows
+    /// while it arrives, so there the source's runtime counts.
+    pub fn known_length(&self) -> f64 {
+        let runtime = self.request.runtime;
+        if self.growing_duration && runtime.is_finite() && runtime > 0.0 {
+            return runtime;
+        }
+        crate::sections::SectionLogic::effective_duration(self.duration, runtime, false)
+    }
+
+    /// A jump landed on the end of the file: that is the end, an engine that starts over from there is not followed.
+    pub fn ends_at(&mut self, target: f64) {
+        if self.seek_target.is_none() && self.at_end(target) {
+            self.last_position = target;
+            self.ended = true;
+        }
+    }
+
+    /// The engine loads, seeks, waits for data or runs its clock without a picture (its own state, not the screen's): a
+    /// stall once the picture is there.
     pub fn engine_waits(&self) -> bool {
-        matches!(
-            self.engine_state,
-            EngineState::Loading | EngineState::Seeking
-        )
+        if self.cut_off {
+            return true;
+        }
+        match self.engine_state {
+            EngineState::Loading | EngineState::Seeking => true,
+            EngineState::Playing => self.supply.waiting || self.clock_empty,
+            _ => false,
+        }
+    }
+
+    /// Bytes read from the source so far, if the engine can tell.
+    pub fn bytes_read(&self) -> Option<u64> {
+        self.supply.bytes
+    }
+
+    /// The stream delivers no picture any more ([`swiftly_rules::stream_wait::gives_up`]): the engine rests and the title has
+    /// failed where the last picture or the last jump was, however close to the end that is.
+    pub fn give_up(&mut self) -> Vec<Command> {
+        let mut out = Vec::new();
+        if self.stopped || self.live() || self.ended {
+            return out;
+        }
+        out.push(Command::Pause);
+        self.run_changed(false, &mut out);
+        self.report_failure("no picture any more", &mut out);
+        out
+    }
+
+    /// An end the engine reports now would be a stream that broke off: the title stopped well before its known length, or
+    /// nothing played since the last jump. With `keep-open` libmpv sends no `end-file` and so no reason: a lost server and the
+    /// real end both arrive as `eof-reached`, only the place tells them apart.
+    pub fn ends_early(&self) -> bool {
+        let length = self.known_length();
+        // A jump of an engine that counts its pictures has its own rule ([`Self::jumped_into_nothing`]).
+        !self.live()
+            && self.picture_shown
+            && self.seek_target.is_none()
+            && !self.awaits_picture
+            && (episodes_end::cut_short(self.last_position, length)
+                || ((self.landed.is_some() || self.thrown.is_some())
+                    && self.last_position < length - JUMP_END_MARGIN))
+    }
+
+    /// The engine said `Ended` on a stream that broke off ([`Self::ends_early`]): the title is not over. It stands where it
+    /// was and waits, until [`Self::give_up`] or until the viewer plays or jumps, which opens it again there.
+    pub fn break_off(&mut self) -> Vec<Command> {
+        self.engine_state = EngineState::Ended;
+        let mut out = Vec::new();
+        if self.stopped {
+            return out;
+        }
+        self.run_changed(false, &mut out);
+        self.ended = false;
+        self.cut_off = true;
+        out.push(Command::Log(
+            "[Aether] ended early: the stream broke off".to_owned(),
+        ));
+        out
+    }
+
+    /// The last jump never brought a picture and did not aim at the end itself: whatever ends or fails now is no end.
+    fn jumped_into_nothing(&self) -> bool {
+        self.awaits_picture && self.last_position < self.known_length() - JUMP_END_MARGIN
+    }
+
+    /// Whether a clock at `position` has nothing to show: no picture since the last jump, or none for
+    /// [`PICTURE_GAP`] seconds, and nothing ready. A still picture with data ahead (a slide show, sound that runs on
+    /// after the video) is fine.
+    fn clock_is_empty(&self, position: f64) -> bool {
+        if self.live() || self.supply.pictures.is_none() || !self.picture_shown {
+            return false;
+        }
+        // The last moment of a title that played so far (sound that outlasts the video): nothing is ready because it is over.
+        if !self.clock_empty && !self.awaits_picture && self.at_end(position) {
+            return false;
+        }
+        let overdue = if self.awaits_picture {
+            position > self.last_position + CLOCK_STEP
+        } else {
+            position - self.pictured_at > PICTURE_GAP
+        };
+        overdue && self.supply.ahead.is_none_or(|a| a <= NOTHING_AHEAD)
+    }
+
+    /// Whether the clock at `position` only shows where the engine sought by itself ([`Self::unasked`]). A clock that runs, from
+    /// where the title stood or from the new place, counts again.
+    fn clock_is_thrown(&mut self, position: f64) -> bool {
+        if let Some(at) = self.thrown {
+            let runs = position > at + JUMP_PLAYED || position < at - JUMP_END_MARGIN;
+            if runs {
+                self.thrown = None;
+            }
+            return !runs;
+        }
+        let Some(from) = self.unasked else {
+            return false;
+        };
+        if position > from + JUMP_END_MARGIN {
+            self.thrown = Some(position);
+        }
+        if (position - from).abs() > JUMP_PLAYED {
+            self.unasked = None;
+        }
+        self.thrown.is_some()
+    }
+
+    fn supplied(&mut self, supply: Supply) {
+        let new = match (self.supply.pictures, supply.pictures) {
+            (Some(before), Some(now)) => now > before,
+            _ => false,
+        };
+        self.supply = supply;
+        // A picture drawn while the jump is still on its way belongs to the place before it.
+        if new && self.seek_target.is_none() {
+            self.awaits_picture = false;
+            self.clock_empty = false;
+            self.pictured_at = f64::NAN;
+        }
     }
 
     /// The last position the clock reported before a seek or a failure (`:301`).
@@ -431,6 +654,16 @@ impl PlayerState {
     /// Whether the start seek has landed (or there was none) (`:300`).
     pub fn start_settled(&self) -> bool {
         self.seek_target.is_none()
+    }
+
+    /// Where the title last really played.
+    pub fn seen(&self) -> f64 {
+        self.seen
+    }
+
+    /// The title stands somewhere it has shown nothing of: after a jump without a picture, or on a clock without one.
+    pub fn picture_missing(&self) -> bool {
+        !self.ended && (self.awaits_picture || self.clock_empty || self.cut_off)
     }
 
     /// Whether the first picture is there (`:61`).
@@ -537,7 +770,25 @@ impl PlayerState {
             return Vec::new();
         }
         let mut out = Vec::new();
+        if matches!(
+            event,
+            EngineEvent::State(EngineState::Playing | EngineState::Paused)
+        ) {
+            self.cut_off &= event != EngineEvent::State(EngineState::Playing);
+            // An engine that cannot count its pictures plays or pauses again with one.
+            self.awaits_picture &= self.supply.pictures.is_some();
+        }
         match event {
+            EngineEvent::State(EngineState::Seeking)
+                if self.supply.pictures.is_none() && self.seek_target.is_some() =>
+            {
+                self.awaits_picture = self.picture_shown;
+            }
+            EngineEvent::State(EngineState::Seeking)
+                if self.supply.pictures.is_none() && self.picture_shown && !self.live() =>
+            {
+                self.unasked.get_or_insert(self.last_position);
+            }
             EngineEvent::State(state) => match state {
                 EngineState::Playing => self.run_changed(true, &mut out),
                 EngineState::Paused => self.run_changed(false, &mut out),
@@ -547,6 +798,13 @@ impl PlayerState {
                     self.run_changed(false, &mut out);
                     out.push(Command::Log("[Aether] Live Ende".to_owned()));
                     out.push(Command::LiveLost(LiveLostCause::Ended));
+                }
+                EngineState::Ended if self.jumped_into_nothing() => {
+                    self.run_changed(false, &mut out);
+                    self.report_failure(
+                        "the stream ended without a picture after the jump",
+                        &mut out,
+                    );
                 }
                 EngineState::Ended => {
                     self.run_changed(false, &mut out);
@@ -558,6 +816,7 @@ impl PlayerState {
                 }
                 EngineState::Idle | EngineState::Loading | EngineState::Seeking => {}
             },
+            EngineEvent::Supply(supply) => self.supplied(supply),
             EngineEvent::FirstFrame => self.first_frame(&mut out),
             EngineEvent::Clock {
                 position,
@@ -565,7 +824,28 @@ impl PlayerState {
             } => {
                 self.clock = position;
                 self.source_time = source_time;
-                if finite_ok(position) && self.seek_target.is_none() && !self.ended {
+                if self.seek_target.is_none() {
+                    // The first clock after a picture is where that picture stood.
+                    if self.pictured_at.is_nan() {
+                        self.pictured_at = position;
+                    }
+                    self.clock_empty = finite_ok(position) && self.clock_is_empty(position);
+                }
+                if finite_ok(position)
+                    && self.seek_target.is_none()
+                    && !self.ended
+                    && !self.cut_off
+                    && !self.clock_empty
+                    && !self.clock_is_thrown(position)
+                {
+                    if self.landed.is_some_and(|at| position > at + JUMP_PLAYED) {
+                        self.landed = None;
+                    }
+                    if (!self.awaits_picture && self.landed.is_none())
+                        || self.supply.ahead.is_some_and(|a| a > NOTHING_AHEAD)
+                    {
+                        self.seen = position;
+                    }
                     self.last_position = position;
                     if self.at_end(position) {
                         self.mark_ended("Ende (Position)", &mut out);
@@ -585,6 +865,7 @@ impl PlayerState {
                 self.engine_subtitles = subtitles;
                 self.active_audio = active_audio;
                 self.active_subtitle = active_subtitle;
+                self.number_live_tracks();
                 self.check_tracks(&mut out);
             }
             EngineEvent::Cues(cues) => self.cues = cues,
@@ -665,6 +946,11 @@ impl PlayerState {
             EngineEvent::SeekLanded { target } => {
                 if self.seek_target == Some(target) {
                     self.seek_target = None;
+                    // An engine that cannot count its pictures lands with one.
+                    self.awaits_picture &= self.supply.pictures.is_some();
+                    self.landed =
+                        (self.picture_shown && self.supply.pictures.is_none()).then_some(target);
+                    self.pictured_at = target;
                 }
             }
         }
@@ -715,7 +1001,7 @@ impl PlayerState {
         self.hold = HoldBoost::Off;
         out.push(Command::SetRate(self.tempo));
         out.push(Command::Log(format!(
-            "[Player] Halten: aus, zurück auf {}x",
+            "[Player] hold: off, back to {}x",
             self.tempo
         )));
     }
@@ -732,7 +1018,7 @@ impl PlayerState {
         self.hold = HoldBoost::On;
         out.push(Command::SetRate(HOLD_RATE));
         out.push(Command::Log(format!(
-            "[Player] Halten: {HOLD_RATE}x an (gewählt {}x)",
+            "[Player] hold: {HOLD_RATE}x on (chosen {}x)",
             self.tempo
         )));
     }
@@ -779,7 +1065,7 @@ impl PlayerState {
         if self.live() {
             self.failure_reported = true;
             self.live_step(LiveEvent::Lost);
-            out.push(Command::Log(format!("[Aether] Live-Fehler: {reason}")));
+            out.push(Command::Log(format!("[Aether] live failure: {reason}")));
             out.push(Command::LiveLost(LiveLostCause::EngineError(
                 reason.to_owned(),
             )));
@@ -787,13 +1073,53 @@ impl PlayerState {
         }
         // A stream that died within the last seconds is the end of the film, not a failure.
         let duration = self.duration_seconds();
-        if duration > 0.0 && self.position() > duration - END_FAILURE_WINDOW {
+        if duration > 0.0
+            && self.position() > duration - END_FAILURE_WINDOW
+            && !self.jumped_into_nothing()
+            && !self.ends_early()
+        {
             self.ended = true;
             return;
         }
+        self.report_failure(reason, out);
+    }
+
+    /// Reports a failure once.
+    fn report_failure(&mut self, reason: &str, out: &mut Vec<Command>) {
+        if self.failure_reported {
+            return;
+        }
         self.failure_reported = true;
-        out.push(Command::Log(format!("[Aether] Fehler: {reason}")));
+        out.push(Command::Log(format!("[Aether] failure: {reason}")));
         out.push(Command::Failed(reason.to_owned()));
+    }
+
+    /// A channel: the engine's lists get the server's numbers (what the menu shows and a pick sends), and the way back is
+    /// kept. Without server streams of a kind the engine's own numbers stay.
+    fn number_live_tracks(&mut self) {
+        if !self.live() {
+            return;
+        }
+        self.live_audio_numbers = renumber(
+            &mut self.engine_audio,
+            &mut self.active_audio,
+            &self.request.streams,
+            // l10n:keep (Jellyfin stream type, compared with the server's field)
+            "Audio",
+        );
+        self.live_subtitle_numbers = renumber(
+            &mut self.engine_subtitles,
+            &mut self.active_subtitle,
+            &self.request.streams,
+            "Subtitle",
+        );
+        // The menu marks what plays until the person picks.
+        if self.audio_index.is_none()
+            && let Some(playing) = self.active_audio.filter(|i| *i != UNKNOWN_TRACK)
+        {
+            self.audio_index = Some(playing);
+            self.audio_applied = Some(playing);
+        }
     }
 
     /// Hands the wanted tracks to the engine once its own lists are there, and only if the engine
@@ -813,11 +1139,16 @@ impl PlayerState {
             self.audio_applied = Some(want);
             if self.engine_audio.iter().any(|t| t.id == want) {
                 if self.active_audio != Some(want) {
-                    out.push(Command::SelectAudio(want));
+                    out.push(Command::SelectAudio(engine_number(
+                        &self.live_audio_numbers,
+                        want,
+                    )));
+                    // The engine may list its tracks anew only later: a pick back to the first sound still goes out.
+                    self.active_audio = Some(want);
                 }
             } else {
                 out.push(Command::Log(format!(
-                    "[Aether] Tonspur {want} nicht in der Liste der Engine"
+                    "[Aether] audio track {want} is not in the list of the engine"
                 )));
             }
         }
@@ -836,7 +1167,10 @@ impl PlayerState {
             if self.engine_subtitles.iter().any(|t| t.id == wanted) {
                 self.subtitle_applied = Some(self.subtitle_index);
                 self.handed_over_subtitle = None;
-                out.push(Command::SelectSubtitle(wanted));
+                out.push(Command::SelectSubtitle(engine_number(
+                    &self.live_subtitle_numbers,
+                    wanted,
+                )));
             } else if self.pick_grace && self.external_track_ids.contains_key(&self.subtitle_index)
             {
                 self.pick_grace = false;
@@ -850,9 +1184,16 @@ impl PlayerState {
                 self.handed_over_subtitle = Some(self.subtitle_index);
                 // Same as above: a pick without a track in the engine leaves nothing drawn.
                 self.clear_drawn_subtitle(out);
-                out.push(Command::HandOver {
-                    subtitle: self.subtitle_index,
-                    reason: format!("Untertitel {} nicht in der Engine", self.subtitle_index),
+                let reason = format!("subtitle {} is not in the engine", self.subtitle_index);
+                // Nobody takes a channel over: the running picture would only go behind the loading screen for a moment.
+                // The wish stays, so a later track list still selects it.
+                out.push(if self.live() {
+                    Command::Log(format!("[Aether] {reason}"))
+                } else {
+                    Command::HandOver {
+                        subtitle: self.subtitle_index,
+                        reason,
+                    }
                 });
             }
         } else if self.subtitle_applied != Some(-1) {
@@ -906,8 +1247,18 @@ impl PlayerState {
         };
         let mut streams = std::mem::take(&mut self.request.streams);
         if want_audio {
-            // l10n:keep (Jellyfin stream type)
-            streams.extend(self.engine_audio.iter().map(|t| entry(t, "Audio")));
+            streams.extend(self.engine_audio.iter().map(|t| {
+                // l10n:keep (Jellyfin stream type)
+                let mut s = entry(t, "Audio");
+                // The server leaves the language of such a track out, so its line starts with the codec (F-431).
+                if s.language
+                    .as_deref()
+                    .is_some_and(crate::track_label::is_undetermined)
+                {
+                    s.language = None;
+                }
+                s
+            }));
         }
         if want_subtitles {
             streams.extend(self.engine_subtitles.iter().map(|t| entry(t, "Subtitle")));
@@ -930,7 +1281,7 @@ impl PlayerState {
             subtitle: Some(self.subtitle_index),
         }));
         out.push(Command::Log(format!(
-            "[Aether] Datei ohne Beschreibung: {} Töne, {} Untertitel {}",
+            "[Aether] file without a description: {} audio tracks, {} subtitles {}",
             if want_audio {
                 self.engine_audio.len()
             } else {
@@ -962,11 +1313,17 @@ impl PlayerState {
             Intent::Start(start) => self.load(start, &mut out),
             Intent::Seek(seconds) => {
                 let target = seconds.max(0.0);
-                if self.ended {
+                if self.ended || self.cut_off {
                     self.load(target, &mut out);
                 } else {
+                    self.landed = None;
+                    self.unasked = None;
+                    self.thrown = None;
                     self.seek_target = Some(target);
                     self.last_position = target;
+                    // An engine that cannot count its pictures says itself that it moves (`Seeking`).
+                    self.awaits_picture = self.picture_shown && self.supply.pictures.is_some();
+                    self.clock_empty = false;
                     out.push(Command::Seek(target));
                 }
             }
@@ -982,6 +1339,8 @@ impl PlayerState {
             Intent::Resume => {
                 if self.ended {
                     self.load(0.0, &mut out);
+                } else if self.cut_off {
+                    self.load(self.last_position, &mut out);
                 } else {
                     out.push(Command::Play);
                 }
@@ -1086,6 +1445,9 @@ impl PlayerState {
         // A start that is negative or not a number (a damaged resume point) means the beginning.
         let start = if finite_ok(start) { start } else { 0.0 };
         self.attempt += 1;
+        if self.attempt == 1 {
+            self.seen = start;
+        }
         self.ended = false;
         self.picture_shown = false;
         self.last_position = if self.live() { 0.0 } else { start };
@@ -1096,6 +1458,14 @@ impl PlayerState {
         self.handed_over_subtitle = None;
         self.pick_cleared = false;
         self.failure_reported = false;
+        self.supply = Supply::default();
+        self.awaits_picture = false;
+        self.pictured_at = start;
+        self.clock_empty = false;
+        self.landed = None;
+        self.unasked = None;
+        self.thrown = None;
+        self.cut_off = false;
         self.seek_target = (start > START_THRESHOLD && !self.live()).then_some(start);
         out.push(Command::ArmStartWatchdog {
             attempt: self.attempt,
@@ -1150,7 +1520,8 @@ impl PlayerState {
                 // l10n:keep (Jellyfin stream type)
                 .any(|s| s.type_.as_deref() == Some("Audio") && s.index == Some(*want))
         });
-        self.audio_applied = first_audio;
+        // EngineLoad carries the preference. Confirm it against the engine's first audio track list.
+        self.audio_applied = None;
         out.push(Command::Load(EngineLoad {
             url: self.request.url.clone(),
             headers: self.request.headers.clone(),
@@ -1392,6 +1763,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn start_corrects_the_engine_default_once() {
+        let mut s = state();
+        s.intent(Intent::Start(0.0));
+
+        assert!(
+            s.apply(tracks_event(Some(1), None))
+                .contains(&Command::SelectAudio(2))
+        );
+        assert!(
+            !s.apply(tracks_event(Some(1), None))
+                .contains(&Command::SelectAudio(2))
+        );
+    }
+
     /// Audio switch with the lists present selects once.
     #[test]
     fn audio_switch_selects_once() {
@@ -1614,6 +2000,52 @@ mod tests {
         assert_eq!(of("Audio"), [Some(1), Some(2)]);
         assert_eq!(of("Subtitle"), [Some(3)], "the stored subtitles stay");
         assert_eq!(s.audio_index(), Some(1));
+    }
+
+    /// F-431: the engine says "und" where the server says nothing about a sound track's language. Without the server the line
+    /// reads the same as with it; a known language stays, and so does the word that is all a subtitle line would have.
+    #[test]
+    fn a_file_track_without_a_language_is_named_as_the_server_names_it() {
+        let named = |id: i64, language: &str, channels: i64| EngineTrack {
+            codec: "aac".into(),
+            language: Some(language.into()),
+            channels,
+            ..track(id)
+        };
+        let mut req = request(vec![]);
+        req.item_id = String::new();
+        req.streams = vec![];
+        let mut s = PlayerState::new(req, None, -1);
+        s.intent(Intent::Start(0.0));
+        s.apply(EngineEvent::Tracks {
+            audio: vec![named(1, "und", 1), named(2, "ger", 2)],
+            subtitles: vec![named(3, "und", 0)],
+            active_audio: None,
+            active_subtitle: None,
+        });
+        let words = crate::track_label::tests::Names("de");
+        let labels: Vec<_> = s
+            .streams()
+            .iter()
+            .filter(|m| m.type_.as_deref() == Some("Audio"))
+            .map(|m| {
+                crate::track_label::audio(
+                    m.language.as_deref(),
+                    m.codec.as_deref(),
+                    m.channels,
+                    &words,
+                )
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                Some("AAC · Mono".to_owned()),
+                Some("Deutsch · AAC · Stereo".to_owned())
+            ]
+        );
+        let subtitle = s.streams().iter().find(|m| m.index == Some(3));
+        assert_eq!(subtitle.and_then(|m| m.language.as_deref()), Some("und"));
     }
 
     /// The engine lists its subtitles late (external ones are added after the file loaded): a

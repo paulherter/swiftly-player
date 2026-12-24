@@ -13,7 +13,7 @@ subset at 19 and the per-server subset at 3). Key families (not in `ALL`): `sort
 - `support.status`, `support.usage`, `support.promptHistory`: JSON, but whether `Data` or `String` is not
   documented. Typed as bytes; a stored string reads as its UTF-8 bytes (and `String` keys read UTF-8
   `Data`), so either way works.
-- `support.key`, `support.keyChecked`, `support.plan`, `support.appIcon`: read as strings; the stored type of
+- `support.key`, `support.keyChecked`, `support.plan`: read as strings; the stored type of
   `keyChecked` (date? flag?) is not documented.
 - `nachmeldungen`, `letzterServer`: Data, semantics not documented.
   Kept as `Option<bool>`; probably a stale name.

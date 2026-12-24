@@ -44,6 +44,18 @@ public struct LookSeason: Sendable, Hashable {
 
     public var crossesNewYear: Bool { to < from }
 
+    /// The last day ("2 Nov", "15. Jan") for the sentence "Gilt bis %@.": the short month brings its own full stop in some
+    /// languages (German, Russian), and the sentence ends with one, so the date gives its own away.
+    public func lastDay(now: Date, calendar: Calendar = .current, locale: Locale = .autoupdatingCurrent) -> String {
+        var year = calendar.component(.year, from: now)
+        if crossesNewYear, calendar.component(.month, from: now) >= from.month { year += 1 }
+        let date = calendar.date(from: DateComponents(year: year, month: to.month, day: to.day)) ?? now
+        var style = Date.FormatStyle.dateTime.day().month(.abbreviated).locale(locale)
+        style.timeZone = calendar.timeZone
+        let text = date.formatted(style)
+        return text.hasSuffix(".") ? String(text.dropLast()) : text
+    }
+
     public func isActive(at date: Date, calendar: Calendar = .current) -> Bool {
         let parts = calendar.dateComponents([.month, .day], from: date)
         let today = MonthDay(month: parts.month ?? 1, day: parts.day ?? 1)

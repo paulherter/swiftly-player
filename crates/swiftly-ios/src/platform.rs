@@ -26,7 +26,8 @@ mod http_wire;
 pub struct Platform {
     /// Passed to every callback.
     pub ctx: *mut c_void,
-    /// One complete HTTP exchange: method, url, header lines `name: value\n`, body, timeout ms (0 = default). Returns
+    /// One complete HTTP exchange: method, url, header lines `name: value\n`, body, timeout ms (0 = default), what may be
+    /// done with a redirect ([`redirect_rule`]). Returns
     /// the answer in the wire format of `http_wire` and its length in `out_len`, or null.
     pub http: extern "C" fn(
         *mut c_void,
@@ -35,6 +36,7 @@ pub struct Platform {
         *const c_char,
         *const u8,
         usize,
+        i32,
         i32,
         *mut usize,
     ) -> *mut u8,
@@ -76,6 +78,16 @@ impl Platform {
     }
 }
 
+/// 0: follow redirects. 1: only those that keep the method. 2: none (a proof of purchase is meant for one service). A
+/// redirect that is not followed comes back as the answer.
+fn redirect_rule(request: &HttpRequest) -> i32 {
+    match (request.no_redirects, request.keep_method) {
+        (true, _) => 2,
+        (false, true) => 1,
+        (false, false) => 0,
+    }
+}
+
 struct Http(Platform);
 
 impl HostHttp for Http {
@@ -103,6 +115,7 @@ impl HostHttp for Http {
             body.as_ptr(),
             body.len(),
             timeout,
+            redirect_rule(&request),
             &mut len,
         );
         if p.is_null() {
@@ -165,4 +178,20 @@ pub fn init_live(p: Platform, config_dir: &str, cache_dir: &str, device_name: &s
         Ok((Arc::clone(&e) as Arc<dyn PlaybackEngine>, Arc::new(Feed(e))))
     }));
     LIVE.store(true, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use swiftly_net::{Method, Url};
+
+    #[test]
+    fn the_host_hears_which_redirects_it_may_follow() {
+        let mut r = HttpRequest::new(Method::Post, Url::parse("https://a.test/").unwrap());
+        assert_eq!(redirect_rule(&r), 0);
+        r.keep_method = true;
+        assert_eq!(redirect_rule(&r), 1);
+        r.no_redirects = true;
+        assert_eq!(redirect_rule(&r), 2);
+    }
 }

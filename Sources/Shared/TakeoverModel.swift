@@ -369,6 +369,28 @@ final class PlayOutputs {
         targets = fresh
     }
 
+    /// The player's own poll: the takeover poll rests while a player is open, so the list is asked again every few
+    /// seconds for as long as the player is on screen. A TV that starts Swiftly during the film then shows up in
+    /// "Übergeben an …" (also where the system draws the menu and no tap on it can be seen).
+    func watch(_ model: AppModel) {
+        watcher?.cancel()
+        watcher = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refresh(model)
+                try? await Task.sleep(for: .seconds(Self.watchInterval))
+            }
+        }
+    }
+
+    /// The player is gone: no more questions.
+    func stopWatching() {
+        watcher?.cancel()
+        watcher = nil
+    }
+
+    @ObservationIgnored private var watcher: Task<Void, Never>?
+    private static let watchInterval: Double = 5
+
     /// One question outside the poll, for the player, which stops the poll.
     func refresh(_ model: AppModel) async {
         guard let client = model.remoteServer, let user = model.session?.userID,

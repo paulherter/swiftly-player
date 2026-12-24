@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Background layer of the app icon: the **brand surface** #17181B, not the app background
      #101010. Same combination as `Marken.markeFlaeche` in Sources/Shared/Marks.swift, used by the
-     icon on iOS, iPadOS, tvOS and macOS.
+     icon on iOS, iPadOS, tvOS and macOS. Only for the mark inside the app (`AppIconMark`); the
+     home screen icon stands on `ic_launcher_ground`, like the iPhone's.
 
      Fully opaque and without rounding: for an adaptive icon the system mask cuts the corners, so
      a radius of its own would give a double edge. -->

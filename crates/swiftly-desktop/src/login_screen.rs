@@ -69,6 +69,18 @@ pub(crate) enum Field {
 /// The code the scripted server hands out.
 pub const CODE: &str = "482915";
 
+/// A server that needs a new sign-in, as a row: what tells it from the other rows (`SignInRow::row_key`), the kind of server
+/// and what stands under it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignInLine {
+    /// Stays with its server when another row goes.
+    pub key: String,
+    /// The kind of server.
+    pub name: String,
+    /// The second line.
+    pub under: String,
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) struct Parts {
     pub(crate) step: Step,
@@ -82,14 +94,18 @@ pub(crate) struct Parts {
     pub(crate) error: Option<String>,
     pub(crate) left: u64,
     pub(crate) accounts: Vec<(String, String)>,
+    /// The account whose sign-out is asked about, and the click the question stands at.
+    pub(crate) sign_out_ask: Option<(usize, (f32, f32))>,
     /// Accounts that could not be read at the start: server name and the short label ("Neu anmelden nötig").
-    pub(crate) needs_sign_in: Vec<(String, String)>,
+    pub(crate) needs_sign_in: Vec<SignInLine>,
     pub(crate) active: usize,
     /// The shared editor's display of the field that has the keyboard: caret, selection, composition (a password is
     /// bullets).
     pub(crate) edit: Option<swiftly_text::Display>,
     /// The core's sign-in flow state when the screen runs over `LoginFlowModel` (desktop).
     pub(crate) flow: Option<Rc<crate::login_flow::FlowView>>,
+    /// The page lies over the profile and fills the window like it: the pinned row with the X.
+    pub(crate) cover: bool,
 }
 
 impl Parts {
@@ -129,7 +145,7 @@ fn dot(size: f32) -> Node {
     )
 }
 
-fn code_fields(cx: &Cx, f: &Fm, code: &str) -> Node {
+pub(crate) fn code_fields(cx: &Cx, f: &Fm, code: &str) -> Node {
     let tv = f.form == crate::home::Form::Tv;
     let chars: Vec<char> = code.chars().collect();
     let mut cells = Vec::new();
@@ -445,7 +461,7 @@ fn credentials_body(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
                 dot(7.0),
                 text(
                     cx,
-                    "Verbunden \u{00B7} Jellyfin 10.10.3",
+                    &swiftly_l10n::t_args("Verbunden · Jellyfin %@", &["10.10.3".into()]),
                     st(12.0, 400),
                     color::TEXT_TERTIARY,
                     Some(1),
@@ -568,29 +584,24 @@ fn accounts_body(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
                 true,
             )
         })
-        .chain(
-            p.needs_sign_in
-                .iter()
-                .enumerate()
-                .map(|(i, (name, label))| {
-                    // An account that could not be read: listed, greyed, with what the user must do.
-                    // Dimmed, but a tap starts the sign-in for that server again.
-                    // A real button (role and key, `needs:{i}`), only drawn quiet: a disabled row took no tap (u7-1b).
-                    forms::row_ex(
-                        cx,
-                        &ctx.icons,
-                        f,
-                        &format!("needs:{i}"),
-                        "user",
-                        name,
-                        Some(label),
-                        Trail::None,
-                        true,
-                        true,
-                    )
-                    .opacity(0.5, swiftly_ui::Motion::Instant)
-                }),
-        )
+        .chain(p.needs_sign_in.iter().map(|line| {
+            // An account that could not be read: listed, greyed, with what the user must do.
+            // Dimmed, but a tap starts the sign-in for that server again.
+            // A real button (role and key, `needs:{key}`), only drawn quiet: a disabled row took no tap (u7-1b).
+            forms::row_ex(
+                cx,
+                &ctx.icons,
+                f,
+                &format!("needs:{}", line.key),
+                "user",
+                &line.name,
+                Some(&line.under),
+                Trail::None,
+                true,
+                true,
+            )
+            .opacity(0.5, swiftly_ui::Motion::Instant)
+        }))
         .collect();
     // Per-row sign-out: one row per account under the list (the list row itself switches).
     let outs = p
@@ -604,7 +615,7 @@ fn accounts_body(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
                 f,
                 &format!("out:{i}"),
                 "sign-out",
-                &format!("{name} abmelden"),
+                &swiftly_l10n::t_args("%@ abmelden", &[name.as_str().into()]),
                 None,
                 Trail::None,
                 true,
@@ -899,34 +910,41 @@ fn tv_password(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Node {
 }
 
 fn view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>) -> Node {
+    let page = page_view(p, env, cx, ctx);
+    match sign_out_question(p, env, cx, ctx) {
+        Some(question) => page.overlay(question, Alignment::TOP_LEADING),
+        None => page,
+    }
+}
+
+/// "Von … abmelden?" at the click, in the box the profile asks in (`ProfileView`: `signOutSheet`).
+fn sign_out_question(p: &Parts, env: &Env, cx: &Cx, ctx: &Ctx) -> Option<Node> {
+    let (i, at) = p.sign_out_ask?;
+    let (name, _) = p.accounts.get(i)?;
+    Some(crate::load_panel::action_sheet(
+        cx,
+        &ctx.icons,
+        env,
+        Some(at),
+        &swiftly_l10n::t_args("Von %@ abmelden?", &[name.as_str().into()]),
+        Some(swiftly_l10n::tr(
+            "Du kannst dich jederzeit wieder anmelden.",
+        )),
+        &[crate::load_panel::SheetAct {
+            key: "pick.o.0",
+            symbol: "sign-out",
+            label: swiftly_l10n::tr("Abmelden"),
+            cautionary: true,
+        }],
+        "pick.o.1",
+    ))
+}
+
+fn page_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>) -> Node {
     if let Some(v) = &p.flow
         && crate::home::Form::of(env.idiom) == crate::home::Form::Desktop
     {
-        let f = Fm {
-            col: forms::fm(env).col.min(420.0),
-            ..forms::fm(env)
-        };
-        // A header row of "Erweitert" keeps the keyboard (and the editor's caret) while the page asks for the address.
-        let field = if matches!(p.field, Field::HName(_) | Field::HValue(_))
-            && v.state.step == swiftly_uniffi::LoginFlowStep::Address
-        {
-            p.field
-        } else {
-            crate::login_flow::field_of(&v.state).unwrap_or(p.field)
-        };
-        let page = crate::login_flow::view(
-            v,
-            p.edit.as_ref(),
-            &p.user,
-            &p.password,
-            &p.address,
-            field,
-            login_mac::advanced(cx, &ctx.icons, &f, p),
-            env,
-            cx,
-            &ctx.icons,
-            &f,
-        );
+        let page = crate::login_flow::view(v, p, env, cx, &ctx.icons, &forms::fm(env));
         if v.state.step == swiftly_uniffi::LoginFlowStep::Code {
             let toast = login_mac::toast(
                 cx,
@@ -955,17 +973,29 @@ fn view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>) -> Node {
         ..forms::fm(env)
     };
     if f.form == crate::home::Form::Desktop {
+        let covered = |title: &str, body| {
+            let col = Node::vstack(Align::Start, Some(0.0), body).frame(
+                Some(f.col),
+                None,
+                Alignment::TOP_LEADING,
+            );
+            let col = crate::browse::wide(col, Alignment::TOP).padding(ins(0.0, 0.0, 48.0, 0.0));
+            let scroll = Node::scroll(swiftly_layout::Axis::Vertical, None, col).key("form-scroll");
+            forms::hosted_page(cx, &ctx.icons, env, &f, title, scroll)
+        };
+        if p.cover && p.step == Step::Share {
+            // The first line stands where every page of the sign-in has its first slot.
+            let mut rows = vec![Node::fixed(0.0, 74.0)];
+            rows.extend(login_mac::share_rows(cx, &ctx.icons, &f, p));
+            return covered("Quick Connect", rows);
+        }
         return login_mac::view(p, env, cx, ctx, &f, || {
-            forms::page(
-                cx,
-                &ctx.icons,
-                env,
-                &f,
-                swiftly_l10n::tr("Profil wechseln"),
-                None,
-                accounts_body(cx, &f, p, ctx),
-                None,
-            )
+            let title = swiftly_l10n::tr("Profil wechseln");
+            let body = accounts_body(cx, &f, p, ctx);
+            if p.cover {
+                return covered(title, body);
+            }
+            forms::page(cx, &ctx.icons, env, &f, title, None, body, None)
         });
     }
     let (title, body) = match p.step {
@@ -1005,6 +1035,8 @@ pub struct LoginScreen {
     p: Parts,
     /// The host of the core's sign-in flow, when the screen runs over it.
     flow: Option<Box<crate::login_flow::FlowRun>>,
+    /// The clock of the last frame (the ring and the shake of the flow's pages stand by it).
+    flow_now: f64,
     /// The core's wait for the approval (`QuickConnectWait`): deadline on the clock, a failed question does not end it.
     quick_wait: Option<QuickConnectWait>,
     /// Seconds the tests let the wait run ahead.
@@ -1012,11 +1044,19 @@ pub struct LoginScreen {
     /// Whether the server offers Quick Connect (`quickConnectOffered`), while the answer is on its way.
     offered_rx: Option<Pending<bool>>,
     closed: bool,
+    /// The X of the profile place was pressed ([`Self::take_close_place`]).
+    close_place: bool,
     signed_in: Option<String>,
     switched: Option<usize>,
     sign_out: Option<usize>,
+    /// Where the button last went down.
+    press_at: (f32, f32),
     add_server: bool,
     sign_in_again: Option<login_mac::Kind>,
+    /// The key of that row ([`Self::take_sign_in_row`]).
+    sign_in_row: Option<String>,
+    /// The refused server this sign-in was opened for ([`Self::for_refused`]).
+    refused: Option<(swiftly_jellyfin::ServerKind, String)>,
     /// The real server behind the flow (`None`: the scripted one of the demo).
     backend: Option<Rc<dyn SignInBackend>>,
     waiting: Option<Wait>,
@@ -1198,15 +1238,30 @@ impl LoginScreen {
         self
     }
 
+    /// The page stands in the profile's right column, beside its list.
+    pub(crate) fn set_cover(&mut self, cover: bool) {
+        self.p.cover = cover;
+        self.sync();
+    }
+
+    /// The X closed the whole profile place, once.
+    pub(crate) fn take_close_place(&mut self) -> bool {
+        std::mem::take(&mut self.close_place)
+    }
+
     /// The flow as "Server hinzufügen" (the picker with its header; no change on touch and tv).
     #[must_use]
-    pub fn into_add(mut self) -> LoginScreen {
+    pub fn into_add(self) -> LoginScreen {
+        self.into_entry(swiftly_uniffi::LoginFlowEntry::AddServer)
+    }
+
+    /// The flow opened from inside the app at `entry` (`AddServerFlow`): the picker, a second account on a known server or
+    /// a stored account that has to sign in again.
+    #[must_use]
+    pub fn into_entry(mut self, entry: swiftly_uniffi::LoginFlowEntry) -> LoginScreen {
         self.p.mac.add = true;
         if let Some(old) = self.flow.take() {
-            let mut run = crate::login_flow::FlowRun::new(
-                swiftly_uniffi::LoginFlowEntry::AddServer,
-                old.core(),
-            );
+            let mut run = crate::login_flow::FlowRun::new(entry, old.core());
             run.found_rx = self.backend.as_ref().and_then(|b| b.discover());
             self.flow = Some(Box::new(run));
         }
@@ -1235,9 +1290,16 @@ impl LoginScreen {
         s
     }
 
+    /// Says `text` above the list: what was just asked for did not work.
+    pub fn with_notice(mut self, text: &str) -> Self {
+        self.p.error = Some(text.to_owned());
+        self.sync();
+        self
+    }
+
     /// Tells the user that accounts could not be read (u7-1b): the notice stands above the list of accounts or the
     /// first sign-in step, and each server that needs a new sign-in is listed as a greyed row.
-    pub fn with_unreadable(mut self, rows: Vec<(String, String)>, notice: Option<String>) -> Self {
+    pub fn with_unreadable(mut self, rows: Vec<SignInLine>, notice: Option<String>) -> Self {
         self.p.needs_sign_in = rows;
         self.p.error = notice;
         self.sync();
@@ -1360,7 +1422,7 @@ impl LoginScreen {
                     self.closed = true;
                 }
                 Err(_) => {
-                    // The row says "Antwortet gerade nicht. Tipp für einen neuen Versuch."; the list stays.
+                    // The row says "Antwortet gerade nicht. Versuch es noch mal."; the list stays.
                     if let Some(i) = self.p.mac.server_busy.take()
                         && !self.p.mac.server_failed.contains(&i)
                     {
@@ -1476,10 +1538,12 @@ impl LoginScreen {
                 ("Mama".into(), browse::SERVER.into()),
                 ("Paul".into(), "kino.zuhause.example".into()),
             ],
+            sign_out_ask: None,
             needs_sign_in: Vec::new(),
             active: 0,
             edit: None,
             flow: None,
+            cover: false,
         };
         let text_cx = cx.clone();
         let ctx = Rc::new(Ctx {
@@ -1496,15 +1560,20 @@ impl LoginScreen {
             ui,
             p,
             flow: None,
+            flow_now: 0.0,
             quick_wait: None,
             quick_skew: 0.0,
             offered_rx: None,
             closed: false,
+            close_place: false,
             signed_in: None,
             switched: None,
             sign_out: None,
+            press_at: (0.0, 0.0),
             add_server: false,
             sign_in_again: None,
+            sign_in_row: None,
+            refused: None,
             backend: None,
             waiting: None,
             copy: None,
@@ -1554,7 +1623,7 @@ impl LoginScreen {
     pub fn switched(&self) -> Option<usize> {
         self.switched
     }
-    /// The account row whose "abmelden" was tapped (taken once).
+    /// The account whose sign-out was asked for and confirmed (taken once).
     pub fn take_sign_out(&mut self) -> Option<usize> {
         self.sign_out.take()
     }
@@ -1569,6 +1638,20 @@ impl LoginScreen {
     /// The server kind whose greyed "Neu anmelden nötig" row was tapped (taken once): the host opens its sign-in.
     pub fn take_sign_in_again(&mut self) -> Option<login_mac::Kind> {
         self.sign_in_again.take()
+    }
+    /// Which of the rows of [`Self::with_unreadable`] it was (taken once): two servers of one kind are two rows.
+    pub fn take_sign_in_row(&mut self) -> Option<String> {
+        self.sign_in_row.take()
+    }
+    /// This sign-in answers the row of the refused server at `address`.
+    #[must_use]
+    pub fn for_refused(mut self, kind: swiftly_jellyfin::ServerKind, address: String) -> Self {
+        self.refused = Some((kind, address));
+        self
+    }
+    /// The refused server this sign-in was opened for.
+    pub fn refused(&self) -> Option<&(swiftly_jellyfin::ServerKind, String)> {
+        self.refused.as_ref()
     }
     /// Seconds left of the Quick Connect code.
     pub fn seconds_left(&self) -> u64 {
@@ -1701,6 +1784,9 @@ impl LoginScreen {
         if !self.wants_text() {
             return false;
         }
+        if self.flow_state().map(|s| s.step) == Some(swiftly_uniffi::LoginFlowStep::PlexPin) {
+            return self.flow_pin(ev);
+        }
         self.bind_editor();
         let f = self.p.field;
         let Some(out) = self.book.apply(ev, 0.0) else {
@@ -1732,6 +1818,7 @@ impl LoginScreen {
     /// The mouse went down at `(x, y)` (page coordinates): the field under it gets the keyboard and the caret goes where
     /// the pointer is (a double click selects the word).
     pub fn pointer_press(&mut self, x: f32, y: f32, shift: bool) {
+        self.press_at = (x, y);
         if !self.wants_text() {
             return;
         }
@@ -1825,10 +1912,22 @@ impl LoginScreen {
         if !self.wants_text() {
             return false;
         }
-        let order: &[Field] = match self.p.step {
-            Step::Credentials | Step::EmbyCredentials => &[Field::User, Field::Password],
-            _ => return false,
-        };
+        let mut order = vec![Field::User, Field::Password];
+        if let Some(r) = &self.flow {
+            use swiftly_uniffi::LoginFlowStep as S;
+            match r.state.step {
+                S::Address if self.p.mac.advanced && !self.p.mac.headers.is_empty() => {
+                    order = vec![Field::Address];
+                    for i in 0..self.p.mac.headers.len() {
+                        order.extend([Field::HName(i), Field::HValue(i)]);
+                    }
+                }
+                S::Password if r.state.user_editable => {}
+                _ => return false,
+            }
+        } else if !matches!(self.p.step, Step::Credentials | Step::EmbyCredentials) {
+            return false;
+        }
         let at = order.iter().position(|f| *f == self.p.field).unwrap_or(0);
         let next = if reverse {
             (at + order.len() - 1) % order.len()
@@ -1849,7 +1948,7 @@ impl LoginScreen {
                 swiftly_uniffi::LoginFlowStep::Insecure => "insecure:allow",
                 _ => return,
             };
-            self.flow_key(k);
+            self.flow_key_action(&Action::from(k));
             return;
         }
         match self.p.step {
@@ -1978,12 +2077,20 @@ impl LoginScreen {
     }
 
     fn go_back(&mut self) -> bool {
+        if self.p.sign_out_ask.take().is_some() {
+            return true;
+        }
         if let Some(r) = &self.flow {
-            if r.state.step == swiftly_uniffi::LoginFlowStep::Welcome {
+            // The first page of the flow has nothing before it: there the way back leaves the flow (`LoginFlowView.page`).
+            let (step, first) = (
+                r.state.step,
+                r.state.entry == swiftly_uniffi::LoginFlowEntry::FirstRun,
+            );
+            if step == swiftly_uniffi::LoginFlowStep::Welcome {
                 return false;
             }
-            self.flow_key("back");
-            return true;
+            self.flow_key_action(&Action::from("back"));
+            return first || self.flow_state().map(|s| s.step) != Some(step);
         }
         match self.p.step {
             Step::Quick => {
@@ -2472,7 +2579,35 @@ impl LoginScreen {
         }
     }
 
+    /// The question before an account goes: it stands at the click, or at its row when the keyboard asked.
+    fn ask_sign_out(&mut self, i: usize) {
+        let (x, y) = self.press_at;
+        let row = self.ui.frame_of(format!("out:{i}").as_str());
+        let at = match row {
+            Some([rx, ry, rw, rh]) if x < rx || x > rx + rw || y < ry || y > ry + rh => {
+                (rx + rw / 2.0, ry + rh / 2.0)
+            }
+            _ => (x, y),
+        };
+        self.p.sign_out_ask = Some((i, at));
+    }
+
     fn tapped(&mut self, a: &Action) {
+        // An open question takes every press: "Abmelden" is the one yes, a click beside the box the no.
+        if let Some((i, _)) = self.p.sign_out_ask {
+            if *a == Action::from("pick.o.0") {
+                self.sign_out = Some(i);
+            }
+            if *a == Action::from("pick.o.0") || *a == Action::from("pick.o.1") {
+                self.p.sign_out_ask = None;
+            }
+            return;
+        }
+        if *a == Action::from("place:close") {
+            self.close_place = true;
+            self.closed = true;
+            return;
+        }
         if self.flow.is_some() {
             if self.flow_headers_tap(a) {
                 return;
@@ -2491,13 +2626,28 @@ impl LoginScreen {
                 }
                 return;
             }
+            if *a == Action::from("back") {
+                self.back(0.0);
+                return;
+            }
+            // The page of plex.tv opens only on the user's tap (`LoginDock.primary("Plex öffnen")`).
+            if *a == Action::from("plexopen") {
+                self.open = self
+                    .flow
+                    .as_ref()
+                    .and_then(|r| r.state.plex_link.as_ref())
+                    .map(|l| l.url.clone());
+                return;
+            }
             for k in ["field:addr", "field:user", "field:pass", "eye"] {
                 if *a == Action::from(k) {
                     self.flow_field(k);
                     return;
                 }
             }
-            self.flow_key_action(a);
+            if !self.needs_tapped(a) {
+                self.flow_key_action(a);
+            }
             return;
         }
         // A tap on a header row's name or value field gives that field the keyboard (the older pages had no taps for them,
@@ -2595,16 +2745,10 @@ impl LoginScreen {
         } else {
             self.tapped_numbered(a);
         }
-        for (i, (name, _)) in self.p.needs_sign_in.iter().enumerate() {
-            if is(&format!("needs:{i}")) {
-                self.sign_in_again = login_mac::Kind::ORDER
-                    .into_iter()
-                    .find(|k| k.shown().starts_with(name.as_str()));
-            }
-        }
+        let _ = self.needs_tapped(a);
         for i in 0..self.p.accounts.len() {
             if is(&format!("out:{i}")) {
-                self.sign_out = Some(i);
+                self.ask_sign_out(i);
             }
             if is(&format!("acct:{i}")) {
                 self.p.active = i;
@@ -2616,6 +2760,8 @@ impl LoginScreen {
 
     crate::form_io!();
 }
+
+impl crate::forms::Embeds for LoginScreen {}
 
 /// The two arguments of a countdown text (`%lld:%@`, seconds as two digits).
 fn countdown_args(left: u64) -> [swiftly_l10n::Arg; 2] {
@@ -2684,13 +2830,14 @@ impl LoginScreen {
     fn flow_sync(&mut self) {
         let Some(r) = self.flow.as_mut() else { return };
         let st = r.state.clone();
-        if let Some(f) = crate::login_flow::field_of(&st) {
-            // A header row keeps the keyboard only on the address page; on later steps it would swallow the password.
-            let in_header = st.step == swiftly_uniffi::LoginFlowStep::Address
-                && matches!(self.p.field, Field::HName(_) | Field::HValue(_));
-            if self.p.field != f && !in_header {
-                self.p.field = f;
-            }
+        // The core has handed the session over: "Hallo" stays as it was drawn until the app takes the page away.
+        if st.step == swiftly_uniffi::LoginFlowStep::Done && self.p.flow.is_some() {
+            return;
+        }
+        // The keyboard stays in the field the user chose while the step has it (a header row, the name while it is typed),
+        // else it goes to the step's first one.
+        if let Some(f) = crate::login_flow::field_on(&st, self.p.field) {
+            self.p.field = f;
         }
         let mut intents = Vec::new();
         if st.step == swiftly_uniffi::LoginFlowStep::Address {
@@ -2761,24 +2908,64 @@ impl LoginScreen {
         let view = crate::login_flow::FlowView {
             state: r.state.clone(),
             reveal: r.reveal,
+            shift: r.shift(self.flow_now),
+            hello_image: r.hello_image.clone(),
+            ring: if crate::login_flow::shows_ring(&r.state) {
+                (self.flow_now / crate::login_flow::RING_TURN_MS
+                    * f64::from(crate::login_flow::RING_STEPS)) as u64 as u8
+                    % crate::login_flow::RING_STEPS
+            } else {
+                0
+            },
         };
         self.p.flow = Some(Rc::new(view));
     }
 
-    fn flow_key(&mut self, key: &str) {
-        let Some(r) = self.flow.as_mut() else { return };
-        if let Some(intents) = crate::login_flow::tapped(&r.state, key) {
+    /// Typing on the PIN page: every digit goes to the core, which checks after the fourth.
+    fn flow_pin(&mut self, ev: &TextInputEvent) -> bool {
+        use swiftly_uniffi::LoginFlowIntent as In;
+        let intents: Vec<In> = match ev {
+            TextInputEvent::Text(t) | TextInputEvent::Commit(t) => t
+                .chars()
+                .filter(char::is_ascii_digit)
+                .map(|c| In::PlexPinDigit {
+                    digit: c.to_string(),
+                })
+                .collect(),
+            TextInputEvent::Key(swiftly_text::EditKey::Backspace, _) => vec![In::PlexPinDelete],
+            _ => return false,
+        };
+        if let Some(r) = self.flow.as_mut() {
             for i in intents {
                 r.send(i);
             }
         }
         self.sync();
+        true
+    }
+
+    /// "Anmelden" is never dead: the core names what is missing and the keyboard jumps there.
+    fn flow_jump(&mut self) {
+        if let Some(s) = self.flow_state()
+            && s.step == swiftly_uniffi::LoginFlowStep::Password
+        {
+            if s.user_editable && self.p.user.trim().is_empty() {
+                self.p.field = Field::User;
+            } else if self.p.password.is_empty() {
+                self.p.field = Field::Password;
+            }
+            self.sync();
+        }
     }
 
     /// The taps of "Erweitert" on the address page (the rows live in the page state, `flow_sync` hands them to the core).
     fn flow_headers_tap(&mut self, a: &Action) -> bool {
         if *a == Action::from("adv:toggle") {
             self.p.mac.advanced = !self.p.mac.advanced;
+            // It opens with one empty row, so the first tap already shows where to type.
+            if self.p.mac.advanced && self.p.mac.headers.is_empty() {
+                self.p.mac.headers.push((String::new(), String::new()));
+            }
         } else if *a == Action::from("adv:add") {
             self.p.mac.headers.push((String::new(), String::new()));
             self.p.field = Field::HName(self.p.mac.headers.len() - 1);
@@ -2803,29 +2990,33 @@ impl LoginScreen {
         true
     }
 
+    /// A row "Neu anmelden nötig" was tapped: the host opens the sign-in of that server ([`Self::take_sign_in_again`]).
+    fn needs_tapped(&mut self, a: &Action) -> bool {
+        let Some(line) = self
+            .p
+            .needs_sign_in
+            .iter()
+            .find(|l| *a == Action::from(format!("needs:{}", l.key).as_str()))
+        else {
+            return false;
+        };
+        self.sign_in_row = Some(line.key.clone());
+        self.sign_in_again = login_mac::Kind::ORDER
+            .into_iter()
+            .find(|k| k.shown().starts_with(line.name.as_str()));
+        true
+    }
+
+    /// A button or row of the flow's page was tapped: its intent goes to the core.
     fn flow_key_action(&mut self, a: &Action) {
-        let mut keys: Vec<String> = [
-            "connect",
-            "cancel",
-            "switch",
-            "other",
-            "retry",
-            "insecure:allow",
-            "insecure:decline",
-            "otheruser",
-            "signin",
-            "quick",
-            "newcode",
-            "back",
-        ]
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
-        for p in ["kind", "found", "again", "user", "profile", "server"] {
-            keys.extend((0..12).map(|i| format!("{p}:{i}")));
-        }
-        if let Some(k) = keys.into_iter().find(|k| *a == Action::from(k.as_str())) {
-            self.flow_key(&k);
+        let Some(r) = self.flow.as_mut() else { return };
+        let Some(intent) = crate::login_flow::tapped(&r.state, a) else {
+            return;
+        };
+        r.send(intent);
+        self.sync();
+        if *a == Action::from("signin") {
+            self.flow_jump();
         }
     }
 
@@ -2844,14 +3035,37 @@ impl LoginScreen {
     }
 
     fn flow_tick(&mut self, now: f64) {
-        let changed = self.flow.as_mut().is_some_and(|r| r.pump(now));
-        if let Some(r) = &mut self.flow {
-            if let Some(name) = r.done.take() {
-                self.signed_in = Some(name);
+        self.flow_now = now;
+        let Some(r) = self.flow.as_mut() else { return };
+        let was_wrong = r.state.error.is_some();
+        let mut changed = r.pump(now);
+        let refused = !was_wrong && r.state.error.is_some();
+        if let Some(name) = r.done.take() {
+            self.signed_in = Some(name);
+        }
+        if refused {
+            self.flow_jump();
+        }
+        // What moves by the clock: the ring of a wait and the shake of a refusal.
+        let moving = self.flow.as_ref().is_some_and(|r| {
+            crate::login_flow::shows_ring(&r.state)
+                || self.p.flow.as_ref().is_some_and(|v| v.shift != 0.0)
+                || r.shift(now) != 0.0
+        });
+        changed |= moving;
+        if self.p.mac.copied {
+            let since = *self.copied_at.get_or_insert(now);
+            if now - since >= 1400.0 {
+                self.copied_at = None;
+                self.p.mac.copied = false;
+                changed = true;
             }
-            if let Some(u) = r.open.take() {
-                self.open = Some(u);
-            }
+        }
+        // A picture that arrived rebuilds the page.
+        let stamp = crate::hub::HubSlotExt::stamp(&self.p.mac.hub.0);
+        if stamp != self.p.mac.pictures {
+            self.p.mac.pictures = stamp;
+            changed = true;
         }
         if changed {
             self.sync();

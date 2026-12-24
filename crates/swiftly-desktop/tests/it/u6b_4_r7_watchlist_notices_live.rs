@@ -80,7 +80,13 @@ fn tap_matching(s: &mut Suite, now: &mut f64, part: &str) -> bool {
     true
 }
 
+/// The plex.tv redirect to the fixture server exists only in builds with debug assertions (`test_hook_release_guard`): in a
+/// release build this test would ask the real plex.tv.
 #[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "the plex.tv redirect is not in release builds: run without --release"
+)]
 fn a_failed_merken_and_a_failed_list_refresh_say_so_on_the_desktop() {
     if std::env::var_os("SWIFTLY_CONFIG_DIR").is_none() {
         // The profile folder of this very test binary (`<target>/debug/deps/<exe>`): works with any CARGO_TARGET_DIR.
@@ -91,7 +97,11 @@ fn a_failed_merken_and_a_failed_list_refresh_say_so_on_the_desktop() {
             .unwrap()
             .join("xtask");
         if !xtask.exists() {
-            panic!("build xtask first (cargo build -p xtask): {xtask:?}");
+            // Same rule as the other live tests: a missing fixture server is "not checked", which fails under
+            // SWIFTLY_REQUIRE=1 (CI), instead of a panic that reads like a broken feature.
+            swiftly_test_support::skip!(format!(
+                "build xtask first (cargo build -p xtask): {xtask:?}"
+            ));
         }
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -112,13 +122,19 @@ fn a_failed_merken_and_a_failed_list_refresh_say_so_on_the_desktop() {
         let dir = std::env::temp_dir().join(format!("swiftly-u6b4-r7-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let out = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+            .args([
+                "--exact",
+                &swiftly_test_support::test_name(module_path!(), TEST),
+                "--nocapture",
+                "--test-threads=1",
+            ])
             .env("SWIFTLY_CONFIG_DIR", &dir)
             .env("SWIFTLY_PLEX_FIXTURE", &addr)
             .env("SWIFTLY_R7_ADDR", &addr)
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),

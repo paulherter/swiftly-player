@@ -721,7 +721,7 @@ struct ChipSurface: ViewModifier {
             if an {
                 Capsule().fill(Theme.accent)
             } else {
-                Color.clear.swiftlyGlass(.chip, in: Capsule()).allowsHitTesting(false)
+                Color.clear.swiftlyGlass(.chip, in: Capsule()).allowsHitTesting(false).transition(.swiftlyFade)
             }
         }
         #else
@@ -1485,8 +1485,8 @@ extension View {
     ///
     /// **This is the only bottom sheet of the app that sits flush with the screen's
     /// edge.** Apple's `.sheet` with a partial height floats on iOS 26 (margin all around,
-    /// the page showing under it); see `Fallen/swiftui.md`. Every sheet that is not full
-    /// height comes through here, and `Werkzeuge/check.sh` fails on one that does not.
+    /// the page showing under it). Every sheet that is not full
+    /// height comes through here, and the maintainers' Apple check fails on one that does not.
     func sheet<ContentBody: View>(opened: Binding<Bool>, dimmed: Bool = true, light: Color? = nil, lightTint: Color? = nil,
                              centeredOnMac: Bool = false,
                              @ViewBuilder content: @escaping () -> ContentBody) -> some View {

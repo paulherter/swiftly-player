@@ -6,7 +6,7 @@ use std::future::Future;
 
 use crate::guide_scope::GuideScope;
 use crate::model::{
-    ChannelId, CloseRef, CloseVia, EndFailure, FavOrigin, GuideFailure, HolderCandidate,
+    Channel, ChannelId, CloseRef, CloseVia, EndFailure, FavOrigin, GuideFailure, HolderCandidate,
     LiveStreamHandle, Program, ProgramId, ServerFamily, TuneFailure, TuneRef, UtcMs,
 };
 use crate::provider_types::{Availability, ChannelPage};
@@ -39,6 +39,45 @@ pub struct SessionIds {
     pub session_id: String,
 }
 
+/// Most channel pages one list walks (a guard against a server that never says it is done).
+const MAX_CHANNEL_PAGES: u32 = 200;
+
+/// Walks [`LiveTvProvider::channels`] until the server says the list is complete.
+///
+/// # Errors
+/// The [`GuideFailure`] of the first failing page.
+pub async fn every_page<P: LiveTvProvider + ?Sized>(
+    provider: &P,
+) -> Result<Vec<Channel>, GuideFailure> {
+    every_page_after(provider, Vec::new()).await
+}
+
+/// [`every_page`] with the first channels, `out`, already there.
+///
+/// # Errors
+/// The [`GuideFailure`] of the first failing page.
+pub async fn every_page_after<P: LiveTvProvider + ?Sized>(
+    provider: &P,
+    mut out: Vec<Channel>,
+) -> Result<Vec<Channel>, GuideFailure> {
+    let mut start = u32::try_from(out.len()).unwrap_or(u32::MAX);
+    for _ in 0..MAX_CHANNEL_PAGES {
+        let page = provider.channels(Page::from(start)).await?;
+        let got = u32::try_from(page.channels.len()).unwrap_or(u32::MAX);
+        out.extend(page.channels);
+        start = start.saturating_add(got);
+        let done = got == 0
+            || match page.total {
+                Some(total) => start >= total,
+                None => got < PAGE_SIZE,
+            };
+        if done {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 /// One server's Live TV, as the view models see it.
 pub trait LiveTvProvider: Send + Sync {
     fn family(&self) -> ServerFamily;
@@ -52,6 +91,12 @@ pub trait LiveTvProvider: Send + Sync {
         &self,
         page: Page,
     ) -> impl Future<Output = Result<ChannelPage, GuideFailure>> + Send;
+
+    /// The whole channel list, page by page. A source that several view models ask at once overrides
+    /// this, so the list is on its way only once.
+    fn all_channels(&self) -> impl Future<Output = Result<Vec<Channel>, GuideFailure>> + Send {
+        every_page(self)
+    }
 
     /// The programs of `channels` over `[from, to)`. An empty `channels` answers at once with
     /// nothing and sends no request. `generation` is the refresh generation the caller stamps on

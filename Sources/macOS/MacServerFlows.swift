@@ -63,7 +63,7 @@ struct MacFirstStart: View {
     var body: some View {
         if let again, let kind = again.kind {
             MacLoginFlowView(model: model,
-                             entry: .signInAgain(user: "", address: again.preset?.absoluteString ?? "", kind: Self.coreKind(kind)),
+                             entry: .signInAgain(user: again.user ?? "", address: again.preset?.absoluteString ?? "", kind: Self.coreKind(kind)),
                              centered: true, close: { self.again = nil })
         } else {
             switch state.chosen {

@@ -255,8 +255,12 @@ impl RemoteChannel {
         })
     }
 
-    /// The socket address of the account: `/socket`, `/embywebsocket` on Emby.
+    /// The socket address of the account: `/socket`, `/embywebsocket` on Emby. Plex has no such channel, and the address
+    /// would carry the token.
     pub(crate) fn url(&self) -> Option<String> {
+        if self.account.server_kind == ServerKind::Plex {
+            return None;
+        }
         let url = RemoteControl::socket_url(
             &self.account.base_url,
             &self.account.token,
@@ -599,6 +603,8 @@ mod tests {
         urls: Mutex<Vec<String>>,
         /// A send never finishes (a link that accepts nothing more).
         stuck: std::sync::atomic::AtomicBool,
+        /// The server refuses the upgrade with this HTTP status; 0 lets the next link open.
+        refuses: std::sync::atomic::AtomicI32,
     }
 
     impl Connector {
@@ -611,6 +617,10 @@ mod tests {
     impl WebSocketLink for Connector {
         async fn connect(&self, url: String) -> Result<(), SocketFailure> {
             self.urls.lock().unwrap().push(url);
+            let code = self.refuses.load(Ordering::SeqCst);
+            if code != 0 {
+                return Err(SocketFailure::SetupFailed { code });
+            }
             let mut links = self.links.lock().unwrap();
             if links.is_empty() {
                 return Err(SocketFailure::Other {
@@ -692,6 +702,7 @@ mod tests {
             current: Mutex::new(None),
             urls: Mutex::new(Vec::new()),
             stuck: std::sync::atomic::AtomicBool::new(false),
+            refuses: std::sync::atomic::AtomicI32::new(0),
         });
         let listener = Arc::new(Listener::default());
         let host = Host {
@@ -712,6 +723,7 @@ mod tests {
             device_id: "dev".into(),
             plex_machine_id: None,
             plex_account_token: None,
+            plex_is_local: None,
         };
         let c = RemoteChannel::build(
             Arc::clone(&connector) as _,
@@ -739,6 +751,16 @@ mod tests {
             em.url().unwrap(),
             "wss://jf.example/embywebsocket?ApiKey=tok%20en&deviceId=dev"
         );
+    }
+
+    /// Red without the Plex branch in `RemoteChannel::url`:
+    /// `cargo test -p swiftly-uniffi --lib plex_has_no_channel_and_no_address_for_one`.
+    #[tokio::test(start_paused = true)]
+    async fn plex_has_no_channel_and_no_address_for_one() {
+        let (plex, connector, ..) = channel(ServerKind::Plex, vec![]);
+        assert_eq!(plex.url(), None);
+        Arc::clone(&plex).run().await;
+        assert!(connector.urls.lock().unwrap().is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -898,6 +920,7 @@ mod tests {
             device_id: "dev".into(),
             plex_machine_id: None,
             plex_account_token: None,
+            plex_is_local: None,
         });
         let t = cache.ticket(&scope);
         cache
@@ -922,6 +945,46 @@ mod tests {
 
     /// After a REAL drop the screens on show are told (once) to refresh in the background: events may have been
     /// missed, and without this the open home/library/detail page stayed stale until it was visited again.
+    /// The Swiftly Engine at the end of a child's hours: the socket closes with 4003 and every upgrade is refused with 403
+    /// until the hours begin again. The channel keeps trying with the same token, calmly, and comes back by itself.
+    #[tokio::test(start_paused = true)]
+    async fn the_end_of_a_childs_hours_neither_gives_up_nor_hammers_the_server() {
+        let (evening, morning) = (link(), link());
+        let (c, conn, listener) = channel(
+            ServerKind::Jellyfin,
+            vec![Arc::clone(&evening), Arc::clone(&morning)],
+        );
+        Arc::clone(&c).start();
+        pass(1).await;
+        conn.refuses.store(403, Ordering::SeqCst);
+        evening
+            .tx
+            .send(Err(SocketFailure::Other {
+                message: "closed (4003)".into(),
+            }))
+            .unwrap();
+        pass(3600).await;
+        let tries = conn.urls.lock().unwrap().len();
+        assert!((60..=130).contains(&tries), "{tries} tries in one hour");
+        assert_eq!(*listener.connected.lock().unwrap(), 1);
+        assert!(
+            !listener
+                .events
+                .lock()
+                .unwrap()
+                .contains(&RemoteEvent::GivenUp)
+        );
+        conn.refuses.store(0, Ordering::SeqCst);
+        pass(31).await;
+        assert_eq!(*listener.connected.lock().unwrap(), 2, "back by itself");
+        let urls = conn.urls.lock().unwrap().clone();
+        assert!(
+            urls.iter().all(|u| *u == urls[0]),
+            "the same token all along"
+        );
+        c.stop();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_reconnect_after_a_real_drop_tells_the_screens_to_refresh_once() {
         use swiftly_cache::CacheChange;

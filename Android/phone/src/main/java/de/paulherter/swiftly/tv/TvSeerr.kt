@@ -1,8 +1,8 @@
 package de.paulherter.swiftly.tv
 
+import de.paulherter.swiftly.eachOnce
 import de.paulherter.swiftly.shared.FieldContent
 import de.paulherter.swiftly.design.smoothRoundedShape
-import de.paulherter.swiftly.sheetListFade
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
@@ -32,7 +32,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import de.paulherter.swiftly.*
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.asJson
@@ -53,6 +52,8 @@ import de.paulherter.swiftly.rustcore.SignInMethod
 import de.paulherter.swiftly.rustcore.TitleLoad
 import org.json.JSONObject
 import java.util.Locale
+
+private val TV = de.paulherter.swiftly.design.SwiftlyTokens.TV.Spacing
 
 /**
  * Mirrors `SeerrConnectView` on tvOS: draws the core's `SeerrSetupScreen`, the same screen object and host (`SeerrSetupHost`) as
@@ -83,74 +84,79 @@ fun TvSeerrPage(app: SwiftlyApplication, back: () -> Unit) {
     val passwordFocus = remember { FocusRequester() }
     fun toField(target: FocusRequester) { runCatching { target.requestFocus() } }
 
-    Box(Modifier.fillMaxSize().background(Theme.reason), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.widthIn(max = 480.dp)) {
-            Text("Seerr", style = TvTheme.titleLarge, color = Theme.font)
-            Text(translated("Jellyseerr oder Overseerr. Dann zeigt die Suche auch Titel, die noch nicht auf deinem Server sind, und du kannst sie anfragen."),
-                 style = TvTheme.body, color = Theme.fontQuiet, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp))
-            if (info == null) {
-                Text(translated("Verbinde…"), style = TvTheme.body, color = Theme.fontQuiet, modifier = Modifier.padding(top = 26.dp))
-            } else if (connected) {
-                Text(app.seerrAddress().orEmpty(), style = TvTheme.body, color = Theme.font, modifier = Modifier.padding(top = 26.dp))
-                // The core only reports "connected" after it checked the session.
-                Text(translated("Aktiv"), style = TvTheme.small, color = Theme.accent, modifier = Modifier.padding(top = 6.dp))
-                TvButton(translated("Verbindung trennen"), modifier = Modifier.padding(top = 20.dp).then(firstOnce())) { host.disconnect { password = "" } }
-            } else {
-                Column(Modifier.padding(top = 26.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    info.notSetUp?.let { Text(it, style = TvTheme.body, color = Theme.fontQuiet, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) }
+    // One left edge, 900 pt wide, in the middle of the screen (tvOS `SeerrConnectView`).
+    Box(Modifier.fillMaxSize().background(Theme.reason).verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
+        Column(Modifier.width(tvDp(900f)).padding(vertical = tvDp(TV.xl))) {
+            Text("Seerr", style = TvTheme.titleLarge, color = Theme.fontText)
+            Text(translated("Mit Seerr zeigt die Suche auch Titel, die noch nicht auf deinem Server sind, und du kannst sie anfragen."),
+                 style = TvTheme.body, color = Theme.fontQuiet, modifier = Modifier.padding(top = tvDp(TV.sm)))
+            Column(Modifier.padding(top = tvDp(TV.xl)).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(tvDp(TV.sm))) {
+                if (info == null) {
+                    Text(translated(if (host.looking) "Sucht Seerr…" else "Verbinde…"), style = TvTheme.body, color = Theme.fontQuiet)
+                } else if (connected) {
+                    Text(app.seerrAddress().orEmpty(), style = TvTheme.body, color = Theme.fontText)
+                    // The core only reports "connected" after it checked the session.
+                    Text(translated("Sitzung aktiv"), style = TvTheme.small, color = Theme.fontQuiet)
+                    TvButton(translated("Verbindung trennen"), modifier = firstOnce()) { host.disconnect { password = "" } }
+                } else {
+                    info.notSetUp?.let { Text(it, style = TvTheme.body, color = Theme.fontQuiet) }
                     when (info.entry) {
-                        SetupEntry.ASK_ADDRESS -> TvField(address, { address = it }, "seerr.example.de", Modifier.fillMaxWidth().then(firstOnce()),
-                                                          keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri, next = { toField(userFocus) })
-                        SetupEntry.KNOWN_ADDRESS -> {
-                            Text(info.address.orEmpty(), style = TvTheme.body, color = Theme.font, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                        SetupEntry.ASK_ADDRESS -> {
+                            TvField(address, { address = it }, "seerr.example.de", Modifier.fillMaxWidth().then(firstOnce()),
+                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri, next = { toField(userFocus) })
+                            // The headers belong to the address, so they stand right under it.
+                            TvAdvanced(headers, page = true)
+                        }
+                        SetupEntry.KNOWN_ADDRESS -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(tvDp(TV.md))) {
+                            Text(info.address.orEmpty(), style = TvTheme.body, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                 modifier = Modifier.weight(1f, fill = false))
                             if (info.canEditAddress) TvButton(translated("Adresse ändern"), modifier = firstOnce()) { host.editAddress() }
                         }
                         SetupEntry.NOT_SET_UP -> {}
                     }
-                    if (info.entry != SetupEntry.NOT_SET_UP) {
-                        if (host.methodsOf(info).size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            host.methodsOf(info).forEachIndexed { n, m ->
-                                TvButton(m.title, height = 52.dp, active = host.method == m.method,
-                                         modifier = if (n == 0) firstOnce() else Modifier) { host.method = m.method }
-                            }
+                    val methods = if (info.entry == SetupEntry.NOT_SET_UP) emptyList() else host.methodsOf(info)
+                    val chosen = methods.firstOrNull { it.method == host.method } ?: methods.firstOrNull()
+                    if (methods.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(tvDp(TV.sm))) {
+                        methods.forEachIndexed { n, m ->
+                            TvHubPill(m.title, if (n == 0) firstOnce() else Modifier, selected = m.method == chosen?.method, small = true) { host.method = m.method }
                         }
-                        val chosen = host.methodsOf(info).firstOrNull { it.method == host.method } ?: host.methodsOf(info).firstOrNull()
-                        if (chosen != null) {
-                            val toPassword: (() -> Unit)? = if (chosen.needsPassword) ({ toField(passwordFocus) }) else null
-                            if (chosen.method == SignInMethod.LOCAL) TvField(email, { email = it }, chosen.userLabel ?: translated("E-Mail"),
-                                                                          Modifier.fillMaxWidth().focusRequester(userFocus).then(firstOnce()),
-                                                                          keyboardType = androidx.compose.ui.text.input.KeyboardType.Email, next = toPassword,
-                                                                          content = FieldContent.Username)
-                            else if (chosen.method == SignInMethod.JELLYFIN) TvField(user, { user = it }, chosen.userLabel ?: translated("Benutzername"),
-                                                                          Modifier.fillMaxWidth().focusRequester(userFocus).then(firstOnce()), next = toPassword,
-                                                                          content = FieldContent.Username)
-                            if (chosen.needsPassword) TvField(password, { password = it }, translated("Passwort"),
-                                                              Modifier.fillMaxWidth().focusRequester(passwordFocus).then(firstOnce()),
-                                                              secret = true, content = FieldContent.Password, imeAction = ImeAction.Done, keyboardAction = { signIn() })
-                        }
-                        if (info.entry == SetupEntry.ASK_ADDRESS) TvAdvanced(headers)
                     }
+                    if (chosen != null) {
+                        val toPassword: (() -> Unit)? = if (chosen.needsPassword) ({ toField(passwordFocus) }) else null
+                        if (chosen.method == SignInMethod.LOCAL) TvField(email, { email = it }, chosen.userLabel ?: translated("E-Mail"),
+                                                                      Modifier.fillMaxWidth().focusRequester(userFocus).then(firstOnce()),
+                                                                      keyboardType = androidx.compose.ui.text.input.KeyboardType.Email, next = toPassword,
+                                                                      content = FieldContent.Username)
+                        else if (chosen.method == SignInMethod.JELLYFIN) TvField(user, { user = it }, chosen.userLabel ?: translated("Benutzername"),
+                                                                      Modifier.fillMaxWidth().focusRequester(userFocus).then(firstOnce()), next = toPassword,
+                                                                      content = FieldContent.Username)
+                        if (chosen.needsPassword) TvField(password, { password = it }, translated("Passwort"),
+                                                          Modifier.fillMaxWidth().focusRequester(passwordFocus).then(firstOnce()),
+                                                          secret = true, content = FieldContent.Password, imeAction = ImeAction.Done, keyboardAction = { signIn() })
+                    }
+                    // Failed is not "waiting": the error colour.
+                    info.error?.let { Text(it, style = TvTheme.small, color = Theme.error) }
+                    val name = when (chosen?.method) { SignInMethod.LOCAL -> email; SignInMethod.JELLYFIN -> user; else -> null }
+                    // No disabled button: it appears as soon as everything is there.
+                    if (info.busy != null) Text(info.busy.orEmpty(), style = TvTheme.body, color = Theme.fontQuiet)
+                    else if (chosen != null && seerrSignInReady(info.entry == SetupEntry.ASK_ADDRESS, address, name, chosen.passwordRequired, password))
+                        TvButton(translated("Anmelden")) { signIn() }
+                    Text(translated("Swiftly speichert dein Passwort nicht, nur die Anmeldung bei Seerr."), style = TvTheme.small, color = Theme.fontVeryQuiet)
                 }
-                val ready = info.entry != SetupEntry.NOT_SET_UP && host.methodsOf(info).isNotEmpty() && (info.entry != SetupEntry.ASK_ADDRESS || address.isNotBlank()) && (((host.methodsOf(info).firstOrNull { it.method == host.method } ?: host.methodsOf(info).firstOrNull())?.passwordRequired) != true || password.isNotBlank())
-                // No disabled button: it appears as soon as everything is there.
-                when {
-                    info.busy != null -> Text(info.busy.orEmpty(), style = TvTheme.body, color = Theme.fontQuiet, modifier = Modifier.padding(top = 18.dp))
-                    ready -> TvButton(host.methodsOf(info).firstOrNull { it.method == host.method }?.title ?: translated("Verbinden"), modifier = Modifier.padding(top = 18.dp)) { signIn() }
-                }
-                info.error?.let {
-                    Text(it, style = TvTheme.small, color = Theme.warning, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.dp))
-                }
-                Text(translated("Swiftly speichert dein Passwort nicht, nur die Anmeldung bei Seerr."),
-                     style = TvTheme.small, color = Theme.fontVeryQuiet, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp))
             }
+            TvButton(translated("Fertig"), modifier = Modifier.padding(top = tvDp(TV.xl)).then(if (info != null) firstOnce() else Modifier), perform = back)
         }
     }
 }
 
+/** Whether "Anmelden" shows (tvOS `ready`): the address where it is asked for, the name where there is one ([name] null: Plex), the password where Seerr wants it. */
+internal fun seerrSignInReady(asksAddress: Boolean, address: String, name: String?, passwordRequired: Boolean, password: String): Boolean =
+    !(asksAddress && address.isBlank()) && !(name != null && name.isBlank()) && !(passwordRequired && password.isBlank())
+
 /**
  * Mirrors `SeerrDetailView` on tvOS: draws the core's `SeerrTitleScreen` in the layout of `TvDetail` (`TvPages.kt`). The state
  * line, the one primary button, the quota and every sentence come from the core, the same screen object the phone draws;
- * this only places them for the remote. The request goes through a panel on the right edge (`tvSeerrSheetShow`).
+ * this only places them for the remote. The request goes through a panel under the button (`tvSeerrSheetShow`).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -165,7 +171,7 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
     var picked by remember(target.id) { mutableStateOf<Long?>(null) }
     val run = rememberCoroutineScope()
     LaunchedEffect(target.id, retry) {
-        val s = withContext(Dispatchers.IO) { app.seerr.title(art, tmdb) }
+        val s = withContext(Dispatchers.IO) { app.seerr.ready().title(art, tmdb) }
         screen = s
         info = withContext(Dispatchers.IO) { try { s.load() } catch (e: CancellationException) { throw e } catch (_: Exception) { s.info() } }
     }
@@ -180,6 +186,14 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
     }
     val main = firstFocus(ready)
     val backdrop = tmdbImage(i?.backdrop ?: i?.poster, 1280)
+    // The name and the kind stand from the first frame, out of the tile that was opened (tvOS `hit`).
+    val title = i?.title?.takeIf { it.isNotEmpty() } ?: target.name
+    val line = i?.secondaryLine?.takeIf { it.isNotEmpty() } ?: translated(if (art == "tv") "Serie" else "Film")
+    // What is left of the limit stands under the button, read once per page.
+    val asks = i?.primary?.kind == PrimaryKind.REQUEST || i?.primary?.kind == PrimaryKind.LOCKED
+    val quota by produceState<String?>(null, target.id, asks, i) {
+        value = if (asks) withContext(Dispatchers.IO) { try { app.seerr.hub().quotaLine(art) } catch (e: CancellationException) { throw e } catch (_: Exception) { null } } else null
+    }
     BackHandler(onBack = back)
     // Season admin (`SeasonAdmin`, shared with the phone): who may decide and which request waits for a season come from the core.
     val waiting = remember(i) { i?.seasons.orEmpty().mapNotNull { row -> SeasonAdmin.waitingRequest(app, row.waitingRequest)?.let { row to it } } }
@@ -197,44 +211,44 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
         if (i != null && i.load != TitleLoad.LOADING && !ready) {
             // Seerr's own address, not the library server's: that one runs, or we would not be on this page (tvOS `DisturbState`).
-            TvDisruption(app, address = app.seerrAddress().orEmpty(), buttonModifier = Modifier.focusRequester(main), top = 0.dp) { retry++ }
+            TvDisruption(app, cause = null, address = app.seerrAddress().orEmpty(), buttonModifier = Modifier.focusRequester(main), top = 0.dp) { retry++ }
         }
-        if (i != null && ready) {
+        if (i == null || i.load == TitleLoad.LOADING || ready) {
             TvImageReason(backdrop)
-            Backdrop(backdrop, Modifier.align(Alignment.TopEnd))
             // Without a request button the header is not focusable; then the first section keeps it in view as far as possible.
-            val firstArt = if (i.primary.kind == PrimaryKind.REQUEST) TvSectionKind.Flush else TvSectionKind.NearHeader
+            val firstArt = if (asks) TvSectionKind.Flush else TvSectionKind.NearHeader
             TvSectionPage { a ->
-                Box(Modifier.tvSection(a, "kopf", TvSectionKind.Header).fillMaxWidth().height(306.5.dp)) {
-                    Column(Modifier.padding(start = TvTheme.edgePage, top = 98.dp)) {
-                        HeaderInfo(i.title, null, i.secondaryLine, null, null, i.overview) {
-                            TvProofRow(directPlayFlag = false, hint = null, rating = i.rating?.takeIf { it > 0 }, sharing = null,
-                                       own = i.badge?.let { b -> Triple(SeerrBadgeMark.glyph(b.kind), b.line, SeerrBadgeMark.color(b.kind)) })
-                        }
-                        Row(Modifier.padding(top = 18.dp)) {
-                            when (i.primary.kind) {
-                                PrimaryKind.REQUEST -> TvButton(i.primary.text, Glyph.Plus, Modifier.focusRequester(main)) {
-                                    screen?.let { s -> tvSeerrSheetShow(app, s, null) { info = s.info() } }
-                                }
-                                PrimaryKind.BUSY -> Text(i.primary.text, style = TvTheme.body, color = Theme.fontQuiet)
-                                PrimaryKind.REQUESTED, PrimaryKind.LOCKED -> Text(i.primary.text, style = TvTheme.body, color = Theme.fontQuiet)
-                                PrimaryKind.HIDDEN -> {}
+                // The detail pages' own header, not a copy of it: the picture scrolls with it.
+                TvDetailHeader(title, line, i?.rating?.takeIf { it > 0 }, null, i?.overview, directPlayFlag = false, hint = null,
+                               mark = i?.badge?.let { b -> SeerrBadgeMark.glyph(b.kind) to b.line },
+                               modifier = Modifier.tvSection(a, "kopf", TvSectionKind.Header), scrollingBackdrop = backdrop) {
+                    // A status is not a button: what is waiting or loading cannot be requested again.
+                    if (i != null) when (i.primary.kind) {
+                        PrimaryKind.REQUEST, PrimaryKind.LOCKED -> Column(verticalArrangement = Arrangement.spacedBy(tvDp(TV.sm))) {
+                            TvButton(i.primary.text, Glyph.Plus, Modifier.focusRequester(main), released = i.primary.enabled) {
+                                screen?.let { s -> tvSeerrSheetShow(app, s, null) { info = s.info() } }
                             }
+                            quota?.let { Text(it, style = TvTheme.small, color = if (i.primary.kind == PrimaryKind.LOCKED) Theme.warning else Theme.fontVeryQuiet) }
                         }
+                        PrimaryKind.BUSY, PrimaryKind.REQUESTED -> Text(i.primary.text, style = TvTheme.body, color = Theme.fontQuiet,
+                            modifier = Modifier.width(tvDp(900f)).clip(smoothRoundedShape(TvTheme.corner)).background(Theme.area)
+                                .padding(horizontal = tvDp(TV.md), vertical = tvDp(TV.sm)))
+                        PrimaryKind.HIDDEN -> {}
                     }
                 }
+                if (i == null || !ready) return@TvSectionPage
                 // Seasons with a request waiting, for an account that may decide (tvOS `waitingSeasons`): the season and its state, two buttons.
                 if (waiting.isNotEmpty()) Column(Modifier.tvSection(a, "staffeln", firstArt).padding(top = TvTheme.railsSpacing - TvTheme.railsPadding)) {
                     TvRailsTitle(translated("Staffeln"))
                     waiting.forEach { (row, request) ->
-                        Row(Modifier.padding(start = TvTheme.edgePage, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                            Column(Modifier.width(420.dp)) {
-                                Text(row.title, style = TvTheme.body, color = Theme.font)
+                        Row(Modifier.alpha(if (adminBusy == request) 0.5f else 1f).padding(start = TvTheme.edgePage, bottom = tvDp(TV.sm)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(tvDp(TV.md))) {
+                            Column(Modifier.width(tvDp(420f)), verticalArrangement = Arrangement.spacedBy(tvDp(TV.xs))) {
+                                Text(row.title, style = TvTheme.body, color = Theme.fontText)
                                 Text(row.badge.line.ifEmpty { row.badge.word }, style = TvTheme.small, color = SeerrBadgeMark.color(row.badge.kind))
                             }
                             val free = adminBusy != request
-                            TvButton(adminWords().decline, height = 64.dp, released = free) { decide(request, false) }
-                            TvButton(adminWords().approve, height = 64.dp, released = free) { decide(request, true) }
+                            TvButton(adminWords().decline, height = TvTheme.buttonHeightCompact, released = free) { decide(request, false) }
+                            TvButton(adminWords().approve, height = TvTheme.buttonHeightCompact, released = free) { decide(request, true) }
                         }
                     }
                 }
@@ -244,19 +258,20 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
                 val similarKind = if (episodes == null && waiting.isEmpty()) firstArt else TvSectionKind.Flush
                 val castKind = if (episodes == null && i.similar.isEmpty() && waiting.isEmpty()) firstArt else TvSectionKind.Flush
                 if (episodes != null) {
-                    TvSeerrEpisodesHeading(app, episodes, { n -> picked = n }, Modifier.padding(top = TvTheme.railsSpacing - TvTheme.railsPadding))
+                    TvSeerrEpisodesHeading(episodes, { n -> picked = n }, Modifier.padding(top = TvTheme.railsSpacing - TvTheme.railsPadding))
                     // One focus section per row, so the page scrolls row by row (it has no vertical bring-into-view).
                     episodes.current.episodeList.forEachIndexed { n, e ->
                         TvSeerrEpisodeRow(e, Modifier.tvSection(a, "folge-${episodes.current.number}-${e.number}", if (n == 0) episodesKind else TvSectionKind.NearHeader))
                     }
                 }
                 if (i.similar.isNotEmpty()) TvStrip(translated("Ähnliche Titel"), Modifier.tvSection(a, "aehnliche", similarKind)) {
-                    items(i.similar.distinctBy { it.key }, key = { it.key }) { t ->
+                    items(i.similar.eachOnce(), key = { it.key }) { t ->
                         TvSeerrTile(t) { run.launch { openSeerrCard(app, t, open) } }
                     }
                 }
+                val castRoom = castCaptionRoom(remember(i.cast) { i.cast.take(12).map { WithAct(it.name, it.name, it.role, null) } })
                 if (i.cast.isNotEmpty()) TvStrip(translated("Besetzung"), Modifier.tvSection(a, "besetzung", castKind)) {
-                    items(i.cast.take(12), key = { it.name + it.role }) { p -> TvCast(WithAct(p.name, p.name, p.role, tmdbImage(p.image, 185))) { open(seerrPersonTarget(p, i.title)) } }
+                    items(i.cast.take(12), key = { it.name + it.role }) { p -> TvCast(WithAct(p.name, p.name, p.role, tmdbImage(p.image, 185)), captionRoom = castRoom) { open(seerrPersonTarget(p, i.title)) } }
                 }
                 Spacer(Modifier.height(40.dp))
             }
@@ -264,12 +279,16 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
     }
 }
 
-/** Opens the request panel on the right edge: the core's rows, quota line, choices and button, drawn as remote rows. */
+/** Opens the request panel under its button: the core's rows and button, drawn as remote rows. */
 fun tvSeerrSheetShow(app: SwiftlyApplication, screen: SeerrTitleScreen, season: Long?, afterwards: () -> Unit) {
     val first = screen.openSheet(season)
     // No title row: tvOS `requestPanel` is the rows and the request row only.
-    app.sheet.value = SheetRequest("", emptyList(), null, content = { close -> TvSeerrSheetContent(screen, first, close, afterwards) }) {}
+    app.sheet.value = SheetRequest("", emptyList(), null, tvPlace = TvPanelPlace.Under, content = { close -> TvSeerrSheetContent(screen, first, close, afterwards) }) {}
 }
+
+/** What stands at the right of a season row: its episode count, else the state of a season that cannot be asked for. */
+internal fun seerrSeasonRight(episodes: String?, selectable: Boolean, word: String, line: String): String? =
+    episodes ?: if (selectable) null else word.ifEmpty { line }
 
 @Composable
 private fun ColumnScope.TvSeerrSheetContent(screen: SeerrTitleScreen, first: SeerrSheetInfo, close: () -> Unit, afterwards: () -> Unit) {
@@ -281,21 +300,25 @@ private fun ColumnScope.TvSeerrSheetContent(screen: SeerrTitleScreen, first: See
     LaunchedEffect(Unit) { kotlinx.coroutines.delay(TvTheme.focusDeadline); runCatching { start.requestFocus() } }
     val firstOpen = sheet.rows.indexOfFirst { it.selectable }
     val list = rememberScrollState()
-    Column(Modifier.heightIn(max = 380.dp).sheetListFade(list).verticalScroll(list)) {
-        sheet.rows.forEachIndexed { n, r ->
-            TvMenuRow(r.title + (r.episodes?.let { " · $it" } ?: ""), check = r.selected, right = if (r.selectable) null else r.badge.line,
+    if (sheet.rows.isNotEmpty()) {
+        // Four rows high, the rest scrolls; the request row stays in view.
+        Column(Modifier.heightIn(max = TvTheme.rowsHeight * 4).verticalScroll(list)) {
+            sheet.rows.forEachIndexed { n, r ->
+                TvRow(r.title, if (!r.selectable) Glyph.CheckmarkCircle else if (r.selected) Glyph.CheckboxFilled else Glyph.Checkbox,
+                      right = seerrSeasonRight(r.episodes, r.selectable, r.badge.word, r.badge.line),
+                      symbolColor = if (r.selected) Theme.accent else Theme.fontQuiet,
+                      textColor = if (r.selected) Theme.accent else if (r.selectable) Theme.fontText else Theme.fontQuiet,
                       modifier = if (n == firstOpen) Modifier.focusRequester(start) else Modifier) { if (r.selectable) sheet = screen.toggle(r.number) }
+            }
+            // 4K, quality and folder are the administrator's choices: they stay out on the TV (tvOS `requestPanel`).
         }
-        // 4K, quality and folder are the administrator's choices: they stay out on the TV (tvOS `requestPanel`).
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(Theme.margin))
     }
-    // The quota line only when the server sets a limit: without one the card is the rows and the request row (tvOS `requestPanel`).
-    sheet.quotaLine?.let { Text(it, style = TvTheme.small, color = if (sheet.quotaWarning) Theme.warning else Theme.fontQuiet,
-         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
-    sheet.error?.let { Text(it, style = TvTheme.small, color = Theme.warning, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
-    // The request row as every focused row: a white surface with dark words (tvOS `.tvRow()`).
-    TvMenuRow(if (sending) translated("Wird angefragt…") else sheet.primary.text, symbol = Glyph.Plus, selected = sheet.primary.enabled && !sending,
-              modifier = if (firstOpen < 0) Modifier.focusRequester(start) else Modifier) {
-        if (!sheet.primary.enabled || sending) return@TvMenuRow
+    sheet.error?.let { Text(it, style = TvTheme.small, color = Theme.error, modifier = Modifier.padding(horizontal = tvDp(TV.md), vertical = tvDp(TV.xs))) }
+    val ink = if (sheet.primary.enabled && !sending) Theme.font else Theme.fontVeryQuiet
+    TvRow(if (sending) translated("Wird angefragt…") else sheet.primary.text, Glyph.Plus, symbolColor = ink, textColor = ink,
+          modifier = if (firstOpen < 0) Modifier.focusRequester(start) else Modifier) {
+        if (!sheet.primary.enabled || sending) return@TvRow
         sending = true
         run.launch {
             val result = withContext(Dispatchers.IO) { try { screen.confirm() } catch (e: CancellationException) { throw e } catch (_: Exception) { SeerrRequestResult.NotSent } }

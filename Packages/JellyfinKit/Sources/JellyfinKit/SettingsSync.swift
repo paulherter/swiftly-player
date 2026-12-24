@@ -103,6 +103,7 @@ public enum SettingsSync {
         .init(name: "tonJeTitel", kind: .json, perServer: false),
         .init(name: "loeschenSperren", kind: .bool, perServer: false),
         .init(name: "liveSortierung", kind: .text, perServer: true),
+        .init(name: "seerrModus", kind: .text, perServer: true),
         .init(name: "fehlendeFolgenAn", kind: .bool, perServer: false),
         .init(name: "weiterschauenEineReihe", kind: .bool, perServer: false),
         .init(name: "folgenbildInListen", kind: .bool, perServer: false),
@@ -366,7 +367,7 @@ public extension JellyfinClient {
         do { (data, response) = try await rawSession.data(for: req) }
         catch { throw JellyfinError(petition: error) }
         guard let http = response as? HTTPURLResponse else {
-            throw JellyfinError.transport("Keine HTTP-Antwort.")
+            throw JellyfinError.transport(translated("Der Server hat nicht geantwortet."))
         }
         guard (200..<300).contains(http.statusCode) else {
             throw JellyfinError.http(status: http.statusCode,

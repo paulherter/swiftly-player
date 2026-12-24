@@ -10,31 +10,13 @@ final class SwiftlyDesignTests: XCTestCase {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }
 
+    private var repoRoot: URL { root.deletingLastPathComponent().deletingLastPathComponent() }
+
     func testGeneratedFileMatchesJSON() throws {
-        let json = try Data(contentsOf: root.appendingPathComponent("Design/tokens-final.json"))
+        let json = try Data(contentsOf: repoRoot.appendingPathComponent("design/tokens/tokens-final.json"))
         let sha = SHA256.hash(data: json).map { String(format: "%02x", $0) }.joined()
-        XCTAssertEqual(SwiftlyTokens.sourceSHA256, sha, "Tokens.generated.swift is stale: run python3 -I Tools/gen-tokens.py")
+        XCTAssertEqual(SwiftlyTokens.sourceSHA256, sha, "Tokens.generated.swift is stale: run cargo run -p swiftly-design --bin gen_look")
     }
-
-    func testPackageCopyMatchesSourceSHA() throws {
-        let json = try Data(contentsOf: root.appendingPathComponent("Design/tokens-final.json"))
-        let sha = SHA256.hash(data: json).map { String(format: "%02x", $0) }.joined()
-        let recorded = try String(contentsOf: root.appendingPathComponent("Design/tokens-source.sha"), encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        XCTAssertEqual(sha, recorded, "package copy differs from the design source: run Werkzeuge/sync-tokens.sh")
-    }
-
-    #if os(macOS)
-    func testGeneratorCheckPasses() throws {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        p.arguments = ["-I", root.appendingPathComponent("Tools/gen-tokens.py").path, "--check"]
-        p.standardOutput = Pipe()
-        try p.run()
-        p.waitUntilExit()
-        XCTAssertEqual(p.terminationStatus, 0, "generated file differs from generator output")
-    }
-    #endif
 
     func testFontRegistersAndResolves() {
         XCTAssertTrue(SwiftlyDesign.registerFonts())

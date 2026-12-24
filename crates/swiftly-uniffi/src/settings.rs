@@ -517,6 +517,17 @@ impl SettingsVm {
         }
     }
 
+    /// The names of the chosen libraries and collections as the Home page resolved them (the store keeps only ids), for
+    /// the rows of Settings > Startseite; without a name a row is not listed. The same call as on `HomeVm`.
+    pub fn set_start_libraries(&self, choice: Vec<crate::home::HomeLibraryChoice>) {
+        self.vm.set_start_libraries(
+            choice
+                .into_iter()
+                .map(|c| swiftly_library::StartLibrary::new(&c.id, &c.name, c.collection))
+                .collect(),
+        );
+    }
+
     /// The libraries page: groups of switches (empty when there are fewer than two libraries to switch).
     pub fn library_toggles(&self) -> Vec<SettingsLibrarySection> {
         self.vm

@@ -155,7 +155,7 @@ fn hover_follows_the_pointer_after_a_page_closes() {
 /// A page that was closed is on its way out under the page behind it: the window title and the reading list are the page
 /// behind's from the moment of the close (they stayed on the closed page, with no nodes).
 #[test]
-fn the_title_follows_the_page_shown_while_a_page_slides_out() {
+fn the_title_follows_the_page_shown_while_a_page_fades_out() {
     let mut s = suite();
     let mut now = 0.0;
     run_for(&mut s, &mut now, 600.0);
@@ -164,7 +164,7 @@ fn the_title_follows_the_page_shown_while_a_page_slides_out() {
     assert_eq!(s.a11y_nodes().0, "Genre");
     assert!(s.back(now));
     run_for(&mut s, &mut now, 3.0 * STEP);
-    assert_eq!(s.top_kind(), Some("page"), "the page is still sliding out");
+    assert_eq!(s.top_kind(), Some("page"), "the page is still fading out");
     assert_eq!(s.a11y_nodes().0, "Start");
     run_for(&mut s, &mut now, 700.0);
     assert_eq!(s.top_kind(), None);
@@ -186,7 +186,7 @@ fn glyph_rects(list: &swiftly_render::DrawList, min_opacity: f32) -> Vec<[i32; 4
         .collect()
 }
 
-/// Leaving an empty Downloads page: the old page leaves under the new one within a few frames, and the section opened
+/// Leaving an empty Downloads page: the old page is gone within a few frames, and the section opened
 /// has its grid (no skeleton tiles) because its libraries were read while it waited behind.
 #[test]
 fn leaving_an_empty_downloads_page_leaves_no_ghost_of_it() {

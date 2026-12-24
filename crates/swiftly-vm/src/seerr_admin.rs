@@ -39,7 +39,7 @@ pub fn tabs(locale: &Locale, perms: Perms, pending: i64, issues_open: i64) -> Ve
     if perms.can_manage_requests() {
         out.push(SeerrTabInfo {
             tab: AdminTab::Requests,
-            title: t.t("Anfragen"),
+            title: t.t("Anfragen (Bereich)"),
             count: pending,
         });
     }
@@ -321,7 +321,13 @@ impl SeerrIssuesVm {
         self.version += 1;
     }
 
-    /// The action came back with the updated issue. The list keeps the new state.
+    /// The id of the open issue.
+    pub fn open_id(&self) -> Option<i64> {
+        self.open.as_ref().map(|i| i.id)
+    }
+
+    /// The action came back with the updated issue. The list keeps the new state; the open page takes it only when it
+    /// still shows that issue (it was closed again, or another one opened, while the answer was on its way).
     pub fn action_done(&mut self, result: Result<Issue, AskError>) {
         match result {
             Ok(issue) => {
@@ -333,13 +339,15 @@ impl SeerrIssuesVm {
                         slot.media = media;
                     }
                 }
-                let media = self.open.as_ref().and_then(|o| o.media.clone());
-                let mut issue = issue;
-                if issue.media.is_none() {
-                    issue.media = media;
+                if self.open_id() == Some(issue.id) {
+                    let media = self.open.as_ref().and_then(|o| o.media.clone());
+                    let mut issue = issue;
+                    if issue.media.is_none() {
+                        issue.media = media;
+                    }
+                    self.open = Some(issue);
+                    self.work = RowWork::Idle;
                 }
-                self.open = Some(issue);
-                self.work = RowWork::Idle;
             }
             Err(e) => {
                 self.work = RowWork::Failed;
@@ -561,6 +569,29 @@ mod tests {
         assert!(info.rows.is_empty(), "the open pill is empty now");
         vm.select(IssuePill::Resolved);
         assert_eq!(vm.info(&cache).rows[0].status_word, "Erledigt");
+    }
+
+    #[test]
+    fn a_late_answer_does_not_reopen_a_problem_or_replace_another() {
+        let mut vm = SeerrIssuesVm::new(Locale::parse("de"), 1, Perms(2));
+        let mut other = issue(ISSUE);
+        other.id += 1;
+        vm.loaded(Ok(vec![issue(ISSUE), other.clone()]));
+        vm.opened(issue(ISSUE));
+        vm.begin_action();
+        vm.closed();
+        let mut done = issue(ISSUE);
+        done.status = IssueStatus::Resolved;
+        vm.action_done(Ok(done.clone()));
+        assert_eq!(vm.open_id(), None, "closed stays closed");
+        assert_eq!(
+            vm.info(&TitleCache::default()).pills[1].count,
+            1,
+            "the list has the new state"
+        );
+        vm.opened(other.clone());
+        vm.action_done(Ok(done));
+        assert_eq!(vm.open_id(), Some(other.id));
     }
 
     #[test]

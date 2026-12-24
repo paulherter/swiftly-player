@@ -47,11 +47,31 @@ pub(crate) fn wanted(
         return None;
     }
     let failure = waiting.unwrap_or(failure);
+    may_pass(failure).then_some(Words { failure, busy })
+}
+
+/// The server is away and may come back by itself (`Trouble.mayPass`); a refused sign-in does not.
+pub(crate) fn may_pass(failure: LoadFailure) -> bool {
     matches!(
         failure,
         LoadFailure::Offline | LoadFailure::Failed(FailKind::Server)
     )
-    .then_some(Words { failure, busy })
+}
+
+/// The words of the silent server the page keeps, given those it had (`before`). A try that is still on its way leaves them in
+/// place, so the notice does not blink with every try (F-341); the answer that got through takes them away. `pressed`: the
+/// user's own "Erneut versuchen" is on its way and shows that it waits.
+pub(crate) fn silence(
+    before: Option<LoadFailure>,
+    status: Status,
+    failure: LoadFailure,
+    pressed: bool,
+) -> Option<LoadFailure> {
+    match status {
+        Status::Offline => Some(failure).filter(|f| may_pass(*f)),
+        Status::Loading if !pressed => before,
+        _ => None,
+    }
 }
 
 impl NoticeFlow {
@@ -111,6 +131,26 @@ mod tests {
         let busy = wanted(Status::Loading, true, Some(f), f).expect("busy");
         assert!(busy.busy);
         assert_eq!(wanted(Status::Loading, true, None, f), None);
+    }
+
+    /// F-341: a try of the page's own changes nothing on it; the answer that got through takes the words away.
+    #[test]
+    fn a_try_keeps_the_words_and_its_answer_takes_them_away() {
+        let server = LoadFailure::Failed(FailKind::Server);
+        let gone = LoadFailure::Offline;
+        assert_eq!(
+            silence(None, Status::Loading, gone, false),
+            None,
+            "a cold start"
+        );
+        let held = silence(None, Status::Offline, server, false);
+        assert_eq!(held, Some(server));
+        // While it loads the view model names no reason of its own.
+        assert_eq!(silence(held, Status::Loading, gone, false), Some(server));
+        assert_eq!(silence(held, Status::Loading, gone, true), None, "pressed");
+        assert_eq!(silence(held, Status::Ready, gone, false), None);
+        let denied = LoadFailure::Failed(FailKind::Denied);
+        assert_eq!(silence(held, Status::Offline, denied, false), None);
     }
 
     #[test]

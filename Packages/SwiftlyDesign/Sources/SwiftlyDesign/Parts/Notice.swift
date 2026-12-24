@@ -174,8 +174,8 @@ public struct SwiftlyNotice: View {
                     .partText(SwiftlyTokens.TypeScale.labelMeta)
                     .monospacedDigit()
                     .foregroundStyle(SwiftlyTokens.Colors.textSecondary.color)
-                    .padding(.horizontal, SwiftlyTokens.Spacing.sm - 1)
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, SwiftlyTokens.Size.noticePadH)
+                    .padding(.vertical, SwiftlyTokens.Size.noticePadV)
                     .background(SwiftlyTokens.Colors.surfaceRaised.color, in: Capsule())
             }
         }

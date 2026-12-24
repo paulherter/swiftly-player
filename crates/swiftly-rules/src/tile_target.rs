@@ -1,5 +1,5 @@
 //! What a tap on a home tile does. Continue watching plays at once (the position fetched
-//! fresh; no plan falls back to the page); every other row opens a page, and an episode never
+//! fresh; no plan falls back to the page), and so does a downloaded title; every other row opens a page, and an episode never
 //! gets a page of its own: it opens its series. Sources: `HomeView.launch`/`Rail(direct:)`
 //! (iOS), `StartPage.continueWatching` (Android), `launchAsking`/`openIt` (Linux).
 
@@ -10,6 +10,8 @@ pub enum HomeRail {
     ContinueWatching,
     /// "Nächste Folge" (Next Up).
     NextUp,
+    /// "Geladen", the titles on this device while the server does not answer.
+    Downloaded,
     /// Any other row (new movies, new series, recently added, libraries, genres ...).
     Other,
 }
@@ -45,7 +47,7 @@ pub fn tile_target(
     has_series: bool,
     collection_type: Option<&str>,
 ) -> TileTarget {
-    if rail == HomeRail::ContinueWatching {
+    if matches!(rail, HomeRail::ContinueWatching | HomeRail::Downloaded) {
         return TileTarget::Play;
     }
     if is_collection(item_type, collection_type) {
@@ -82,6 +84,13 @@ mod tests {
             tile_target(ContinueWatching, Some("Movie"), false, None),
             Play
         );
+    }
+
+    /// Without the server no page can fill; the file on this device plays.
+    #[test]
+    fn a_downloaded_title_plays_whatever_it_is() {
+        assert_eq!(tile_target(Downloaded, Some("Episode"), true, None), Play);
+        assert_eq!(tile_target(Downloaded, Some("Movie"), false, None), Play);
     }
 
     #[test]

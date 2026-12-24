@@ -20,7 +20,7 @@ private struct LicenseRow<Destination: Hashable>: View {
     var last = false
 
     var body: some View {
-        NavigationLink(value: target) {
+        PlacePushLink(value: target) {
             VStack(spacing: 0) {
                 HStack(spacing: SwiftlyTokens.Spacing.md) {
                     VStack(alignment: .leading, spacing: 0) {

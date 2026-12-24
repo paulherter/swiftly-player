@@ -185,7 +185,7 @@ public struct SwiftlyPageHeader<Title: View, Lead: View, Trail: View, Below: Vie
 
     /// The small title's opacity for the finger's path: it starts where the big title has left its line.
     /// **The header's glass is blur-led** ("oben ist kein Blur-Effekt, sondern nur noch ein Verlauf, ... richtig
-    /// dick"): the veil's own tone sits on the blur, no second plain tone over it. The plain tone (`.scroll`, until 05.12.)
+    /// dick"): the veil's own tone sits on the blur, no second plain tone over it. The plain tone (`.scroll`, until it was replaced)
     /// doubled the dark at full scroll (0.92 became 0.99) and hid the blur in the top two thirds of the veil.
     static var glassHistory: SwiftlyHeaderHistory { .none }
 
@@ -209,7 +209,7 @@ public struct SwiftlyPageHeader<Title: View, Lead: View, Trail: View, Below: Vie
 
     private var plainBody: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if showsRow { row.padding(.bottom, rowBottom).transition(.opacity) }
+            if showsRow { row.padding(.bottom, rowBottom).transition(.swiftlyFadeAsOne) }
             below
         }
         .padding(.leading, leadingInset)
@@ -249,7 +249,7 @@ public struct SwiftlyPageHeader<Title: View, Lead: View, Trail: View, Below: Vie
             Color.clear.frame(height: SwiftlyTokens.Size.controlHeight)
             if showsRow && !pinned {
                 title
-                    .padding(.leading, max(0, SwiftlyTokens.Spacing.page - leadingInset))
+                    .padding(.leading, max(.zero, SwiftlyTokens.Spacing.page - leadingInset))
                     .offset(y: -scrolled)
                     // Hands over to the small title: gone before it starts, so the bar never shows two titles at once.
                     .opacity(Self.bigOpacity(scrolled: scrolled))
@@ -453,7 +453,7 @@ struct SwiftlyHeaderGlyph: View {
     var body: some View {
         glyph
             .font(.system(size: SwiftlyPartsTheme.iconGlyph, weight: .semibold))
-            .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
+            .foregroundStyle(surface == .glass ? SwiftlyTokens.Colors.textOnGlass.color : SwiftlyTokens.Colors.textPrimary.color)
             .offset(x: optical, y: opticalY)
             .frame(width: SwiftlyTokens.Size.controlHeight, height: SwiftlyTokens.Size.controlHeight)
             .background {
@@ -463,14 +463,14 @@ struct SwiftlyHeaderGlyph: View {
                         .frame(width: SwiftlyTokens.Size.playerGlass, height: SwiftlyTokens.Size.playerGlass)
                         .swiftlyGlass(.knopf, in: Circle())
                 }
-                Circle().fill(Color.white.opacity(over ? (surface == .glass ? 0.14 : 0.09) : 0))
+                Circle().fill(SwiftlyTokens.Colors.baseWhite.color.opacity(over ? (surface == .glass ? SwiftlyTokens.State.headerHoverGlass : SwiftlyTokens.State.headerHover) : 0))
                     .frame(width: SwiftlyTokens.Size.playerGlass, height: SwiftlyTokens.Size.playerGlass)
             }
             .contentShape(Rectangle())
             #if os(iOS)
             .onHover { over = $0 }
             .swiftlyProofHover($over)
-            .animation(.easeOut(duration: 0.12), value: over)
+            .animation(SwiftlyMotion.hover, value: over)
             #endif
     }
 }

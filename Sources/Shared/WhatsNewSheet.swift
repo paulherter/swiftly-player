@@ -8,8 +8,7 @@ import struct SwiftlyCore.WhatsNewLine
 /// Kept plain on purpose, so every future version looks right without touching this view:
 /// a small version line, the title, three to five entries, an optional gift card, one main
 /// button. The entry symbols are SF Symbols in one size, one weight, monochrome; no tiles,
-/// no colors, no illustrations. Values: `Notizen/Supporter/WHATS-NEW-SYSTEM.md`,
-/// "Umgesetzt (iOS)".
+/// no colors, no illustrations.
 ///
 /// Lives in the gift sheet (`GiftFlow`), so it never meets another sheet from below.
 /// Included in the iPhone/iPad and Mac targets.
@@ -49,7 +48,7 @@ struct WhatsNewPane: View {
                         Text(verbatim: gift.name)
                             .giftFont(15, .semibold)
                             .foregroundStyle(Theme.font)
-                        Text("Geschenk, bleibt für immer in deiner Sammlung")
+                        LookClock.giftNote(for: gift, permanent: Text("Geschenk, bleibt für immer in deiner Sammlung"))
                             .giftFont(13)
                             .foregroundStyle(Theme.fontVeryQuiet)
                     }

@@ -19,7 +19,7 @@ struct TakeoverTests {
                          takesCommands: Bool = true, running: Item? = nil,
                          forwardSeconds: TimeInterval? = 5) -> RemoteSession {
         RemoteSession(id: id, userIdentifier: user,
-                     devicesIdentifier: device, deviceName: "iPhone im Wohnzimmer",
+                     devicesIdentifier: device, deviceName: device == "appletv" ? "Apple TV" : "iPhone im Wohnzimmer",
                      program: "Swiftly", takesCommands: takesCommands,
                      running: running, state: .init(halted: false, spot: 812),
                      lastActivity: forwardSeconds.map { now.addingTimeInterval(-$0) })

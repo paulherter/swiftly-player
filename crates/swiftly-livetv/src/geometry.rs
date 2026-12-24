@@ -2,6 +2,7 @@
 
 use crate::model::{CellKind, GuideCell, GuideWindow, Program, ProgramId, UtcMs};
 use crate::time::MINUTE_MS;
+use crate::timeline::slots;
 
 /// A hole shorter than this is absorbed by its neighbour instead of becoming a `Gap`.
 const MIN_GAP_MS: i64 = MINUTE_MS;
@@ -23,8 +24,8 @@ struct Piece<'a> {
 
 /// Cells that cover `[origin, end]` of the window exactly, in order.
 ///
-/// Programs outside the window or with `end <= start` are dropped, a program that starts before
-/// the previous one ends is skipped, holes become `Gap` cells, and runs of two or more programs
+/// Programs outside the window or with `end <= start` are dropped, overlapping programs share the
+/// time (see [`crate::timeline`]), holes become `Gap` cells, and runs of two or more programs
 /// shorter than `min_minutes` become one `Block`.
 pub fn cells(programs: &[Program], window: &GuideWindow, min_minutes: u32) -> Vec<GuideCell> {
     let pieces = pieces(programs, window);
@@ -42,7 +43,7 @@ pub fn cells(programs: &[Program], window: &GuideWindow, min_minutes: u32) -> Ve
             match spans.last_mut() {
                 Some(last) => last.end = p.start,
                 None => {
-                    let mut lead = Span::piece(&p, min_ms);
+                    let mut lead = Span::piece(&p, window, min_ms);
                     lead.start = window.origin;
                     cursor = lead.end;
                     spans.push(lead);
@@ -50,7 +51,7 @@ pub fn cells(programs: &[Program], window: &GuideWindow, min_minutes: u32) -> Ve
                 }
             }
         }
-        spans.push(Span::piece(&p, min_ms));
+        spans.push(Span::piece(&p, window, min_ms));
         cursor = p.end;
     }
     if window.end - cursor >= MIN_GAP_MS || spans.is_empty() {
@@ -66,30 +67,17 @@ pub fn cells(programs: &[Program], window: &GuideWindow, min_minutes: u32) -> Ve
 }
 
 fn pieces<'a>(programs: &'a [Program], window: &GuideWindow) -> Vec<Piece<'a>> {
-    let mut valid: Vec<&Program> = programs
-        .iter()
-        .filter(|p| p.is_valid() && p.end > window.origin && p.start < window.end)
-        .collect();
-    // Stable: equal starts keep the server's order.
-    valid.sort_by_key(|p| p.start);
-    let mut out: Vec<Piece<'_>> = Vec::with_capacity(valid.len());
-    let mut prev_end = window.origin;
-    for p in valid {
-        let start = p.start.max(window.origin);
-        let end = p.end.min(window.end);
-        if start < prev_end || end <= start {
-            continue;
-        }
-        prev_end = end;
-        out.push(Piece {
-            program: p,
-            start,
-            end,
-            clipped_start: p.start < window.origin,
-            clipped_end: p.end > window.end,
-        });
-    }
-    out
+    slots(programs)
+        .into_iter()
+        .filter(|s| s.end > window.origin && s.start < window.end)
+        .map(|s| Piece {
+            program: s.program,
+            start: s.start.max(window.origin),
+            end: s.end.min(window.end),
+            clipped_start: s.start < window.origin,
+            clipped_end: s.end > window.end,
+        })
+        .collect()
 }
 
 /// A cell under construction.
@@ -117,13 +105,15 @@ impl Span {
         }
     }
 
-    fn piece(p: &Piece<'_>, min_ms: i64) -> Self {
+    fn piece(p: &Piece<'_>, window: &GuideWindow, min_ms: i64) -> Self {
+        // Its own length, not what an overlap leaves of it: a long program that was cut keeps a cell with its own title.
+        let length = p.program.end.min(window.end) - p.program.start.max(window.origin);
         Self {
             start: p.start,
             end: p.end,
             ids: vec![p.program.id.clone()],
             titles: vec![p.program.title.clone()],
-            short: p.end - p.start < min_ms,
+            short: length < min_ms,
             clipped_start: p.clipped_start,
             clipped_end: p.clipped_end,
         }

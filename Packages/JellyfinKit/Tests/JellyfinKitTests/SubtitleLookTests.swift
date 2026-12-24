@@ -10,7 +10,7 @@ struct SubtitleLookTests {
         SubtitleLook.vlcOptions(look: look, baseScale: base, outputHeight: height, engine: engine)
     }
 
-    @Test("Voreinstellung entspricht dem bisherigen festen Stil")
+    @Test("Voreinstellung: weiss, Rand normal, Kasten schwarz 50 % (Stil B)")
     func standardMatchesFormerStyle() {
         #expect(options() == [
             "--freetype-color=16777215",
@@ -18,7 +18,8 @@ struct SubtitleLookTests {
             "--freetype-outline-opacity=230",
             "--freetype-outline-color=0",
             "--freetype-shadow-opacity=0",
-            "--freetype-background-opacity=1",
+            "--freetype-background-opacity=128",
+            "--freetype-background-color=0",
             "--sub-margin=16",
         ])
         #expect(SubtitleLook.standard.isStandard)
@@ -73,19 +74,20 @@ struct SubtitleLookTests {
         #expect(!got.contains { $0.hasPrefix("--freetype-shadow-angle") })
     }
 
-    @Test("Hintergrund an: 160, schwarz, auf beiden Engines")
+    @Test("Hintergrund an: 128, schwarz, auf beiden Engines")
     func backgroundOn() {
         for engine in [SubtitleLook.Engine.vlc4Apple, .vlc3] {
             let got = options(SubtitleLook(background: true), engine: engine)
-            #expect(got.contains("--freetype-background-opacity=160"))
+            #expect(got.contains("--freetype-background-opacity=128"))
             #expect(got.contains("--freetype-background-color=0"))
         }
     }
 
     @Test("Hintergrund aus: Apple 1 gegen den Absturz, sonst 0")
     func backgroundOff() {
-        #expect(options().contains("--freetype-background-opacity=1"))
-        #expect(options(engine: .vlc3).contains("--freetype-background-opacity=0"))
+        let off = SubtitleLook(background: false)
+        #expect(options(off).contains("--freetype-background-opacity=1"))
+        #expect(options(off, engine: .vlc3).contains("--freetype-background-opacity=0"))
     }
 
     @Test("Apple haelt die Deckkraft des Hintergrunds nie unter 1")

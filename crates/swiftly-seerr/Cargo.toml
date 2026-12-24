@@ -1,6 +1,6 @@
 [package]
 name = "swiftly-seerr"
-description = "Seerr / Jellyseerr / Overseerr client of the Swiftly core: models, response mapping, address rules, sign-in with an explicit cookie jar, requests"
+description = "Seerr client of the Swiftly core: models, response mapping, address rules, sign-in with an explicit cookie jar, requests"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

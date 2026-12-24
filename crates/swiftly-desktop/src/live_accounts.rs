@@ -2,7 +2,8 @@
 //! through `swiftly-accounts` bundles in the secret store (the same bytes the Swift app writes).
 
 use crate::live::Core;
-use swiftly_accounts::{ServerBundles, load_bundles, save_bundles};
+use std::sync::Arc;
+use swiftly_accounts::{ServerBundles, load_bundles, save_bundles, save_or_put_back};
 use swiftly_jellyfin::ServerKind;
 use swiftly_seerr::SeerrAccess;
 use swiftly_settings::{KeyValueStore, Value};
@@ -74,6 +75,9 @@ pub fn capabilities_of(kind: ServerKind) -> Capabilities {
     }
 }
 
+/// The active account's Seerr suffix, looked up at most once a second ([`Core::seerr_suffix`]).
+static SUFFIX: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
+
 impl Core {
     /// Every stored account of every kind of server, in bundle order.
     pub fn accounts_list(&self) -> Vec<Entry> {
@@ -108,9 +112,35 @@ impl Core {
         load_bundles(&*self.secrets).needs_sign_in()
     }
 
-    /// The address the refused account of `kind` was signed in at, for the sign-in form (u7-5 prefill).
-    pub fn sign_in_address(&self, kind: ServerKind) -> Option<String> {
-        sign_in_address_of(&*self.secrets, kind)
+    /// Every server that needs a new sign-in, one row each: two refused servers of one kind are two rows (F-52).
+    pub fn sign_in_rows(&self) -> Vec<swiftly_accounts::SignInRow> {
+        load_bundles(&*self.secrets).sign_in_rows()
+    }
+
+    /// The second line of each of those rows, from the core.
+    pub fn sign_in_lines(&self) -> Vec<(swiftly_accounts::SignInRow, String)> {
+        let tr = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
+        load_bundles(&*self.secrets)
+            .sign_in_lines(&swiftly_l10n::error_text::needs_sign_in_label(&tr), &[])
+    }
+
+    /// The user signed in through the row of `address`: it is done, also when the server has another address now.
+    pub fn forget_sign_in(&self, kind: ServerKind, address: &str) {
+        let mut all = load_bundles(&*self.secrets);
+        all.forget_sign_in(kind, address);
+        save_bundles(&*self.secrets, &all);
+    }
+
+    /// The sentence over the rows of the accounts page: the notice of the start, else that a sign-in no longer counts.
+    pub fn sign_in_notice(&self) -> Option<String> {
+        self.unreadable_notice().or_else(|| {
+            let tr = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
+            swiftly_l10n::error_text::needs_sign_in_notice(
+                &tr,
+                !self.sign_in_rows().is_empty(),
+                &[],
+            )
+        })
     }
 
     /// The shell asks once: did the server refuse the active token since last asked (then the account was dropped, the
@@ -135,6 +165,50 @@ impl Core {
         };
         self.spawn(async move {
             let _ = client.session_applies_still().await;
+        });
+    }
+
+    /// At the start: a stored Plex address on http outside the home network is chosen anew, because the server may have
+    /// https by now. Runs in the background and keeps the new address in the saved account, so the next start uses it.
+    /// Nothing found, or no plex.tv: the stored one stays.
+    pub fn leave_public_http(&self) {
+        let all = load_bundles(&*self.secrets);
+        let Some(account) = all.active().map(|b| b.active().clone()) else {
+            return;
+        };
+        let stored = account.session.server_url.clone();
+        let Some(plex) = account.plex.clone().filter(|p| p.on_public_http(&stored)) else {
+            return;
+        };
+        let key = account.account_key();
+        let (net, secrets) = (Arc::clone(&self.net), Arc::clone(&self.secrets));
+        let (identity, sleep) = (self.plex_identity(), self.plex_sleep());
+        self.spawn(async move {
+            let Some((chosen, token)) =
+                crate::signin_flows::plex_address(net, identity, &sleep, &plex).await
+            else {
+                return;
+            };
+            let mut all = load_bundles(&*secrets);
+            let Some(mut bundle) = all.bundle(ServerKind::Plex).cloned() else {
+                return;
+            };
+            // Signed out or moved in the meantime: nothing to change.
+            let Some(mut account) = bundle
+                .account(&key)
+                .filter(|a| a.session.server_url == stored)
+                .cloned()
+            else {
+                return;
+            };
+            let before = bundle.active_id().to_owned();
+            account.plex = account.plex.map(|p| p.moved(&chosen));
+            account.session.server_url = chosen.uri;
+            account.session.access_token = token;
+            bundle.record(account);
+            bundle.switch_to(&before);
+            all.set(Some(bundle), ServerKind::Plex);
+            save_bundles(&*secrets, &all);
         });
     }
 
@@ -181,9 +255,7 @@ impl Core {
     /// reads or writes another profile's session. Looked up at most once a second: screens ask every frame and the
     /// accounts sit in the secret store.
     pub fn seerr_suffix(&self) -> String {
-        static CACHE: std::sync::Mutex<Option<(std::time::Instant, String)>> =
-            std::sync::Mutex::new(None);
-        let mut cache = CACHE
+        let mut cache = SUFFIX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((at, suffix)) = &*cache
@@ -191,14 +263,74 @@ impl Core {
         {
             return suffix.clone();
         }
+        let suffix = self.seerr_suffix_read();
+        *cache = Some((std::time::Instant::now(), suffix.clone()));
+        suffix
+    }
+
+    /// Looked up again now: another account may have become active within the second.
+    ///
+    /// Read and brought to the front under one lock: a thread that still saw the profile before must not bring it back after
+    /// the pages have switched (F-405).
+    pub(crate) fn seerr_suffix_renew(&self) {
+        let mut cache = SUFFIX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *cache = Some((std::time::Instant::now(), self.seerr_suffix_read()));
+    }
+
+    /// The active account and its Seerr session, both read now: after an answer another one may be active.
+    pub(crate) fn seerr_now(&self) -> (Option<Entry>, Option<SeerrAccess>) {
+        self.seerr_suffix_renew();
+        (self.active_entry(), self.seerr_stored())
+    }
+
+    /// The plex.tv token of the active account; `None` for every other kind of server.
+    pub(crate) fn plex_account_token(&self) -> Option<String> {
+        let all = load_bundles(&*self.secrets);
+        let plex = all.active()?.active().plex.clone()?;
+        Some(plex.account_token).filter(|t| !t.is_empty())
+    }
+
+    /// The first start after an update: every signed-in profile keeps what applied to the whole device before (F-395). Before
+    /// anything reads or moves a profile's settings.
+    pub(crate) fn inherit_profile_slots(&self) {
+        let list = self.accounts_list();
+        let Some(active) = list.iter().find(|e| e.active) else {
+            return;
+        };
+        let accounts: Vec<swiftly_vm::SlotAccount> = list
+            .iter()
+            .map(|e| swiftly_vm::SlotAccount {
+                key: e.key.clone(),
+                suffix: e.suffix.clone(),
+            })
+            .collect();
+        swiftly_vm::inherit_profile_slots(&*self.settings, &active.key, &accounts);
+    }
+
+    fn seerr_suffix_read(&self) -> String {
         let entry = self.active_entry();
         let suffix = entry.as_ref().map(|e| e.suffix.clone()).unwrap_or_default();
         if let Some(e) = &entry {
             swiftly_vm::scope_seerr(&*self.settings, &e.suffix, &e.key);
+            // Before the times: they hand slots without an owner to one account only (F-395, F-405).
+            self.inherit_profile_slots();
+            swiftly_vm::scope_sync_times(&*self.settings, &e.suffix, &e.key);
             swiftly_vm::scope_profile_slots(&*self.settings, &e.suffix, &e.key);
+            // The delete lock and the other switches the core keeps are this profile's from now on (F-411).
+            self.load_core_switches();
         }
-        *cache = Some((std::time::Instant::now(), suffix.clone()));
         suffix
+    }
+
+    /// Hands the core the switches it keeps itself, as they are stored for the profile in front.
+    pub(crate) fn load_core_switches(&self) {
+        swiftly_vm::load_core_switches(&swiftly_settings::Settings::new(
+            crate::settings_screen::Mem::shared(
+                Arc::clone(&self.settings) as Arc<dyn swiftly_settings::KeyValueStore>
+            ),
+        ));
     }
 
     /// The Seerr session of the active account's server (taken over from the server's other devices by the settings
@@ -229,7 +361,18 @@ impl Core {
         if !password.is_empty() && !user.is_empty() {
             self.secrets
                 .set(&Self::seerr_password_slot(server, user), password);
+            self.seerr_move_retry(server, user);
         }
+    }
+
+    /// Where the silent move to https keeps that Seerr refused this account.
+    pub(crate) fn seerr_move_slot(server: &str, user: &str) -> String {
+        swiftly_seerr::move_refused_slot(&swiftly_accounts::identity_of_address(server), user)
+    }
+
+    /// The password was saved again, or the Seerr page opened: the next start tries the move again.
+    pub fn seerr_move_retry(&self, server: &str, user: &str) {
+        let _ = self.settings.remove(&Self::seerr_move_slot(server, user));
     }
 
     /// The stored password of one account, read only when a Seerr sign-in is needed.
@@ -251,45 +394,79 @@ impl Core {
         swiftly_vm::store_seerr(&*self.settings, &self.seerr_suffix(), access, now);
     }
 
+    /// Keeps the session of the silent move to https here only, see [`swiftly_vm::move_seerr`].
+    pub(crate) fn seerr_moved(&self, access: &SeerrAccess) {
+        swiftly_vm::move_seerr(&*self.settings, &self.seerr_suffix(), access);
+    }
+
+    /// Drops the active server's Seerr session here only, see [`swiftly_vm::drop_seerr`]. The password stays.
+    pub(crate) fn seerr_drop(&self) {
+        swiftly_vm::drop_seerr(&*self.settings, &self.seerr_suffix());
+    }
+
     /// The active account's entry.
     pub fn active_entry(&self) -> Option<Entry> {
         self.accounts_list().into_iter().find(|e| e.active)
     }
 
-    /// Makes the account `key` the active one. `false` when it is not stored.
+    /// The active account as the settings sync needs it: its entry and its access, from one and the same account. `None` also
+    /// when it changed between the two reads; the sync looks again soon.
+    pub(crate) fn active_for_sync(&self) -> Option<(Entry, swiftly_vm::AccountRef)> {
+        let account = self.account()?;
+        let entry = self.active_entry()?;
+        (entry.server == account.base_url
+            && entry.kind == account.server_kind
+            && entry.key.ends_with(&format!("|{}", account.user_id)))
+        .then_some((entry, account))
+    }
+
+    /// Makes the account `key` the active one. `false` when it is not stored or the choice could not be written (a full disk):
+    /// then the account before stays, as on iPhone.
     pub fn switch_account(&self, key: &str) -> bool {
         let Some(e) = self.accounts_list().into_iter().find(|e| e.key == key) else {
             return false;
         };
-        let mut all = load_bundles(&*self.secrets);
+        let before = load_bundles(&*self.secrets);
+        let mut all = before.clone();
         let Some(mut bundle) = all.bundle(e.kind).cloned() else {
             return false;
         };
         bundle.switch_to(key);
         all.set(Some(bundle), e.kind);
         all.switch_to(e.kind);
-        save_bundles(&*self.secrets, &all);
-        true
+        save_or_put_back(&*self.secrets, &before, &all)
     }
 
     /// Removes the account `key`; the next account of its server takes over, else another server, else none is left.
     /// The server is told as well (`removeAndSignOff`: `POST Sessions/Logout` with the account's own token, best effort,
     /// five seconds at most), so the token stops working there.
-    pub fn sign_out_account(&self, key: &str) {
+    ///
+    /// `false` when the change could not be written (a full disk): then everything stays as it was, here and at the server.
+    /// Otherwise the account would be gone now and signed in again after a restart, without anyone knowing.
+    pub fn sign_out_account(&self, key: &str) -> bool {
         let Some(e) = self.accounts_list().into_iter().find(|e| e.key == key) else {
-            return;
+            return true;
         };
         let mut all: ServerBundles = load_bundles(&*self.secrets);
         let session = all
             .bundle(e.kind)
             .and_then(|b| b.account(key))
             .map(|a| a.session.clone());
-        // The stored account password for Seerr goes with the account, and its download engine stops.
-        crate::live_downloads::retire_shared(None);
+        let before = load_bundles(&*self.secrets);
+        let password = self.seerr_password(&e.server, &e.name);
+        // The stored account password for Seerr goes with the account.
         self.seerr_password_forget(&e.server, &e.name);
         let rest = all.bundle(e.kind).and_then(|b| b.removed(key));
         all.set(rest, e.kind);
-        save_bundles(&*self.secrets, &all);
+        if !save_or_put_back(&*self.secrets, &before, &all) {
+            if let Some(password) = password {
+                self.secrets
+                    .set(&Self::seerr_password_slot(&e.server, &e.name), &password);
+            }
+            return false;
+        }
+        // Its download engine stops.
+        crate::live_downloads::retire_shared(None);
         if let Some(session) = session
             && e.kind != ServerKind::Plex
             && let Ok(client) = self.client(&session.server_url, e.kind)
@@ -300,18 +477,8 @@ impl Core {
                     .await;
             });
         }
+        true
     }
-}
-
-/// The address stored with the "needs sign-in" state of `kind`, `None` when the core does not know one.
-pub(crate) fn sign_in_address_of(
-    secrets: &dyn swiftly_accounts::SecretStore,
-    kind: ServerKind,
-) -> Option<String> {
-    load_bundles(secrets)
-        .sign_in_hint(kind)
-        .map(|h| h.server_url.clone())
-        .filter(|a| !a.is_empty())
 }
 
 #[cfg(test)]
@@ -330,11 +497,13 @@ mod tests {
             }),
         );
         save_bundles(&store, &all);
+        let rows = load_bundles(&store).sign_in_rows();
+        assert_eq!(rows.len(), 1, "Jellyfin was not refused");
+        assert_eq!(rows[0].kind, ServerKind::Emby);
         assert_eq!(
-            sign_in_address_of(&store, ServerKind::Emby).as_deref(),
+            rows[0].hint.as_ref().map(|h| h.server_url.as_str()),
             Some("https://emby.example:8920")
         );
-        assert_eq!(sign_in_address_of(&store, ServerKind::Jellyfin), None);
     }
 
     #[test]

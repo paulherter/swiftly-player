@@ -17,7 +17,8 @@ public enum MediaServerFactory {
         program: String = "Swiftly Player",
         session: Session? = nil,
         urlSession: URLSession = .localNetworkCapable,
-        plexResolver: PlexClient.Resolver? = nil
+        plexResolver: PlexClient.Resolver? = nil,
+        plexGate: PlexClient.Gate? = nil
     ) -> (any MediaServer)? {
         switch kind {
         case .jellyfin:
@@ -33,7 +34,8 @@ public enum MediaServerFactory {
             // is known (e.g. to ask the server who it is).
             PlexClient.make(session: session, baseURL: baseURL, deviceID: deviceID,
                             deviceName: deviceName, clientVersion: clientVersion,
-                            program: program, urlSession: urlSession, resolver: plexResolver)
+                            program: program, urlSession: urlSession, resolver: plexResolver,
+                            gate: plexGate)
         }
     }
 
@@ -45,10 +47,12 @@ public enum MediaServerFactory {
         clientVersion: String = VersionNumber.outBundle,
         program: String = "Swiftly Player",
         urlSession: URLSession = .localNetworkCapable,
-        plexResolver: PlexClient.Resolver? = nil
+        plexResolver: PlexClient.Resolver? = nil,
+        plexGate: PlexClient.Gate? = nil
     ) -> (any MediaServer)? {
         make(kind: session.kind, baseURL: session.serverURL, deviceID: deviceID,
              deviceName: deviceName, clientVersion: clientVersion, program: program,
-             session: session, urlSession: urlSession, plexResolver: plexResolver)
+             session: session, urlSession: urlSession, plexResolver: plexResolver,
+             plexGate: plexGate)
     }
 }

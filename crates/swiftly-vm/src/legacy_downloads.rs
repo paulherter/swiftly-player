@@ -16,7 +16,7 @@ use swiftly_net::ErrorKind;
 use swiftly_rules::download_quality::DownloadQuality;
 use swiftly_rules::download_right::DownloadPermission;
 
-use crate::downloads_vm::{decimal_separator, size_text};
+use crate::downloads_vm::{decimal_separator, download_rate_text, size_text};
 use crate::title_text::TitleText;
 
 fn items(list: &str) -> Vec<DownloadItem> {
@@ -35,8 +35,8 @@ fn name_of(q: DownloadQuality, t: &Translator) -> String {
     q.name().map_or_else(|| t.t("Original"), str::to_owned)
 }
 
-fn addition_of(q: DownloadQuality, t: &Translator, s: &str) -> String {
-    q.addition(s).unwrap_or_else(|| t.t("Direct Play"))
+fn addition_of(q: DownloadQuality, t: &Translator) -> String {
+    download_rate_text(q, t).unwrap_or_else(|| t.t("Direct Play"))
 }
 
 /// `Kern.downloadQualities`: `[{"id","zeile","plakette"}]` for the picker; `files` is `[[bytes, runtimeTicks]]`.
@@ -48,20 +48,19 @@ pub fn download_qualities(selectable: bool, files: &str, locale: Locale) -> Stri
         .map(|p| (p[0], (p[1] > 0).then_some(p[1])))
         .collect();
     let source = DownloadQuality::source_bitrate_of(&pairs);
-    let t = Translator::new(locale.clone());
-    let s = sep(&locale);
+    let t = Translator::new(locale);
     let rows: Vec<_> = DownloadQuality::offered(selectable, source)
         .into_iter()
-        .map(|q| json!({"id": q.raw_value(), "zeile": format!("{} · {}", name_of(q, &t), addition_of(q, &t, s)), "plakette": badge_of(q, &t, s)}))
+        .map(|q| json!({"id": q.raw_value(), "zeile": format!("{} · {}", name_of(q, &t), addition_of(q, &t)), "plakette": badge_of(q, &t)}))
         .collect();
     serde_json::Value::Array(rows).to_string()
 }
 
-fn badge_of(q: DownloadQuality, t: &Translator, s: &str) -> String {
+fn badge_of(q: DownloadQuality, t: &Translator) -> String {
     if q == DownloadQuality::Original {
         t.t("Direct Play · Originalqualität")
     } else {
-        format!("{} · {}", name_of(q, t), addition_of(q, t, s))
+        format!("{} · {}", name_of(q, t), addition_of(q, t))
     }
 }
 
@@ -70,8 +69,8 @@ pub fn download_estimated(q: &str, bytes: i64, ticks: i64) -> i64 {
 }
 
 pub fn download_badge(q: &str, locale: Locale) -> String {
-    let t = Translator::new(locale.clone());
-    badge_of(quality(q), &t, sep(&locale))
+    let t = Translator::new(locale);
+    badge_of(quality(q), &t)
 }
 
 pub fn download_quality_name(q: &str, locale: Locale) -> String {

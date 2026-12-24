@@ -115,6 +115,16 @@ public extension Item {
         return parts.joined(separator: " · ")
     }
 
+    /// The hit line under one poster on the TV: kind and year. Its 208 pt cut the runtime and the season count of ``hitInfo``.
+    var posterHitInfo: String {
+        let year = productionYear.map { String($0) }
+        switch type {
+        case "Movie":  return [translated("Film"), year].compactMap { $0 }.joined(separator: " · ")
+        case "Series": return [translated("Serie"), year].compactMap { $0 }.joined(separator: " · ")
+        default:       return hitInfo
+        }
+    }
+
     /// The hit line under a group that already names the kind: short enough for one poster width.
     var groupedHitInfo: String? {
         if type == "Episode" { return hitInfo }

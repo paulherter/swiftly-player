@@ -1,8 +1,6 @@
 package de.paulherter.swiftly.tv
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +19,9 @@ import androidx.compose.ui.platform.LocalContext
 import de.paulherter.swiftly.ImageColorArea
 import de.paulherter.swiftly.ImageTone
 import de.paulherter.swiftly.Noise
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.shared.Motion
+import de.paulherter.swiftly.shared.motionReduced
 import de.paulherter.swiftly.shared.Theme
 
 /**
@@ -43,9 +44,11 @@ fun TvImageReason(image: String?, modifier: Modifier = Modifier) {
     var now by remember { mutableStateOf(image?.let { ImageTone.remembered(it) } ?: emptyList()) }
     var before by remember { mutableStateOf<List<Double>?>(null) }
     val coverage = remember { Animatable(1f) }
+    val calm = motionReduced()
 
     // **Only something really new fades**, like `ImageReason.body` (`.task(id: url)`): if the tone is
-    // already remembered it is set without animation; computed with 400 ms `easeInOut`.
+    // already remembered it is set without animation; computed it washes over with the package's slow
+    // colour fade (`motion.glow-fade`), like every other tint of the app.
     LaunchedEffect(image) {
         val remembered = image?.let { ImageTone.remembered(it) }
         val new = when {
@@ -63,7 +66,7 @@ fun TvImageReason(image: String?, modifier: Modifier = Modifier) {
         if (now.isEmpty()) { before = null; now = new; coverage.snapTo(1f); return@LaunchedEffect }
         before = now; now = new
         coverage.snapTo(0f)
-        coverage.animateTo(1f, tween(400, easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)))
+        coverage.animateTo(1f, if (calm) Motion.fadeReduced() else SwiftlyTokens.Motion.glowFade.spec())
         before = null
     }
 

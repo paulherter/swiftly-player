@@ -4,6 +4,17 @@ import CoreGraphics
 
 /// P9: the values of the player's bottom-right slot against the brief (v2.html).
 struct PartsPlayerSlotTests {
+    @Test func coldTrickplaySheetKeepsTimeAlignedAtBothEdges() {
+        for (target, expected): (CGFloat, CGFloat) in [(65, 100), (500, 500), (935, 900)] {
+            for half: CGFloat in [40, 100] {
+                #expect(SwiftlyPlayerTheme.previewCenter(target: target, track: 1000, labelHalf: half,
+                    imageWidth: 200, hasTrickplay: true) == expected)
+            }
+            #expect(SwiftlyPlayerTheme.previewCenter(target: target, track: 1000, labelHalf: 40,
+                imageWidth: 200, hasTrickplay: false) == target)
+        }
+    }
+
     @Test func cardValues() {
         #expect(SwiftlyPending.playerNextWidth == 340)
         #expect(SwiftlyPending.playerNextRadius == 24)

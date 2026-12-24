@@ -101,7 +101,7 @@ fn latin_title_in_every_weight_of_the_ladder() {
     for w in [400u16, 500, 600, 700, 800] {
         let t = fonts.layout(
             "Frieren: Beyond Journey",
-            &TextStyle::new(22.0, w),
+            &TextStyle::new(22.0, w).inter(),
             None,
             None,
             Align::Start,
@@ -256,6 +256,51 @@ fn ellipsis_truncation() {
     cv.render("ellipsis");
 }
 
+/// SwiftUI cuts after a letter, not after a word (sidebar of the Mac app: "Papierschiffe S…"): the start of the word that no
+/// longer fits stays.
+#[test]
+fn a_cut_line_keeps_the_start_of_the_word_that_does_not_fit() {
+    let mut fonts = FontSystem::bundled_only();
+    let style: TextStyle = touch::text::CATEGORY.into();
+    let long = "Direct Play Originalqualität";
+    let width =
+        |fonts: &mut FontSystem, s: &str| fonts.layout(s, &style, None, None, Align::Start).width();
+    let room = width(&mut fonts, "Direct Play Orig\u{2026}") + 0.5;
+    let one = fonts.layout(long, &style, Some(room), Some(1), Align::Start);
+    assert_eq!(one.text(), "Direct Play Orig\u{2026}");
+    // The last of several lines too, and a line end in the text still ends the line.
+    let two = fonts.layout(
+        &format!("Direct Play Original {long}"),
+        &style,
+        Some(room),
+        Some(2),
+        Align::Start,
+    );
+    assert_eq!(two.line_count(), 2);
+    assert!(two.width() <= room + 0.01, "fits: {}", two.width());
+    let broken = fonts.layout("Eins\nZwei", &style, Some(room), Some(1), Align::Start);
+    assert_eq!(broken.text(), "Eins\u{2026}");
+}
+
+/// `SwiftlyFactRow` (`Facts.swift`): `.lineLimit(2)` with `.truncationMode(.middle)`.
+#[test]
+fn a_file_name_loses_its_middle_and_keeps_its_ending() {
+    let mut fonts = FontSystem::bundled_only();
+    let style = TextStyle::new(13.0, 400).with_middle();
+    let name = "A.Very.Long.Film.Name.That.Never.Ends.2160p.WEB-DL.DDP5.1.Atmos.HDR.x265-GROUP.mkv";
+    for lines in [1, 2] {
+        let cut = fonts.layout(name, &style, Some(160.0), Some(lines), Align::End);
+        assert!(cut.truncated());
+        assert_eq!(cut.line_count(), lines);
+        assert!(cut.width() <= 160.0 + 0.01, "fits: {}", cut.width());
+        let (head, tail) = cut.text().split_once('\u{2026}').expect("the ellipsis");
+        assert!(!head.is_empty() && name.starts_with(head), "{head}");
+        assert!(tail.ends_with(".mkv") && name.ends_with(tail), "{tail}");
+    }
+    let whole = fonts.layout("film.mkv", &style, Some(160.0), Some(2), Align::End);
+    assert_eq!(whole.text(), "film.mkv");
+}
+
 #[test]
 fn two_line_wrapping() {
     let mut fonts = FontSystem::bundled_only();
@@ -291,7 +336,7 @@ fn width_grows_with_size_and_tracking_is_applied() {
         let w = fonts
             .layout(
                 "Swiftly Player",
-                &TextStyle::new(size, 600),
+                &TextStyle::new(size, 600).inter(),
                 None,
                 None,
                 Align::Start,
@@ -300,7 +345,7 @@ fn width_grows_with_size_and_tracking_is_applied() {
         assert!(w > last, "width {w} at {size} pt should exceed {last}");
         last = w;
     }
-    let plain = TextStyle::new(17.0, 600);
+    let plain = TextStyle::new(17.0, 600).inter();
     let spaced = TextStyle {
         tracking: 2.0,
         ..plain
@@ -333,7 +378,7 @@ fn scale_does_not_change_the_measure_or_the_breaks() {
     let mut fonts = FontSystem::bundled_only();
     let t = fonts.layout(
         "Measured in points, not pixels",
-        &TextStyle::new(15.0, 400),
+        &TextStyle::new(15.0, 400).inter(),
         Some(100.0),
         None,
         Align::Start,
@@ -359,7 +404,7 @@ fn hit_test_and_caret_are_consistent() {
     let mut fonts = FontSystem::bundled_only();
     let t = fonts.layout(
         "Hello world",
-        &TextStyle::new(17.0, 400),
+        &TextStyle::new(17.0, 400).inter(),
         None,
         None,
         Align::Start,
@@ -393,7 +438,7 @@ fn hit_test_in_arabic_runs_right_to_left() {
     let mut fonts = FontSystem::new();
     let t = fonts.layout(
         "مرحبا بكم",
-        &TextStyle::new(17.0, 400),
+        &TextStyle::new(17.0, 400).inter(),
         None,
         None,
         Align::Start,
@@ -414,7 +459,13 @@ fn hit_test_in_arabic_runs_right_to_left() {
 fn atlas_dirty_rect_and_cache() {
     use swiftly_render::Atlas;
     let mut fonts = FontSystem::bundled_only();
-    let t = fonts.layout("aaaa", &TextStyle::new(17.0, 400), None, None, Align::Start);
+    let t = fonts.layout(
+        "aaaa",
+        &TextStyle::new(17.0, 400).inter(),
+        None,
+        None,
+        Align::Start,
+    );
     let mut atlas = GlyphAtlas::new(256);
     assert!(atlas.take_dirty().is_some(), "a fresh page is fully dirty");
     assert!(atlas.take_dirty().is_none());
@@ -442,7 +493,7 @@ fn full_atlas_drops_glyphs_and_recovers_next_frame() {
     let mut atlas = GlyphAtlas::new(48);
     let t = fonts.layout(
         "Wagenburg Quiz",
-        &TextStyle::new(34.0, 700),
+        &TextStyle::new(34.0, 700).inter(),
         None,
         None,
         Align::Start,
@@ -471,7 +522,13 @@ fn widths_match_core_text_within_a_tenth_of_a_point() {
     let mut fonts = FontSystem::bundled_only();
     for (s, size, w400, w600) in CORE_TEXT {
         for (weight, want) in [(400, w400), (600, w600)] {
-            let got = fonts.layout(s, &TextStyle::new(size, weight), None, None, Align::Start);
+            let got = fonts.layout(
+                s,
+                &TextStyle::new(size, weight).inter(),
+                None,
+                None,
+                Align::Start,
+            );
             assert!(
                 (got.width() - want).abs() < 0.1,
                 "{s:?} {size} pt w{weight}: {} vs Core Text {want}",

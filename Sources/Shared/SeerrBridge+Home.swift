@@ -39,6 +39,12 @@ final class SeerrHomeFlow {
     nonisolated(unsafe) static var gate: SwiftlyCore.SeerrHomeInfo?
     #endif
     @ObservationIgnored private var lists: SeerrConnectionLists?
+    /// The model of the last read: the X stores the block's new shape under its profile.
+    @ObservationIgnored private weak var model: AppModel?
+    /// The profile the block was read for (`Session.accountKey`). After a switch the old block can still take a press.
+    @ObservationIgnored private var owner: String?
+    /// The stored values are those of the profile in front (F-405): only its own block may write there.
+    private var ownerInFront: Bool { model?.session?.accountKey == owner }
 
     /// The core's last answer (`.pending` or `.shown`); `nil`: nothing to draw yet or at all.
     private(set) var info: SwiftlyCore.SeerrHomeInfo?
@@ -48,7 +54,8 @@ final class SeerrHomeFlow {
     /// The Start page waits for this block (first start of a profile: nothing remembered, so no room to reserve) up
     /// to the core's budget; `false` once Seerr answered, the budget ran out, or the profile remembers a shape.
     func holdsPage(_ model: AppModel) -> Bool {
-        block(model)?.holdsPage ?? false
+        // Not at a start that decides about the move to https: only Seerr waits for that.
+        !model.seerr.start.used && block(model)?.holdsPage ?? false
     }
 
     /// The core's gate (answer or budget, whichever comes first); when the budget wins, the page shows with the
@@ -75,7 +82,8 @@ final class SeerrHomeFlow {
     /// Reads the block again (Home appears, pull to refresh, back from the background). Never throws: an
     /// unanswered call keeps what was there.
     func load(_ model: AppModel) async {
-        let current = connection(model)
+        self.model = model
+        var current = connection(model)
         if !settled {
             _ = current.screen.beginHome(memory: Self.remembered(model))
             waitForPageGate(current)
@@ -84,16 +92,28 @@ final class SeerrHomeFlow {
                 set(stale)
             }
         }
+        // The first request is below: with the session the start settles on. What is drawn stays while it changes.
+        await model.seerr.start.wait()
+        if current.hub !== model.seerr.hub {
+            let shown = info
+            current = connection(model)
+            info = shown
+            _ = current.screen.beginHome(memory: Self.remembered(model))
+        }
         guard await SeerrConnectionLists.ready(model, hub: current.hub) else {
+            guard current === lists, ownerInFront else { return }
             // Nothing remembered and Seerr not usable: next start does not wait for it.
             if Self.remembered(model).isEmpty { Self.remember("-", model) }
             set(nil)
             return
         }
+        // It reads the stored ids of the profile in front: another profile's block does not take them.
+        guard current === lists, ownerInFront else { return }
         let loaded = await current.screen.loadHomeForApp()
         // Start stands: the first Seerr read of this start (account, own requests, admin queue, discover rails) fills
         // the core's stash in the background; the core runs it once at a time and the pages wait for it.
         Task.detached(priority: .background) { [hub = current.hub] in _ = try? await hub.warmUp() }
+        guard ownerInFront else { return }
         guard let next = loaded, current === lists else {
             // A failed read (not a cancelled one) ends the reserve: nothing to show.
             if !Task.isCancelled, current === lists, info?.state != .shown { set(nil) }
@@ -107,12 +127,15 @@ final class SeerrHomeFlow {
     }
 
     /// The X or a swipe on a card (open or closed stack): hidden for good (the device keeps the ids). The cards behind
-    /// close the gap in the stack's own spring; the last card closes the block.
+    /// close the gap in the stack's own spring; the last card closes the block. A block whose profile is no longer in front
+    /// does nothing: the ids would land in the next profile's list.
     func dismissArrival(_ requestId: Int64) {
-        guard let lists else { return }
+        guard let lists, ownerInFront else { return }
         lists.screen.dismissArrivalForApp(requestId)
         let next = lists.screen.home()
         set(next, animation: ArrivalMotion.spring)
+        // The next start reserves the room the block has now, not the one with the card gone.
+        if let model { Self.remember(next.memory, model) }
         // The core closes a stack of fewer than two cards: keep the stored state in step.
         SeerrArrival.remember(expanded: next.arrivalsExpanded)
     }
@@ -126,9 +149,10 @@ final class SeerrHomeFlow {
     }
 
     private func connection(_ model: AppModel) -> SeerrConnectionLists {
-        if let lists, lists.hub === model.seerr.hub { return lists }
+        if let lists, lists.hub === model.seerr.hub, ownerInFront { return lists }
         let fresh = SeerrConnectionLists(model: model)
         lists = fresh
+        owner = model.session?.accountKey
         info = nil
         settled = false
         return fresh
@@ -184,11 +208,17 @@ final class SeerrRequestsFlow {
     private(set) var settled = false
 
     func load(_ model: AppModel) async {
-        let current = connection(model)
+        var current = connection(model)
         // The list of the last visit is there at once (the core's stash); the live read below replaces it.
         if info == nil, model.seerr.connected, let stored = try? await current.screen.restoreRequests(), current === lists {
             info = stored
             settled = true
+        }
+        await model.seerr.start.wait()
+        if current.hub !== model.seerr.hub {
+            let (shown, stood) = (info, settled)
+            current = connection(model)
+            (info, settled) = (shown, stood)
         }
         guard await SeerrConnectionLists.ready(model, hub: current.hub) else {
             info = nil

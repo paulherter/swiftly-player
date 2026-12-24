@@ -12,7 +12,10 @@ fn dropping_the_core_does_not_wait_for_a_busy_worker() {
         let out = std::process::Command::new(me)
             .args([
                 "--exact",
-                "dropping_the_core_does_not_wait_for_a_busy_worker",
+                &swiftly_test_support::test_name(
+                    module_path!(),
+                    "dropping_the_core_does_not_wait_for_a_busy_worker",
+                ),
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -20,6 +23,7 @@ fn dropping_the_core_does_not_wait_for_a_busy_worker() {
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         assert!(
             out.status.success(),
             "{}{}",

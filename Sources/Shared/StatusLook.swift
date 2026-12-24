@@ -102,8 +102,8 @@ struct DisturbHint: View {
     var body: some View {
         let copy = trouble.copy(server: address ?? model?.serverAddress ?? String(localized: "Der Server"))
         let signIn = trouble.primary == .signInAgain && model != nil
-        SwiftlyStatusPage(trouble == .denied ? .error : .offline, placement: .inline,
-                          symbol: trouble == .denied ? trouble.symbol : "externaldrive.badge.xmark",
+        SwiftlyStatusPage(trouble.locked ? .error : .offline, placement: .inline,
+                          symbol: trouble.locked ? trouble.symbol : "externaldrive.badge.xmark",
                           title: copy.title, text: copy.text, loads: loads,
                           primary: signIn ? (title: "Neu anmelden", perform: { model?.signInAgainFromPage() })
                                           : retry.map { (title: LocalizedStringKey("Erneut versuchen"), perform: $0) },

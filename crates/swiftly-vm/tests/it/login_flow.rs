@@ -215,16 +215,6 @@ fn transition_table() {
             "Checking",
         ),
         (
-            "welcome needs sign-in",
-            fresh,
-            Box::new(|_| Event::PickNeedsSignIn {
-                user: "anna".into(),
-                address: URL.into(),
-                kind: jf,
-            }),
-            "Checking",
-        ),
-        (
             "welcome discovered",
             fresh,
             Box::new(|_| Event::Discovered(vec![])),
@@ -317,6 +307,17 @@ fn transition_table() {
             "Address",
         ),
         (
+            "wrongkind other address",
+            || {
+                let mut f = checking(ServerKind::Jellyfin);
+                let ev = checked_with(&f, Ok(info(ServerKind::Emby)));
+                f.reduce(ev);
+                f
+            },
+            Box::new(|_| Event::OtherAddress),
+            "Address",
+        ),
+        (
             "insecure yes",
             insecure,
             Box::new(|_| Event::Answer(true)),
@@ -360,9 +361,19 @@ fn transition_table() {
         ),
         (
             "found shown without users",
-            || found(ServerKind::Jellyfin),
+            || {
+                let mut f = found(ServerKind::Jellyfin);
+                f.reduce(Event::UsersLoaded(Vec::new()));
+                f
+            },
             Box::new(|_| Event::FoundShown),
             "Password",
+        ),
+        (
+            "found shown, the list on its way",
+            || found(ServerKind::Jellyfin),
+            Box::new(|_| Event::FoundShown),
+            "Found",
         ),
         (
             "who pick user",
@@ -735,6 +746,90 @@ fn a_local_host_goes_to_http_once_without_asking() {
     assert_eq!(f.step().name(), "Unreachable");
 }
 
+/// A server that answered on the local network is tapped: `address` is what it says about itself.
+fn picked(address: &str) -> (LoginFlow, Vec<Effect>) {
+    let mut f = fresh();
+    let card = ServerCard {
+        id: "a1".into(),
+        name: "Wohnzimmer".into(),
+        address: address.into(),
+        kind: ServerKind::Jellyfin,
+        version: None,
+    };
+    f.reduce(Event::Discovered(vec![card.clone()]));
+    let effects = f.reduce(Event::PickFound(card));
+    (f, effects)
+}
+
+#[test]
+fn a_found_server_with_a_public_http_address_is_asked_about_first() {
+    for address in ["http://media.example.com:8096", "http://8.8.8.8:8096"] {
+        let host = address
+            .trim_start_matches("http://")
+            .trim_end_matches(":8096");
+        let (mut f, effects) = picked(address);
+        assert!(
+            effects.is_empty(),
+            "{address}: nothing goes out: {effects:?}"
+        );
+        assert!(
+            matches!(f.step(), Step::Insecure { host: h } if h.starts_with(host)),
+            "{address}: {:?}",
+            f.step()
+        );
+        assert_eq!(
+            urls(&f.reduce(Event::Answer(true))),
+            vec![address.to_string()]
+        );
+    }
+}
+
+#[test]
+fn a_no_for_a_found_server_never_opens_http_and_leaves_a_way_back() {
+    let (mut f, _) = picked("http://media.example.com:8096");
+    f.reduce(Event::Answer(false));
+    let Step::Address { text, .. } = f.step().clone() else {
+        panic!("{:?}", f.step())
+    };
+    assert_eq!(text, "media.example.com:8096", "no scheme nobody typed");
+    let again = f.reduce(Event::Connect);
+    assert_eq!(urls(&again), vec!["https://media.example.com:8096"]);
+    f.reduce(Event::Cancel);
+    f.reduce(Event::Back);
+    assert!(
+        matches!(f.step(), Step::Welcome { found, .. } if found.len() == 1),
+        "{:?}",
+        f.step()
+    );
+}
+
+#[test]
+fn a_found_server_at_home_is_checked_without_a_question() {
+    for address in [
+        "http://192.168.1.5:8096",
+        "http://100.64.0.1:8096",
+        "http://nas:8096",
+        "http://nas.lan:8096",
+        "http://nas.local:8096",
+        "https://media.example.com",
+    ] {
+        let (f, effects) = picked(address);
+        assert_eq!(urls(&effects), vec![address.to_string()]);
+        assert_eq!(f.step().name(), "Checking", "{address}");
+    }
+}
+
+#[test]
+fn a_found_server_that_is_gone_leaves_a_way_back_to_the_first_page() {
+    let (mut f, _) = picked("http://192.168.1.5:8096");
+    let ev = checked_with(&f, Err(refused()));
+    f.reduce(ev);
+    f.reduce(Event::OtherAddress);
+    assert_eq!(f.step().name(), "Address");
+    f.reduce(Event::Back);
+    assert_eq!(f.step().name(), "Welcome");
+}
+
 #[test]
 fn a_typed_http_is_used_and_an_old_answer_is_dropped() {
     let mut f = at_address(ServerKind::Jellyfin);
@@ -882,6 +977,7 @@ fn wrong_password_shakes_keeps_the_password_and_two_factor_has_its_text() {
 #[test]
 fn no_user_list_asks_for_the_name_and_found_with_one_user_preselects_it() {
     let mut f = found(ServerKind::Emby);
+    f.reduce(Event::UsersLoaded(Vec::new()));
     f.reduce(Event::FoundShown);
     assert!(
         matches!(f.step(), Step::Password { user_editable: true, user, .. } if user.is_empty())
@@ -902,6 +998,7 @@ fn no_user_list_asks_for_the_name_and_found_with_one_user_preselects_it() {
         }
     ));
     let mut typed = found(ServerKind::Emby);
+    typed.reduce(Event::UsersLoaded(Vec::new()));
     typed.reduce(Event::FoundShown);
     typed.reduce(Event::EditUser("me".into()));
     typed.reduce(Event::UsersLoaded(vec![user("anna", false)]));
@@ -1144,6 +1241,65 @@ fn plex_waiting_leaves_for_failure_reports_it_and_done_ends() {
     assert_eq!(d.step().name(), "WelcomeIn");
 }
 
+/// "Erneut versuchen" while no Plex account is signed in yet: a server search has nothing to search with, so the button
+/// fetches a new code, the way Plex opens the first time.
+#[test]
+fn trying_again_before_the_plex_sign_in_fetches_a_new_code() {
+    let answers = [
+        PlexAnswer::Expired,
+        PlexAnswer::PlexUnreachable,
+        PlexAnswer::Error(ErrorKind::Network { code: -1009 }),
+    ];
+    for answer in answers {
+        // The code page is open; or plex.tv already failed while the code was being fetched.
+        for build in [plex_waiting as Build, plex_link as Build] {
+            let mut f = build();
+            f.reduce(Event::Plex(answer.clone()));
+            assert_eq!(f.step().name(), "PlexFailed", "{answer:?}");
+            let effects = f.reduce(Event::PlexSearchAgain);
+            assert!(
+                matches!(effects.as_slice(), [Effect::StartPlexPin]),
+                "{answer:?}: {effects:?}"
+            );
+            assert_eq!(f.step().name(), "PlexOpening", "{answer:?}");
+            // The new code is shown, and back still leads to the start.
+            f.reduce(Event::Plex(PlexAnswer::Waiting {
+                url: Some("u2".into()),
+                code: Some("CD34".into()),
+                seconds_left: 900,
+            }));
+            assert!(
+                matches!(f.step(), Step::PlexLink(p) if p.code.as_deref() == Some("CD34")),
+                "{answer:?}"
+            );
+            f.reduce(Event::Back);
+            assert_eq!(f.step().name(), "Welcome", "{answer:?}");
+        }
+    }
+}
+
+/// Signed in at Plex: a failed server search is tried again as a server search. Only a sign-in that ran out needs a code.
+#[test]
+fn trying_again_after_the_plex_sign_in_searches_the_servers() {
+    let failed = |answer: PlexAnswer| {
+        let mut f = plex_servers();
+        f.reduce(Event::Plex(answer));
+        f.reduce(Event::PlexSearchAgain)
+    };
+    assert!(matches!(
+        failed(PlexAnswer::PlexUnreachable).as_slice(),
+        [Effect::SearchPlexServers]
+    ));
+    assert!(matches!(
+        failed(PlexAnswer::Failed("sentence".into())).as_slice(),
+        [Effect::SearchPlexServers]
+    ));
+    assert!(matches!(
+        failed(PlexAnswer::Expired).as_slice(),
+        [Effect::StartPlexPin]
+    ));
+}
+
 // ---- D5: Emby is the Jellyfin path with its kind ----
 
 #[test]
@@ -1229,18 +1385,161 @@ fn welcome_in_via_password() -> LoginFlow {
     welcome_in()
 }
 
+fn add_account(kind: ServerKind, server: &str) -> (LoginFlow, Vec<Effect>) {
+    LoginFlow::start(Entry::AddAccount {
+        server: server.into(),
+        kind,
+    })
+}
+
+/// F-270: the check asked for a Jellyfin whatever the account was, so an Emby never reached its list of people.
 #[test]
-fn add_account_starts_at_who_and_add_server_at_welcome() {
-    let (mut f, effects) = LoginFlow::start(Entry::AddAccount { server: URL.into() });
-    assert!(matches!(effects.as_slice(), [Effect::CheckAddress { url, .. }] if url == URL));
-    let ev = checked_with(&f, Ok(info(ServerKind::Jellyfin)));
-    f.reduce(ev);
-    f.reduce(Event::UsersLoaded(vec![user("anna", false)]));
-    f.reduce(Event::FoundShown);
-    assert_eq!(f.step().name(), "Who");
+fn add_account_starts_at_who_on_every_kind_with_a_list() {
+    let tr = swiftly_l10n::Translator::new(swiftly_l10n::Locale::parse("de"));
+    for kind in [ServerKind::Jellyfin, ServerKind::Emby, ServerKind::Swiftly] {
+        let (mut f, effects) = add_account(kind, URL);
+        assert!(
+            matches!(effects.as_slice(), [Effect::CheckAddress { url, kind: k, .. }] if url == URL && *k == kind),
+            "{kind:?}: {effects:?}"
+        );
+        let ev = checked_with(&f, Ok(info(kind)));
+        f.reduce(ev);
+        f.reduce(Event::UsersLoaded(vec![
+            user("anna", false),
+            user("ben", false),
+        ]));
+        f.reduce(Event::FoundShown);
+        assert_eq!(f.step().name(), "Who", "{kind:?}");
+        assert_eq!(f.title(&tr), "Wer kommt dazu?", "{kind:?}");
+        f.reduce(Event::PickUser("ben".into()));
+        f.reduce(Event::EditPassword(Secret::new("pw")));
+        let out = f.reduce(Event::SignIn);
+        assert!(
+            matches!(out.as_slice(), [Effect::Authenticate { user, kind: k, .. }] if user == "ben" && *k == kind),
+            "{kind:?}: {out:?}"
+        );
+    }
     assert_eq!(
         LoginFlow::start(Entry::AddServer).0.step().name(),
         "Welcome"
+    );
+}
+
+/// A server that keeps its list to itself: name and password, the name to type.
+#[test]
+fn add_account_without_a_list_asks_for_the_name() {
+    for kind in [ServerKind::Jellyfin, ServerKind::Emby, ServerKind::Swiftly] {
+        let (mut f, _) = add_account(kind, URL);
+        let ev = checked_with(&f, Ok(info(kind)));
+        f.reduce(ev);
+        f.reduce(Event::UsersLoaded(Vec::new()));
+        f.reduce(Event::FoundShown);
+        assert!(
+            matches!(f.step(), Step::Password { user, user_editable: true, .. } if user.is_empty()),
+            "{kind:?}: {:?}",
+            f.step()
+        );
+    }
+}
+
+/// F-286: a list slower than the found card was skipped, and the page asked for a name.
+#[test]
+fn found_waits_for_a_slow_list_of_people() {
+    for kind in [ServerKind::Jellyfin, ServerKind::Emby, ServerKind::Swiftly] {
+        for (list, end) in [
+            (vec![user("anna", false), user("ben", false)], "Who"),
+            (Vec::new(), "Password"),
+        ] {
+            let mut f = found(kind);
+            f.reduce(Event::FoundShown);
+            assert_eq!(f.step().name(), "Found", "{kind:?}: the card stays");
+            f.reduce(Event::UsersLoaded(list.clone()));
+            assert_eq!(f.step().name(), end, "{kind:?}: the list ends the wait");
+            // A fast list does not cut the card short.
+            let mut fast = found(kind);
+            fast.reduce(Event::UsersLoaded(list));
+            assert_eq!(fast.step().name(), "Found", "{kind:?}");
+            fast.reduce(Event::FoundShown);
+            assert_eq!(fast.step().name(), end, "{kind:?}");
+        }
+    }
+}
+
+/// The people of one server never show for the next one.
+#[test]
+fn another_address_waits_for_its_own_list() {
+    let mut f = who();
+    f.reduce(Event::Back);
+    f.reduce(Event::EditAddress("other.example.com".into()));
+    f.reduce(Event::Connect);
+    // The list of the older check, late.
+    f.reduce(Event::UsersLoaded(vec![user("old", false)]));
+    let ev = checked_with(&f, Ok(info(ServerKind::Jellyfin)));
+    f.reduce(ev);
+    f.reduce(Event::FoundShown);
+    assert_eq!(f.step().name(), "Found");
+    f.reduce(Event::UsersLoaded(vec![user("new", false)]));
+    assert!(matches!(f.step(), Step::Who { users, .. } if users[0].id == "new"));
+}
+
+/// A stored account names its user: nothing to wait for.
+#[test]
+fn a_known_user_does_not_wait_for_the_list() {
+    let mut f = LoginFlow::start(Entry::SignInAgain {
+        user: "anna".into(),
+        address: URL.into(),
+        kind: ServerKind::Jellyfin,
+    })
+    .0;
+    f.reduce(Event::Continue);
+    let ev = checked_with(&f, Ok(info(ServerKind::Jellyfin)));
+    f.reduce(ev);
+    f.reduce(Event::FoundShown);
+    assert!(matches!(f.step(), Step::Password { user, .. } if user == "anna"));
+}
+
+/// Plex signs in with its account, never at an address; a server whose address is not known asks for it.
+#[test]
+fn add_account_on_plex_or_without_an_address_opens_the_page_of_its_kind() {
+    let (mut f, effects) = add_account(ServerKind::Plex, URL);
+    assert_eq!(f.step().name(), "PlexOpening");
+    assert!(matches!(effects.as_slice(), [Effect::StartPlexPin]));
+    assert!(f.take_plex_watch().is_some(), "the wait has an end");
+    let (f, effects) = add_account(ServerKind::Emby, " ");
+    assert!(matches!(
+        f.step(),
+        Step::Address {
+            kind: ServerKind::Emby,
+            ..
+        }
+    ));
+    assert!(effects.is_empty(), "{effects:?}");
+}
+
+/// Back from "could not be saved" opens the flow afresh, with the check it starts with.
+#[test]
+fn add_account_back_from_a_failed_save_checks_the_server_again() {
+    let (mut f, _) = add_account(ServerKind::Emby, URL);
+    let ev = checked_with(&f, Ok(info(ServerKind::Emby)));
+    f.reduce(ev);
+    f.reduce(Event::UsersLoaded(vec![user("anna", true)]));
+    f.reduce(Event::FoundShown);
+    f.reduce(Event::PickUser("anna".into()));
+    f.reduce(Event::SignedIn(Ok(session("anna"))));
+    f.reduce(Event::Shown);
+    f.reduce(Event::AdoptFailed);
+    assert_eq!(f.step().name(), "SaveFailed");
+    let effects = f.reduce(Event::Back);
+    assert_eq!(f.step().name(), "Checking");
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::CheckAddress {
+                kind: ServerKind::Emby,
+                ..
+            }]
+        ),
+        "{effects:?}"
     );
 }
 
@@ -1582,5 +1881,223 @@ fn a_renewed_code_still_anchors_at_the_last_clock_value() {
         f.code_part().unwrap().seconds_left >= 298,
         "{:?}",
         f.code_part()
+    );
+}
+
+/// The picked profile's servers are asked for at once, with and without a PIN: nothing else would end the wait.
+#[test]
+fn a_picked_plex_profile_searches_its_servers() {
+    let mut open = plex_profiles();
+    let effects = open.reduce(Event::PlexPickProfile("a".into()));
+    assert_eq!(*open.step(), Step::PlexLoading(Placeholder::Servers));
+    assert!(
+        matches!(effects.as_slice(), [Effect::SearchPlexServers]),
+        "{effects:?}"
+    );
+
+    let mut protected = plex_pin();
+    for digit in "1234".chars() {
+        protected.reduce(Event::PlexPinDigit(digit));
+    }
+    let effects = protected.reduce(Event::PlexPinAnswered(
+        swiftly_vm::profile_pin::PinAnswer::Ok,
+    ));
+    assert_eq!(*protected.step(), Step::PlexLoading(Placeholder::Servers));
+    assert!(
+        matches!(effects.as_slice(), [Effect::SearchPlexServers]),
+        "{effects:?}"
+    );
+}
+
+/// No step may wait for Plex without a request on its way: every Plex event on every Plex page that ends on a loading page
+/// has to hand the host something to run.
+#[test]
+fn every_way_onto_a_plex_loading_page_asks_for_something() {
+    use swiftly_vm::profile_pin::PinAnswer;
+    let failed: fn(PlexAnswer) -> LoginFlow = |answer| {
+        let mut f = plex_servers();
+        f.reduce(Event::Plex(answer));
+        f
+    };
+    let pages: Vec<(&str, LoginFlow)> = vec![
+        ("link", plex_waiting()),
+        ("profiles", plex_profiles()),
+        ("pin", plex_pin()),
+        ("servers", plex_servers()),
+        ("unreachable", failed(PlexAnswer::PlexUnreachable)),
+        ("expired", failed(PlexAnswer::Expired)),
+        ("failed", failed(PlexAnswer::Failed("sentence".into()))),
+    ];
+    let checked = |wrong: bool, had_pin: bool| Event::PlexPinChecked {
+        wrong,
+        had_pin,
+        refused: "refused".into(),
+    };
+    let events: Vec<Event> = vec![
+        Event::PickKind(ServerKind::Plex),
+        Event::PlexPickProfile("a".into()),
+        Event::PlexPickProfile("b".into()),
+        Event::PlexPinAnswered(PinAnswer::Ok),
+        Event::PlexPinAnswered(PinAnswer::Wrong),
+        checked(false, true),
+        checked(false, false),
+        checked(true, true),
+        checked(true, false),
+        Event::PlexSubmitPin,
+        Event::PlexSearchAgain,
+        Event::PlexOtherAccount,
+        Event::PlexTapServer(0),
+        Event::Back,
+    ];
+    let mut seen = 0;
+    for (page, start) in &pages {
+        for event in &events {
+            let mut f = start.clone();
+            let effects = f.reduce(event.clone());
+            if matches!(f.step(), Step::PlexLoading(_) | Step::PlexOpening) {
+                seen += 1;
+                assert!(!effects.is_empty(), "{page}: {event:?} waits for nothing");
+            }
+        }
+    }
+    assert!(seen >= 5, "only {seen} loading pages reached");
+}
+
+/// The connection drops while the PIN is being checked: the page says so, it is no wrong PIN, and trying again asks for the
+/// PIN of the same profile.
+#[test]
+fn a_pin_that_could_not_be_checked_is_not_wrong() {
+    for (answer, page) in [
+        (
+            PlexAnswer::PlexUnreachable,
+            Some(PlexSignInProblem::PlexUnreachable),
+        ),
+        (
+            PlexAnswer::Failed("sentence".into()),
+            Some(PlexSignInProblem::Other("sentence".into())),
+        ),
+        (PlexAnswer::Error(ErrorKind::Network { code: -1009 }), None),
+    ] {
+        let mut f = plex_pin();
+        let Step::PlexPin { profile, .. } = f.step().clone() else {
+            panic!("no PIN page");
+        };
+        for digit in "1234".chars() {
+            f.reduce(Event::PlexPinDigit(digit));
+        }
+        f.reduce(Event::Plex(answer));
+        let Step::PlexFailed(problem) = f.step() else {
+            panic!("{:?}", f.step());
+        };
+        if let Some(page) = page {
+            assert_eq!(*problem, page);
+        }
+        assert!(f.reduce(Event::PlexSearchAgain).is_empty());
+        assert_eq!(
+            *f.step(),
+            Step::PlexPin {
+                profile,
+                wrong: false,
+                checking: false,
+            }
+        );
+        assert_eq!(f.pin_part().expect("PIN page").filled, 0);
+    }
+}
+
+/// Every page that waits for Plex has an end of its own, whatever led there.
+#[test]
+fn every_plex_wait_ends_by_itself() {
+    fn watch(f: &mut LoginFlow) -> u32 {
+        f.take_plex_watch().expect("the wait has no end")
+    }
+    let unreachable = Step::PlexFailed(PlexSignInProblem::PlexUnreachable);
+
+    // The code never comes; trying again asks for one.
+    let mut f = plex_link();
+    let ticket = watch(&mut f);
+    f.reduce(Event::PlexOverdue(ticket));
+    assert_eq!(*f.step(), unreachable);
+    assert!(matches!(
+        f.reduce(Event::PlexSearchAgain).as_slice(),
+        [Effect::StartPlexPin]
+    ));
+    watch(&mut f);
+
+    // The servers of an open profile never come; an answer after the end still counts.
+    let mut f = plex_profiles();
+    f.take_plex_watch();
+    f.reduce(Event::PlexPickProfile("a".into()));
+    let ticket = watch(&mut f);
+    f.reduce(Event::PlexOverdue(ticket));
+    assert_eq!(*f.step(), unreachable);
+    let mut late = f.clone();
+    late.reduce(Event::Plex(PlexAnswer::Servers {
+        account: None,
+        profile: None,
+        servers: vec![plex_server("s")],
+    }));
+    assert_eq!(late.step().name(), "PlexServers");
+    assert!(matches!(
+        f.reduce(Event::PlexSearchAgain).as_slice(),
+        [Effect::SearchPlexServers]
+    ));
+    watch(&mut f);
+    f.reduce(Event::Back);
+    assert_eq!(f.step().name(), "PlexProfiles");
+
+    // The PIN check never comes back: trying again asks for the PIN, never for servers without it.
+    let mut f = plex_pin();
+    f.take_plex_watch();
+    for digit in "1234".chars() {
+        f.reduce(Event::PlexPinDigit(digit));
+    }
+    let ticket = watch(&mut f);
+    f.reduce(Event::PlexOverdue(ticket));
+    assert_eq!(*f.step(), unreachable);
+    assert!(f.reduce(Event::PlexSearchAgain).is_empty());
+    assert!(
+        matches!(f.step(), Step::PlexPin { profile, checking: false, .. } if profile.id == "b")
+    );
+    f.reduce(Event::Back);
+    assert_eq!(f.step().name(), "PlexProfiles");
+
+    // The server never answers: its row says so and can be tapped again.
+    let mut f = plex_servers();
+    f.take_plex_watch();
+    f.reduce(Event::PlexTapServer(0));
+    let ticket = watch(&mut f);
+    f.reduce(Event::PlexOverdue(ticket));
+    assert_eq!(f.step().name(), "PlexServers");
+    assert!(matches!(
+        f.reduce(Event::PlexTapServer(1)).as_slice(),
+        [Effect::ConnectPlexServer { index: 1 }]
+    ));
+    watch(&mut f);
+}
+
+/// The end of an earlier wait, or one after its answer, changes nothing.
+#[test]
+fn the_end_of_an_answered_plex_wait_changes_nothing() {
+    let mut f = plex_profiles();
+    f.reduce(Event::PlexPickProfile("a".into()));
+    let first = f.take_plex_watch().expect("a wait");
+    let mut answered = f.clone();
+    answered.reduce(Event::Plex(PlexAnswer::Servers {
+        account: None,
+        profile: None,
+        servers: vec![plex_server("s")],
+    }));
+    assert_eq!(answered.take_plex_watch(), None);
+    answered.reduce(Event::PlexOverdue(first));
+    assert_eq!(answered.step().name(), "PlexServers");
+
+    f.reduce(Event::Back);
+    f.reduce(Event::PlexPickProfile("a".into()));
+    f.reduce(Event::PlexOverdue(first));
+    assert_eq!(
+        f.step().name(),
+        "PlexLoading",
+        "the second wait has its own time"
     );
 }

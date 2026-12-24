@@ -5,8 +5,6 @@ import de.paulherter.swiftly.rustcore.SettingsFacts
 import de.paulherter.swiftly.rustcore.SettingsPlatform
 import de.paulherter.swiftly.rustcore.SettingsRow
 import de.paulherter.swiftly.rustcore.SettingsSections
-import de.paulherter.swiftly.rustcore.host.AndroidSettingsStore
-import de.paulherter.swiftly.rustcore.host.SharedStringPrefs
 import de.paulherter.swiftly.shared.Texts
 
 /**
@@ -38,14 +36,13 @@ class StartRowsFromCore(
 
         /** The rows for the current stored values; `null` when the core did not start (the rows are then left out, no fallback text). */
         fun of(app: SwiftlyApplication): StartRowsFromCore? = runCatching {
-            val prefs = SharedStringPrefs(app.getSharedPreferences("swiftly", android.content.Context.MODE_PRIVATE))
             val facts = SettingsFacts(
                 platform = if (app.isTv) SettingsPlatform.TV else SettingsPlatform.PHONE, seerr = false, settingsSync = true,
                 downloads = false, server = "", serverName = null, serverVersion = null, canConvert = false, watchersPlugin = false, landscapeLockPossible = false,
                 seerrConnected = false, ownHeaders = 0u, subtitleLookSummary = "", storedDownloads = 0u, storedBytes = 0L,
                 accountNextAuto = null, libraries = emptyList(),
             )
-            read(app.rk.core().settingsVmNative(AndroidSettingsStore(prefs), Texts.language, facts).sections())
+            read(app.rk.core().settingsVmNative(app.store.forCore(), Texts.language, facts).sections())
         }.getOrNull()
     }
 }

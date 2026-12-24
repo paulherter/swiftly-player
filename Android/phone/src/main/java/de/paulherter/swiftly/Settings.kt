@@ -8,36 +8,27 @@ import de.paulherter.swiftly.design.parts.SwiftlyRow
 import de.paulherter.swiftly.design.parts.SwiftlyRowLook
 import de.paulherter.swiftly.design.parts.SwiftlyRowMode
 import de.paulherter.swiftly.design.parts.SwiftlySettingGroup
+import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.parts.SwiftlySwitch
 import androidx.compose.ui.unit.Dp
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
-import androidx.compose.animation.core.EaseInOut
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -45,7 +36,6 @@ import androidx.compose.ui.zIndex
 import de.paulherter.swiftly.shared.Theme
 import androidx.compose.animation.core.Animatable
 import de.paulherter.swiftly.shared.Motion
-import de.paulherter.swiftly.design.smoothRoundedShape
 import kotlinx.coroutines.launch
 import de.paulherter.swiftly.shared.translated
 import org.json.JSONArray
@@ -84,7 +74,7 @@ class Settings(store: SettingsBacking) {
     private val cached = ArrayList<RememberValue<*>>()
     private fun <T> remembered(key: String, read: () -> T, write: (T) -> String) = RememberValue(a, key, read, write).also { cached += it }
     /** After a profile switch (the core moved the new profile's values into the file): every cached setting reads its key again. */
-    fun reloadAll() { cached.forEach { it.reload() }; pluginState.intValue++; librariesNewRead() }
+    fun reloadAll() { cached.forEach { it.reload() }; pluginState.intValue++; librariesNewRead(); StartOrderStore.version.intValue++ }
     private fun bool(k: String, guideline: Boolean) = a.rememberValue(k)?.let { it == "1" } ?: guideline
     private fun figure(k: String, guideline: Int) = a.rememberValue(k)?.toIntOrNull() ?: guideline
     private fun list(k: String) = a.rememberValue(k)?.let { raw ->
@@ -161,6 +151,9 @@ class Settings(store: SettingsBacking) {
     private val librariesState = mutableIntStateOf(0)
     private var librariesRuntime: List<StartLibraryItem>? = null
     private var librariesLoaded = false
+    private val libraryNames = HashMap<String, String>()
+    /** The server's name of a library or collection, kept for this run. */
+    fun libraryNamed(id: String, name: String) { if (name.isNotEmpty()) libraryNames[id] = name }
     private fun librariesKey() = "startBibliotheken|" + serverKey()
     /** After an account or server switch: read the new server's choice. */
     fun librariesNewRead() { librariesLoaded = false; librariesRuntime = null; librariesState.intValue++ }
@@ -179,8 +172,9 @@ class Settings(store: SettingsBacking) {
                         (0 until j.length()).mapNotNull { i ->
                             val o = j.optJSONObject(i) ?: return@mapNotNull null
                             val id = o.optString("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                            // Old stores carry a name; it is not authoritative, the server's current name replaces it.
-                            StartLibraryItem(id, "", o.optBoolean("sammlung", false))
+                            // Old stores carry a name; it is not authoritative, the server's current name replaces it. A name
+                            // already learned from the server stays, or the row would not count until Home loads again.
+                            StartLibraryItem(id, libraryNames[id].orEmpty(), o.optBoolean("sammlung", false))
                         }
                     }
                 }?.distinctBy { it.id }
@@ -190,6 +184,7 @@ class Settings(store: SettingsBacking) {
         }
         set(value) {
             val clean = value.filter { it.id.isNotEmpty() }.distinctBy { it.id }
+            clean.forEach { libraryNamed(it.id, it.name) }
             val raw = JSONArray(clean.map { org.json.JSONObject().put("id", it.id).put("sammlung", it.collection) }).toString()
             librariesRuntime = clean; librariesLoaded = true
             a.remember(librariesKey(), raw)
@@ -224,6 +219,10 @@ class Settings(store: SettingsBacking) {
     var landscapeCollections by remembered("sammlungenQuer", { bool("sammlungenQuer", false) }, yesNo)
     /** Told after a core-owned switch changed: the app hands the stored values to the core (`applyStoredSettings`). */
     var coreSwitchesChanged: (() -> Unit)? = null
+    /** Counts the times the core took its switches: what a page asked the core under the old ones (the delete entry of an open title) is asked again. */
+    private val coreSwitches = mutableIntStateOf(0)
+    fun coreSwitchesTaken(): Int = coreSwitches.intValue
+    fun coreSwitchesTell() { coreSwitchesChanged?.invoke(); coreSwitches.intValue++ }
     /** Off by default. */
     var downloadsAn by remembered("downloadsAn", { bool("downloadsAn", false) }, yesNo)
     /**
@@ -325,7 +324,7 @@ class Settings(store: SettingsBacking) {
             a.remember(key, if (name in boolKeys) (if (raw == "true") "1" else "0") else raw)
             rest = true
         }
-        if (rest) { reloadAll(); coreSwitchesChanged?.invoke() }
+        if (rest) { reloadAll(); coreSwitchesTell() }
     }
     /** "Load next episode": off by default; the next episode of a watched download is loaded and the watched one removed (`naechsteFolgeLaden`). */
     var loadNextEpisode by remembered("naechsteFolgeLaden", { bool("naechsteFolgeLaden", false) }, yesNo)
@@ -397,6 +396,21 @@ fun SubpageHeader(title: String, back: () -> Unit, bottom: Dp = 18.dp, top: Bool
         }
         return
     }
+    // A page deeper inside a place sheet (Profil > Wiedergabe > Untertitel): one pinned row, the round way back left, the small title in
+    // the middle, the round X right: the very header the frame's `Subpage` builds there (iOS `SubpageHeader` `inPlace`).
+    val deep = if (!LocalPadColumn.current) LocalPlaceDeepClose.current else null
+    if (deep != null) {
+        val wide = LocalWide.current
+        de.paulherter.swiftly.design.parts.SwiftlyPageHeader(
+            de.paulherter.swiftly.design.parts.SwiftlyHeaderMode.Pushed, leadingInset = Theme.backInset, trailingInset = Theme.backInset,
+            glass = false, pinned = true, compact = de.paulherter.swiftly.design.parts.SwiftlyHeaderCompact(title),
+            top = de.paulherter.swiftly.design.SwiftlyTokens.Spacing.lg.dp + if (wide) PadTopRowGap else 0.dp,
+            bottom = bottom, underStatusBar = wide,
+            lead = { PageBack(back) },
+            trail = { Row { right() }; PlaceCloseButton(deep) },
+        ) { de.paulherter.swiftly.design.parts.SwiftlyHeaderTitle(title, de.paulherter.swiftly.design.parts.SwiftlyHeaderTitleStyle.Subpage) }
+        return
+    }
     Row(Modifier.fillMaxWidth().then(if (top) Modifier.statusBarsPadding() else Modifier)
             .padding(start = Theme.backInset, end = 12.dp, bottom = bottom),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -412,10 +426,13 @@ fun SubpageHeader(title: String, back: () -> Unit, bottom: Dp = 18.dp, top: Bool
 /**
  * A subpage on the `Subpage` frame: the pushed header (stacked; the first page of a place sheet is the tab-like row with the X),
  * the rows scrolling under its glass. [trimFirstGroup]: a group title brings `groupTop` above it, which right under the page
- * title is too much (`firstGroupTrim`).
+ * title is too much (`firstGroupTrim`). [readAt]: in the wide layout the content stops at the reading width and stands at that
+ * side, as the iPad's pages with `frame(maxWidth: Theme.readWidth)`; `null` uses the whole width. [onRefresh]: the page can be
+ * pulled down to ask again.
  */
 @Composable
-fun SettingPage(title: String, back: () -> Unit, trimFirstGroup: Boolean = false, trimInColumn: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+fun SettingPage(title: String, back: () -> Unit, trimFirstGroup: Boolean = false, trimInColumn: Boolean = true,
+                readAt: Alignment.Horizontal? = null, onRefresh: (suspend () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     val scroll = rememberScrollState()
     val density = androidx.compose.ui.platform.LocalDensity.current
     val offset by remember { derivedStateOf { scroll.value / density.density } }
@@ -425,8 +442,9 @@ fun SettingPage(title: String, back: () -> Unit, trimFirstGroup: Boolean = false
     // [trimInColumn] = false: the page's first group keeps its full gap under the column title (the iPad's "Konto").
     val columnTrim = if (trimInColumn) trim else 0.dp
     Subpage(PushedTitle(title, back, opensPlace = true), { offset }) { top ->
-        Column(Modifier.fillMaxSize().background(Theme.reason)
-                   .verticalScroll(scroll).navigationBarsPadding().padding(bottom = 40.dp)
+        val rows: @Composable () -> Unit = {
+        Column(Modifier.fillMaxSize()
+                   .verticalScroll(scroll, flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling()).navigationBarsPadding().padding(bottom = 40.dp)
                    .layout { m, c ->
                        // Measured without the scroll's minimum height: a page shorter than the screen otherwise reports a size below
                        // that minimum, and the layout centres it, which moved its first group down by half the trim.
@@ -435,10 +453,19 @@ fun SettingPage(title: String, back: () -> Unit, trimFirstGroup: Boolean = false
                        layout(pl.width, (pl.height - cut).coerceAtLeast(c.minHeight)) { pl.place(0, -cut) }
                    }) {
             Spacer(Modifier.height(if (padColumn) (top - columnTrim).coerceAtLeast(0.dp) else top))
-            content()
+            ReadColumn(readAt, content)
+        }
+        }
+        Box(Modifier.fillMaxSize().background(Theme.reason)) {
+            if (onRefresh == null) rows() else de.paulherter.swiftly.design.parts.SwiftlyRefreshable(onRefresh, top) { rows() }
         }
     }
 }
+
+/** The page's content, at most the reading width in the wide layout and standing at [at]; without [at] the whole width. */
+@Composable
+internal fun ColumnScope.ReadColumn(at: Alignment.Horizontal?, content: @Composable ColumnScope.() -> Unit) =
+    Column(Modifier.align(at ?: Alignment.Start).readColumn(at != null && LocalWide.current).fillMaxWidth(), content = content)
 
 /**
  * What the app adds to the package's one row family (`SwiftlyRow`, `SwiftlySettingGroup`, `SwiftlySwitch`), twin of `AppRow` in
@@ -456,6 +483,7 @@ object AppRow {
             "chevron.right" -> Glyph.AngleRight
             "chevron.up" -> Glyph.AngleUp
             "chevron.down" -> Glyph.AngleDown
+            "chevron.up.chevron.down" -> Glyph.CaretUpDown
             "arrow.up.right" -> Glyph.External
             "arrow.clockwise" -> Glyph.Reload
             "checkmark" -> Glyph.Checkmark
@@ -510,17 +538,18 @@ fun SeparatorLine() {
 /** A heading above a list of its own (outside a card): 20 semibold in normal case, like a section title on every other page. */
 @Composable
 fun GroupsTitle(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = Theme.section,
-         color = Theme.font, modifier = modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(bottom = 10.dp))
+    Text(text, style = Theme.rail,
+         color = Theme.font, modifier = modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(bottom = SwiftlyTokens.Spacing.sm.dp))
 }
 
-/** Mirrors `Footer` under a group: 12 (`small`), very quiet. 13 Regular is not in the type scale. */
+/** Mirrors `Footer` under a group: 12 (`footnote`), very quiet. */
 @Composable
-fun Footer(text: String) {
-    // In a wide window the page's rows already stand at the card edge (as the version line), so the footer needs no second indent.
-    val indent = if (LocalWide.current) Theme.edgeSpacing else Theme.edgeSpacing * 2
-    Text(text, style = Theme.small.copy(lineHeight = 17.sp), color = Theme.fontVeryQuiet,
-         modifier = Modifier.padding(horizontal = indent).padding(top = 8.dp))
+fun Footer(text: String,
+           // In a wide window the page's rows already stand at the card edge (as the version line), so the footer needs no second indent.
+           indent: androidx.compose.ui.unit.Dp = if (LocalWide.current) Theme.edgeSpacing else Theme.edgeSpacing * 2,
+           top: androidx.compose.ui.unit.Dp = SwiftlyTokens.Spacing.sm.dp) {
+    Text(text, style = Theme.footnote.copy(lineHeight = 17.sp), color = Theme.fontVeryQuiet,
+         modifier = Modifier.padding(horizontal = indent).padding(top = top))
 }
 
 /** A switch on its own (a sheet's option, a row with other content): the package's `SwiftlySwitch` in the user's accent. */
@@ -577,8 +606,7 @@ fun ProfileRow(symbol: Glyph, title: String, under: String? = null, characterAcc
     SwiftlyRow(if (trailing == Trailing.None) SwiftlyRowMode.Action else SwiftlyRowMode.Navigation, title, shownMark(shows),
                icon = AppRow.icon(symbol, if (characterAccent) Theme.accent else null), under = under,
                external = trailing == Trailing.External, look = AppRow.look, action = perform) {
-        if (count > 0) Text(count.toString(), style = Theme.small.copy(fontWeight = FontWeight.SemiBold), color = Theme.reason,
-                            modifier = Modifier.clip(CircleShape).background(Theme.warning).padding(horizontal = 8.dp, vertical = 2.dp))
+        SeerrCountMark(count)
     }
 }
 

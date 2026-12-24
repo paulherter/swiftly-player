@@ -19,6 +19,26 @@ use swiftly_vm::{AccountRef, Host};
 use crate::error::CoreError;
 use crate::transport::CoreTransport;
 
+/// What the device has when a run starts (`run_with_seerr`). Times in seconds since 1970. No `Debug`: the connection
+/// carries the Seerr cookie.
+#[derive(Clone, uniffi::Record)]
+pub struct SettingsSyncState {
+    /// The current local values by synced name.
+    pub local: Vec<SyncSetting>,
+    /// When the local values last changed (`None` = never synced).
+    pub local_changed: Option<f64>,
+    /// The change time of the server's copy that was last seen here.
+    pub remote_seen: Option<f64>,
+    /// The last sync was for another account.
+    pub other_account: bool,
+    pub now: f64,
+    /// This server's connection as stored (JSON, `None` = none).
+    pub seerr: Option<String>,
+    /// When the connection last changed on this device (`None` = never; below zero: given up or moved to https by the
+    /// device itself, which is never written to the server).
+    pub seerr_changed: Option<f64>,
+}
+
 /// One synced setting: its name (`utSprache`, `startReihen`, ...) and its value as text.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SyncSetting {
@@ -175,39 +195,154 @@ pub fn settings_sync_account_switched(stored: Option<String>, account: String) -
 /// One move of a per-server setting between the server's slot and a profile's parked copy.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SlotMove {
-    /// The key to take the value from (no value there: `to` is cleared).
+    /// The key to take the value from (no value there: see `otherwise`).
+    pub from: String,
+    /// The key to put it under.
+    pub to: String,
+    /// `from` holds nothing: copy the value of this key to `to`. Nothing there either, or `None`: `to` is cleared.
+    pub otherwise: Option<String>,
+}
+
+/// One value to copy; `from` keeps its own.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlotCopy {
+    /// The key to read (no value there: nothing happens).
     pub from: String,
     /// The key to put it under.
     pub to: String,
 }
 
-/// How a device makes the per-server settings that belong to one profile (the chosen home libraries, the libraries
-/// switched off) the signed-in profile's.
+/// The store keys the plan depends on ([`settings_sync_slot_keys`]).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ProfileSlotKeys {
+    /// Whose values the slots hold.
+    pub owner: String,
+    /// Set (to `"1"`) once the values from before the update are kept.
+    pub kept: String,
+    /// Set (to `"1"`) once this profile had the slots.
+    pub begun: String,
+}
+
+/// How a device makes the settings that belong to one profile the signed-in profile's. In this order: `copies`, `moves`,
+/// `owner`, `marks`.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ProfileSlotPlan {
+    /// The values of the whole device from before the update, kept once for the profiles that have none of their own.
+    pub copies: Vec<SlotCopy>,
     /// The moves, in order.
     pub moves: Vec<SlotMove>,
     /// Remember this as the owner of the slots (`None` = it already is).
     pub owner: Option<String>,
+    /// Set these keys to `"1"`.
+    pub marks: Vec<String>,
 }
 
-/// The core's rule for the profile slots of a server (`suffix` is the per-server key suffix, `|<server>`): the shells
-/// carry out the moves on their store before they read or write those keys. The owner is stored under
-/// `profileSlotsOwner<suffix>`.
+/// The names of the keys to read before [`settings_sync_profile_slots`]. `suffix` as there.
+#[uniffi::export]
+pub fn settings_sync_slot_keys(suffix: String, account: String) -> ProfileSlotKeys {
+    let k = swiftly_vm::profile_slot_keys(&suffix, &account);
+    ProfileSlotKeys {
+        owner: k.owner,
+        kept: k.kept,
+        begun: k.begun,
+    }
+}
+
+/// The core's rule for the profile slots of a server (`suffix` is the per-server key suffix, `|<server>`; empty for the
+/// device-wide settings): the shells carry out the plan on their store before they read or write those keys.
+/// `stored_owner`, `kept` and `begun` are what the store holds under [`settings_sync_slot_keys`].
 #[uniffi::export]
 pub fn settings_sync_profile_slots(
     suffix: String,
     stored_owner: Option<String>,
     account: String,
+    kept: bool,
+    begun: bool,
 ) -> ProfileSlotPlan {
-    let (moves, owner) = swiftly_vm::profile_slot_plan(&suffix, stored_owner.as_deref(), &account);
+    slot_plan(swiftly_vm::profile_slot_plan(
+        &suffix,
+        stored_owner.as_deref(),
+        &account,
+        kept,
+        begun,
+    ))
+}
+
+fn slot_plan(plan: swiftly_vm::SlotPlan) -> ProfileSlotPlan {
     ProfileSlotPlan {
-        moves: moves
+        copies: plan
+            .copies
             .into_iter()
-            .map(|(from, to)| SlotMove { from, to })
+            .map(|(from, to)| SlotCopy { from, to })
             .collect(),
-        owner,
+        moves: plan
+            .moves
+            .into_iter()
+            .map(|m| SlotMove {
+                from: m.from,
+                to: m.to,
+                otherwise: m.otherwise,
+            })
+            .collect(),
+        owner: plan.owner,
+        marks: plan.marks,
     }
+}
+
+/// An account that is signed in on this device.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlotAccount {
+    /// Its account key, as [`settings_sync_profile_slots`] gets it.
+    pub key: String,
+    /// The suffix of its server's settings, `|<server>`.
+    pub suffix: String,
+}
+
+/// The settings of one group and the signed-in accounts they belong to.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct InheritGroup {
+    /// Empty for the device-wide settings, else `|<server>`.
+    pub suffix: String,
+    /// Its accounts, the one that holds the slots of an old version first.
+    pub accounts: Vec<String>,
+}
+
+/// The groups to settle at the start of the app, before the first [`settings_sync_profile_slots`]. `active` is the account in
+/// front. For each one whose `kept` key ([`settings_sync_slot_keys`]) holds nothing, carry out [`settings_sync_inherit_plan`].
+#[uniffi::export]
+pub fn settings_sync_inherit_groups(
+    active: String,
+    accounts: Vec<SlotAccount>,
+) -> Vec<InheritGroup> {
+    let accounts: Vec<swiftly_vm::SlotAccount> = accounts
+        .into_iter()
+        .map(|a| swiftly_vm::SlotAccount {
+            key: a.key,
+            suffix: a.suffix,
+        })
+        .collect();
+    swiftly_vm::inherit_groups(&active, &accounts)
+        .into_iter()
+        .map(|g| InheritGroup {
+            suffix: g.suffix,
+            accounts: g.accounts,
+        })
+        .collect()
+}
+
+/// The first start after an update, for one group: every signed-in profile gets a copy of what applied to all of them until
+/// then. **A copy is left out when its `to` holds a value already.** `stored_owner` is what the store holds under `owner`.
+#[uniffi::export]
+pub fn settings_sync_inherit_plan(
+    suffix: String,
+    stored_owner: Option<String>,
+    accounts: Vec<String>,
+) -> ProfileSlotPlan {
+    slot_plan(swiftly_vm::inherit_plan(
+        &suffix,
+        stored_owner.as_deref(),
+        &accounts,
+    ))
 }
 
 /// The synced settings of one account.
@@ -341,33 +476,22 @@ impl SettingsSyncModel {
     }
 
     /// One run that also carries the Seerr connection, like the old Android facade
-    /// (`settingsSyncRun`): `seerr` is this server's connection as stored (JSON, `None` = none),
-    /// `seerr_changed` when it last changed on this device (seconds since 1970, `None` = never).
-    /// The connection travels in the same write as the settings when those are pushed, alone
+    /// (`settingsSyncRun`). The connection travels in the same write as the settings when those are pushed, alone
     /// otherwise.
-    // The argument list is the Swift/Kotlin API of the old facade (`settingsSyncRun`): a parameter struct would change
-    // `Generated.swift` and the Kotlin bindings, so the lint is allowed here and nowhere else.
-    #[allow(clippy::too_many_arguments)]
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn run_with_seerr(
         &self,
-        local: Vec<SyncSetting>,
-        local_changed: Option<f64>,
-        remote_seen: Option<f64>,
-        other_account: bool,
-        now: f64,
-        seerr: Option<String>,
-        seerr_changed: Option<f64>,
+        state: SettingsSyncState,
     ) -> Result<SettingsSyncRound, CoreError> {
         Ok(self
             .round(
-                local,
-                local_changed,
-                remote_seen,
-                other_account,
-                now,
-                seerr,
-                seerr_changed,
+                state.local,
+                state.local_changed,
+                state.remote_seen,
+                state.other_account,
+                state.now,
+                state.seerr,
+                state.seerr_changed,
             )
             .await)
     }
@@ -824,6 +948,7 @@ mod tests {
             device_id: "d".into(),
             plex_machine_id: None,
             plex_account_token: None,
+            plex_is_local: None,
         };
         let t = CoreTransport::new(Arc::clone(&server) as Arc<dyn HttpClient>);
         (
@@ -891,15 +1016,15 @@ mod tests {
     async fn the_connection_travels_in_the_same_write_as_pushed_settings() {
         let (m, server) = model(r#"{"CustomPrefs":{}}"#);
         let r = m
-            .run_with_seerr(
-                local(),
-                Some(900.0),
-                None,
-                false,
-                1000.0,
-                Some(ACCESS.into()),
-                None,
-            )
+            .run_with_seerr(SettingsSyncState {
+                local: local(),
+                local_changed: Some(900.0),
+                remote_seen: None,
+                other_account: false,
+                now: 1000.0,
+                seerr: Some(ACCESS.into()),
+                seerr_changed: None,
+            })
             .await
             .unwrap();
         assert!(
@@ -924,15 +1049,15 @@ mod tests {
         let doc = r#"{"CustomPrefs":{"swiftly.seerr":"{\"adresse\":\"https://seerr.example\",\"keks\":\"connect.sid=abc\"}","swiftly.seerrChanged":"9000000","swiftly.tonSprache":"fr","swiftly.changed":"5000000"}}"#;
         let (m, server) = model(doc);
         let r = m
-            .run_with_seerr(
-                local(),
-                Some(5000.0),
-                Some(5000.0),
-                false,
-                9999.0,
-                None,
-                Some(1000.0),
-            )
+            .run_with_seerr(SettingsSyncState {
+                local: local(),
+                local_changed: Some(5000.0),
+                remote_seen: Some(5000.0),
+                other_account: false,
+                now: 9999.0,
+                seerr: None,
+                seerr_changed: Some(1000.0),
+            })
             .await
             .unwrap();
         match r.seerr {
@@ -952,15 +1077,15 @@ mod tests {
         let doc = r#"{"CustomPrefs":{"swiftly.tonSprache":"de","swiftly.changed":"5000000","swiftly.seerr":"","swiftly.seerrChanged":"1000000"}}"#;
         let (m, server) = model(doc);
         let r = m
-            .run_with_seerr(
-                local(),
-                Some(5000.0),
-                Some(5000.0),
-                false,
-                9999.0,
-                Some(ACCESS.into()),
-                Some(2000.0),
-            )
+            .run_with_seerr(SettingsSyncState {
+                local: local(),
+                local_changed: Some(5000.0),
+                remote_seen: Some(5000.0),
+                other_account: false,
+                now: 9999.0,
+                seerr: Some(ACCESS.into()),
+                seerr_changed: Some(2000.0),
+            })
             .await
             .unwrap();
         assert_eq!(r.settings, SettingsSyncOutcome::Nothing);

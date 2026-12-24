@@ -36,7 +36,7 @@ struct DesktopArrivalSection: View {
                 if pending {
                     SwiftlySkeletonStack.desktopArrival(count: arrivals.count)
                         .transition(.asymmetric(insertion: .identity,
-                                                removal: .opacity.animation(Theme.reveal.delay(0.2))))
+                                                removal: .opacity.animation(Theme.reveal.delay(SwiftlyTokens.Motion.select.response))))
                 }
             }
             .padding(.horizontal, DesktopArrival.edge)

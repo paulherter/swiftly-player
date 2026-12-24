@@ -1,5 +1,6 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.tv.tvPreviewCenter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -7,6 +8,14 @@ import org.junit.Test
 
 /** u9b-2: a trickplay sheet is decoded at display size and the sheets in memory stay under a byte budget. */
 class TrickplayBudgetTest {
+    @Test fun coldTrickplaySheetKeepsTimeAlignedAtBothEdges() {
+        for ((target, expected) in listOf(65 to 100, 500 to 500, 935 to 900)) {
+            assertEquals(expected, tvPreviewCenter(target, 1000, 80, 200))
+            assertEquals(expected, tvPreviewCenter(target, 1000, 200, 200))
+            assertEquals(target, tvPreviewCenter(target, 1000, 80, 0))
+        }
+    }
+
     // A common server sheet: 10 x 10 tiles of 320 x 180, 3200 x 1800 px; 23 MB as an ARGB bitmap.
     private val detail = TrickplayDetail(320, 180, 10, 10, 400, 10_000)
     private val originalBytes = 3200L * 1800 * 4

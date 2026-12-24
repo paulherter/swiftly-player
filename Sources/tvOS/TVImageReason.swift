@@ -68,8 +68,8 @@ struct ImageReason: ViewModifier {
                 }
                 .allowsHitTesting(false)
             }
-            .animation(Theme.motion(SwiftlyMotion.spring(SwiftlyTokens.Motion.glowFade)), value: tones)
-            .animation(Theme.motion(SwiftlyMotion.spring(SwiftlyTokens.Motion.glowFade)), value: imageThere)
+            .animation(Theme.motion(SwiftlyMotion.animation(.glow)), value: tones)
+            .animation(Theme.motion(SwiftlyMotion.animation(.glow)), value: imageThere)
             .task(id: url) {
                 guard let url, !imageThere else { return }
                 while !Task.isCancelled, BackdropImage.shared.image(url) == nil {

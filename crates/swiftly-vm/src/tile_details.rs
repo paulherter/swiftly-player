@@ -38,6 +38,10 @@ pub struct TileDetails {
     pub official_rating: Option<String>,
     /// The second playback resumes at, when the title is started.
     pub resume_seconds: Option<f64>,
+    /// The provider's logo tag or path. The app builds the URL for the active account.
+    pub logo_image_tag: Option<String>,
+    /// The provider's series logo tag, when supplied on an episode.
+    pub parent_logo_image_tag: Option<String>,
 }
 
 /// The details of one full title.
@@ -59,6 +63,16 @@ pub(crate) fn details_of(text: &TitleText, item: &Item) -> TileDetails {
         community_rating: item.community_rating,
         official_rating: item.official_rating.clone().filter(|r| !r.is_empty()),
         resume_seconds: crate::title_text::resume_from(item),
+        logo_image_tag: item
+            .image_tags
+            .as_ref()
+            .and_then(|tags| tags.get("Logo"))
+            .filter(|tag| !tag.is_empty())
+            .cloned(),
+        parent_logo_image_tag: item
+            .parent_logo_image_tag
+            .clone()
+            .filter(|tag| !tag.is_empty()),
     }
 }
 
@@ -95,6 +109,35 @@ mod tests {
         assert_eq!(d.community_rating, Some(8.5));
         assert_eq!(d.official_rating.as_deref(), Some("16"));
         assert_eq!(d.resume_seconds, Some(3600.0));
+    }
+
+    #[test]
+    fn logo_tags_survive_the_header_cache_and_old_caches_still_load() {
+        let text = text_for(Locale::parse("en"));
+        let movie = item(
+            r#"{"Id":"m1","Name":"Film","Type":"Movie","ImageTags":{"Logo":"/library/metadata/1/logo/17"}}"#,
+        );
+        let episode = item(
+            r#"{"Id":"e1","Name":"Pilot","Type":"Episode","SeriesId":"s1","ParentLogoImageTag":"series-logo"}"#,
+        );
+        let details = [details_of(&text, &movie), details_of(&text, &episode)];
+        let cached = serde_json::to_string(&details).unwrap();
+        let decoded: Vec<TileDetails> = serde_json::from_str(&cached).unwrap();
+        let previous: TileDetails =
+            serde_json::from_str(r#"{"id":"m1","details_line":"2020"}"#).unwrap();
+
+        assert_eq!(
+            decoded[0].logo_image_tag.as_deref(),
+            Some("/library/metadata/1/logo/17")
+        );
+        assert_eq!(
+            decoded[1].parent_logo_image_tag.as_deref(),
+            Some("series-logo")
+        );
+        assert_eq!(
+            (previous.logo_image_tag, previous.parent_logo_image_tag),
+            (None, None)
+        );
     }
 
     #[test]

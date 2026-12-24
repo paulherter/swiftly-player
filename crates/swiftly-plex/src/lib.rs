@@ -33,6 +33,7 @@ pub mod notifications;
 mod playback;
 mod server;
 mod session;
+mod shared_route;
 mod watchlist;
 pub mod wire;
 
@@ -51,6 +52,7 @@ pub use mapping::PlexMapper;
 pub use playback::{PlexFile, PlexPlayback, TimelineState};
 pub use server::{PlexConnectionInfo, PlexServerResource};
 pub use session::{PlexAccountSession, PlexSessionDetails, identity_of_address};
+pub use shared_route::{Drive, Now, SharedRoute, find_route};
 pub use wire::{
     PlexChapter, PlexHub, PlexListing, PlexMarker, PlexMedia, PlexMetadata, PlexPart, PlexSection,
     PlexStream, PlexTag,

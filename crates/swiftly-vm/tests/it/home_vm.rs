@@ -132,6 +132,10 @@ fn the_stored_preview_shows_first_then_the_network_takes_over() {
     first.vm.send(HomeIntent::Load);
     until(&first.vm, "first ready", common::ready);
     let remembered = tile_titles(&first.vm);
+    // "Ready" is published just before the preview is written: the next launch comes after the write.
+    until(&first.vm, "the stored preview", |_| {
+        HomeStore::load(&*store, &account("TOKEN-A").key()).is_some()
+    });
 
     // Next launch: the server is slow (gate closed).
     let net = Net::new(false);
@@ -582,6 +586,196 @@ fn a_failed_home_names_why_for_its_error_text() {
     );
 }
 
+/// A child outside its hours: Home says why in our own words, in the language of the app. The server's text is English and
+/// never shown; for a reason we do not know the words stay neutral. Never the sign-in.
+#[test]
+fn a_403_says_why_in_our_own_words_and_never_asks_to_sign_in_again() {
+    use swiftly_vm::{FailKind, LoadFailure};
+    let forbidden = LoadFailure::Failed(FailKind::Forbidden);
+    let neutral = ["Das hat nicht geklappt.", "That didn\u{2019}t work."];
+    let words = |language: &str| {
+        swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse(language)));
+        let copy = forbidden.copy("nas.local");
+        swiftly_l10n::set_thread_locale(None);
+        copy
+    };
+    for (body, text) in [
+        (
+            "User is not allowed access at this time.",
+            [
+                "Zu dieser Zeit darfst du nicht auf Swiftly zugreifen.",
+                "You\u{2019}re not allowed to use Swiftly at this time.",
+            ],
+        ),
+        (
+            "User is not allowed access from this device.",
+            [
+                "Von diesem Gerät aus darfst du dich nicht anmelden.",
+                "You\u{2019}re not allowed to sign in from this device.",
+            ],
+        ),
+        (
+            "User is at their maximum number of sessions.",
+            [
+                "Du bist schon auf so vielen Geräten angemeldet, wie erlaubt ist.",
+                "You\u{2019}re already signed in on as many devices as allowed.",
+            ],
+        ),
+        // The same three reasons as the Engine's own `/api` sends them.
+        (
+            r#"{"code":"forbidden","message":"Zu dieser Zeit darfst du nicht auf Swiftly zugreifen.","requestId":"r"}"#,
+            [
+                "Zu dieser Zeit darfst du nicht auf Swiftly zugreifen.",
+                "You\u{2019}re not allowed to use Swiftly at this time.",
+            ],
+        ),
+        (
+            r#"{"code":"forbidden","message":"Von diesem Gerät aus darfst du dich nicht anmelden.","requestId":"r"}"#,
+            [
+                "Von diesem Gerät aus darfst du dich nicht anmelden.",
+                "You\u{2019}re not allowed to sign in from this device.",
+            ],
+        ),
+        (
+            r#"{"code":"forbidden","message":"Du bist schon auf so vielen Geräten angemeldet, wie erlaubt ist.","requestId":"r"}"#,
+            [
+                "Du bist schon auf so vielen Geräten angemeldet, wie erlaubt ist.",
+                "You\u{2019}re already signed in on as many devices as allowed.",
+            ],
+        ),
+        ("No access for you today.", neutral),
+        (r#"{"message":"No access for you today."}"#, neutral),
+        ("", neutral),
+        ("{}", neutral),
+    ] {
+        let net = Net::new(true);
+        *net.force.lock().unwrap() = Some((403, body.to_owned()));
+        let rig = rig(net, Arc::new(MemoryStore::new()), "de", Some("TOKEN-A"));
+        rig.vm.send(HomeIntent::Load);
+        until(&rig.vm, "failed", |vm| {
+            vm.status().status == Status::Offline
+        });
+        assert_eq!(rig.vm.load(), Load::Failed(FailKind::Forbidden), "{body}");
+        // The last 403 is one note for the process, and another test's 403 may land in between: then ask again.
+        let expected = ("Nicht verfügbar", text[0].to_owned());
+        let english = ("Not available", text[1].to_owned());
+        for _ in 0..3 {
+            if words("de") == expected && words("en") == english {
+                break;
+            }
+            let version = rig.vm.status().version;
+            rig.vm.send(HomeIntent::Load);
+            until(&rig.vm, "failed again", |vm| {
+                vm.status().version > version && vm.status().status == Status::Offline
+            });
+        }
+        assert_eq!(words("de"), expected, "{body}");
+        assert_eq!(words("en"), english, "{body}");
+    }
+}
+
+const OUTSIDE_HOURS: &str = "User is not allowed access at this time.";
+
+/// A store with the page of an earlier start in it, and that page's titles.
+fn remembered() -> (Arc<MemoryStore>, Vec<String>) {
+    let store = Arc::new(MemoryStore::new());
+    let first = rig(Net::new(true), store.clone(), "de", Some("TOKEN-A"));
+    first.vm.send(HomeIntent::Load);
+    until(&first.vm, "ready", common::ready);
+    until(&first.vm, "snapshot stored", |_| {
+        HomeStore::load(&*store, &account("TOKEN-A").key()).is_some()
+    });
+    (store, titles(&first.vm))
+}
+
+fn status_is(vm: &HomeVm<Net>, status: Status) {
+    until(vm, "status", |vm| {
+        vm.status().status == status && !vm.status().refreshing
+    });
+}
+
+/// F-211: the server refuses the account (a child outside its hours) and there is a remembered page. The page then says why,
+/// as without one: no rows, not even the downloads, or the hosts show the old page without a word. The account stays, the
+/// remembered page is kept, and the rows are back once the server lets it in.
+#[test]
+fn a_refused_account_sees_why_and_not_the_remembered_page() {
+    for body in [OUTSIDE_HOURS, "account locked"] {
+        let (store, before) = remembered();
+        let net = Net::new(false);
+        *net.force.lock().unwrap() = Some((403, body.into()));
+        let rig = rig(net.clone(), store.clone(), "de", Some("TOKEN-A"));
+        let vm = &rig.vm;
+        vm.set_downloaded(vec![swiftly_model::Item {
+            id: "d1".into(),
+            ..Default::default()
+        }]);
+        vm.send(HomeIntent::Load);
+        until(vm, "preview", |vm| vm.status().preview);
+        assert_eq!(titles(vm), before, "until the server has answered");
+        net.gate.open();
+        status_is(vm, Status::Offline);
+        assert_eq!(vm.load(), Load::Failed(FailKind::Forbidden));
+        assert!(vm.rails().rails.is_empty(), "{:?}", titles(vm));
+        assert!(vm.launch_pictures(3).is_empty());
+        assert!(HomeStore::load(&*store, &account("TOKEN-A").key()).is_some());
+
+        // Asking again does not bring the old rows back while it runs.
+        net.gate.close();
+        let asked = net.requests();
+        vm.send(HomeIntent::Load);
+        until(vm, "asked again", |_| net.requests() > asked);
+        assert_eq!(vm.status().status, Status::Loading);
+        assert!(vm.rails().rails.is_empty());
+        *net.force.lock().unwrap() = None;
+        net.gate.open();
+        until(vm, "refused once more", |vm| {
+            vm.status().status != Status::Loading
+        });
+        vm.send(HomeIntent::Load);
+        status_is(vm, Status::Ready);
+        assert_eq!(titles(vm), before);
+    }
+}
+
+/// F-211: only a server that refuses the page takes it away. A 403 on one request, or on one while the other got no real
+/// answer, leaves the rows.
+#[test]
+fn a_single_403_or_a_short_outage_leaves_the_rows() {
+    let refuse = |end: &'static str| (end, 403, OUTSIDE_HOURS.to_owned());
+    let broken = |end: &'static str| (end, 502, String::new());
+    let cases = [
+        (vec![refuse("/Resume")], Status::Ready),
+        (vec![refuse("/NextUp")], Status::Ready),
+        (vec![refuse("/Resume"), refuse("/NextUp")], Status::Ready),
+        (vec![refuse("/Latest"), refuse("/Views")], Status::Ready),
+        (
+            vec![
+                refuse("/Resume"),
+                broken("/NextUp"),
+                broken("/Items"),
+                broken("/Latest"),
+            ],
+            Status::Offline,
+        ),
+    ];
+    for (paths, status) in cases {
+        let (store, before) = remembered();
+        let net = Net::new(true);
+        let said = format!("{paths:?}");
+        *net.force_path.lock().unwrap() = paths;
+        let rig = rig(net, store, "de", Some("TOKEN-A"));
+        rig.vm.send(HomeIntent::Load);
+        until(&rig.vm, "settled", |vm| {
+            vm.status().status != Status::Loading && !vm.status().refreshing
+        });
+        assert_eq!(rig.vm.status().status, status, "{said}");
+        assert_eq!(titles(&rig.vm), before, "{said}");
+        if status == Status::Offline {
+            assert_eq!(rig.vm.load(), Load::Failed(FailKind::Server), "{said}");
+        }
+    }
+}
+
 /// A21: in an English app the whole-page error is English (1.1.1 on Windows showed "Server ist abgetaucht").
 #[test]
 fn the_home_error_text_follows_the_app_language() {
@@ -920,9 +1114,9 @@ fn pinned_libraries_named_like_genres_give_every_tile_its_poster() {
     }
 }
 
-/// Pauls rule: a row appears from three titles on, and the page has at most eight rows.
+/// An automatic row appears from three titles on. Every genre the user chose is a row, however many they are.
 #[test]
-fn a_row_needs_three_titles_and_the_page_has_at_most_eight_rows() {
+fn a_row_needs_three_titles_and_every_chosen_genre_is_a_row() {
     let net = Net::new(true);
     net.thin.store(true, Ordering::SeqCst);
     let rig = common::rig(
@@ -941,7 +1135,7 @@ fn a_row_needs_three_titles_and_the_page_has_at_most_eight_rows() {
     );
     assert_eq!(continue_ids(vm), ["r1", "e1"]);
 
-    // Nine chosen genres on a big server: three fixed rows, five genres, the rest is cut.
+    // Nine chosen genres on a big server: three fixed rows and all nine genres.
     let net = Net::new(true);
     net.many.store(true, Ordering::SeqCst);
     let prefs = swiftly_vm::HomePrefs {
@@ -959,12 +1153,12 @@ fn a_row_needs_three_titles_and_the_page_has_at_most_eight_rows() {
     vm.send(HomeIntent::Load);
     until(vm, "ready", common::ready);
     let all = titles(vm);
-    assert_eq!(all.len(), 8, "{all:?}");
+    assert_eq!(all.len(), 12, "{all:?}");
     assert_eq!(
         all[..3],
         ["Weiterschauen", "Nächste Folge", "Zuletzt hinzugefügt"]
     );
-    assert_eq!(all[7], "Genre 5");
+    assert_eq!(all[11], "Genre 9");
 }
 
 /// A server with fewer than twelve titles shows its discovery titles as one row, not several thin ones.
@@ -1040,6 +1234,30 @@ fn the_header_facts_of_the_last_start_are_there_before_the_server_answers() {
     assert_eq!(second.vm.cached_tile_details(), asked);
 }
 
+#[test]
+fn asking_for_one_title_keeps_the_facts_of_the_rows() {
+    let rig = rig(
+        Net::new(true),
+        Arc::new(MemoryStore::new()),
+        "de",
+        Some("TOKEN-A"),
+    );
+    rig.vm.send(HomeIntent::Load);
+    until(&rig.vm, "ready", common::ready);
+    let ids = continue_ids(&rig.vm);
+    let rows = futures_executor::block_on(rig.vm.tile_details_many(&ids));
+    assert!(rows.len() > 1);
+    // A title's own page asks for its one id.
+    let one = futures_executor::block_on(rig.vm.tile_details_many(&ids[..1]));
+    assert!(!one.is_empty());
+    let kept = rig.vm.cached_tile_details();
+    assert_eq!(kept[0], one[0]);
+    assert_eq!(kept.len(), rows.len());
+    for row in &rows {
+        assert_eq!(kept.iter().filter(|k| k.id == row.id).count(), 1);
+    }
+}
+
 /// The one chip rule on the HomeVm path: stored "chips" shows no genre rows on a phone (the host draws chips), and on a
 /// TV the same stored value gives the genre rows. The stored value is the same in both runs.
 #[test]
@@ -1077,4 +1295,194 @@ fn a_tv_with_genre_chips_stored_gets_genre_rows_and_a_phone_gets_chips() {
     let tv = run(true);
     assert!(tv.contains(&"Genre 1".to_owned()), "{tv:?}");
     assert!(tv.contains(&"Genre 2".to_owned()), "{tv:?}");
+}
+
+/// The ids of the rows after a load with these chosen libraries and collections (id, how many titles the server has).
+fn rows_with_chosen(shelves: &[(&str, usize)], off: &[&str]) -> Vec<String> {
+    use swiftly_library::start_libraries::StartLibrary;
+    let net = Net::new(true);
+    *net.shelves.lock().unwrap() = shelves
+        .iter()
+        .map(|(id, len)| ((*id).to_owned(), *len))
+        .collect();
+    let rig = common::rig(net, Arc::new(MemoryStore::new()), "de", Some("TOKEN-A"));
+    let vm = &rig.vm;
+    vm.set_start_libraries(
+        shelves
+            .iter()
+            .map(|(id, _)| StartLibrary::new(id, "", id.starts_with("set")))
+            .collect(),
+    );
+    vm.set_libraries_off(off.iter().map(|id| (*id).to_owned()).collect());
+    vm.send(HomeIntent::Load);
+    until(vm, "ready", common::ready);
+    vm.rails().rails.iter().map(|r| r.id.clone()).collect()
+}
+
+/// A chosen library that is switched off for this device stays away however many titles it has; the others stay.
+#[test]
+fn a_chosen_library_that_is_switched_off_stays_away() {
+    let rows = rows_with_chosen(&[("lib-movies", 3), ("set-2", 3)], &["lib-movies"]);
+    assert_eq!(rows[3..], ["library:set-2"], "{rows:?}");
+}
+
+/// A library or collection the user chose shows from its first title on, an empty one stays away (F-57).
+#[test]
+fn a_chosen_row_shows_from_one_title_on() {
+    let rows = rows_with_chosen(&[("lib-one", 1), ("set-2", 2), ("set-0", 0)], &[]);
+    assert_eq!(rows[3..], ["library:lib-one", "library:set-2"], "{rows:?}");
+}
+
+/// The limit of eight rows is for the automatic ones: six chosen collections push nothing out and are not cut.
+#[test]
+fn chosen_rows_do_not_use_up_the_limit_of_the_automatic_ones() {
+    let shelves: Vec<(String, usize)> = (1..=6).map(|n| (format!("set-{n}"), 3)).collect();
+    let shelves: Vec<(&str, usize)> = shelves.iter().map(|(id, n)| (id.as_str(), *n)).collect();
+    let rows = rows_with_chosen(&shelves, &[]);
+    assert_eq!(rows.len(), 9, "{rows:?}");
+    assert_eq!(
+        rows[..3],
+        ["weiterschauen", "naechsteFolge", "neuzugaenge"],
+        "{rows:?}"
+    );
+    for (id, _) in shelves {
+        assert!(rows.contains(&format!("library:{id}")), "{id}: {rows:?}");
+    }
+}
+
+/// Four collections and six genres chosen: all ten are there below the fixed rows, in the chosen order. The genres stand
+/// last and used to be cut without a word.
+#[test]
+fn ten_chosen_rows_are_ten_rows() {
+    use swiftly_library::start_libraries::StartLibrary;
+    let net = Net::new(true);
+    net.many.store(true, Ordering::SeqCst);
+    *net.shelves.lock().unwrap() = (1..=4).map(|n| (format!("set-{n}"), 3)).collect();
+    let prefs = swiftly_vm::HomePrefs {
+        start_genres: (1..=6).map(|n| format!("Genre {n}")).collect(),
+        ..swiftly_vm::HomePrefs::default()
+    };
+    let rig = common::rig_with(
+        net,
+        Arc::new(MemoryStore::new()),
+        "de",
+        Some("TOKEN-A"),
+        prefs,
+    );
+    let vm = &rig.vm;
+    vm.set_start_libraries(
+        (1..=4)
+            .map(|n| StartLibrary::new(&format!("set-{n}"), "", true))
+            .collect(),
+    );
+    vm.send(HomeIntent::Load);
+    until(vm, "ready", common::ready);
+    let rows: Vec<String> = vm.rails().rails.iter().map(|r| r.id.clone()).collect();
+    let chosen: Vec<&str> = rows
+        .iter()
+        .map(String::as_str)
+        .filter(|id| id.starts_with("library:") || id.starts_with("genre:"))
+        .collect();
+    assert_eq!(
+        chosen,
+        [
+            "library:set-1",
+            "library:set-2",
+            "library:set-3",
+            "library:set-4",
+            "genre:Genre 1",
+            "genre:Genre 2",
+            "genre:Genre 3",
+            "genre:Genre 4",
+            "genre:Genre 5",
+            "genre:Genre 6"
+        ],
+        "{rows:?}"
+    );
+    assert_eq!(rows.len(), 13, "the three fixed rows stay: {rows:?}");
+}
+
+/// F-426: "Folgenbild in Listen" reaches the rows that are already loaded, without a new question to the server. The switch
+/// is process-wide, so the test runs in a process of its own.
+#[test]
+fn the_episode_picture_switch_changes_the_loaded_rows_at_once() {
+    if swiftly_test_support::alone(
+        module_path!(),
+        "the_episode_picture_switch_changes_the_loaded_rows_at_once",
+    ) {
+        return;
+    }
+    let rig = rig(
+        Net::new(true),
+        Arc::new(MemoryStore::new()),
+        "de",
+        Some("TOKEN-A"),
+    );
+    rig.vm.send(HomeIntent::Load);
+    until(&rig.vm, "ready", common::ready);
+    let picture = || {
+        let rails = rig.vm.rails();
+        let tile = rails.rails[1].tiles.iter().find(|t| t.id == "e3").unwrap();
+        tile.image.as_ref().unwrap().address.clone()
+    };
+    assert!(picture().contains("/Items/s2/"), "{}", picture());
+    // The page still fetches further rows after "ready": count once it has gone quiet.
+    let count = || rig.net.seen.lock().unwrap().len();
+    let mut asked = 0;
+    while count() != asked {
+        asked = count();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    let seen = rig.vm.version();
+
+    swiftly_model::switches::set_episode_images_in_lists(true);
+    assert!(picture().contains("/Items/e3/"), "{}", picture());
+    assert!(rig.vm.version() > seen, "the page is told");
+    swiftly_model::switches::set_episode_images_in_lists(false);
+    assert!(picture().contains("/Items/s2/"), "{}", picture());
+    assert_eq!(count(), asked, "nothing asked");
+}
+
+/// F-426: "Leere Serien ausblenden" reaches the loaded rows; they stand while the page asks again.
+#[test]
+fn the_empty_series_switch_changes_the_loaded_rows() {
+    if swiftly_test_support::alone(
+        module_path!(),
+        "the_empty_series_switch_changes_the_loaded_rows",
+    ) {
+        return;
+    }
+    let net = Net::new(true);
+    let mut titles: Vec<_> = (1..5)
+        .map(|n| serde_json::json!({"Id": format!("r{n}"), "Name": format!("Film {n}"), "Type": "Movie"}))
+        .collect();
+    titles
+        .push(serde_json::json!({"Id": "leer", "Name": "Leer", "Type": "Series", "ChildCount": 0}));
+    let body = serde_json::json!({"Items": titles, "TotalRecordCount": 5}).to_string();
+    net.force_path
+        .lock()
+        .unwrap()
+        .push(("UserItems/Resume", 200, body));
+    let rig = rig(net, Arc::new(MemoryStore::new()), "de", Some("TOKEN-A"));
+    rig.vm.send(HomeIntent::Load);
+    until(&rig.vm, "ready", common::ready);
+    let shown = || {
+        let rails = rig.vm.rails();
+        assert!(
+            rails
+                .rails
+                .iter()
+                .any(|r| r.tiles.iter().any(|t| t.id == "r1")),
+            "the rows stand"
+        );
+        rails
+            .rails
+            .iter()
+            .any(|r| r.tiles.iter().any(|t| t.id == "leer"))
+    };
+    assert!(!shown());
+    swiftly_model::switches::set_hide_empty_series(false);
+    until(&rig.vm, "the empty series", |_| shown());
+    swiftly_model::switches::set_hide_empty_series(true);
+    until(&rig.vm, "without it", |_| !shown());
 }

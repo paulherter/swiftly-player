@@ -2,27 +2,20 @@ package de.paulherter.swiftly.tv
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -33,61 +26,58 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.design.smoothRoundedShape
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.SwiftlyLookMetric
+import de.paulherter.swiftly.design.parts.SwiftlyLookStack
 import de.paulherter.swiftly.shared.translated
+import de.paulherter.swiftly.support.AppIcons
+import de.paulherter.swiftly.support.AppLook
 import de.paulherter.swiftly.support.FlavorSupport
+import de.paulherter.swiftly.support.LookTileView
 import de.paulherter.swiftly.support.SupportPromptWatcher
 import de.paulherter.swiftly.support.TvSupportPanel
 import kotlinx.coroutines.delay
 
 /**
- * **"Support Swiftly" on Android TV.** The heart sits in the top bar left of the profile; the ask
- * and the thanks are full panels over the app (Android TV may show the sheet, only Apple TV may not).
- * No app icons on TV. Back closes; focus goes back where it was (`FocusRemember`).
+ * **The support row in "Hilfe"** (tvOS `TVSupportEntry`): the look icons, "Swiftly unterstützen" with its quiet line below,
+ * "Danke" on the right for supporters. Opens the ask, or the thanks.
  */
 @Composable
-fun TvSupportHeart(app: SwiftlyApplication) {
-    val support = app.support
-    if (!support.available && !support.isSupporter) return
-    FocusArea(magnifier = TvTheme.focusPillMagnifier, perform = { tvSupportOpen(app) }) { focus ->
-        // `SymbolStyle` (tvOS 1.1): no surface and no ring at rest, a white circle with the dark symbol on focus.
-        Box(Modifier.size(30.dp).background(if (focus) TvTheme.focusWhite else Color.Transparent, CircleShape),
-            contentAlignment = Alignment.Center) {
-            // Always filled; white at rest, as on Apple TV (`heart.fill`); being a supporter shows in the settings row.
-            Symbol(Glyph.HeartFilled, 15.dp, color = if (focus) Theme.reason else Theme.font, strength = Strength.Medium,
-                   description = translated("Swiftly unterstützen"))
+fun TvSupportEntryRow(app: SwiftlyApplication, modifier: Modifier = Modifier) {
+    val keyEntry = app.support.keyEntry
+    TvSettingsRow(modifier.semantics(mergeDescendants = true) { role = Role.Button },
+                  spacing = SettingsLook.rowGap, perform = { tvSupportOpen(app) }) { focus ->
+        val ink = if (focus) Theme.reason else Theme.fontQuiet
+        if (keyEntry == null) TvSupportMark(app)
+        else Box(Modifier.width(TvSpec.rowSymbolColumn), contentAlignment = Alignment.Center) {
+            Symbol(Glyph.Keys, SettingsLook.rowSymbol, color = if (focus) Theme.reason else Theme.fontText, strength = Strength.Medium)
+        }
+        RowTitle(keyEntry ?: translated("Swiftly unterstützen"),
+                 if (keyEntry == null) translated("Mit einem Kaffee Danke sagen. Alles bleibt für alle kostenlos.") else null, focus, Modifier.weight(1f))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SettingsLook.valueGap)) {
+            if (app.support.isSupporter) Text(translated("Danke"), style = SettingsLook.rowText, color = ink, maxLines = 1)
+            Symbol(Glyph.AngleRight, SettingsLook.rowArrow, color = ink, strength = Strength.Semibold)
         }
     }
 }
 
-/**
- * **The support row in "Swiftly"** (`TVSupportEntryRow`): the filled heart, "Swiftly unterstützen"
- * with its quiet line below, "Danke" on the right for supporters. Opens the ask, or the thanks.
- */
+/** The picture of a support row (tvOS `TVSupportMark`): the overlapping app icons, for a supporter the icon of their look. */
 @Composable
-fun TvSupportEntryRow(app: SwiftlyApplication, modifier: Modifier = Modifier) {
-    val supporter = app.support.isSupporter
-    // The settings look (`TvSettingsRow`): white focus surface over the group, dark type in focus.
-    TvSettingsRow(modifier.semantics(mergeDescendants = true) { role = Role.Button },
-                  spacing = SettingsLook.rowGap, perform = { tvSupportOpen(app) }) { focus ->
-        Box(Modifier.width(TvSpec.rowSymbolColumn), contentAlignment = Alignment.Center) {
-            Symbol(Glyph.HeartFilled, 15.dp, color = if (focus) Theme.reason else if (supporter) Theme.accent else Theme.font, strength = Strength.Semibold)
-        }
-        Column(Modifier.weight(1f).padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(translated("Swiftly unterstützen"), style = SettingsLook.rowText, color = if (focus) Theme.reason else Theme.font, maxLines = 1)
-            Text(translated("Mit einem Kaffee Danke sagen. Alles bleibt für alle kostenlos."), style = TvTheme.small,
-                 color = if (focus) Theme.reason else Theme.fontVeryQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (supporter) Text(translated("Danke"), style = SettingsLook.rowText, color = if (focus) Theme.reason else Theme.fontVeryQuiet, maxLines = 1)
+internal fun TvSupportMark(app: SwiftlyApplication) {
+    val screen = androidx.compose.ui.platform.LocalDensity.current
+    // The package draws the stack in phone points; on the TV one of them is half a dp.
+    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+        androidx.compose.ui.unit.Density(screen.density / SwiftlyTokens.TV.factor, screen.fontScale)) {
+        if (app.support.isSupporter) LookTileView(app.looks.tileIcon(app.looks.info(app.looks.palette.value.look)), SwiftlyLookMetric.stackMiddle.dp)
+        else SwiftlyLookStack(listOf("LookSunset", "Standard", "LookNeonNight").map { name ->
+            { m: Modifier -> AppLook.picture(AppIcons.forAlias(name))(m) }
+        })
     }
 }
 
@@ -146,7 +136,7 @@ fun TvSupportLayer(app: SwiftlyApplication) {
                     looks.goHome()
                     close()
                 })
-                else -> FlavorSupport.TvAskBody(app, close, first)
+                else -> de.paulherter.swiftly.share.Share.TvAsk(app, first) { FlavorSupport.TvAskBody(app, close, first) }
             }
         }
         }

@@ -5,6 +5,9 @@ import android.media.AudioFormat
 import android.os.Looper
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ForwardingRenderer
@@ -12,6 +15,8 @@ import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.text.TextOutput
 import java.nio.ByteBuffer
 
@@ -69,13 +74,59 @@ class ShiftedRenderer(delegate: Renderer, private val delayUs: () -> Long) : For
     }
 }
 
-/** Media3's standard renderers with our audio delay in the sink and the subtitle delay in the text renderer. */
+/** Can the bundled FFmpeg audio extension decode this sound format? False in a build without its libraries. */
+@UnstableApi
+internal fun ffmpegAudioDecodes(mime: String?): Boolean =
+    mime != null && runCatching { androidx.media3.decoder.ffmpeg.FfmpegLibrary.supportsFormat(mime) }.getOrDefault(false)
+
+/**
+ * The device's decoders, except for a sound FFmpeg decodes while [ffmpegFirst] says so: with none offered Media3 gives that track to
+ * the extension. The capability check runs again on every prepare, so the player is not rebuilt.
+ */
+@UnstableApi
+internal fun soundSelector(ffmpegFirst: () -> Boolean, decodes: (String) -> Boolean = ::ffmpegAudioDecodes,
+                           device: MediaCodecSelector = MediaCodecSelector.DEFAULT) = MediaCodecSelector { mime, secure, tunneling ->
+    if (ffmpegFirst() && MimeTypes.isAudio(mime) && decodes(mime)) emptyList() else device.getDecoderInfos(mime, secure, tunneling)
+}
+
+/**
+ * **The decoder starts on the surface it will show on (F-421).** The film is prepared while the player's window is still being laid
+ * out, so there is no surface yet; Media3 then opens the decoder on an invisible placeholder and moves it over a moment later. That
+ * move is what decoders get wrong (the picture stays black while the film runs). So until the first surface was there the decoder
+ * waits for it. Afterwards everything is Media3's own again: in the background the decoder lives on the placeholder.
+ */
+@UnstableApi
+internal class ScreenFirstVideoRenderer(builder: MediaCodecVideoRenderer.Builder) : MediaCodecVideoRenderer(builder) {
+    private var hadScreen = false
+
+    override fun handleMessage(messageType: Int, message: Any?) {
+        if (messageType == Renderer.MSG_SET_VIDEO_OUTPUT && message is android.view.Surface) hadScreen = true
+        super.handleMessage(messageType, message)
+    }
+
+    override fun shouldUsePlaceholderSurface(codecInfo: androidx.media3.exoplayer.mediacodec.MediaCodecInfo) =
+        hadScreen && super.shouldUsePlaceholderSurface(codecInfo)
+
+    /** The same for Android 15's decoders without a surface. */
+    override fun shouldUseDetachedSurface(codecInfo: androidx.media3.exoplayer.mediacodec.MediaCodecInfo) =
+        hadScreen && super.shouldUseDetachedSurface(codecInfo)
+}
+
+/**
+ * Media3's standard renderers with our audio delay in the sink and the subtitle delay in the text renderer. **Every player built on it
+ * (film, Live TV) decodes sound the device cannot (AC-3, E-AC-3, DTS) with the FFmpeg extension** (#94).
+ */
 @UnstableApi
 class SwiftlyRenderersFactory(context: Context, val audioDelay: DelayAudioProcessor, private val passthrough: String,
                               /** `mehrkanalTon` off: decoded sound goes out as stereo (bitstream passthrough is not touched). */
                               private val stereoDownmix: Boolean = false)
     : DefaultRenderersFactory(context) {
     @Volatile var subtitleDelayMs: Int = 0
+
+    init {
+        setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON)
+        setEnableDecoderFallback(true)
+    }
 
     /**
      * Sound output. `auto`: what the output reports (Media3's default). `off`: PCM only (the FFmpeg decoders or the
@@ -93,6 +144,22 @@ class SwiftlyRenderersFactory(context: Context, val audioDelay: DelayAudioProces
         }
     }
 
+    /** Media3's own video renderer, except that it opens its decoder on the screen's surface: see [ScreenFirstVideoRenderer]. */
+    override fun buildVideoRenderers(context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector, enableDecoderFallback: Boolean,
+                                     eventHandler: android.os.Handler, eventListener: androidx.media3.exoplayer.video.VideoRendererEventListener,
+                                     allowedVideoJoiningTimeMs: Long, out: ArrayList<Renderer>) {
+        super.buildVideoRenderers(context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback, eventHandler, eventListener, allowedVideoJoiningTimeMs, out)
+        val at = out.indexOfFirst { it is MediaCodecVideoRenderer }
+        if (at >= 0) out[at] = ScreenFirstVideoRenderer(MediaCodecVideoRenderer.Builder(context)
+            .setCodecAdapterFactory(codecAdapterFactory)
+            .setMediaCodecSelector(mediaCodecSelector)
+            .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
+            .setEnableDecoderFallback(enableDecoderFallback)
+            .setEventHandler(eventHandler)
+            .setEventListener(eventListener)
+            .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY))
+    }
+
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink =
         DefaultAudioSink.Builder(context)
             .setEnableFloatOutput(enableFloatOutput)
@@ -101,15 +168,8 @@ class SwiftlyRenderersFactory(context: Context, val audioDelay: DelayAudioProces
             .also { b -> capabilities()?.let { b.setAudioCapabilities(it) } }
             .build()
 
-    /** Every channel count a decoder can deliver mixed down to two channels. */
-    private fun stereoMixer() = androidx.media3.common.audio.ChannelMixingAudioProcessor().also { mixer ->
-        for (n in 1..8) {
-            val matrix = runCatching { androidx.media3.common.audio.ChannelMixingMatrix.create(n, 2) }.getOrElse {
-                // No stock matrix for this count: left and right stay, the rest is dropped.
-                androidx.media3.common.audio.ChannelMixingMatrix(n, 2, FloatArray(n * 2) { i -> if (i / 2 == i % 2) 1f else 0f })
-            }
-            mixer.putChannelMixingMatrix(matrix)
-        }
+    private fun stereoMixer() = ChannelMixingAudioProcessor().also { mixer ->
+        for (n in 1..8) mixer.putChannelMixingMatrix(stereoMatrix(n))
     }
 
     override fun buildTextRenderers(context: Context, output: TextOutput, outputLooper: Looper, extensionRendererMode: Int,
@@ -118,4 +178,27 @@ class SwiftlyRenderersFactory(context: Context, val audioDelay: DelayAudioProces
         super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, own)
         own.mapTo(out) { ShiftedRenderer(it) { subtitleDelayMs * 1000L } }
     }
+}
+
+/**
+ * One (left, right) pair per PCM input, in Android AudioFormat's canonical channel mask order.
+ * Media3 1.9.4's constant-gain factory rejects 6→2. Its constant-power factory routes the
+ * centre to the left only, so specify the pairs explicitly. Encoded passthrough bypasses this.
+ */
+@UnstableApi
+internal fun stereoMatrix(channels: Int): ChannelMixingMatrix {
+    val g = 0.7071f // −3 dB for centre and a single surround pair
+    val pairs = when (channels) {
+        1, 2 -> return ChannelMixingMatrix.createForConstantGain(channels, 2)
+        3 -> floatArrayOf(1f, 0f, 0f, 1f, g, g)
+        4 -> floatArrayOf(1f, 0f, 0f, 1f, g, 0f, 0f, g) // quad, no centre
+        5 -> floatArrayOf(1f, 0f, 0f, 1f, g, g, g, 0f, 0f, g)
+        // FL, FR, centre, LFE, back left/right. 6.1 adds back centre, 7.1 adds side left/right.
+        // Split the surround contribution across the back and side pairs in 7.1.
+        6 -> floatArrayOf(1f, 0f, 0f, 1f, g, g, .5f, .5f, g, 0f, 0f, g)
+        7 -> floatArrayOf(1f, 0f, 0f, 1f, g, g, .5f, .5f, g, 0f, 0f, g, .5f, .5f)
+        8 -> floatArrayOf(1f, 0f, 0f, 1f, g, g, .5f, .5f, .5f, 0f, 0f, .5f, .5f, 0f, 0f, .5f)
+        else -> error("Unsupported PCM channel count: $channels")
+    }
+    return ChannelMixingMatrix(channels, 2, pairs)
 }

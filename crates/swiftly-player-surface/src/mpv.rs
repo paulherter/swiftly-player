@@ -9,7 +9,7 @@
 #![allow(unsafe_code)]
 
 use crate::pump::{RenderPump, Renderer, WakeSlot, Waker};
-use crate::translate::{self, EofGate, EofInput, ParsedTracks};
+use crate::translate::{self, EofGate, EofInput, LineMirror, ParsedTracks};
 use crate::{
     AudioDevice, Capabilities, DisplayHints, FrameBuffer, FrameDelivery, FrameStatus,
     SurfaceEngine, VideoStats, VideoSurface,
@@ -22,9 +22,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use swiftly_playback::engine::{
-    EngineEvent, EngineLoad, EngineState, PipCmd, PlaybackEngine, Rect, SubtitleRoute,
+    EngineEvent, EngineLoad, EngineState, PictureMode, PipCmd, PlaybackEngine, Rect, SubtitleRoute,
     SubtitleTextStyle,
 };
+use swiftly_playback::letterbox::{self, BarFinder, LetterboxBars, PictureZoom};
 use swiftly_rules::buffer_level::BufferLevel;
 
 // ---- the C API -----------------------------------------------------------------------------------------------------
@@ -64,6 +65,35 @@ const EV_FILE_LOADED: c_int = 8;
 const EV_SEEK: c_int = 20;
 const EV_PLAYBACK_RESTART: c_int = 21;
 const EV_PROPERTY_CHANGE: c_int = 22;
+/// `mpv_node`: a value of any kind; `format` says which field of the union counts.
+#[repr(C)]
+struct MpvNode {
+    u: MpvNodeValue,
+    format: c_int,
+}
+
+#[repr(C)]
+union MpvNodeValue {
+    int64: i64,
+    list: *mut MpvNodeList,
+    bytes: *mut MpvByteArray,
+}
+
+#[repr(C)]
+struct MpvNodeList {
+    num: c_int,
+    values: *mut MpvNode,
+    keys: *mut *mut c_char,
+}
+
+#[repr(C)]
+struct MpvByteArray {
+    data: *mut c_void,
+    size: usize,
+}
+
+const FMT_NODE_MAP: c_int = 8;
+const FMT_BYTE_ARRAY: c_int = 9;
 const FMT_NONE: c_int = 0;
 const FMT_STRING: c_int = 1;
 const FMT_FLAG: c_int = 3;
@@ -95,6 +125,8 @@ type FnGetStr = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char;
 type FnGet = unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int;
 type FnFree = unsafe extern "C" fn(*mut c_void);
 type FnCommand = unsafe extern "C" fn(*mut c_void, *mut *const c_char) -> c_int;
+type FnCommandRet = unsafe extern "C" fn(*mut c_void, *mut *const c_char, *mut MpvNode) -> c_int;
+type FnFreeNode = unsafe extern "C" fn(*mut MpvNode);
 type FnObserve = unsafe extern "C" fn(*mut c_void, u64, *const c_char, c_int) -> c_int;
 type FnWait = unsafe extern "C" fn(*mut c_void, c_double) -> *mut Event;
 type FnRcCreate = unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut RenderParam) -> c_int;
@@ -117,6 +149,8 @@ pub(crate) struct Api {
     get_property: FnGet,
     free: FnFree,
     command: FnCommand,
+    /// `mpv_command_ret` and `mpv_free_node_contents`: only for "Zoomen", so a libmpv without them still plays.
+    command_ret: Option<(FnCommandRet, FnFreeNode)>,
     observe: FnObserve,
     wait_event: FnWait,
     rc_create: FnRcCreate,
@@ -174,6 +208,15 @@ impl Api {
             get_property: sym!(b"mpv_get_property\0"),
             free: sym!(b"mpv_free\0"),
             command: sym!(b"mpv_command\0"),
+            command_ret: unsafe {
+                match (
+                    lib.get::<FnCommandRet>(b"mpv_command_ret\0"),
+                    lib.get::<FnFreeNode>(b"mpv_free_node_contents\0"),
+                ) {
+                    (Ok(command), Ok(free)) => Some((*command, *free)),
+                    _ => None,
+                }
+            },
             observe: sym!(b"mpv_observe_property\0"),
             wait_event: sym!(b"mpv_wait_event\0"),
             rc_create: sym!(b"mpv_render_context_create\0"),
@@ -344,6 +387,33 @@ enum Job {
     FileLoaded(Vec<translate::PendingSub>, u32, u32),
     TrackList,
     VideoParams,
+    /// Read the burnt-in bars from the picture on screen, for the title with this number.
+    Bars(u64),
+    /// Show the picture zoomed like this.
+    Zoom(PictureZoom),
+}
+
+/// The libmpv properties of a zoom (`video-zoom` counts in powers of two, `video-pan-y` in heights of the scaled picture).
+/// ASS lines keep to the part on screen while some of the picture is cut away.
+fn zoom_props(z: PictureZoom) -> [(&'static str, String); 3] {
+    [
+        ("video-zoom", format!("{:.6}", z.scale.log2())),
+        ("video-pan-y", format!("{:.6}", z.shift)),
+        (
+            "sub-ass-force-margins",
+            if z.scale > 1.0 { "yes" } else { "no" }.to_owned(),
+        ),
+    ]
+}
+
+/// Makes libmpv place the picture anew after its zoom or its cut changed. Its video output looks at the options only between
+/// two pictures and takes a value that went there and back in the meantime for unchanged, while the renderer may have drawn
+/// the new frame size with the value in between and keeps it. A name no output of ours uses (`screen-name`) that is never
+/// the same twice always counts as a change, and with it every option is read again.
+fn place_anew(api: &Api, handle: usize) {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    set_prop_raw(api, handle, "screen-name", &n.to_string());
 }
 
 struct Worker {
@@ -384,6 +454,25 @@ impl Worker {
         let s = unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
         unsafe { (self.api.free)(p.cast()) };
         Some(s)
+    }
+
+    /// The brightest value of every row of the picture on screen, without subtitles.
+    fn picture_rows(&self) -> Option<Vec<u8>> {
+        let (command, free) = self.api.command_ret?;
+        let owned = [cstr("screenshot-raw"), cstr("video")];
+        let mut args = [owned[0].as_ptr(), owned[1].as_ptr(), std::ptr::null()];
+        let mut node = MpvNode {
+            u: MpvNodeValue { int64: 0 },
+            format: FMT_NONE,
+        };
+        let rc = unsafe { command(self.handle as *mut c_void, args.as_mut_ptr(), &raw mut node) };
+        if rc < 0 {
+            return None;
+        }
+        // The node stays valid until `free`; `rows_of_node` copies what it needs.
+        let rows = unsafe { rows_of_node(&node) };
+        unsafe { free(&raw mut node) };
+        rows
     }
 
     /// Reads an http(s) sidecar once (through a second silent libmpv handle with `stream-dump`, so the player needs no
@@ -620,6 +709,20 @@ impl Worker {
                         s.hints = hints;
                     }
                 }
+                Job::Bars(title) => {
+                    let rows = self.picture_rows();
+                    let mut s = lock(&self.st);
+                    // The picture may be the last one of a title that is gone.
+                    if s.title == title {
+                        s.finder.add(rows.as_deref());
+                    }
+                }
+                Job::Zoom(z) => {
+                    for (k, v) in zoom_props(z) {
+                        set_prop_raw(&self.api, self.handle, k, &v);
+                    }
+                    place_anew(&self.api, self.handle);
+                }
             }
         }
         // The queue is closed: stop the subtitle threads (they check the number between files and while reading).
@@ -631,6 +734,38 @@ impl Worker {
             std::fs::remove_file(old).ok();
         }
     }
+}
+
+/// The rows of the picture `screenshot-raw` answered with: a map of `w`, `h`, `stride` and `data` (four bytes a pixel,
+/// blue first).
+///
+/// # Safety
+/// `node` must be a node libmpv filled and that was not freed yet.
+unsafe fn rows_of_node(node: &MpvNode) -> Option<Vec<u8>> {
+    if node.format != FMT_NODE_MAP {
+        return None;
+    }
+    let list = unsafe { node.u.list.as_ref() }?;
+    let (mut w, mut h, mut stride, mut data) = (0i64, 0i64, 0i64, None);
+    for i in 0..usize::try_from(list.num).ok()? {
+        let (key, value) = unsafe { (CStr::from_ptr(*list.keys.add(i)), &*list.values.add(i)) };
+        match (key.to_bytes(), value.format) {
+            (b"w", FMT_INT64) => w = unsafe { value.u.int64 },
+            (b"h", FMT_INT64) => h = unsafe { value.u.int64 },
+            (b"stride", FMT_INT64) => stride = unsafe { value.u.int64 },
+            (b"data", FMT_BYTE_ARRAY) => data = unsafe { value.u.bytes.as_ref() },
+            _ => {}
+        }
+    }
+    let data = data.filter(|d| !d.data.is_null())?;
+    let pixels = unsafe { std::slice::from_raw_parts(data.data.cast::<u8>(), data.size) };
+    // A picture stored upside down has a negative stride: not read.
+    letterbox::rows(
+        pixels,
+        usize::try_from(w).ok()?,
+        usize::try_from(h).ok()?,
+        usize::try_from(stride).ok()?,
+    )
 }
 
 /// The software renderer behind the render pump: `mpv_render_context_render(sw)` into the pump's buffer.
@@ -714,14 +849,23 @@ struct State {
     first_frame: bool,
     paused: bool,
     seeking: bool,
+    /// What the core is told about the data (`EngineEvent::Supply`).
+    supply: swiftly_playback::engine::Supply,
     /// The target of the seek mpv is still moving to; `playback-restart` answers it with `SeekLanded`.
     seek_to: Option<f64>,
     hints: DisplayHints,
     fps: Option<f64>,
     video_size: Option<(f64, f64)>,
-    fill: bool,
+    picture: PictureMode,
+    /// The burnt-in bars of this title, read while "Zoomen" is chosen.
+    finder: BarFinder,
+    /// The zoom libmpv was last told.
+    zoom: PictureZoom,
+    /// Counts the loads: an answer about an older title is dropped.
+    title: u64,
     last_size: (u32, u32),
-    sub_text: String,
+    /// The subtitle line libmpv shows now, and whether the app draws it.
+    line: LineMirror,
     position: f64,
     /// The loaded file is a live channel: no duration, no end of file (the session retunes).
     live: bool,
@@ -733,6 +877,81 @@ impl State {
         if !self.live {
             self.events.push(EngineEvent::Duration(d));
         }
+    }
+
+    /// Queues the line the app draws from now on; `None` = nothing changed on screen.
+    fn show_line(&mut self, change: Option<String>) {
+        if let Some(text) = change {
+            let at = self.position;
+            self.events
+                .push(EngineEvent::Cues(translate::text_cue(&text, at)));
+        }
+    }
+
+    /// The bars "Zoomen" cuts away; `None` in the other formats and while none are known.
+    fn bars(&self) -> Option<LetterboxBars> {
+        (self.picture == PictureMode::Zoom)
+            .then(|| self.finder.bars())
+            .filter(|b| b.found())
+    }
+
+    /// Whether the picture on screen should be read for bars now.
+    fn ask_bars(&mut self) -> bool {
+        self.picture == PictureMode::Zoom
+            && self.first_frame
+            && !self.seeking
+            && self.hints.size.is_some()
+            && self.finder.ask(self.position, self.live)
+    }
+
+    /// The state of the next load: the picture format stays, and what libmpv was told about it.
+    fn next_title(&self) -> State {
+        State {
+            picture: self.picture,
+            zoom: self.zoom,
+            title: self.title + 1,
+            ..State::default()
+        }
+    }
+
+    /// The picture to draw for a box of `max_width x max_height` and how it is zoomed: the box (filled or zoomed), or the
+    /// largest size of the source's aspect that fits it. `None` until the source size is known.
+    fn frame_box(&self, max_width: u32, max_height: u32) -> Option<((u32, u32), PictureZoom)> {
+        let (sw, sh) = self.hints.size?;
+        let (sw, sh) = (f64::from(sw), f64::from(sh));
+        let (mw, mh) = (f64::from(max_width), f64::from(max_height));
+        let zoom = self.bars().map_or(PictureZoom::NONE, |bars| {
+            letterbox::zoom((sw, sh), (mw, mh), bars)
+        });
+        if self.picture == PictureMode::Fill || zoom != PictureZoom::NONE {
+            return Some(((max_width, max_height), zoom));
+        }
+        let k = (mw / sw).min(mh / sh);
+        Some((
+            (((sw * k) as u32).max(2) & !1, ((sh * k) as u32).max(2) & !1),
+            zoom,
+        ))
+    }
+
+    /// What happened since the last poll, for the core.
+    fn take_events(&mut self) -> Vec<EngineEvent> {
+        let mut out = std::mem::take(&mut self.events);
+        if let Some(t) = self.clock.take() {
+            // The core tells the real end from a lost server by where the clock stood, so the clock goes first: a host that
+            // did not poll for a while (a hidden window) gets both at once.
+            let at = out
+                .iter()
+                .position(|e| *e == EngineEvent::State(EngineState::Ended))
+                .unwrap_or(out.len());
+            out.insert(
+                at,
+                EngineEvent::Clock {
+                    position: t,
+                    source_time: t,
+                },
+            );
+        }
+        out
     }
 
     /// Feeds the end-of-file gate and queues `Ended` when it says so.
@@ -823,6 +1042,15 @@ impl MpvEngine {
     }
 
     /// The host's shader ignores alpha: leave the fourth byte of every pixel as libmpv wrote it.
+    /// Switches between the two ways a text track reaches the screen: the app draws the cue (libass shows nothing, mpv
+    /// still reports `sub-text`) or libass draws it into the picture.
+    pub(crate) fn set_app_cue(&self, on: bool) {
+        self.set_prop("sub-visibility", if on { "no" } else { "yes" });
+        let mut s = lock(&self.st);
+        let change = s.line.app_draws(on);
+        s.show_line(change);
+    }
+
     pub fn set_skip_alpha(&self, on: bool) {
         self.skip_alpha.store(on, Ordering::Relaxed);
     }
@@ -1074,6 +1302,7 @@ impl MpvEngine {
             ("container-fps", FMT_DOUBLE),
             ("sub-text", FMT_STRING),
             ("paused-for-cache", FMT_FLAG),
+            ("cache-speed", FMT_INT64),
             ("eof-reached", FMT_FLAG),
         ]
         .iter()
@@ -1194,6 +1423,7 @@ impl MpvEngine {
                 let mut s = lock(&self.st);
                 s.loaded = false;
                 s.first_frame = false;
+                s.supply = swiftly_playback::engine::Supply::default();
                 s.eof = s.eof.step(EofInput::Reset, false).0;
                 s.paused = false;
                 s.events.push(EngineEvent::State(EngineState::Loading));
@@ -1280,6 +1510,11 @@ impl MpvEngine {
                     let mut s = lock(&self.st);
                     s.position = t;
                     s.clock = Some(t);
+                    if s.ask_bars() {
+                        let title = s.title;
+                        drop(s);
+                        self.job(Job::Bars(title));
+                    }
                 }
             }
             "duration" => {
@@ -1306,6 +1541,26 @@ impl MpvEngine {
                     lock(&self.st).report_eof(EofInput::Flag(reached));
                 }
             }
+            // libmpv holds its clock while the cache is dry, so the clock itself is honest; it only has to say that it waits.
+            "paused-for-cache" => {
+                if let Some(waiting) = flag() {
+                    let mut s = lock(&self.st);
+                    s.supply.waiting = waiting;
+                    let supply = s.supply;
+                    s.events.push(EngineEvent::Supply(supply));
+                }
+            }
+            // Bytes per second from the source: it only matters whether something still arrives.
+            "cache-speed" => {
+                let speed = (format == FMT_INT64 && !data.is_null())
+                    .then(|| unsafe { *data.cast::<i64>() });
+                if let Some(speed) = speed.and_then(|v| u64::try_from(v).ok()).filter(|v| *v > 0) {
+                    let mut s = lock(&self.st);
+                    s.supply.bytes = Some(s.supply.bytes.unwrap_or(0) + speed);
+                    let supply = s.supply;
+                    s.events.push(EngineEvent::Supply(supply));
+                }
+            }
             "track-list" => self.job(Job::TrackList),
             "video-params" => self.job(Job::VideoParams),
             "container-fps" => {
@@ -1315,15 +1570,24 @@ impl MpvEngine {
                     s.hints.frame_rate = Some(f).filter(|f| *f > 0.0);
                 }
             }
-            "sub-text" if format == FMT_STRING && !data.is_null() => {
-                // libass draws the text into the picture; the host draws no cue of its own.
-                let p = unsafe { *data.cast::<*const c_char>() };
+            "sub-text" => {
+                // A track the app draws (`translate::app_draws`) arrives here as its cue: the host draws it as one dark
+                // box above the bar. libass draws bitmap and native ASS tracks itself and `sub-visibility` is on for them.
+                // While libmpv has no subtitle position (a seek, a new file, no track) the property has no value: that is
+                // an empty line, otherwise the old one stands over the new picture.
+                let p = if format == FMT_STRING && !data.is_null() {
+                    unsafe { *data.cast::<*const c_char>() }
+                } else {
+                    std::ptr::null()
+                };
                 let text = if p.is_null() {
                     String::new()
                 } else {
                     unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
                 };
-                lock(&self.st).sub_text = text;
+                let mut s = lock(&self.st);
+                let change = s.line.reported(text);
+                s.show_line(change);
             }
             _ => {}
         }
@@ -1387,10 +1651,14 @@ impl PlaybackEngine for MpvEngine {
     fn load(&self, r: EngineLoad) {
         {
             let mut s = lock(&self.st);
+            // libmpv reports `sub-text` only when it differs from its last report, so the mirror of it outlives the file.
+            let line = std::mem::take(&mut s.line);
             *s = State {
-                fill: s.fill,
-                ..State::default()
+                line,
+                ..s.next_title()
             };
+            // The line of the stream before must not stand over the new one.
+            s.events.push(EngineEvent::Cues(Vec::new()));
             s.pending_subs = r
                 .external_subtitles
                 .iter()
@@ -1489,6 +1757,7 @@ impl PlaybackEngine for MpvEngine {
     fn select_subtitle(&self, server_index: i32) -> SubtitleRoute {
         if server_index < 0 {
             self.set_prop("sid", "no");
+            self.set_app_cue(false);
             return SubtitleRoute::EngineDrawn;
         }
         let (id, codec) = {
@@ -1511,6 +1780,7 @@ impl PlaybackEngine for MpvEngine {
         let Some(id) = id else {
             // A track the engine does not have (its file did not load): nothing of the previous pick stays drawn.
             self.set_prop("sid", "no");
+            self.set_app_cue(false);
             return SubtitleRoute::Unsupported;
         };
         // libass draws every kind (bitmap, ASS, text) into the picture. A native ASS track keeps its own style
@@ -1518,7 +1788,13 @@ impl PlaybackEngine for MpvEngine {
         let keep = lock(&self.style).as_ref().is_none_or(|s| s.keep_file_style);
         self.set_prop("sub-ass-override", translate::ass_override(&codec, keep));
         self.set_prop("sid", &id.to_string());
-        SubtitleRoute::EngineDrawn
+        if translate::app_draws(&codec, keep) {
+            self.set_app_cue(true);
+            SubtitleRoute::Cues
+        } else {
+            self.set_app_cue(false);
+            SubtitleRoute::EngineDrawn
+        }
     }
 
     fn set_subtitle_style(&self, style: &SubtitleTextStyle) {
@@ -1550,8 +1826,20 @@ impl PlaybackEngine for MpvEngine {
     }
 
     fn set_fill(&self, on: bool) {
-        lock(&self.st).fill = on;
-        self.set_prop("panscan", if on { "1.0" } else { "0.0" });
+        self.set_picture(if on {
+            PictureMode::Fill
+        } else {
+            PictureMode::Original
+        });
+    }
+
+    /// "Zoomen" shows the whole picture until the bars of the title are known (`State::ask_bars`); from then on
+    /// `frame_box` zooms it for the box the host asks for.
+    fn set_picture(&self, mode: PictureMode) {
+        lock(&self.st).picture = mode;
+        let filled = mode == PictureMode::Fill;
+        self.set_prop("panscan", if filled { "1.0" } else { "0.0" });
+        place_anew(&self.api, self.handle as usize);
     }
 
     fn place(&self, _rect: Rect) {}
@@ -1605,39 +1893,29 @@ impl VideoSurface for MpvEngine {
 }
 
 impl MpvEngine {
-    /// The picture size to draw for a box of `max_width x max_height`: the box (fill), or the largest size of the
-    /// source's aspect that fits it (fit). `None` until the source size is known.
+    /// The burnt-in bars "Zoomen" cuts away now; `None` in the other formats and while none are known.
+    pub fn letterbox(&self) -> Option<LetterboxBars> {
+        lock(&self.st).bars()
+    }
+
+    /// [`State::frame_box`]; a zoom that changed (the bars, the window, the format) goes to libmpv on the worker.
     fn frame_box(&self, max_width: u32, max_height: u32) -> Option<(u32, u32)> {
-        let (fill, source) = {
-            let s = lock(&self.st);
-            (s.fill, s.hints.size)
-        };
-        let (sw, sh) = source?;
-        Some(if fill {
-            (max_width, max_height)
-        } else {
-            let k =
-                (f64::from(max_width) / f64::from(sw)).min(f64::from(max_height) / f64::from(sh));
-            (
-                ((f64::from(sw) * k) as u32).max(2) & !1,
-                ((f64::from(sh) * k) as u32).max(2) & !1,
-            )
-        })
+        let mut s = lock(&self.st);
+        let (size, zoom) = s.frame_box(max_width, max_height)?;
+        let changed = s.zoom != zoom;
+        s.zoom = zoom;
+        drop(s);
+        if changed {
+            self.job(Job::Zoom(zoom));
+        }
+        Some(size)
     }
 }
 
 impl SurfaceEngine for MpvEngine {
     fn poll_events(&self) -> Vec<EngineEvent> {
         self.drain();
-        let mut s = lock(&self.st);
-        let mut out = std::mem::take(&mut s.events);
-        if let Some(t) = s.clock.take() {
-            out.push(EngineEvent::Clock {
-                position: t,
-                source_time: t,
-            });
-        }
-        out
+        lock(&self.st).take_events()
     }
 
     fn stats(&self) -> VideoStats {
@@ -1828,5 +2106,125 @@ mod live_state_tests {
         channel.on_duration(14.0);
         channel.on_duration(16.0);
         assert!(channel.events.is_empty(), "{:?}", channel.events);
+    }
+
+    /// F-356: after a machine that hung for 13 s the end came together with the last clock. The clock went last, so the core
+    /// saw an end three seconds early, and the finished title stood there at 0:06.
+    #[test]
+    fn the_last_clock_goes_before_the_end() {
+        use super::EofInput;
+        use swiftly_playback::engine::EngineState;
+        let mut s = State {
+            loaded: true,
+            ..State::default()
+        };
+        s.events.push(EngineEvent::State(EngineState::Paused));
+        s.report_eof(EofInput::Flag(true));
+        s.clock = Some(9.958);
+        assert_eq!(
+            s.take_events(),
+            vec![
+                EngineEvent::State(EngineState::Paused),
+                EngineEvent::Clock {
+                    position: 9.958,
+                    source_time: 9.958
+                },
+                EngineEvent::State(EngineState::Ended),
+            ]
+        );
+        assert!(s.take_events().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::{State, zoom_props};
+    use swiftly_playback::engine::PictureMode;
+    use swiftly_playback::letterbox::PictureZoom;
+
+    /// A 16:9 film that carries 12.8 % of black at the top and the bottom, in this format, its bars read.
+    fn film(picture: PictureMode) -> State {
+        let mut s = State {
+            picture,
+            first_frame: true,
+            ..State::default()
+        };
+        s.hints.size = Some((1920, 1080));
+        let rows: Vec<u8> = (0..1000)
+            .map(|y| if (128..872).contains(&y) { 200 } else { 16 })
+            .collect();
+        for _ in 0..3 {
+            s.finder.add(Some(&rows));
+        }
+        s
+    }
+
+    #[test]
+    fn zoom_takes_the_whole_box_where_the_film_can_grow() {
+        let s = film(PictureMode::Zoom);
+        let (size, zoom) = s.frame_box(2400, 1080).unwrap_or_default();
+        assert_eq!(size, (2400, 1080));
+        assert!((zoom.scale - 1.25).abs() < 1e-9 && zoom.shift.abs() < 1e-9);
+        // A 16:9 window: the sides touch already.
+        assert_eq!(
+            s.frame_box(1920, 1080),
+            Some(((1920, 1080), PictureZoom::NONE))
+        );
+        assert_eq!(
+            s.frame_box(1000, 1400),
+            Some(((1000, 562), PictureZoom::NONE))
+        );
+    }
+
+    #[test]
+    fn the_other_formats_never_zoom() {
+        assert_eq!(
+            film(PictureMode::Original).frame_box(2400, 1080),
+            Some(((1920, 1080), PictureZoom::NONE))
+        );
+        assert_eq!(
+            film(PictureMode::Fill).frame_box(2400, 1080),
+            Some(((2400, 1080), PictureZoom::NONE))
+        );
+        assert_eq!(film(PictureMode::Original).bars(), None);
+    }
+
+    #[test]
+    fn the_next_title_keeps_the_format_and_reads_its_own_bars() {
+        let next = film(PictureMode::Zoom).next_title();
+        assert_eq!((next.picture, next.title), (PictureMode::Zoom, 1));
+        assert_eq!(next.bars(), None);
+        assert_eq!(next.frame_box(2400, 1080), None, "its size is not known");
+    }
+
+    #[test]
+    fn bars_are_only_looked_for_with_zoom_and_a_picture() {
+        for mode in [PictureMode::Original, PictureMode::Fill] {
+            assert!(!film(mode).ask_bars());
+        }
+        let mut s = film(PictureMode::Zoom);
+        s.first_frame = false;
+        assert!(!s.ask_bars());
+        s.first_frame = true;
+        assert!(s.ask_bars());
+        assert!(!s.ask_bars(), "one at a time");
+    }
+
+    #[test]
+    fn libmpv_is_told_the_zoom_in_its_own_units() {
+        let z = PictureZoom {
+            scale: 2.0,
+            shift: -0.1,
+        };
+        let told = zoom_props(z).map(|(k, v)| format!("{k}={v}"));
+        assert_eq!(
+            told,
+            [
+                "video-zoom=1.000000",
+                "video-pan-y=-0.100000",
+                "sub-ass-force-margins=yes"
+            ]
+        );
+        assert_eq!(zoom_props(PictureZoom::NONE)[0].1, "0.000000");
     }
 }

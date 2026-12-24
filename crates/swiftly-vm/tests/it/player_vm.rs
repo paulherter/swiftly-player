@@ -9,6 +9,7 @@ use swiftly_jellyfin::{PlayMethod, ReportPlan};
 use swiftly_model::MediaStream;
 use swiftly_playback::engine::{
     EngineEvent, EngineLoad, EngineState, PictureMode, PipCmd, PlaybackEngine, Rect, SubtitleRoute,
+    Supply,
 };
 use swiftly_playback::player_state::EngineRequest;
 use swiftly_playback::sections::{Art, Segment};
@@ -19,7 +20,7 @@ use swiftly_vm::{
     AfterPlay, CloseStep, Failure, GroupHook, MemoryTrackStore, NextEpisode, Nudge,
     ORIGINAL_QUALITY_HINT, OfferView, Phase, PlayerEffect, PlayerIntent, PlayerLayer, PlayerPrefs,
     PlayerSpec, PlayerVm, Quality, RemoteOrders, ReplaceRunning, ReportKind, ReportMessage,
-    Reporter, SMALL_WINDOW_TEXT, SWITCH_FAILED_HINT, StreamReading, TrackMemoryStore,
+    Reporter, SMALL_WINDOW_TEXT, SWITCH_FAILED_HINT, Stall, StreamReading, TrackMemoryStore,
 };
 
 #[derive(Default)]
@@ -103,6 +104,9 @@ impl Reporter for Reports {
 impl Reports {
     fn kinds(&self) -> Vec<ReportKind> {
         self.0.lock().unwrap().iter().map(|m| m.kind).collect()
+    }
+    fn all_seconds(&self) -> Vec<f64> {
+        self.0.lock().unwrap().iter().map(|m| m.seconds).collect()
     }
     fn last(&self) -> ReportMessage {
         self.0.lock().unwrap().last().unwrap().clone()
@@ -193,12 +197,22 @@ struct Rig {
 
 /// A started player at `t = 100` whose first picture is up and whose clock sits at `position`.
 fn rig_with(start_at: f64, next: bool, prefs: PlayerPrefs) -> Rig {
+    rig_in(Arc::new(Words), start_at, next, prefs)
+}
+
+/// A player whose words come from `labels`, as every app hands them over with its language.
+fn rig_in(
+    labels: Arc<dyn LabelText + Send + Sync>,
+    start_at: f64,
+    next: bool,
+    prefs: PlayerPrefs,
+) -> Rig {
     let engine = Arc::new(Fake::default());
     let reports = Arc::new(Reports::default());
     let vm = PlayerVm::new(
         engine.clone(),
         reports.clone(),
-        Arc::new(Words),
+        labels,
         prefs,
         spec(start_at, next),
         100.0,
@@ -267,13 +281,27 @@ fn start_loads_and_reports_once_the_picture_is_up() {
     assert!(!r.vm.transport().buffering);
     assert_eq!(r.vm.transport().duration, 3600.0);
     assert!(r.engine.has("play"));
-    // 10 s spacing of progress: nothing in between, one at the end.
-    r.run(101.5, 109.5, 0.0);
+    // The first progress follows two seconds after the start, then 10 s spacing: nothing in between.
+    r.run(101.5, 103.0, 0.0);
     assert_eq!(r.reports.kinds(), vec![ReportKind::Start]);
+    r.run(103.0, 109.5, 1.5);
+    assert_eq!(
+        r.reports.kinds(),
+        vec![ReportKind::Start, ReportKind::Progress { paused: false }]
+    );
     r.run(109.5, 112.0, 8.0);
     assert_eq!(
         r.reports.kinds(),
         vec![ReportKind::Start, ReportKind::Progress { paused: false }]
+    );
+    r.run(112.0, 114.0, 10.5);
+    assert_eq!(
+        r.reports.kinds(),
+        vec![
+            ReportKind::Start,
+            ReportKind::Progress { paused: false },
+            ReportKind::Progress { paused: false }
+        ]
     );
 }
 
@@ -459,6 +487,27 @@ fn intro_prompt_skips_to_the_end_of_the_segment_and_auto_skip_does_it_once() {
     auto.run(105.0, 120.0, 15.0);
     assert_eq!(seek_count(&auto), 1);
     assert_eq!(auto.vm.offer().view, OfferView::Hidden);
+}
+
+/// The press on "Intro überspringen" is the whole jump: the shell adds none of its own, paused or not.
+#[test]
+fn a_press_on_the_intro_offer_while_paused_seeks_once_and_stays_paused() {
+    let r = rig();
+    r.vm.set_sections(vec![Segment::new(Art::IntroSegment, 5.0, 95.0)]);
+    r.picture(101.0, 10.0, 3600.0);
+    r.vm.tick(101.5);
+    r.vm.send(PlayerIntent::TogglePlay, 102.0);
+    let before = r.engine.calls().len();
+    r.vm.send(PlayerIntent::PressOffering, 103.0);
+    r.vm.tick(103.5);
+    let after: Vec<String> = r.engine.calls()[before..].to_vec();
+    assert_eq!(seek_count(&r), 1, "{after:?}");
+    assert!(r.engine.has("seek 95"));
+    assert!(
+        !after.iter().any(|c| c == "play" || c == "resume"),
+        "{after:?}"
+    );
+    assert_eq!(r.vm.transport().position, 95.0);
 }
 
 fn seek_count(r: &Rig) -> usize {
@@ -815,6 +864,12 @@ impl swiftly_vm::Clock for Zero {
 fn client(
     mock: &Arc<swiftly_net::MockTransport>,
 ) -> Arc<swiftly_jellyfin::JellyfinClient<swiftly_vm::Shared<swiftly_net::MockTransport>>> {
+    client_over(mock)
+}
+
+fn client_over<T: swiftly_net::HttpTransport + 'static>(
+    mock: &Arc<T>,
+) -> Arc<swiftly_jellyfin::JellyfinClient<swiftly_vm::Shared<T>>> {
     let config = swiftly_jellyfin::ClientConfig::new("dev", "Test", "1.0");
     let c = swiftly_jellyfin::JellyfinClient::new(
         swiftly_vm::Shared(mock.clone()),
@@ -936,32 +991,260 @@ fn a_failed_start_shows_the_swift_wording_and_retries() {
     assert!(r.vm.transport().failure.is_none());
 }
 
-#[test]
-fn the_end_of_a_film_without_next_episode_stays_open() {
-    let r = rig();
-    r.picture(101.0, 3590.0, 3600.0);
-    r.run(101.0, 105.0, 3590.0);
-    r.vm.engine_event(EngineEvent::State(EngineState::Ended), 106.0);
-    r.run(106.0, 140.0, 3600.0);
-    assert_eq!(r.vm.transport().phase, Phase::Ended);
-    assert!(r.vm.controls().visible, "controls stay up at the end");
-    let effects = r.vm.take_effects();
-    assert!(effects.is_empty(), "{effects:?}");
+/// F-264: how often the core asked to leave the screen since the last look.
+fn closes(r: &Rig) -> usize {
+    r.vm.take_effects()
+        .iter()
+        .filter(|e| matches!(e, PlayerEffect::Close))
+        .count()
 }
 
-#[test]
-fn the_bar_that_faded_during_the_film_comes_back_at_its_end() {
-    let r = rig();
+fn clock(r: &Rig, position: f64, now: f64) {
+    r.vm.engine_event(
+        EngineEvent::Clock {
+            position,
+            source_time: position,
+        },
+        now,
+    );
+}
+
+fn ended(r: &Rig, now: f64) {
+    r.vm.engine_event(EngineEvent::State(EngineState::Ended), now);
+}
+
+/// A film that plays its last seconds; the bar has faded.
+fn last_seconds(next: bool, prefs: PlayerPrefs) -> Rig {
+    let r = rig_with(0.0, next, prefs);
     r.picture(101.0, 3590.0, 3600.0);
     r.run(101.0, 109.0, 3590.0);
     assert!(!r.vm.controls().visible, "the bar faded while it played");
-    r.vm.engine_event(EngineEvent::State(EngineState::Ended), 110.0);
-    r.run(110.0, 140.0, 3600.0);
+    r.vm.take_effects();
+    r
+}
+
+#[test]
+fn the_end_with_nothing_after_it_closes_the_player_at_once() {
+    let r = last_seconds(false, PlayerPrefs::default());
+    ended(&r, 110.0);
     assert_eq!(r.vm.transport().phase, Phase::Ended);
+    assert!(!r.vm.controls().visible, "no bar comes up before it goes");
+    // The end is reported before the screen goes, once, with the full length: the page behind shows the mark.
+    let stop = r.reports.last();
+    assert_eq!(stop.kind, ReportKind::Stop);
+    assert_eq!(stop.seconds, 3600.0);
+    assert_eq!(closes(&r), 1);
+    // The last picture stays in the engine for the closing movement; the screen's own Close takes it away.
+    assert!(!r.engine.calls().iter().any(|c| c.starts_with("stop")));
+    r.run(110.0, 114.0, 3600.0);
+    r.vm.send(PlayerIntent::Close, 114.0);
+    r.vm.send(PlayerIntent::Close, 114.5);
+    let stops = |r: &Rig| {
+        r.engine
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("stop"))
+            .count()
+    };
+    assert_eq!(stops(&r), 1);
+    assert_eq!(closes(&r), 0, "and nothing asks twice");
+    let sent = r.reports.kinds();
+    assert_eq!(sent.iter().filter(|k| **k == ReportKind::Stop).count(), 1);
+}
+
+#[test]
+fn an_end_the_engine_never_reports_closes_too() {
+    // The clock stands at the end and the engine pauses.
+    let r = last_seconds(false, PlayerPrefs::default());
+    clock(&r, 3599.9, 110.0);
+    assert_eq!(closes(&r), 0, "the last frames still play");
+    r.vm.engine_event(EngineEvent::State(EngineState::Paused), 110.1);
+    assert_eq!(closes(&r), 1);
+    // Not even the pause comes.
+    let r = last_seconds(false, PlayerPrefs::default());
+    r.run(109.0, 113.0, 3598.0);
+    assert_eq!(closes(&r), 1);
+}
+
+#[test]
+fn with_a_next_episode_the_end_stays_as_it_was() {
+    let off = PlayerPrefs {
+        next_automatic: false,
+        ..PlayerPrefs::default()
+    };
+    let r = last_seconds(true, off);
+    ended(&r, 110.0);
+    r.run(110.0, 140.0, 3600.0);
+    assert_eq!(closes(&r), 0, "the choice of the next episode stays");
+    assert_eq!(r.vm.transport().phase, Phase::Ended);
+}
+
+#[test]
+fn a_stream_that_breaks_off_is_no_end() {
+    let r = rig();
+    r.picture(101.0, 600.0, 3600.0);
+    r.run(101.0, 109.0, 600.0);
+    ended(&r, 109.5);
+    r.run(109.5, 120.0, 608.0);
+    assert_eq!(closes(&r), 0);
     assert!(
         r.vm.controls().visible,
-        "the bar is up at the end and stays"
+        "the bar offers play and the way out"
     );
+    let t = r.vm.transport();
+    assert!(
+        (t.position - 608.0).abs() < 1.0,
+        "not the end: {}",
+        t.position
+    );
+    assert_eq!(t.duration, 3600.0);
+    // Play goes on where it broke off, not at the beginning.
+    r.vm.send(PlayerIntent::TogglePlay, 121.0);
+    assert_eq!(loads(&r), 2);
+    assert!(
+        r.engine.calls().iter().any(|c| c == "load Some(608.0)"),
+        "{:?}",
+        r.engine.calls()
+    );
+}
+
+#[test]
+fn a_broken_conversion_is_measured_by_the_known_runtime() {
+    // The server stopped converting: the engine's own length is only what arrived (well past half of the film).
+    let mut s = spec(0.0, false);
+    s.plan.method = PlayMethod::Transcode;
+    let r = rig();
+    r.vm.load_title(s, 100.5);
+    let e = |ev| r.vm.engine_event(ev, 101.0);
+    e(EngineEvent::LoadFinished { attempt: 1 });
+    e(EngineEvent::Duration(2400.0));
+    e(EngineEvent::State(EngineState::Playing));
+    e(EngineEvent::FirstFrame);
+    clock(&r, 2399.9, 101.0);
+    ended(&r, 101.5);
+    r.run(101.5, 104.0, 2400.0);
+    assert_eq!(closes(&r), 0);
+}
+
+#[test]
+fn a_network_failure_keeps_its_page() {
+    let r = rig();
+    r.picture(101.0, 600.0, 3600.0);
+    r.run(101.0, 105.0, 600.0);
+    r.vm.engine_event(
+        EngineEvent::State(EngineState::Error {
+            message: "gone".into(),
+            kind: None,
+        }),
+        106.0,
+    );
+    ended(&r, 106.5);
+    r.run(106.5, 120.0, 604.0);
+    assert_eq!(closes(&r), 0);
+    assert!(r.vm.transport().failure.is_some());
+}
+
+#[test]
+fn scrubbing_closes_only_after_the_release_at_the_end() {
+    let r = last_seconds(false, PlayerPrefs::default());
+    r.vm.send(PlayerIntent::ScrubStart, 109.0);
+    r.vm.send(PlayerIntent::ScrubMove(3600.0), 109.5);
+    ended(&r, 110.0);
+    r.run(110.0, 115.0, 3600.0);
+    assert_eq!(closes(&r), 0, "the finger is still down");
+    r.vm.send(PlayerIntent::ScrubEnd(3600.0), 115.0);
+    assert_eq!(closes(&r), 1);
+    assert_eq!(loads(&r), 1, "the end is not opened again");
+    // Let go further back: the film goes on from there.
+    let r = last_seconds(false, PlayerPrefs::default());
+    r.vm.send(PlayerIntent::ScrubStart, 109.0);
+    ended(&r, 110.0);
+    r.vm.send(PlayerIntent::ScrubEnd(1200.0), 111.0);
+    r.vm.tick(111.5);
+    assert_eq!(closes(&r), 0);
+    assert_eq!(loads(&r), 2);
+}
+
+/// F-246: fast jumps to the end of a film on Apple TV. The jump lands on the end; what is pressed there must not open
+/// the film again (the clock showed 0:00 and counted on).
+#[test]
+fn a_jump_that_lands_on_the_end_closes_and_never_starts_over() {
+    let r = rig();
+    r.picture(101.0, 1200.0, 3600.0);
+    r.run(101.0, 105.0, 1200.0);
+    r.vm.take_effects();
+    r.vm.send(PlayerIntent::EngineSeek(3600.0), 105.0);
+    assert_eq!(closes(&r), 0, "not before the jump arrived");
+    r.vm.engine_event(EngineEvent::SeekLanded { target: 3600.0 }, 105.3);
+    assert_eq!(closes(&r), 1);
+    clock(&r, 0.4, 105.5);
+    r.vm.display_tick(105.75);
+    r.vm.tick(106.0);
+    assert_eq!(r.vm.transport().position, 3600.0);
+    // Presses in the last moment, before the engine says that it is over.
+    for press in [
+        PlayerIntent::EngineSeek(3600.0),
+        PlayerIntent::EnginePlay,
+        PlayerIntent::TogglePlay,
+        PlayerIntent::Forward,
+    ] {
+        let r = last_seconds(false, PlayerPrefs::default());
+        clock(&r, 3599.9, 110.0);
+        r.vm.send(press.clone(), 110.1);
+        assert_eq!(loads(&r), 1, "{press:?} opened the film again");
+        assert_eq!(closes(&r), 1, "{press:?}");
+    }
+}
+
+#[test]
+fn an_open_menu_keeps_the_player_until_it_is_closed() {
+    let r = last_seconds(false, PlayerPrefs::default());
+    r.vm.send(PlayerIntent::KeepOpen(true), 109.0);
+    ended(&r, 110.0);
+    r.run(110.0, 120.0, 3600.0);
+    assert_eq!(closes(&r), 0);
+    r.vm.send(PlayerIntent::KeepOpen(false), 120.0);
+    assert_eq!(closes(&r), 1);
+    // A layer of the core itself (desktop).
+    let r = last_seconds(false, PlayerPrefs::default());
+    r.vm.send(PlayerIntent::Layer(Some(PlayerLayer::Tracks)), 109.0);
+    ended(&r, 110.0);
+    assert_eq!(closes(&r), 0);
+    r.vm.send(PlayerIntent::Layer(None), 111.0);
+    assert_eq!(closes(&r), 1);
+}
+
+#[test]
+fn the_small_window_goes_with_the_end() {
+    let r = last_seconds(false, PlayerPrefs::default());
+    r.vm.engine_event(EngineEvent::PipActive(true), 109.0);
+    ended(&r, 110.0);
+    assert_eq!(closes(&r), 1);
+    assert!(r.engine.has("pip Stop"));
+}
+
+#[test]
+fn sleep_at_the_end_of_the_last_episode_lets_it_run_out_and_closes() {
+    let r = rig();
+    r.picture(101.0, 3590.0, 3600.0);
+    r.run(101.0, 103.0, 3590.0);
+    r.vm.send(PlayerIntent::SleepEndOfEpisode, 103.0);
+    r.vm.take_effects();
+    // The deadline passes a moment before the picture is through: no stop on a still.
+    r.run(103.0, 112.0, 3590.0);
+    assert!(!r.engine.has("pause"));
+    assert_eq!(closes(&r), 0);
+    ended(&r, 113.0);
+    assert_eq!(closes(&r), 1);
+}
+
+#[test]
+fn a_rebuild_after_a_network_change_is_no_end() {
+    let r = last_seconds(false, PlayerPrefs::default());
+    r.vm.send(PlayerIntent::Restoring(true), 109.0);
+    ended(&r, 110.0);
+    r.run(110.0, 113.0, 3600.0);
+    assert_eq!(closes(&r), 0);
 }
 
 /// What the desktop engine sends with keep-open: the clock stops at the last frame, mpv pauses, then Ended arrives
@@ -1102,7 +1385,7 @@ fn the_menu_speed_row_sends_one_rate_command_and_marks_the_running_speed() {
     let r = rig();
     r.picture(101.0, 0.0, 3600.0);
     assert!(
-        r.vm.menu(",")
+        r.vm.menu("de")
             .speeds
             .iter()
             .find(|s| s.value == 1.0)
@@ -1111,7 +1394,7 @@ fn the_menu_speed_row_sends_one_rate_command_and_marks_the_running_speed() {
     );
     r.vm.send(PlayerIntent::Tempo(1.5), 102.0);
     assert!(r.engine.has("rate 1.5"));
-    let menu = r.vm.menu(",");
+    let menu = r.vm.menu("de");
     assert_eq!(menu.speeds.iter().filter(|s| s.selected).count(), 1);
     assert!(
         menu.speeds
@@ -1127,13 +1410,13 @@ fn the_menu_speed_row_sends_one_rate_command_and_marks_the_running_speed() {
 fn the_menu_offset_buttons_step_clamp_and_reset_through_the_engine() {
     let r = rig();
     r.picture(101.0, 0.0, 3600.0);
-    assert_eq!(r.vm.menu(",").offset_text, "0 s");
-    assert!(!r.vm.menu(",").can_reset);
+    assert_eq!(r.vm.menu("de").offset_text, "0 s");
+    assert!(!r.vm.menu("de").can_reset);
     for step in [500, 500, 100] {
         r.vm.send(PlayerIntent::SubtitleOffsetStep(step), 102.0);
     }
     assert_eq!(r.vm.tracks().subtitle_delay_ms, 1100);
-    let menu = r.vm.menu(",");
+    let menu = r.vm.menu("de");
     assert_eq!(menu.offset_text, "+1,1 s");
     assert!(menu.can_reset);
     let calls = r.engine.calls();
@@ -1183,7 +1466,7 @@ fn a_remembered_offset_reaches_the_engine_when_the_memory_comes_before_the_start
     vm.set_memory(Some(store as Arc<dyn TrackMemoryStore>));
     vm.start(100.0);
     assert_eq!(vm.tracks().subtitle_delay_ms, 1500);
-    assert_eq!(vm.menu(",").offset_text, "+1,5 s");
+    assert_eq!(vm.menu("de").offset_text, "+1,5 s");
     assert_eq!(
         engine
             .calls()
@@ -1231,7 +1514,7 @@ fn the_offset_is_remembered_per_title_and_the_speed_is_not() {
             .count()
             >= 2
     );
-    assert_eq!(r.vm.menu(",").offset_text, "+1 s");
+    assert_eq!(r.vm.menu("de").offset_text, "+1 s");
     // A reset forgets it.
     r.vm.send(PlayerIntent::SubtitleOffsetReset, 121.0);
     assert!(!store.load(swiftly_vm::OFFSET_KEY).contains_key("ep1"));
@@ -1433,6 +1716,26 @@ fn mute_volume_and_fill_rules() {
     assert!(r.engine.has("fill false"));
     r.vm.send(PlayerIntent::Picture(PictureMode::Fill), 106.5);
     assert!(r.engine.has("fill true"));
+}
+
+/// The picture format is the user's, not the title's: a host that keeps one model (the next episode, another channel, a
+/// reload) shows the next title in it from the first picture on.
+#[test]
+fn the_picture_format_stays_with_the_next_title() {
+    let r = rig();
+    r.picture(101.0, 5.0, 3600.0);
+    r.vm.send(PlayerIntent::Picture(PictureMode::Fill), 102.0);
+    let mut next = spec(0.0, false);
+    next.item_id = "ep2".into();
+    r.vm.load_title(next, 110.0);
+    r.picture(111.0, 0.0, 3600.0);
+    let last = r
+        .engine
+        .calls()
+        .into_iter()
+        .rev()
+        .find(|c| c.starts_with("fill "));
+    assert_eq!(last.as_deref(), Some("fill true"));
 }
 
 #[test]
@@ -1694,6 +1997,79 @@ fn the_stop_can_be_awaited_and_a_second_one_is_discarded() {
         futures_executor::block_on(r.desk().report_and_wait(message(ReportKind::Stop, 51.0)));
     assert_eq!(again, ReportOutcome::Discarded);
     assert!(!r.desk().progress_allowed("sitzung:s1"));
+}
+
+/// Answers a stop only once the test lets it through.
+#[derive(Clone, Default)]
+struct Slow(Arc<std::sync::atomic::AtomicBool>);
+impl swiftly_net::HttpTransport for Slow {
+    fn send(
+        &self,
+        _request: swiftly_net::HttpRequest,
+    ) -> impl std::future::Future<Output = Result<swiftly_net::HttpResponse, swiftly_net::ErrorKind>>
+    + Send {
+        let open = self.0.clone();
+        std::future::poll_fn(move |_| {
+            if open.load(std::sync::atomic::Ordering::SeqCst) {
+                std::task::Poll::Ready(Err(swiftly_net::ErrorKind::InvalidServerUrl))
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+    }
+}
+
+/// SP-212: closing the player sends the stop, and the page reports the same end once more and reloads after it. The
+/// second report is not sent, but it must not be through before the first one: the page read the title too early and the
+/// watched mark stayed empty.
+#[test]
+fn a_second_stop_waits_until_the_first_one_is_through() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+    use swiftly_vm::ReportOutcome;
+    let mut cx = Context::from_waker(Waker::noop());
+
+    // The first stop still waits in the queue.
+    let mock = Arc::new(swiftly_net::MockTransport::new());
+    let held = Arc::new(Held::default());
+    let r = swiftly_vm::ClientReporter::new(
+        client(&mock),
+        "acc",
+        Arc::new(ForwardHeld(held.clone())),
+        Arc::new(Zero),
+        Arc::new(Book::default()),
+    );
+    r.report(message(ReportKind::Stop, 50.0));
+    let mut second = Box::pin(r.desk().report_and_wait(message(ReportKind::Stop, 50.0)));
+    assert!(second.as_mut().poll(&mut cx).is_pending(), "queued");
+    held.run();
+    assert_eq!(
+        second.as_mut().poll(&mut cx),
+        Poll::Ready(ReportOutcome::Discarded)
+    );
+    assert_eq!(paths_of(&mock), vec!["/Sessions/Playing/Stopped"]);
+
+    // The first stop is on the wire and the server has not answered yet.
+    let slow = Slow::default();
+    let held = Arc::new(Held::default());
+    let r = swiftly_vm::ClientReporter::new(
+        client_over(&Arc::new(slow.clone())),
+        "acc",
+        Arc::new(ForwardHeld(held.clone())),
+        Arc::new(Zero),
+        Arc::new(Book::default()),
+    );
+    r.report(message(ReportKind::Stop, 50.0));
+    let mut drain = held.0.lock().unwrap().pop().unwrap();
+    assert!(drain.as_mut().poll(&mut cx).is_pending());
+    let mut second = Box::pin(r.desk().report_and_wait(message(ReportKind::Stop, 50.0)));
+    assert!(second.as_mut().poll(&mut cx).is_pending(), "on the wire");
+    slow.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(drain.as_mut().poll(&mut cx).is_ready());
+    assert_eq!(
+        second.as_mut().poll(&mut cx),
+        Poll::Ready(ReportOutcome::Discarded)
+    );
 }
 
 #[test]
@@ -2424,8 +2800,9 @@ fn progress_goes_out_every_ten_seconds_for_a_whole_film_also_with_late_ticks() {
                 t - last
             );
             // One beat, one source: never a second report soon after one (a double report is not a late one).
+            // The first one is the early one, two seconds after the start, and is not measured against 10 s.
             assert!(
-                t - last >= 10.0 - 1e-6,
+                last == 0.5 || t - last >= 10.0 - 1e-6,
                 "step {step}: only {} s between two reports",
                 t - last
             );
@@ -3008,11 +3385,13 @@ fn replay_of_an_ended_film_leaves_the_ended_phase_once_its_picture_is_back() {
     let r = rig();
     r.picture(101.0, 3590.0, 3600.0);
     r.run(101.0, 105.0, 3590.0);
+    // An open menu keeps the film (it would close at its end).
+    r.vm.send(PlayerIntent::KeepOpen(true), 105.5);
     r.vm.engine_event(EngineEvent::State(EngineState::Ended), 106.0);
     r.run(106.0, 110.0, 3600.0);
     assert_eq!(r.vm.transport().phase, Phase::Ended);
-    r.vm.send(PlayerIntent::TogglePlay, 111.0);
-    assert_eq!(loads(&r), 2, "replay opens the film again");
+    r.vm.send(PlayerIntent::Back, 111.0);
+    assert_eq!(loads(&r), 2, "a jump back opens the film again");
     let e = |ev| r.vm.engine_event(ev, 112.0);
     e(EngineEvent::LoadFinished { attempt: 2 });
     e(EngineEvent::State(EngineState::Playing));
@@ -3355,7 +3734,7 @@ fn hold_on_the_picture_runs_at_2x_and_the_chosen_speed_stays() {
     r.picture(101.0, 100.0, 3600.0);
     r.vm.send(PlayerIntent::Tempo(1.25), 102.0);
     let marked = |r: &Rig| {
-        r.vm.menu(".")
+        r.vm.menu("en")
             .speeds
             .iter()
             .find(|s| s.selected)
@@ -3644,4 +4023,629 @@ fn an_error_after_the_picture_says_so_and_the_retry_resumes_at_the_last_good_sec
         .unwrap();
     assert_eq!(last, "load Some(20.0)");
     assert_ne!(r.vm.transport().phase, Phase::Failed);
+}
+
+#[test]
+fn the_lines_of_the_core_are_in_the_language_of_the_app() {
+    // (language, the plan of the next episode failed, the original plays after a quality choice)
+    for (language, failed, original) in [
+        (
+            "en",
+            "The next episode could not be loaded.",
+            "Playing in original quality. The server isn’t converting anything.",
+        ),
+        (
+            "ru",
+            "Не удалось загрузить следующий эпизод.",
+            "Воспроизводится в исходном качестве. Сервер ничего не перекодирует.",
+        ),
+    ] {
+        // The language comes with the player, so no test running beside this one is touched.
+        let words = Arc::new(swiftly_vm::LabelWords::new(swiftly_l10n::Locale::parse(
+            language,
+        )));
+        let r = rig_in(words.clone(), 0.0, true, PlayerPrefs::default());
+        r.picture(101.0, 600.0, 3600.0);
+        r.run(101.0, 103.0, 600.0);
+        r.vm.send(PlayerIntent::NextEpisode, 104.0);
+        FailingHost::default().serve(&r, 104.0);
+        assert_eq!(
+            r.vm.transport().hint.as_deref(),
+            Some(failed),
+            "{language}: failed plan"
+        );
+        // A new try still takes the line of the last failure away: the core knows its own line in every language.
+        r.vm.send(PlayerIntent::NextEpisode, 105.0);
+        assert_eq!(r.vm.transport().hint, None, "{language}: new try");
+
+        let prefs = PlayerPrefs {
+            direct_play: false,
+            bitrate_limit: 8,
+            ..PlayerPrefs::default()
+        };
+        let r = rig_in(words, 0.0, false, prefs);
+        r.vm.after_quality_switch();
+        assert_eq!(
+            r.vm.transport().hint.as_deref(),
+            Some(original),
+            "{language}: original quality"
+        );
+    }
+}
+
+/// F-283: what the engine has to show, before a clock reading.
+fn supply(r: &Rig, pictures: u64, ahead: f64, bytes: u64, now: f64) {
+    r.vm.engine_event(
+        EngineEvent::Supply(Supply {
+            pictures: Some(pictures),
+            ahead: Some(ahead),
+            bytes: Some(bytes),
+            waiting: false,
+        }),
+        now,
+    );
+}
+
+/// A 120 s film whose engine counts its pictures, two seconds in.
+fn counted(next: bool) -> Rig {
+    let r = rig_with(0.0, next, PlayerPrefs::default());
+    r.picture(101.0, 0.0, 120.0);
+    supply(&r, 1, 1.0, 1000, 101.0);
+    for i in 1..=4_u32 {
+        let t = 101.0 + f64::from(i) * 0.5;
+        supply(&r, 1 + u64::from(i) * 12, 1.0, 1000, t);
+        clock(&r, t - 101.0, t);
+        r.vm.tick(t);
+    }
+    r.vm.take_effects();
+    r
+}
+
+/// The server is gone: the jump "lands", then the clock runs on alone (AetherEngine after a jump on a dead server).
+fn jump_into_nothing(r: &Rig, target: f64, now: f64) {
+    r.vm.send(PlayerIntent::EngineSeek(target), now);
+    r.vm.engine_event(EngineEvent::SeekLanded { target }, now + 0.3);
+}
+
+/// Ticks from `from` to `to` while only the clock moves.
+fn empty_clock(r: &Rig, from: f64, to: f64, position: f64, length: f64) {
+    let mut t = from;
+    while t < to {
+        t += 0.5;
+        supply(r, 49, 0.0, 1000, t);
+        clock(r, (position + t - from).min(length), t);
+        r.vm.display_tick(t - 0.25);
+        r.vm.tick(t);
+    }
+}
+
+#[test]
+fn a_clock_without_a_picture_never_ends_the_title() {
+    for next in [false, true] {
+        let r = counted(next);
+        jump_into_nothing(&r, 108.0, 103.0);
+        empty_clock(&r, 103.5, 104.5, 108.0, 120.0);
+        let t = r.vm.transport();
+        assert_eq!(t.position, 108.0, "nothing was played");
+        assert_eq!(t.phase, Phase::Waiting(Stall::Loader));
+        empty_clock(&r, 104.5, 125.0, 109.0, 120.0);
+        let t = r.vm.transport();
+        assert_eq!(t.phase, Phase::Waiting(Stall::Hint));
+        assert_eq!(t.position, 108.0);
+        empty_clock(&r, 125.0, 136.0, 120.0, 120.0);
+        let t = r.vm.transport();
+        assert_eq!(t.phase, Phase::Failed);
+        assert_eq!(
+            t.failure.map(|f| (f.header, f.primary)),
+            Some(("Verbindung unterbrochen", "Erneut versuchen"))
+        );
+        assert_eq!(t.position, 108.0);
+        assert!(
+            r.vm.take_effects().is_empty(),
+            "neither closed nor switched"
+        );
+        assert!(!r.reports.kinds().contains(&ReportKind::Stop));
+        assert!(r.reports.all_seconds().iter().all(|s| *s <= 108.0));
+        // Trying again opens the title where the viewer jumped to.
+        let before = loads(&r);
+        r.vm.send(PlayerIntent::Retry, 140.0);
+        assert_eq!(loads(&r), before + 1);
+        assert_eq!(r.vm.transport().position, 108.0);
+        assert!(r.vm.transport().failure.is_none());
+    }
+}
+
+#[test]
+fn an_end_or_error_after_a_jump_without_a_picture_is_a_broken_stream() {
+    for (target, event) in [
+        (115.0, EngineEvent::State(EngineState::Ended)),
+        (
+            117.5,
+            EngineEvent::State(EngineState::Error {
+                message: "gone".into(),
+                kind: None,
+            }),
+        ),
+    ] {
+        let r = counted(false);
+        jump_into_nothing(&r, target, 103.0);
+        r.vm.engine_event(event, 104.0);
+        r.run(104.0, 110.0, 120.0);
+        assert_eq!(r.vm.transport().phase, Phase::Failed);
+        assert_eq!(closes(&r), 0);
+        assert!(!r.reports.kinds().contains(&ReportKind::Stop));
+    }
+}
+
+#[test]
+fn a_picture_after_the_jump_goes_on_as_always() {
+    let r = counted(false);
+    jump_into_nothing(&r, 60.0, 103.0);
+    empty_clock(&r, 103.5, 110.0, 60.0, 120.0);
+    assert!(matches!(r.vm.transport().phase, Phase::Waiting(_)));
+    supply(&r, 60, 1.0, 5000, 110.5);
+    clock(&r, 60.5, 110.5);
+    r.vm.tick(110.5);
+    let t = r.vm.transport();
+    assert_eq!(t.phase, Phase::Playing);
+    assert_eq!(t.position, 60.5);
+}
+
+#[test]
+fn a_still_picture_with_data_ahead_is_no_stall() {
+    // A slide show, or sound that runs on after the video: no new picture for a long time, yet the title plays.
+    let r = counted(false);
+    let mut t = 103.0;
+    while t < 170.0 {
+        t += 0.5;
+        supply(&r, 49, 20.0, 1000, t);
+        clock(&r, t - 101.0, t);
+        r.vm.tick(t);
+    }
+    assert_eq!(r.vm.transport().phase, Phase::Playing);
+    assert_eq!(r.vm.transport().position, 69.0);
+}
+
+#[test]
+fn a_slow_stream_that_delivers_is_not_given_up() {
+    let r = counted(false);
+    jump_into_nothing(&r, 60.0, 103.0);
+    let mut t = 103.5;
+    while t < 160.0 {
+        t += 0.5;
+        supply(&r, 49, 0.0, (t * 1000.0) as u64, t);
+        clock(&r, 60.0 + t - 103.5, t);
+        r.vm.tick(t);
+    }
+    assert_eq!(r.vm.transport().phase, Phase::Waiting(Stall::Hint));
+}
+
+#[test]
+fn an_engine_that_waits_for_data_shows_it_and_is_given_up() {
+    // libmpv and AVPlayer hold the clock and say so; they stay "playing".
+    let r = rig();
+    r.picture(101.0, 600.0, 3600.0);
+    let waits = |on, now| {
+        r.vm.engine_event(
+            EngineEvent::Supply(Supply {
+                waiting: on,
+                ..Supply::default()
+            }),
+            now,
+        );
+    };
+    let ticks = |from: f64, to: f64| {
+        let mut t = from;
+        while t < to {
+            t += 0.5;
+            r.vm.tick(t);
+        }
+    };
+    r.vm.tick(101.5);
+    waits(true, 102.0);
+    ticks(102.0, 110.5);
+    assert_eq!(r.vm.transport().phase, Phase::Waiting(Stall::Hint));
+    waits(false, 111.0);
+    assert_eq!(r.vm.transport().phase, Phase::Playing);
+    waits(true, 112.0);
+    // The app slept: that is no wait for the stream.
+    r.vm.tick(112.5);
+    r.vm.tick(500.0);
+    assert_ne!(r.vm.transport().phase, Phase::Failed);
+    ticks(500.0, 531.0);
+    assert_eq!(r.vm.transport().phase, Phase::Failed);
+    // Play on that page tries again, there.
+    r.vm.send(PlayerIntent::TogglePlay, 532.0);
+    assert_eq!(loads(&r), 2);
+    assert_eq!(r.vm.transport().position, 600.0);
+}
+
+#[test]
+fn libmpv_that_ends_while_it_still_seeks_is_a_broken_stream() {
+    let r = last_seconds(false, PlayerPrefs::default());
+    r.vm.send(PlayerIntent::EngineSeek(3585.0), 110.0);
+    r.vm.engine_event(EngineEvent::State(EngineState::Seeking), 110.1);
+    ended(&r, 111.0);
+    assert_eq!(r.vm.transport().phase, Phase::Failed);
+    assert_eq!(closes(&r), 0);
+}
+
+#[test]
+fn sound_that_outlasts_the_video_still_reaches_the_end() {
+    // The last picture came at 2 s, the sound plays out: ready data runs dry only in the last moment, which is the end.
+    let r = counted(false);
+    let mut t: f64 = 103.0;
+    while t < 221.0 {
+        t += 0.5;
+        let at = (t - 101.0).min(120.0);
+        supply(&r, 49, 120.0 - at, 1000, t);
+        clock(&r, at, t);
+        r.vm.tick(t);
+    }
+    r.run(221.0, 222.0, 120.0);
+    assert_eq!(closes(&r), 1);
+}
+
+/// The next finished title asks "Gefällt dir Swiftly?".
+fn asks_next(r: &Rig) {
+    let kv = Arc::new(Kv::default());
+    swiftly_library::KeyValue::set(&*kv, "bewertungFertig", "2");
+    r.vm.set_after_play(Some(Arc::new(AfterPlay::new(kv, "1.0.3", true))));
+}
+
+fn nudged(effects: &[PlayerEffect]) -> bool {
+    effects.iter().any(|e| matches!(e, PlayerEffect::Nudge(_)))
+}
+
+#[test]
+fn a_jump_on_a_dead_server_neither_ends_the_title_nor_asks_how_the_viewer_likes_it() {
+    for target in [108.0, 115.0, 117.0] {
+        // The clock runs on to the end, with and without the engine's own end, and the viewer leaves at once.
+        for (runs_to, engine_ends) in [(136.0, false), (106.0, true), (104.0, false)] {
+            let r = counted(false);
+            asks_next(&r);
+            jump_into_nothing(&r, target, 103.0);
+            empty_clock(&r, 103.5, runs_to, target, 120.0);
+            if engine_ends {
+                r.vm.engine_event(EngineEvent::State(EngineState::Ended), runs_to);
+                r.run(runs_to, runs_to + 10.0, 120.0);
+            }
+            let case = format!("{target} s, to {runs_to}, end {engine_ends}");
+            assert!(r.vm.take_effects().is_empty(), "{case}: closed by itself");
+            if runs_to > 104.0 {
+                assert_eq!(r.vm.transport().phase, Phase::Failed, "{case}");
+            }
+            r.vm.send(PlayerIntent::Close, 150.0);
+            assert!(!nudged(&r.vm.take_effects()), "{case}: asked");
+            assert_eq!(r.reports.kinds().last(), Some(&ReportKind::Stop), "{case}");
+            assert_eq!(
+                r.reports.all_seconds().last(),
+                Some(&2.0),
+                "{case}: the server would mark it as watched"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_broken_stream_near_the_end_does_not_ask_either_but_keeps_its_place() {
+    let r = rig();
+    asks_next(&r);
+    r.picture(101.0, 3500.0, 3600.0);
+    r.run(101.0, 103.0, 3500.0);
+    r.vm.engine_event(
+        EngineEvent::State(EngineState::Error {
+            message: "gone".into(),
+            kind: None,
+        }),
+        104.0,
+    );
+    r.vm.tick(104.5);
+    r.vm.send(PlayerIntent::Close, 107.0);
+    assert!(!nudged(&r.vm.take_effects()));
+    // These minutes were really watched.
+    assert_eq!(r.reports.all_seconds().last(), Some(&3502.0));
+}
+
+#[test]
+fn a_jump_that_shows_a_picture_and_the_real_end_still_ask() {
+    let r = counted(false);
+    asks_next(&r);
+    jump_into_nothing(&r, 115.0, 103.0);
+    supply(&r, 80, 1.0, 5000, 103.5);
+    clock(&r, 115.5, 103.5);
+    r.vm.tick(103.5);
+    supply(&r, 90, 1.0, 6000, 104.0);
+    clock(&r, 116.0, 104.0);
+    r.vm.tick(104.0);
+    r.vm.send(PlayerIntent::Close, 104.5);
+    assert!(nudged(&r.vm.take_effects()));
+    assert_eq!(r.reports.all_seconds().last(), Some(&116.0));
+}
+
+#[test]
+fn a_start_without_a_server_says_one_thing_and_keeps_saying_it() {
+    let failure = |r: &Rig| r.vm.transport().failure;
+    // The engine reports it, or only waits: then the start's own time limit speaks, and nothing before it.
+    for (says_so, waiting) in [(true, false), (false, false), (false, true)] {
+        let r = rig();
+        if says_so {
+            r.vm.engine_event(
+                EngineEvent::State(EngineState::Error {
+                    message: "gone".into(),
+                    kind: None,
+                }),
+                103.0,
+            );
+        }
+        let mut seen = false;
+        let mut t = 100.0;
+        while t < 220.0 {
+            t += 0.5;
+            if waiting {
+                r.vm.engine_event(
+                    EngineEvent::Supply(Supply {
+                        waiting: true,
+                        ..Supply::default()
+                    }),
+                    t,
+                );
+            }
+            r.vm.tick(t);
+            let case = format!("{says_so}/{waiting} at {t}");
+            assert_ne!(
+                r.vm.transport().phase,
+                Phase::Waiting(Stall::Hint),
+                "{case}"
+            );
+            match failure(&r) {
+                Some(f) => {
+                    seen = true;
+                    assert_eq!(f, Failure::START, "{case}");
+                }
+                None => assert!(!seen, "{case}: the message went away"),
+            }
+        }
+        assert!(seen, "{says_so}/{waiting}: never said anything");
+        assert!(closes(&r) == 0);
+    }
+}
+
+#[test]
+fn a_title_that_showed_a_picture_stays_interrupted_when_the_new_try_fails_too() {
+    let r = counted(false);
+    let gone = |now| {
+        r.vm.engine_event(
+            EngineEvent::State(EngineState::Error {
+                message: "gone".into(),
+                kind: None,
+            }),
+            now,
+        );
+    };
+    gone(104.0);
+    r.vm.tick(104.5);
+    assert_eq!(r.vm.transport().failure, Some(Failure::MID));
+    r.vm.send(PlayerIntent::Retry, 110.0);
+    gone(111.0);
+    r.vm.tick(111.5);
+    assert_eq!(r.vm.transport().failure, Some(Failure::MID));
+}
+
+#[test]
+fn leaving_while_a_broken_stream_is_tried_again_does_not_ask() {
+    let r = counted(false);
+    asks_next(&r);
+    jump_into_nothing(&r, 108.0, 103.0);
+    empty_clock(&r, 103.5, 136.0, 108.0, 120.0);
+    assert_eq!(r.vm.transport().phase, Phase::Failed);
+    r.vm.send(PlayerIntent::Retry, 140.0);
+    r.vm.tick(141.0);
+    r.vm.send(PlayerIntent::Close, 142.0);
+    assert!(!nudged(&r.vm.take_effects()));
+    assert_eq!(r.reports.all_seconds().last(), Some(&2.0));
+}
+
+#[test]
+fn sound_without_a_picture_that_breaks_off_is_interrupted_not_unstartable() {
+    let r = rig();
+    r.vm.engine_event(EngineEvent::LoadFinished { attempt: 1 }, 101.0);
+    r.vm.engine_event(EngineEvent::Duration(3600.0), 101.0);
+    r.vm.engine_event(EngineEvent::State(EngineState::Playing), 101.0);
+    r.run(101.0, 121.0, 0.0);
+    r.vm.engine_event(
+        EngineEvent::State(EngineState::Error {
+            message: "gone".into(),
+            kind: None,
+        }),
+        122.0,
+    );
+    r.vm.tick(122.5);
+    assert_eq!(r.vm.transport().failure, Some(Failure::MID));
+}
+
+#[test]
+fn an_episode_with_only_an_intro_shows_the_card_after_a_jump_with_the_bar_open() {
+    // F-317: 120 s, an intro from 2 s to 5 s, no outro; the bar opens, a jump, the bar goes by itself.
+    for target in [90.0, 111.0] {
+        let r = rig_with(0.0, true, PlayerPrefs::default());
+        r.vm.set_sections(vec![Segment::new(Art::IntroSegment, 2.0, 5.0)]);
+        r.picture(101.0, 0.0, 120.0);
+        r.run(101.0, 109.0, 0.0);
+        r.vm.send(PlayerIntent::ToggleControls, 109.0);
+        assert!(r.vm.controls().visible, "{target}: the bar opened");
+        r.vm.send(PlayerIntent::EngineSeek(target), 110.0);
+        r.vm.engine_event(EngineEvent::SeekLanded { target }, 110.2);
+        // The countdown of a card under the open bar waits, so look only once the bar is gone.
+        let near_the_end = 110.5 + 116.0 - target;
+        r.run(110.5, near_the_end, target);
+        assert!(!r.vm.controls().visible, "{target}: the bar went");
+        assert!(is_card(&r), "{target}: the card");
+        assert_eq!(episodes_started(&r), 0, "{target}: not before the end");
+        play_to_the_end(&r, near_the_end, 116.0, 120.0, 14.0);
+        assert_eq!(episodes_started(&r), 1, "{target}: exactly once");
+    }
+}
+
+/// A 120 s film in libmpv, eight seconds in. It cannot count its pictures.
+fn in_libmpv(next: bool) -> Rig {
+    let r = rig_with(0.0, next, PlayerPrefs::default());
+    r.picture(101.0, 0.0, 120.0);
+    r.run(101.0, 109.0, 0.0);
+    r.vm.take_effects();
+    r
+}
+
+/// What libmpv said one second after a jump on a dead server (Linux, `player-11-server-weg/app.log`): it lands, seeks once
+/// more, pauses and flips `eof-reached`. The second seek is its own, "seeking to last frame", and throws its time to the full
+/// length (measured with a cut-off file: `time-pos` 103, then 120). `clocks` are the times it says before the end.
+fn libmpv_jumps_into_nothing(r: &Rig, target: f64, clocks: &[f64], now: f64) {
+    let state = |s| r.vm.engine_event(EngineEvent::State(s), now + 1.0);
+    r.vm.send(PlayerIntent::EngineSeek(target), now);
+    state(EngineState::Seeking);
+    state(EngineState::Playing);
+    r.vm.engine_event(EngineEvent::SeekLanded { target }, now + 1.0);
+    state(EngineState::Seeking);
+    state(EngineState::Playing);
+    state(EngineState::Paused);
+    for at in clocks {
+        clock(r, *at, now + 1.0);
+    }
+    state(EngineState::Ended);
+}
+
+/// Half-second ticks without a word from the engine.
+fn silence(r: &Rig, from: f64, to: f64) {
+    let mut t = from;
+    while t < to {
+        t += 0.5;
+        r.vm.display_tick(t - 0.25);
+        r.vm.tick(t);
+    }
+}
+
+/// A jump to `target` on a dead server while libmpv says the times `said`: the player waits there, then says so, and stays.
+fn a_dead_jump_waits_and_then_says_so(next: bool, target: f64, said: &[f64]) {
+    let case = format!("{target} s, next {next}, time {said:?}");
+    let r = in_libmpv(next);
+    asks_next(&r);
+    libmpv_jumps_into_nothing(&r, target, said, 110.0);
+    silence(&r, 111.0, 112.0);
+    let t = r.vm.transport();
+    assert_eq!(t.phase, Phase::Waiting(Stall::Loader), "{case}");
+    assert_eq!((t.position, t.duration), (target, 120.0), "{case}");
+    silence(&r, 112.0, 125.0);
+    assert_eq!(
+        r.vm.transport().phase,
+        Phase::Waiting(Stall::Hint),
+        "{case}"
+    );
+    silence(&r, 125.0, 143.0);
+    let t = r.vm.transport();
+    assert_eq!(t.phase, Phase::Failed, "{case}");
+    assert_eq!(t.failure, Some(Failure::MID), "{case}");
+    assert_eq!(t.position, target, "{case}");
+    let effects = r.vm.take_effects();
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, PlayerEffect::Close | PlayerEffect::StartEpisode { .. })),
+        "{case}: {effects:?}"
+    );
+    assert!(!r.reports.kinds().contains(&ReportKind::Stop), "{case}");
+    r.vm.send(PlayerIntent::Close, 150.0);
+    assert!(!nudged(&r.vm.take_effects()), "{case}: asked");
+    // From 90 % on the server would mark it as watched: the last second really played counts.
+    let left_at = if target >= 108.0 { 8.0 } else { target };
+    assert_eq!(r.reports.last().kind, ReportKind::Stop, "{case}");
+    assert_eq!(r.reports.last().seconds, left_at, "{case}");
+}
+
+#[test]
+fn libmpv_that_ends_after_a_jump_on_a_dead_server_waits_and_then_says_so() {
+    for next in [false, true] {
+        for target in [60.0, 103.0, 108.0, 115.0, 117.0] {
+            // The time still at the target, thrown to the end at once, or seen on its way there.
+            a_dead_jump_waits_and_then_says_so(next, target, &[target]);
+            a_dead_jump_waits_and_then_says_so(next, target, &[120.0]);
+            a_dead_jump_waits_and_then_says_so(next, target, &[target, 120.0]);
+            a_dead_jump_waits_and_then_says_so(next, target, &[target, 119.96, 120.0]);
+        }
+    }
+}
+
+#[test]
+fn libmpv_that_ends_mid_film_waits_and_play_opens_it_there() {
+    for next in [false, true] {
+        let r = in_libmpv(next);
+        r.vm.engine_event(EngineEvent::State(EngineState::Paused), 110.0);
+        ended(&r, 110.0);
+        silence(&r, 110.0, 112.0);
+        assert_eq!(r.vm.transport().phase, Phase::Waiting(Stall::Loader));
+        assert_eq!(r.vm.transport().position, 8.0);
+        r.vm.send(PlayerIntent::TogglePlay, 113.0);
+        assert_eq!(loads(&r), 2);
+        assert!(
+            r.engine.calls().iter().any(|c| c == "load Some(8.0)"),
+            "{:?}",
+            r.engine.calls()
+        );
+        // A jump opens it again too, at its target.
+        let r = in_libmpv(next);
+        ended(&r, 110.0);
+        r.vm.send(PlayerIntent::EngineSeek(40.0), 113.0);
+        assert!(
+            r.engine.calls().iter().any(|c| c == "load Some(40.0)"),
+            "{:?}",
+            r.engine.calls()
+        );
+    }
+}
+
+#[test]
+fn the_real_end_in_libmpv_still_closes_also_after_a_jump() {
+    // Played to the end.
+    let r = last_seconds(false, PlayerPrefs::default());
+    clock(&r, 3599.96, 110.0);
+    r.vm.engine_event(EngineEvent::State(EngineState::Paused), 110.0);
+    ended(&r, 110.0);
+    assert_eq!(closes(&r), 1);
+    // Jumped to the last seconds, which then play; and jumped to the end itself.
+    for (target, plays) in [(115.0, true), (117.0, true), (119.0, false)] {
+        let r = in_libmpv(false);
+        r.vm.send(PlayerIntent::EngineSeek(target), 110.0);
+        let e = |ev| r.vm.engine_event(ev, 110.2);
+        e(EngineEvent::State(EngineState::Seeking));
+        e(EngineEvent::State(EngineState::Playing));
+        e(EngineEvent::SeekLanded { target });
+        let mut t = 110.2;
+        if plays {
+            t = r.run(110.2, 110.2 + 120.0 - target, target);
+        }
+        r.vm.engine_event(EngineEvent::State(EngineState::Paused), t);
+        ended(&r, t);
+        assert_eq!(closes(&r), 1, "{target}");
+        assert_eq!(r.reports.last().seconds, 120.0, "{target}");
+    }
+}
+
+/// A seek libmpv makes on its own (it reads the file again for another decoder) takes nothing away: the clock runs on from
+/// there and the title still ends.
+#[test]
+fn a_seek_of_libmpv_itself_does_not_keep_the_film_from_ending() {
+    let r = in_libmpv(false);
+    r.vm.engine_event(EngineEvent::State(EngineState::Seeking), 109.0);
+    r.vm.engine_event(EngineEvent::State(EngineState::Playing), 109.1);
+    let t = r.run(109.1, 109.1 + 112.0, 8.0);
+    r.vm.engine_event(EngineEvent::State(EngineState::Paused), t);
+    ended(&r, t);
+    assert_eq!(closes(&r), 1);
+    // It went on somewhere else and played there: that counts too.
+    let r = in_libmpv(false);
+    r.vm.engine_event(EngineEvent::State(EngineState::Seeking), 109.0);
+    r.vm.engine_event(EngineEvent::State(EngineState::Playing), 109.1);
+    let t = r.run(109.1, 109.1 + 20.0, 100.0);
+    r.vm.engine_event(EngineEvent::State(EngineState::Paused), t);
+    ended(&r, t);
+    assert_eq!(closes(&r), 1);
 }

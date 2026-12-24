@@ -23,16 +23,15 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
+use swiftly_livetv::LiveTvProvider;
 use swiftly_livetv::favourites::FavouriteStore;
 use swiftly_livetv::groups::{self, ChannelSort, Listing};
 use swiftly_livetv::now_next::now_next;
 use swiftly_livetv::number_entry::{self, NumberEntry};
-use swiftly_livetv::provider::{PAGE_SIZE, Page};
 use swiftly_livetv::search::{ProgramHit, SearchRow, search_programs};
 use swiftly_livetv::{
     Channel, ChannelGroup, ChannelId, GroupKind, GuideFailure, ImageRef, NowNext, Program, UtcMs,
 };
-use swiftly_livetv::{ChannelPage, LiveTvProvider};
 
 use swiftly_l10n::{Arg, Locale, Translator};
 
@@ -106,6 +105,14 @@ pub enum ChannelsIntent {
     Open,
     /// The screen shows or hides; hiding drops the digits, showing retries a failed load.
     Visible(bool),
+    /// A place that shows channels ("Läuft gerade" on Start, the search, the Live TV page, each under its own name) is in
+    /// sight or gone. The list renews itself while any place uses it; [`Visible`](Self::Visible) is one such place.
+    InUse {
+        /// The place's own name.
+        place: String,
+        /// In sight, or gone.
+        on: bool,
+    },
     /// Fetch the channels again (rows stay while it runs).
     Refresh,
     /// Pick a group by id (`all`, `favourites`, `movies`, `sports`, `news`, `kids`, `tag:<name>`).
@@ -126,6 +133,8 @@ pub enum ChannelsIntent {
     PreviousChannel,
     /// The search text; empty means no search.
     Search(String),
+    /// A search beside the list's own found these channels: fetch the now/next they lack. The list itself stays as it is.
+    Found(Vec<ChannelId>),
     /// Favourites first in the list or plain number order.
     FavouritesFirst(bool),
     /// The order of the list (setting `liveSortierung`); favourites still come first when asked.
@@ -230,6 +239,37 @@ pub enum Effect {
     WakeAt(UtcMs),
 }
 
+impl Effect {
+    /// The host has to store it, or it is gone at the next start.
+    #[must_use]
+    pub const fn is_save(&self) -> bool {
+        matches!(
+            self,
+            Self::SaveLocalFavourites(_) | Self::SaveHidden(_) | Self::SaveSort(_)
+        )
+    }
+
+    /// The sentence (catalog key) the user is told about it, in the strip every refused action uses; `None` for work
+    /// without words. The surfaces only show it.
+    #[must_use]
+    pub const fn hint(&self) -> Option<&'static str> {
+        match self {
+            Self::FavouriteRolledBack(_) => Some("Das hat nicht geklappt."),
+            Self::LoadCached
+            | Self::FetchChannels
+            | Self::FetchNowNext(_)
+            | Self::FetchOnNow
+            | Self::SetServerFavourite { .. }
+            | Self::SaveLocalFavourites(_)
+            | Self::SaveHidden(_)
+            | Self::SaveSort(_)
+            | Self::Tune(_)
+            | Self::NoSuchChannel(_)
+            | Self::WakeAt(_) => None,
+        }
+    }
+}
+
 /// What the list shows: the one answer a shell draws, derived from the state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListView {
@@ -307,6 +347,8 @@ pub struct SearchHits {
     pub airing: Vec<ProgramHit>,
     /// Programs that start later.
     pub later: Vec<ProgramHit>,
+    /// Nothing is found so far, but the channels are still loading: "Nichts gefunden" would be wrong.
+    pub waiting: bool,
 }
 
 /// One row of the channel list (LT-01).
@@ -468,6 +510,8 @@ pub struct ChannelsState {
     back_online_until: Option<UtcMs>,
     /// Channels tuned, most recent first (the order of [`ChannelSort::Recent`]).
     watched: Vec<ChannelId>,
+    /// A channel load of this run has ended, well or not: from then on the list is the server's word, not a guess.
+    answered: bool,
     window: (u32, u32),
     fetching: Fetching,
     /// Resolves the row labels (the process-wide locale unless [`ChannelsState::with_locale`]).
@@ -597,6 +641,7 @@ impl ChannelsState {
             offline_since: None,
             cache_fetched: None,
             back_online_until: None,
+            answered: false,
             window: (0, 0),
             fetching: Fetching::default(),
             translator: Translator::new(swiftly_l10n::current_locale()),
@@ -784,6 +829,11 @@ impl ChannelsState {
             .collect()
     }
 
+    /// The row of one channel, whatever group is chosen and however far down the list it stands: the title of what plays.
+    pub fn row_of(&self, id: &ChannelId) -> Option<ChannelRow> {
+        self.channel(id).map(|c| self.row(c))
+    }
+
     /// The digits typed and the channel they would tune.
     pub fn entry(&self) -> EntryPart {
         match &self.entry {
@@ -818,10 +868,10 @@ impl ChannelsState {
         self.ordered(&self.group()).into_iter().cloned().collect()
     }
 
-    /// What the search text finds in the active group: channels (row indices, best match first:
+    /// What the search text finds: channels of the active group (row indices, best match first:
     /// exact number, number prefix, name prefix, word prefix, substring) and, from the programs
-    /// loaded so far, those on air now and those starting later. Empty without a query. Hidden
-    /// channels never match.
+    /// loaded so far, those on air now and those starting later, whatever group is chosen. Empty
+    /// without a query. Hidden channels never match.
     pub fn search_hits(&self) -> SearchHits {
         if self.query.trim().is_empty() {
             return SearchHits::default();
@@ -831,7 +881,8 @@ impl ChannelsState {
             .into_iter()
             .filter_map(|i| u32::try_from(i).ok())
             .collect();
-        let rows: Vec<SearchRow<'_>> = zap
+        let all = self.all_visible();
+        let rows: Vec<SearchRow<'_>> = all
             .iter()
             .map(|channel| SearchRow {
                 channel,
@@ -844,11 +895,32 @@ impl ChannelsState {
             })
             .collect();
         let found = search_programs(&rows, &self.query, self.at);
+        let loading = self.phase == Phase::Loading && (!self.answered || self.channels.is_empty());
+        let waiting = loading
+            && found.airing.is_empty()
+            && found.later.is_empty()
+            && swiftly_livetv::search::search(&all, &self.query).is_empty();
         SearchHits {
             channels,
             airing: found.airing,
             later: found.later,
+            waiting,
         }
+    }
+
+    /// The channels the search text finds in the whole list, whatever group is chosen, best match first. For a
+    /// search outside the group's own rows: a group chosen on the Live TV page must not make channels
+    /// disappear there. Empty without a query. Hidden channels never match.
+    pub fn search_rows(&self) -> Vec<ChannelRow> {
+        if self.query.trim().is_empty() {
+            return Vec::new();
+        }
+        let all = self.all_visible();
+        swiftly_livetv::search::search(&all, &self.query)
+            .into_iter()
+            .filter_map(|i| all.get(i))
+            .map(|c| self.row(c))
+            .collect()
     }
 
     /// The on-now shelf (LT-21): visible channels with a program airing, favourites first, then by
@@ -903,6 +975,11 @@ impl ChannelsState {
         self.channels.iter().find(|c| c.id == *id)
     }
 
+    /// Every channel of the list in server order, hidden ones too.
+    pub fn lineup(&self) -> &[Channel] {
+        &self.channels
+    }
+
     /// The channel tuned last (the one playing), when it is still visible.
     pub fn last_channel(&self) -> Option<ChannelCard> {
         self.visible_card(self.recent.last())
@@ -949,12 +1026,40 @@ impl ChannelsState {
             .collect()
     }
 
-    /// Window rows without fresh now/next that no fetch is already bringing.
+    /// The best channel hits of the search. They can lie outside the group and the rows on screen, so nobody else asks for
+    /// their now/next and they would say "Keine Programmdaten".
+    fn found_ids(&self) -> Vec<ChannelId> {
+        self.search_rows()
+            .into_iter()
+            .take(SEARCH_FETCH)
+            .map(|r| r.channel.id)
+            .collect()
+    }
+
+    /// The channel tuned last, while the server lists it. The player shows its programme, also when neither the group nor the
+    /// rows on screen hold it (F-444).
+    fn tuned_id(&self) -> Option<ChannelId> {
+        self.recent
+            .last()
+            .filter(|id| self.channel(id).is_some())
+            .cloned()
+    }
+
+    /// Window rows, search hits and the playing channel without fresh now/next that no fetch is already bringing.
     fn rows_to_fetch(&mut self) -> Option<Effect> {
         let (first, count) = self.window;
+        let mut ids = self.visible_ids(first as usize, count as usize);
+        ids.extend(self.found_ids());
+        if let Some(id) = self.tuned_id().filter(|id| !ids.contains(id)) {
+            ids.push(id);
+        }
+        self.start_fetch(ids)
+    }
+
+    /// Those of `ids` without fresh now/next that no fetch is already bringing.
+    fn start_fetch(&mut self, ids: Vec<ChannelId>) -> Option<Effect> {
         let at = self.at;
-        let ids: Vec<ChannelId> = self
-            .visible_ids(first as usize, count as usize)
+        let ids: Vec<ChannelId> = ids
             .into_iter()
             .filter(|id| !self.fetching.rows.contains(id))
             .filter(|id| {
@@ -1061,10 +1166,13 @@ impl ChannelsState {
                 self.entry = NumberEntry::Idle;
                 Vec::new()
             }
-            ChannelsIntent::Visible(true) => match self.phase {
-                Phase::Failed(_) => self.start_load(),
-                _ => Vec::new(),
-            },
+            ChannelsIntent::InUse { on: false, .. } => Vec::new(),
+            ChannelsIntent::Visible(true) | ChannelsIntent::InUse { on: true, .. } => {
+                match self.phase {
+                    Phase::Failed(_) => self.start_load(),
+                    _ => Vec::new(),
+                }
+            }
             ChannelsIntent::Refresh => self.start_load(),
             ChannelsIntent::Group(id) => {
                 if kind_of(&id).is_some() {
@@ -1095,8 +1203,9 @@ impl ChannelsState {
             ChannelsIntent::ClearDigits => self.entry_effects(number_entry::Event::Clear),
             ChannelsIntent::Search(q) => {
                 self.query = q;
-                Vec::new()
+                self.rows_to_fetch().into_iter().collect()
             }
+            ChannelsIntent::Found(ids) => self.start_fetch(ids).into_iter().collect(),
             ChannelsIntent::FavouritesFirst(on) => {
                 self.favourites_first = on;
                 Vec::new()
@@ -1254,6 +1363,7 @@ impl ChannelsState {
             }
             ChannelsInput::Loaded(channels) => {
                 self.adopt(channels);
+                self.answered = true;
                 self.cache_fetched = Some(self.at);
                 self.phase = Phase::Ready;
                 self.fetching.shelf = true;
@@ -1267,6 +1377,7 @@ impl ChannelsState {
                 out
             }
             ChannelsInput::LoadFailed(f) => {
+                self.answered = true;
                 self.phase = Phase::Failed(f);
                 if f == GuideFailure::Offline {
                     self.offline_since.get_or_insert(self.at);
@@ -1289,11 +1400,20 @@ impl ChannelsState {
                 self.fetching.shelf = false;
                 for mut nn in list {
                     match self.now_next.get(&nn.channel) {
-                        // Same running program: the row's `next` is still right.
+                        // Same running program: the row's `next` is still right. The shelf knows nothing of the programs
+                        // around it, so where they overlap the row's times are the right ones too.
                         Some(old)
-                            if old.now == nn.now && !self.shelf_only.contains(&nn.channel) =>
+                            if old.now.as_ref().map(|p| &p.id)
+                                == nn.now.as_ref().map(|p| &p.id)
+                                && !self.shelf_only.contains(&nn.channel) =>
                         {
                             nn.next = old.next.clone();
+                            if let (Some(now), Some(was)) = (&mut nn.now, &old.now) {
+                                now.start = was.start;
+                                if let Some(next) = &nn.next {
+                                    now.end = now.end.min(next.start);
+                                }
+                            }
                         }
                         _ => {
                             self.shelf_only.insert(nn.channel.clone());
@@ -1327,7 +1447,8 @@ impl ChannelsState {
                 self.watched.truncate(RECENT_LIMIT);
                 let recent = std::mem::replace(&mut self.recent, Recent::Nothing);
                 self.recent = recent.tuned(id);
-                Vec::new()
+                let playing = self.tuned_id().into_iter().collect();
+                self.start_fetch(playing).into_iter().collect()
             }
         }
     }
@@ -1347,6 +1468,8 @@ pub fn reduce(mut state: ChannelsState, msg: Msg) -> (ChannelsState, Vec<Effect>
 struct Snapshot {
     rows: Vec<ChannelRow>,
     hits: SearchHits,
+    found: Vec<ChannelRow>,
+    playing: Option<ChannelRow>,
     shelf: Vec<OnNowCard>,
     view: ListView,
     hidden: Vec<ChannelCard>,
@@ -1358,6 +1481,8 @@ fn snapshot(s: &ChannelsState) -> Snapshot {
     Snapshot {
         rows: s.rows(0, u32::MAX),
         hits: s.search_hits(),
+        found: s.search_rows(),
+        playing: s.tuned_id().and_then(|id| s.row_of(&id)),
         shelf: s.on_now(),
         view: s.view(),
         hidden: s.hidden_channels(),
@@ -1373,19 +1498,17 @@ struct Live<S> {
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
-/// Seconds between two ticks of the timer that moves the clock and starts the refresh.
-const TICK_SECONDS: f64 = 60.0;
 /// The channels are fetched again when the last load is this old.
 pub const REFRESH_AFTER_MS: i64 = 5 * 60_000;
-/// Most channel pages one load walks (a guard against a server that never says it is done).
-const MAX_CHANNEL_PAGES: u32 = 200;
+/// How many of the best channel hits of a search get their now/next.
+const SEARCH_FETCH: usize = 25;
 /// How far behind and ahead of now the now/next fetch looks.
 const NOW_NEXT_BEHIND_MS: i64 = 3 * 3_600_000;
 const NOW_NEXT_AHEAD_MS: i64 = 6 * 3_600_000;
 
 /// The provider calls the list needs, without the provider's type (its futures are not object safe).
 trait Source: Send + Sync {
-    fn channels(&self, page: Page) -> BoxFuture<Result<ChannelPage, GuideFailure>>;
+    fn channels(&self) -> BoxFuture<Result<Vec<Channel>, GuideFailure>>;
     fn programs(
         &self,
         ids: Vec<ChannelId>,
@@ -1400,9 +1523,9 @@ trait Source: Send + Sync {
 struct ProviderSource<P>(Arc<P>);
 
 impl<P: LiveTvProvider + 'static> Source for ProviderSource<P> {
-    fn channels(&self, page: Page) -> BoxFuture<Result<ChannelPage, GuideFailure>> {
+    fn channels(&self) -> BoxFuture<Result<Vec<Channel>, GuideFailure>> {
         let p = Arc::clone(&self.0);
-        Box::pin(async move { p.channels(page).await })
+        Box::pin(async move { p.all_channels().await })
     }
     fn programs(
         &self,
@@ -1440,18 +1563,56 @@ struct Loader {
     /// The id of the newest channel load; an answer for an older id is dropped.
     request: AtomicU64,
     ticking: AtomicBool,
-    visible: AtomicBool,
-    /// Host time (UTC ms) the newest load started.
+    /// The places that show the list; `None` until one was named, then the list counts as in sight.
+    places: Mutex<Option<BTreeSet<String>>>,
+    /// Host time (UTC ms) the newest load started; 0 before the first one.
     loaded_at: AtomicI64,
+    /// Set when the host runs the fetches ([`ChannelsVm::with_refresh_timer`]): the timer hands it the effects.
+    host: Option<TimerHost>,
 }
 
+/// The place [`ChannelsIntent::Visible`] stands for.
+const PAGE: &str = "";
+
+impl Loader {
+    fn use_by(&self, place: &str, on: bool) {
+        let mut places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+        let places = places.get_or_insert_default();
+        if on {
+            places.insert(place.to_owned());
+        } else {
+            places.remove(place);
+        }
+    }
+
+    fn in_sight(&self) -> bool {
+        self.places
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_none_or(|p| !p.is_empty())
+    }
+}
+
+/// Takes the effects the refresh timer leaves for a host that runs the fetches itself.
+pub type TimerHost = Arc<dyn Fn(Vec<Effect>) + Send + Sync>;
+
 impl Runner {
+    /// The core runs the channel load and now/next itself (not a host that only takes the timer).
+    fn loads(&self) -> bool {
+        self.loader.as_ref().is_some_and(|l| l.host.is_none())
+    }
+
     fn now_ms(&self) -> UtcMs {
         (self.clock.now() * 1000.0) as UtcMs
     }
 }
 
+/// Stores what an [`Effect::is_save`] effect holds.
+pub type Keeper = Arc<dyn Fn(&Effect) + Send + Sync>;
+
 struct Inner<S> {
+    keeper: Option<Keeper>,
     live: Mutex<Live<S>>,
     bell: Arc<Bell>,
     runner: Option<Runner>,
@@ -1465,9 +1626,38 @@ impl<S: FavouriteStore + Send + 'static> Inner<S> {
     }
 
     fn run(self: &Arc<Self>, msg: Msg) -> Vec<Effect> {
+        let (effects, moved) = self.step(msg);
+        self.ring(&moved);
+        self.run_writes(self.keep(effects))
+    }
+
+    /// Hands what has to be stored to the keeper; the rest stays.
+    fn keep(&self, mut effects: Vec<Effect>) -> Vec<Effect> {
+        if let Some(keeper) = &self.keeper {
+            effects.retain(|e| {
+                if e.is_save() {
+                    keeper(e);
+                }
+                !e.is_save()
+            });
+        }
+        effects
+    }
+
+    fn ring(&self, moved: &[usize]) {
+        if !moved.is_empty() {
+            self.bell.bump(moved);
+        }
+    }
+
+    /// Applies the message; returns the effects and the parts that moved, the bell is still to ring.
+    fn step(&self, msg: Msg) -> (Vec<Effect>, Vec<usize>) {
         let mut live = self.lock();
         let before = snapshot(&live.state);
         let (state, effects) = reduce(live.state.clone(), msg);
+        // The search finds channels outside the chosen group, the group's own rows do not show those.
+        let listed = live.state.channels != state.channels || live.state.now_next != state.now_next;
+        let answered = live.state.answered != state.answered;
         live.state = state;
         for e in &effects {
             if let Effect::SaveLocalFavourites(ids) = e {
@@ -1484,10 +1674,16 @@ impl<S: FavouriteStore + Send + 'static> Inner<S> {
         }
         let after = snapshot(&live.state);
         let mut moved = Vec::new();
-        if before.rows != after.rows || before.hits != after.hits || before.shelf != after.shelf {
+        if before.rows != after.rows
+            || before.hits != after.hits
+            || before.found != after.found
+            || before.playing != after.playing
+            || before.shelf != after.shelf
+            || listed
+        {
             moved.push(0);
         }
-        if before.view != after.view || before.hidden != after.hidden {
+        if before.view != after.view || before.hidden != after.hidden || answered {
             moved.push(1);
         }
         if before.groups != after.groups {
@@ -1497,22 +1693,25 @@ impl<S: FavouriteStore + Send + 'static> Inner<S> {
             moved.push(3);
         }
         drop(live);
-        if !moved.is_empty() {
-            self.bell.bump(&moved);
-        }
-        self.run_writes(effects)
+        (effects, moved)
     }
 
     /// Applies an answer that came in the background; what it leaves for the shell is kept for
-    /// [`ChannelsVm::take_events`].
+    /// [`ChannelsVm::take_events`]. The bell rings after that, so a shell woken by it finds them; words for the user
+    /// always ring, also when no part moved.
     fn feed(self: &Arc<Self>, input: ChannelsInput) {
-        let events = self.run(Msg::Input(input));
+        let (effects, mut moved) = self.step(Msg::Input(input));
+        let events = self.run_writes(self.keep(effects));
+        if moved.is_empty() && events.iter().any(|e| e.hint().is_some()) {
+            moved.push(0);
+        }
         if !events.is_empty() {
             self.events
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .extend(events);
         }
+        self.ring(&moved);
     }
 
     fn feed_weak(weak: &Weak<Self>, input: ChannelsInput) {
@@ -1564,8 +1763,14 @@ impl<S: FavouriteStore + Send + 'static> Inner<S> {
                         }));
                     }
                 }
-                Effect::FetchChannels if runner.loader.is_some() => self.load(runner),
-                Effect::FetchNowNext(ids) if runner.loader.is_some() => {
+                Effect::FetchChannels if runner.loads() => self.load(runner),
+                Effect::FetchChannels => {
+                    if let Some(l) = &runner.loader {
+                        l.loaded_at.store(runner.now_ms(), Ordering::SeqCst);
+                    }
+                    rest.push(Effect::FetchChannels);
+                }
+                Effect::FetchNowNext(ids) if runner.loads() => {
                     let now = runner.now_ms();
                     let fetch = runner.source.programs(
                         ids.clone(),
@@ -1583,7 +1788,7 @@ impl<S: FavouriteStore + Send + 'static> Inner<S> {
                         Self::feed_weak(&weak, input);
                     }));
                 }
-                Effect::FetchOnNow if runner.loader.is_some() => {
+                Effect::FetchOnNow if runner.loads() => {
                     let now = runner.now_ms();
                     let fetch = runner
                         .source
@@ -1611,8 +1816,8 @@ impl<S: FavouriteStore + Send + 'static> Inner<S> {
         rest
     }
 
-    /// Starts a channel load with a new request id; every page is checked against the id, so a
-    /// load that has been replaced stops asking and never lands.
+    /// Starts a channel load with a new request id; the answer is checked against the id, so a
+    /// load that has been replaced never lands.
     fn load(self: &Arc<Self>, runner: &Runner) {
         let Some(loader) = &runner.loader else { return };
         let id = loader.request.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1628,39 +1833,13 @@ impl<S: FavouriteStore + Send + 'static> Inner<S> {
                         .is_some_and(|l| l.request.load(Ordering::SeqCst) == id)
                 })
             };
-            let mut out = Vec::new();
-            let mut start = 0u32;
-            let mut failure = None;
-            for _ in 0..MAX_CHANNEL_PAGES {
-                match source.channels(Page::from(start)).await {
-                    Ok(page) => {
-                        if !current(&weak) {
-                            return;
-                        }
-                        let got = u32::try_from(page.channels.len()).unwrap_or(u32::MAX);
-                        out.extend(page.channels);
-                        start = start.saturating_add(got);
-                        let done = got == 0
-                            || match page.total {
-                                Some(total) => start >= total,
-                                None => got < PAGE_SIZE,
-                            };
-                        if done {
-                            break;
-                        }
-                    }
-                    Err(f) => {
-                        failure = Some(f);
-                        break;
-                    }
-                }
-            }
+            let answer = source.channels().await;
             if !current(&weak) {
                 return;
             }
-            let input = match failure {
-                None => ChannelsInput::Loaded(out),
-                Some(f) => ChannelsInput::LoadFailed(f),
+            let input = match answer {
+                Ok(list) => ChannelsInput::Loaded(list),
+                Err(f) => ChannelsInput::LoadFailed(f),
             };
             Self::feed_weak(&weak, input);
         }));
@@ -1678,10 +1857,15 @@ impl<S: FavouriteStore + Send + 'static> Inner<S> {
         match &intent {
             ChannelsIntent::Visible(on) => {
                 if let Some(l) = loader {
-                    l.visible.store(*on, Ordering::SeqCst);
+                    l.use_by(PAGE, *on);
                 }
             }
-            ChannelsIntent::Open if loader.is_some() => {
+            ChannelsIntent::InUse { place, on } => {
+                if let Some(l) = loader {
+                    l.use_by(place, *on);
+                }
+            }
+            ChannelsIntent::Open if runner.loads() => {
                 out.extend(self.run(Msg::Input(ChannelsInput::Clock(runner.now_ms()))));
             }
             // The deadline counts from the real time of the send.
@@ -1691,7 +1875,7 @@ impl<S: FavouriteStore + Send + 'static> Inner<S> {
             _ => {}
         }
         // A refresh asked for while a load runs starts a newer load: its id wins.
-        let reload = loader.is_some()
+        let reload = runner.loads()
             && intent == ChannelsIntent::Refresh
             && self.lock().state.phase == Phase::Loading;
         out.extend(self.run(Msg::Intent(intent)));
@@ -1699,14 +1883,14 @@ impl<S: FavouriteStore + Send + 'static> Inner<S> {
             self.load(runner);
         }
         if let Some(l) = loader
-            && l.visible.load(Ordering::SeqCst)
+            && l.in_sight()
         {
             self.start_timer(runner);
         }
         out
     }
 
-    /// The 60 s timer: moves the state's clock and starts the refresh when the data is old.
+    /// The timer of the full minutes: moves the state's clock and starts the refresh when the data is old.
     fn start_timer(self: &Arc<Self>, runner: &Runner) {
         let Some(loader) = &runner.loader else { return };
         if loader.ticking.swap(true, Ordering::SeqCst) {
@@ -1716,16 +1900,29 @@ impl<S: FavouriteStore + Send + 'static> Inner<S> {
         let sleeper = Arc::clone(&loader.sleeper);
         runner.spawner.spawn(Box::pin(async move {
             loop {
-                sleeper.sleep(TICK_SECONDS).await;
+                let Some(wait) = weak.upgrade().and_then(|this| {
+                    let runner = this.runner.as_ref()?;
+                    Some(crate::guide_vm::seconds_to_next_minute(runner.now_ms()))
+                }) else {
+                    return;
+                };
+                sleeper.sleep(wait).await;
                 let Some(this) = weak.upgrade() else { return };
                 let Some(runner) = &this.runner else { return };
                 let Some(loader) = &runner.loader else { return };
                 let now = runner.now_ms();
-                this.feed(ChannelsInput::Clock(now));
-                let old = now - loader.loaded_at.load(Ordering::SeqCst) >= REFRESH_AFTER_MS;
-                if old && loader.visible.load(Ordering::SeqCst) {
+                match &loader.host {
+                    Some(host) => host(this.run(Msg::Input(ChannelsInput::Clock(now)))),
+                    None => this.feed(ChannelsInput::Clock(now)),
+                }
+                let loaded_at = loader.loaded_at.load(Ordering::SeqCst);
+                // Nothing to renew while nobody has opened the list.
+                let old = loaded_at != 0 && now - loaded_at >= REFRESH_AFTER_MS;
+                if old && loader.in_sight() {
                     let events = this.intent(ChannelsIntent::Refresh);
-                    if !events.is_empty() {
+                    if let Some(host) = &loader.host {
+                        host(events);
+                    } else if !events.is_empty() {
                         this.events
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
@@ -1764,6 +1961,7 @@ impl<S: FavouriteStore + Send + 'static> ChannelsVm<S> {
         let favourites = store.all().into_iter().map(|f| f.channel).collect();
         Self {
             inner: Arc::new(Inner {
+                keeper: None,
                 live: Mutex::new(Live {
                     state: ChannelsState::restore(mode, favourites, hidden),
                     store,
@@ -1773,6 +1971,16 @@ impl<S: FavouriteStore + Send + 'static> ChannelsVm<S> {
                 events: Mutex::new(Vec::new()),
             }),
         }
+    }
+
+    /// Everything that has to be stored goes to `keeper`, whoever sent the intent, and no longer comes back from
+    /// [`Self::send`], [`Self::apply`] or [`Self::take_events`]: a caller cannot drop it. Call before the first message.
+    #[must_use]
+    pub fn with_keeper(mut self, keeper: Keeper) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.keeper = Some(keeper);
+        }
+        self
     }
 
     /// The core writes server favourites itself through `provider` on `spawner` and feeds the
@@ -1822,7 +2030,20 @@ impl<S: FavouriteStore + Send + 'static> ChannelsVm<S> {
     /// and [`Effect::FetchOnNow`] then never reach the shell; the shell-fed inputs keep working.
     /// Does nothing without a provider. Call before the first message.
     #[must_use]
-    pub fn with_loading(mut self, sleeper: Arc<dyn Sleeper>) -> Self {
+    pub fn with_loading(self, sleeper: Arc<dyn Sleeper>) -> Self {
+        self.with_loader(sleeper, None)
+    }
+
+    /// Only the timer of [`with_loading`](Self::with_loading), for a host that runs the fetches itself: once a
+    /// minute the clock moves, and [`REFRESH_AFTER_MS`] after the last load the list asks again while it is
+    /// visible. What has to be fetched for it goes to `host`. Does nothing without a provider. Call before the
+    /// first message.
+    #[must_use]
+    pub fn with_refresh_timer(self, sleeper: Arc<dyn Sleeper>, host: TimerHost) -> Self {
+        self.with_loader(sleeper, Some(host))
+    }
+
+    fn with_loader(mut self, sleeper: Arc<dyn Sleeper>, host: Option<TimerHost>) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner)
             && let Some(runner) = &mut inner.runner
         {
@@ -1830,8 +2051,9 @@ impl<S: FavouriteStore + Send + 'static> ChannelsVm<S> {
                 sleeper,
                 request: AtomicU64::new(0),
                 ticking: AtomicBool::new(false),
-                visible: AtomicBool::new(true),
+                places: Mutex::new(None),
                 loaded_at: AtomicI64::new(0),
+                host,
             });
         }
         self
@@ -1863,6 +2085,11 @@ impl<S: FavouriteStore + Send + 'static> ChannelsVm<S> {
         )
     }
 
+    /// Rings the bell for effects a host queued itself after [`Self::apply`], so the shell comes and takes them.
+    pub fn announce(&self) {
+        self.inner.ring(&[0]);
+    }
+
     /// Applies an intent of the user.
     pub fn send(&self, intent: ChannelsIntent) -> Vec<Effect> {
         self.inner.intent(intent)
@@ -1886,6 +2113,24 @@ impl<S: FavouriteStore + Send + 'static> ChannelsVm<S> {
     /// A copy of the state for the queries ([`ChannelsState::rows`] and the others).
     pub fn state(&self) -> ChannelsState {
         self.inner.lock().state.clone()
+    }
+
+    /// A search of its own over the whole list, beside the one the list shows (the search page of the desktop): a copy of the
+    /// state with `word` as its query, for [`ChannelsState::search_rows`] and [`ChannelsState::search_hits`]. The best hits get
+    /// their now/next like those of the list's search; the version moves when it is there.
+    pub fn find(&self, word: &str) -> ChannelsState {
+        let mut state = self.state();
+        word.clone_into(&mut state.query);
+        let found = state.found_ids();
+        if !found.is_empty() {
+            let left = self.send(ChannelsIntent::Found(found));
+            self.inner
+                .events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(left);
+        }
+        state
     }
 
     /// Reads the favourite store.

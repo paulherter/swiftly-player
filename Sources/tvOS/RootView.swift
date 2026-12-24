@@ -45,7 +45,7 @@ struct RootView: View {
 
             switch Self.pinProofPhase ?? model.phase {
             case .disconnected, .connecting:
-                TVFirstStartView(model: model)
+                AccountsUnreadableGate(model: model) { TVFirstStartView(model: model) }
             case let .needsLogin(serverName, version):
                 SignInView(model: model, serverName: serverName, version: version)
             case .ready:
@@ -312,7 +312,7 @@ struct TVFoundServers: View {
                             Text(verbatim: server.name)
                             Spacer(minLength: 40)
                             Text(verbatim: server.shortAddress)
-                                .foregroundStyle(Theme.fontQuiet)
+                                .tvRowInk(Theme.fontQuiet, quiet: true)
                         }
                     }
                     .buttonStyle(.tvRow())

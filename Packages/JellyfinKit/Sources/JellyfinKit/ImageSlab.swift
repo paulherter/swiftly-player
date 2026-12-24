@@ -55,6 +55,11 @@ public struct ImagePlate: Sendable {
         try? data.write(to: folder.appendingPathComponent(name), options: .atomic)
     }
 
+    /// Removes one stored picture; it comes from the server again when shown.
+    public func remove(_ name: String) {
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+    }
+
     /// What the stored pictures take on disk, in bytes (the profile's "Bilder" row).
     public func totalBytes() -> Int64 {
         guard let files = try? FileManager.default.contentsOfDirectory(

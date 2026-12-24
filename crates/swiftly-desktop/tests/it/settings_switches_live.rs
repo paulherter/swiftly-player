@@ -95,7 +95,10 @@ fn every_playback_switch_flips_without_a_wait() {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "every_playback_switch_flips_without_a_wait",
+                &swiftly_test_support::test_name(
+                    module_path!(),
+                    "every_playback_switch_flips_without_a_wait",
+                ),
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -103,6 +106,7 @@ fn every_playback_switch_flips_without_a_wait() {
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),

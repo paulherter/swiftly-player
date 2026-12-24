@@ -23,7 +23,7 @@ public enum SwiftlyEdge: Sendable, Equatable {
 public enum SwiftlyEdgeMode: Sendable, Equatable {
     /// iPhone: `head-fade`.
     case phone
-    /// Big screens (iPad, Mac): `head-fade-large`, lighter and smoother (approved 03.12.).
+    /// Big screens (iPad, Mac): `head-fade-large`, lighter and smoother.
     case large
 }
 
@@ -296,14 +296,14 @@ final class SwiftlyBlurPass: UIVisualEffectView {
 
     /// **The Mac (Catalyst, idiom `.mac`) cannot hold a partial blur.** A `UIVisualEffectView` is one of the Mac's own
     /// materials there: one fixed radius, nothing on its layers to animate. An animator paused at any fraction shows the
-    /// whole material at once (test app without our code, 11.12.: paused at 0.3 measured exactly like the finished blur,
+    /// whole material at once (paused at 0.3 measured exactly like the finished blur,
     /// on screen and on the layers: `gaussianBlur(r 30)`, no animation; on the iPad the same view carries
     /// `filters.gaussianBlur.inputRadius` as a paused animation). So every pass of a veil drew the full blur.
     /// What the Mac does honour is the view's own transform: the material blurs in the view's points, so a view laid out
     /// four times as large and drawn at a quarter blurs a quarter as far (measured: the same contrast as the iPad's
     /// pass paused at that radius). A veil's pass on the Mac is the finished blur at that scale (`place(in:)`): public
     /// API, no animator, nothing that can be lost.
-    /// Proof: Design-Arbeit/update-redesign/blur-eins-belege/blur-probe-mac.
+    /// Proof: a separate test app.
     static let scaled: Bool = {
         #if DEBUG
         // Proof runs only: the Mac as it was, with the paused animators (the "before" picture).
@@ -356,8 +356,8 @@ final class SwiftlyBlurPass: UIVisualEffectView {
         if Self.noPausedAnimator {
             drop()
             // Not every pass stands in with the finished blur. With every pass at full blur the whole veil was one solid
-            // plate down to its last point, which is the broken look itself („3 Meter weit nach unten … wie
-            // ein festes Element“). A veil names its one stand-in pass (`standsIn`, see `SwiftlyBlurStackView.aim`); a
+            // plate down to its last point, which is the broken look itself (a rigid
+            // plate far down the page). A veil names its one stand-in pass (`standsIn`, see `SwiftlyBlurStackView.aim`); a
             // pass on its own stands in from half the system blur on.
             effect = (standsIn ?? (fraction >= Self.standInFrom)) ? UIBlurEffect(style: style) : nil
             return
@@ -377,7 +377,7 @@ final class SwiftlyBlurPass: UIVisualEffectView {
         // animator yet and arms every pass again, this one included: a second animator, and the first assignment below
         // then released it while it was paused. UIKit throws on that ("release a paused or stopped property animator"):
         // the crash on closing the player, when the page under it came back into the window with a layout pending
-        // (blind test 12.12., iPhone, one close in two). While `arming`, a second call only notes its aim.
+        // (blind test, iPhone, one close in two). While `arming`, a second call only notes its aim.
         arming = true
         defer { arming = false }
         // A finished effect from a still run would make the animator's end state equal to its start.
@@ -385,9 +385,9 @@ final class SwiftlyBlurPass: UIVisualEffectView {
         // **View animations must be on while the animator is set up.** SwiftUI builds a view and puts it into its window
         // with `UIView.areAnimationsEnabled == false`. An animator set up then applies its change at once, the full
         // material, and creates no animation to pause, while it still says `.active` at its fraction: the solid band on
-        // every tab and page opened after the cold start („alles außer die Startseite der falsche Blur“).
+        // every tab and page opened after the cold start (all but the start page showed the wrong blur).
         // Start was right only because the app becoming active set its veils up again, outside SwiftUI's update.
-        // Proven with a test app without our code: Design-Arbeit/update-redesign/blur-eins-belege/blur-probe.
+        // Reproduced with a small test app that does not use this package.
         let were = UIView.areAnimationsEnabled
         UIView.setAnimationsEnabled(true)
         let a = UIViewPropertyAnimator(duration: 1, curve: .linear) { [weak self] in
@@ -430,9 +430,16 @@ final class SwiftlyBlurPass: UIVisualEffectView {
     /// The same runs that stop the endless loading loops (`swiftlyLoopsStopped`), plus fixture runs.
     /// `-SwiftlyRealBlur` keeps the app's partial blur, for screenshots that must look like the app.
     /// Proof runs flip it while they take a picture (`SwiftlyBlurProofSwitch`), then flip it back.
-    static var noPausedAnimator = (ProcessInfo.processInfo.environment["GATES_OUT"] != nil
-        || ProcessInfo.processInfo.arguments.contains("-SwiftlyFixture"))
-        && !ProcessInfo.processInfo.arguments.contains("-SwiftlyRealBlur")
+    static var noPausedAnimator = drawsFinishedBlur(environment: ProcessInfo.processInfo.environment,
+                                                    arguments: ProcessInfo.processInfo.arguments)
+
+    /// The launch arguments of the runs against a stand-in: the test server and the stand-in for plex.tv. The sign-in has a
+    /// glass back button from its second page on, so without its argument here every step of the PIN test waited 60 s.
+    static let standInArguments: Set<String> = ["-SwiftlyFixture", "-SwiftlyPlexPinFixture"]
+
+    static func drawsFinishedBlur(environment: [String: String], arguments: [String]) -> Bool {
+        (environment["GATES_OUT"] != nil || !standInArguments.isDisjoint(with: arguments)) && !arguments.contains("-SwiftlyRealBlur")
+    }
 
     func stop() { drop() }
 
@@ -722,7 +729,7 @@ final class SwiftlyBlurStackView: UIView {
         // and a clear run-out below, like the app (stronger than the app's in the middle, never further down). Only
         // one pass, or the materials' own tint would add up to a plate. Before, only passes aimed at half the system
         // blur stood in; on a phone those end behind the status bar, and every walkthrough picture showed sharp content
-        // under the header although the app blurs it (11.12., pictures f1 to f3 of the iPhone walkthrough).
+        // under the header although the app blurs it (pictures f1 to f3 of the iPhone walkthrough).
         #if DEBUG
         // The gate's control run: a veil that only darkens. The pixel check must call it broken.
         if SwiftlyVeilProbe.noBlur { passes.forEach { $0.view.setIntensity(0) }; return }
@@ -755,7 +762,7 @@ final class SwiftlyBlurStackView: UIView {
     ///
     /// The partial blur is a paused animation on the pass's layers; an animator alone can say `.active` while the
     /// layers carry nothing and the pass draws the full material (see `SwiftlyBlurPass.setIntensity` for the cause
-    /// found on 11.12.). Since that fix the layers carry it from the set-up on. This is the net under it: from the
+    /// found). Since that fix the layers carry it from the set-up on. This is the net under it: from the
     /// first frame after a build, after joining a window, after every re-arm and when the veil's page comes to the
     /// front, the veil is looked at frame by frame and armed again until its layers carry the blur. A healthy veil
     /// ends it on its first frame; every time it had to arm goes to the log.
@@ -1002,8 +1009,8 @@ public struct SwiftlyProgressiveBlur: NSViewRepresentable {
 ///   out above it.
 extension EnvironmentValues {
     /// **How much further down the top veil runs** on a page whose header carries more rows than the title (Live TV: chips,
-    /// time rail, status line). The whole ramp stretches, so the blur still has no edge („dass es noch so ein
-    /// Stück weiter nach unten mitgeht“).
+    /// time rail, status line). The whole ramp stretches, so the blur still has no edge (it runs a little
+    /// further down with the content).
     @Entry public var swiftlyTopVeilReach: CGFloat = 0
     /// **The page this veil belongs to is in front.** A page frame sets it for pages that stay alive behind another one
     /// (the tabs). When it turns true the veil checks its blur again at once (`SwiftlyBlurStackView.heal`).
@@ -1019,7 +1026,7 @@ extension View {
     /// **Measures the system's bar for the page's top veil.** A page frame puts it on its outermost view, outside its
     /// header's inset (inside, the header counts as bar and the veil grows with every header row). Without it the veil
     /// has the token's full height everywhere: right on the phone's full-screen pages, far too long in a sheet, where
-    /// no status bar stands above the header („geht 3 Meter weit nach unten“).
+    /// no status bar stands above the header (the veil would run far down the sheet).
     ///
     /// `ownBar`: how much room the frame itself keeps above its title row, on top of the system's bar (see
     /// `SwiftlyTopVeilMeasure`). 0 where the title row starts right under the system's bar.
@@ -1030,8 +1037,8 @@ extension View {
 /// system's bar alone: the title starts right under it, and the token's veil is drawn for exactly that. The wide
 /// layouts (iPad at full width, Mac) have a short system bar or none, yet their title rows start as low as the phone's
 /// or lower: under the search row on a tab page, under the header's top margin in the profile's columns. Cut to the
-/// system's bar alone, the veil ended above the title there and content ran sharp behind it (blind tests 12.12., iPad:
-/// „Blur endet unter der Suchleiste“, Mac profile: „Inhalt bleibt hinter dem Titel scharf lesbar“). So the frame says
+/// system's bar alone, the veil ended above the title there and content ran sharp behind it (iPad: the blur ended under the
+/// search row; Mac profile: content stayed sharp behind the title). So the frame says
 /// how much room it keeps above its title row (`ownBar`), and the veil is the same, point for point, at the title on
 /// every device. A header that starts right under the bar (a title page's way back, a sheet) passes 0 and keeps the
 /// veil it had.
@@ -1121,7 +1128,7 @@ public enum SwiftlyVeilProbe {
     /// `no-blur`: the veils keep their dark ramp and draw no blur: the broken look "dark, not blurred" on purpose, so the
     /// gate can prove with every run that its check notices it.
     public static let noBlur = words.contains("no-blur")
-    /// `mac-paused`: the Mac's veils use the paused animators again, as before 11.12. (they draw the full blur there).
+    /// `mac-paused`: the Mac's veils use the paused animators again, as before that change (they draw the full blur there).
     public static let macPaused = words.contains("mac-paused")
 }
 #endif
@@ -1154,7 +1161,7 @@ public struct SwiftlyEdgeBlur: View {
     /// Held: not zero but a hair (`SwiftlyPending.veilWarm`), so the blur passes exist and draw once under the plain ground; the
     /// first use of a blur in a process is a hitch, and it must not land on a frame that shows the page.
     private var arrival: Double { gate.open ? 1 : SwiftlyPending.veilWarm }
-    private var arrivalMotion: Animation { SwiftlyMotion.spring(SwiftlyTokens.Motion.blurIn) }
+    private var arrivalMotion: Animation { SwiftlyMotion.blurIn }
 
     /// `mode: nil` picks it from the device: big screens get `.large` on the top veil, the rest `.phone`.
     public init(_ edge: SwiftlyEdge, strength: Double = 1, tone: Color = SwiftlyTokens.Colors.surfaceBase.color,
@@ -1173,7 +1180,7 @@ public struct SwiftlyEdgeBlur: View {
         return .large
         #elseif os(iOS)
         // The iPad is the phone with more room: the phone's dark veil, not the lighter large one, which turned light towards
-        // the top over dark pages („der wird oben hin hell, der müsste aber oben hin natürlich dunkel werden“).
+        // the top over dark pages (the veil has to get darker towards the top there).
         return .phone
         #else
         return .phone
@@ -1192,8 +1199,8 @@ public struct SwiftlyEdgeBlur: View {
             .overlay(alignment: .top) {
                 ZStack {
                     // Following the finger the shade is full after a third of the way and the blur grows with the square: fine
-                    // under a finger, but faded in by time it read as two things one after the other (Mac:
-                    // „die müssen gleichzeitig kommen“). `together` gives both the same share.
+                    // under a finger, but faded in by time it read as two things one after the other (Mac: they
+                    // have to arrive together). `together` gives both the same share.
                     SwiftlyProgressiveBlur(.top, mode: mode, strength: (together ? strength : strength * strength) * arrival, front: front)
                     LinearGradient(stops: SwiftlyEdgeFade.gradientStops(.top, tone: tone, underBlur: true, mode: mode),
                                    startPoint: .top, endPoint: .bottom)
@@ -1232,7 +1239,7 @@ public struct SwiftlyEdgeBlur: View {
             #endif
         }
         // **The bottom veil comes in one step** when the gate opens: animated, the bar stood brighter over the first page
-        // for the length of the spring („Der müsste einfach instant da sein“).
+        // for the length of the spring (it has to be there at once).
         .transaction { $0.animation = nil }
         .frame(height: SwiftlyEdgeFade.height(.bottom))
         // Dropped a little below the bar's top (the opaque bottom just runs off the screen edge).

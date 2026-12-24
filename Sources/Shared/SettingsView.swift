@@ -156,7 +156,7 @@ struct SettingsView: View {
             SwiftlyRow(.value, symbol: "externaldrive.connected.to.line.below",
                       title: Text(verbatim: model.serverName ?? "Server"),
                       value: model.serverVersion ?? "?")
-            SwiftlyRow(.action, symbol: "wifi", title: Text("Verbindung prüfen"),
+            SwiftlyRow(.action, symbol: "wifi", title: feed.title("verbindungPruefen"),
                       under: feed.row("verbindungPruefen")?.under.map { Text(verbatim: $0) },
                       value: checkValue,
                       action: trigger)
@@ -171,7 +171,7 @@ struct SettingsView: View {
             // Seerr signs in with the media server's user name and password; not every kind
             // has that (`ServerCapability.seerr`).
             if feed.row("seerr") != nil {
-                NavigationLink(value: SeerrRoute()) {
+                PlacePushLink(value: SeerrRoute()) {
                     linkRow("seerr")
                 }
                 .buttonStyle(Theme.PressRow())
@@ -207,18 +207,18 @@ struct SettingsView: View {
     /// replaces the version line (Moment... then reachable or the error). Seerr follows with its state.
     private var serverCard: some View {
         SettingGroup(title: "Server") {
-            Button { if feed.row("verbindungPruefen")?.enabled ?? true { feed.checkServer(model) } } label: {
+            PlaceButton { if feed.row("verbindungPruefen")?.enabled ?? true { feed.checkServer(model) } } label: {
                 SwiftlyRow(.action, symbol: "server.rack", title: Text(verbatim: model.serverName ?? "Server"),
                            under: Text(verbatim: checkLine), trailingSymbol: "arrow.clockwise")
             }
             .buttonStyle(Theme.PressRow())
-            .accessibilityHint(Text("Verbindung prüfen"))
+            .accessibilityHint(feed.title("verbindungPruefen"))
             // "Verbindung: 38 ms · Swiftly/Jellyfin", plainly, without a comparison.
             SwiftlyRow(.value, symbol: "speedometer", title: Text("Verbindung"),
                       value: connectionMs.map { "\($0) ms · \(model.session?.serverKindName ?? "")" } ?? "…")
                 .task { await measureConnection() }
             if feed.row("seerr") != nil {
-                NavigationLink(value: SeerrRoute()) { linkRow("seerr") }
+                PlacePushLink(value: SeerrRoute()) { linkRow("seerr") }
                     .buttonStyle(Theme.PressRow())
             }
         }
@@ -251,14 +251,18 @@ struct SettingsView: View {
         }
     }
 
+    #if DEBUG
+    /// Proof hook: `-SwiftlyLiveAdvanced` shows the fold open (the Mac, where a script cannot click).
+    @State private var advancedOpen = ProcessInfo.processInfo.arguments.contains("-SwiftlyLiveAdvanced")
+    #else
     @State private var advancedOpen = false
+    #endif
 
     /// "Erweitert": what hardly anyone needs, folded away (own headers, delete lock).
     private var advanced: some View {
         CardView {
-            Button { withAnimation(Theme.reveal) { advancedOpen.toggle() } } label: {
+            PlaceButton { withAnimation(Theme.reveal) { advancedOpen.toggle() } } label: {
                 SwiftlyRow(.action, symbol: "slider.horizontal.3", title: Text("Erweitert"),
-                           under: Text("Netzwerk, Header, Löschen"),
                            trailingSymbol: advancedOpen ? "chevron.up" : "chevron.down")
             }
             .buttonStyle(Theme.PressRow())

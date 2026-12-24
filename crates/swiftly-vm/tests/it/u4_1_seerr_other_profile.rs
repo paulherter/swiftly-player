@@ -63,6 +63,7 @@ fn account(user: &str) -> AccountRef {
         device_id: "device-1".into(),
         plex_machine_id: None,
         plex_account_token: None,
+        plex_is_local: None,
     }
 }
 

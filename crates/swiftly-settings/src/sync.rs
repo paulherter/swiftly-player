@@ -93,6 +93,25 @@ pub fn profile_names(per_server: bool) -> Vec<&'static str> {
         .collect()
 }
 
+/// Entries that were one value for the whole device (or server) up to 1.1.1 and belong to the profile now. A profile without
+/// a value of its own starts with that old value, never with the default: a lock against deleting must not fall with an
+/// update. Never add a key here that was born profile-owned.
+pub const FORMERLY_SHARED: [&str; 8] = [
+    "loeschenSperren",
+    "technikschild",
+    "leereSerienAusblenden",
+    "gesehenVonAn",
+    "utJeTitel",
+    "tonJeTitel",
+    "startReihenfolge",
+    "seerrArrivalDismissed",
+];
+
+/// Entries that say how a profile reaches another service: the addresses carry the person's own gateway headers. The device
+/// never copies them to another profile, not even after an update; the sessions themselves are not in [`ENTRIES`] at all.
+/// Add every new key of this kind here.
+pub const NEVER_INHERITED: [&str; 3] = ["seerrServer", "seerrModus", "droppedneedleServer"];
+
 /// The synced name of the closed Seerr arrival banners (request ids as text).
 pub const DISMISSED_NAME: &str = "seerrArrivalDismissed";
 /// Entries that take the server's value on a device that holds none of its own, whoever is newer.
@@ -115,7 +134,7 @@ pub fn union_dismissed(local: &[String], remote: &[String]) -> Vec<String> {
 /// The synced settings, in the order of `SettingsSync.entries` (`SettingsSync.swift:59-79`).
 /// **Per user and independent of the device, nothing else:** Wi-Fi only, volume, fill screen,
 /// buffer, counters, debug and everything about downloads stay on the device.
-pub const ENTRIES: [Entry; 51] = [
+pub const ENTRIES: [Entry; 52] = [
     e("tonSprache", Kind::Text, false),
     e("utSprache", Kind::Text, false),
     e("utAuto", Kind::Bool, false),
@@ -137,6 +156,7 @@ pub const ENTRIES: [Entry; 51] = [
     e("startGenres", Kind::List, false),
     e("startBibliotheken", Kind::Json, true),
     e("seerrServer", Kind::Json, true),
+    e("seerrModus", Kind::Text, true),
     e("droppedneedleServer", Kind::Json, true),
     // Music (new in Rust): per user, independent of the device.
     e("playback.loudness_levelling", Kind::Bool, false),

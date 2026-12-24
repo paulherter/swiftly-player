@@ -9,10 +9,59 @@ the key, and here the key *is* the German wording.
 """
 import json, pathlib, re, subprocess, sys
 
+
+def translated(text):
+    """Whether one language of an entry is fully there: a plain text, or **every** plural (or device) form of it.
+
+    An entry has either `stringUnit` or `variations`. One open form is enough to be open, and so is a `variations`
+    block without any form: the user with that number would read the German key.
+    """
+    if not text:
+        return False
+    if "variations" in text:
+        forms = [form for kind in text["variations"].values() for form in kind.values()]
+        return bool(forms) and all(translated(form) for form in forms)
+    unit = text.get("stringUnit", {})
+    return unit.get("state") == "translated" and bool(unit.get("value"))
+
+
+def self_test():
+    """`catalog-check.py --self-test`: the forms `translated` must accept and, above all, the ones it must report."""
+    done = {"stringUnit": {"state": "translated", "value": "x"}}
+    fresh = {"stringUnit": {"state": "new", "value": "x"}}
+    empty = {"stringUnit": {"state": "translated", "value": ""}}
+    cases = [
+        ("plain text", done, True),
+        ("plain text, untranslated", fresh, False),
+        ("plain text, empty", empty, False),
+        ("no English at all", None, False),
+        ("neither text nor forms", {}, False),
+        ("every plural form", {"variations": {"plural": {"one": done, "other": done}}}, True),
+        ("one plural form open", {"variations": {"plural": {"one": done, "other": fresh}}}, False),
+        ("one plural form empty", {"variations": {"plural": {"one": empty, "other": done}}}, False),
+        ("a plural form without text", {"variations": {"plural": {"one": {}, "other": done}}}, False),
+        ("no plural form", {"variations": {"plural": {}}}, False),
+        ("no variation", {"variations": {}}, False),
+        ("plural inside a device form, one open",
+         {"variations": {"device": {"iphone": {"variations": {"plural": {"other": fresh}}}, "other": done}}}, False),
+    ]
+    wrong = [name for name, text, expected in cases if translated(text) != expected]
+    for name in wrong:
+        print(f"  Selbsttest falsch: {name}")
+    print(f"Katalog-Selbsttest{'':15}{'ok' if not wrong else f'{len(wrong)} falsch'} ({len(cases)} Faelle)")
+    return 1 if wrong else 0
+
+
+if "--self-test" in sys.argv:
+    sys.exit(self_test())
+
 root = pathlib.Path(__file__).resolve().parent.parent
 catalog = json.loads((root / "Sources/Shared/Localizable.xcstrings").read_text())["strings"]
 # The direct-only texts (supporter key, website) live in their own file: store builds must not compile them.
 catalog.update(json.loads((root / "crates/swiftly-l10n/direct-only.xcstrings").read_text())["strings"])
+# Connecting devices: a string table of its own, looked up with `table: "Share"`.
+share_table = json.loads((root / "Sources/Shared/Share.xcstrings").read_text())["strings"]
+catalog.update(share_table)
 
 # The places where a label appears as a literal word in the code.
 # **Extended twice, each time because strings would otherwise slip through.**
@@ -101,8 +150,7 @@ for distance in files:
         if entry is None:
             missing.add((distance, hit))
             continue
-        english = entry.get("localizations", {}).get("en", {}).get("stringUnit", {})
-        if english.get("state") != "translated":
+        if not translated(entry.get("localizations", {}).get("en")):
             raw.add((distance, hit))
 
 # **Labels with an interpolated value.**
@@ -150,15 +198,7 @@ for distance in files:
 for key, entry in catalog.items():
     if not entry.get("shouldTranslate", True):
         continue
-    en = entry.get("localizations", {}).get("en")
-    if en is None:
-        raw.add(("Katalog", key))
-        continue
-    if "variations" in en:
-        for form in en["variations"].get("plural", {}).values():
-            if form.get("stringUnit", {}).get("state") != "translated":
-                raw.add(("Katalog", key))
-    elif en.get("stringUnit", {}).get("state") != "translated":
+    if not translated(entry.get("localizations", {}).get("en")):
         raw.add(("Katalog", key))
 
 # The Android tables are generated from the catalog and committed: a key added to the catalog and never regenerated
@@ -171,6 +211,16 @@ with tempfile.TemporaryDirectory() as tmp:
         committed = root / "Android/shared/src/main/assets/texts" / fresh.name
         if not committed.exists() or committed.read_text(encoding="utf-8") != fresh.read_text(encoding="utf-8"):
             stale.add(("Android-Texte", f"{fresh.name} ist veraltet: python3 Werkzeuge/texts-to-android.py"))
+
+# **The right table.** A text of the table "Share" looked up without it (or the other way round) shows its German key everywhere.
+lookup = re.compile(r'(?:String\(localized:|Text\()\s*"((?:[^"\\]|\\\((?:[^()]|\([^()]*\))*\))+)"\s*(,\s*(?:table|tableName):\s*"Share")?')
+for distance in files:
+    if not distance.endswith(".swift"):
+        continue
+    for text, own_table in lookup.findall((root / distance).read_text()):
+        shape = {loch.sub(sentence, text) for sentence in ("%@", "%lld")}
+        if bool(own_table) != bool(shape & set(share_table)):
+            missing.add((distance, f"falsche Tabelle: {text}"))
 
 for name, amount in (("nicht im Katalog", missing), ("ohne englische Fassung", raw), ("nicht erzeugt", stale)):
     for distance, text in sorted(amount):

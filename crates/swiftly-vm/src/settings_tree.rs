@@ -506,6 +506,8 @@ pub struct TreeInput {
     pub disk_total_bytes: i64,
     /// Two or more servers are signed in: pages carry the server's name.
     pub several_servers: bool,
+    /// The names of the libraries and collections chosen for Home (`home_rows::known_names`); the view model fills it.
+    pub home_names: Vec<swiftly_library::start_libraries::StartLibrary>,
 }
 
 impl Default for TreeInput {
@@ -532,6 +534,7 @@ impl Default for TreeInput {
             seerr: None,
             disk_total_bytes: 0,
             several_servers: false,
+            home_names: Vec::new(),
         }
     }
 }
@@ -837,7 +840,7 @@ impl<S: KeyValueStore> Builder<'_, S> {
         if i.layout == ProfileLayout::New {
             return self.profile_new(downloads_on);
         }
-        let top = i.live_tv && self.s.get(&keys::LIVE_AKTIV) && downloads_on;
+        let top = self.live_on() && downloads_on;
         let mut sections = Vec::new();
 
         if top {
@@ -967,7 +970,7 @@ impl<S: KeyValueStore> Builder<'_, S> {
         // Live TV takes the Downloads tab's slot on the narrow bar: the list opens from a row right under the account card, on
         // the phone and in the tablet's profile column alike (the tablet sidebar has no Downloads entry). The running count
         // stands as badge and line under the title; with nothing loading the value is the stored size.
-        if i.live_tv && self.s.get(&keys::LIVE_AKTIV) && downloads_on {
+        if self.live_on() && downloads_on {
             let running = i.downloads_running.filter(|n| *n > 0);
             let mut r = self.link(PageId::Downloads, "Downloads", None);
             r.control = RowControl::Link {
@@ -990,7 +993,7 @@ impl<S: KeyValueStore> Builder<'_, S> {
 
         let mut features = self.features_section();
         if ShowsOn::for_seerr(i.kind, c.capabilities).includes(c.platform) {
-            let value = c.seerr_connected.then(|| self.t.t("Verbunden"));
+            let value = c.seerr_connected.then(|| self.t.t("Angemeldet"));
             features
                 .rows
                 .push(self.link(PageId::Seerr, "Anfragen (Bereich)", value));
@@ -1079,11 +1082,22 @@ impl<S: KeyValueStore> Builder<'_, S> {
 
     // ---- Home ----
 
+    /// The server offers Live TV and it is switched on (`liveAktiv`).
+    fn live_on(&self) -> bool {
+        self.i.live_tv && self.s.get(&keys::LIVE_AKTIV)
+    }
+
     fn home_items(&self) -> Vec<ReorderItem> {
         use crate::home_rows::HomeRowKind;
         self.scope_profile();
         let c = &self.i.ctx;
-        let view = crate::home_rows::view(self.s, &c.server, c.seerr_connected, c.home_form());
+        let view = crate::home_rows::view_with_libraries(
+            self.s,
+            &c.server,
+            c.seerr_connected,
+            c.home_form(),
+            &self.i.home_names,
+        );
         let scope = swiftly_library::LibraryScope::from_off(&c.libraries, &self.libraries_off());
         let genres = view.genres.clone();
         view.rows
@@ -1101,7 +1115,8 @@ impl<S: KeyValueStore> Builder<'_, S> {
                     on,
                     removable: false,
                 }),
-                HomeRowKind::Live { on } => Some(ReorderItem {
+                // Only where the Start page can show it: the page draws no such row without Live TV, so it does not count.
+                HomeRowKind::Live { on } => self.live_on().then_some(ReorderItem {
                     id: e.id,
                     title: self.t.t("Läuft gerade"),
                     on,
@@ -1115,12 +1130,17 @@ impl<S: KeyValueStore> Builder<'_, S> {
                 }),
             })
             // The chosen genres come after the rows, each removable (`HomeEdit::RemoveGenre`).
-            .chain(genres.into_iter().map(|g| ReorderItem {
-                id: format!("genre:{g}"),
-                title: g,
-                on: true,
-                removable: true,
-            }))
+            .chain(
+                genres
+                    .into_iter()
+                    .filter(|g| !g.trim().is_empty())
+                    .map(|g| ReorderItem {
+                        id: format!("genre:{g}"),
+                        title: g,
+                        on: true,
+                        removable: true,
+                    }),
+            )
             .collect()
     }
 
@@ -1216,18 +1236,11 @@ impl<S: KeyValueStore> Builder<'_, S> {
                 "Neuzugänge trennen",
                 self.s.get(&keys::NEU_GETRENNT),
             ),
-            {
-                let mut one = self.switch(
-                    "weiterschauenEineReihe",
-                    "Weiterschauen und Nächste Folge in einer Reihe",
-                    self.s.get(&keys::WEITERSCHAUEN_EINE_REIHE),
-                );
-                one.under = Some(
-                    self.t
-                        .t("Erst, was du angefangen hast, dann die nächste Folge anderer Serien"),
-                );
-                one
-            },
+            self.switch(
+                "weiterschauenEineReihe",
+                "Weiterschauen und Nächste Folge in einer Reihe",
+                self.s.get(&keys::WEITERSCHAUEN_EINE_REIHE),
+            ),
             {
                 // Not on a TV: there the genres are always their own rows.
                 let mut form = self.choice(
@@ -1447,7 +1460,16 @@ impl<S: KeyValueStore> Builder<'_, S> {
             "Sprungweite",
             SkipPair::options_with(skip)
                 .into_iter()
-                .map(|p| Self::opt(p.value(), format!("{} / {} s", p.back, p.forward)))
+                .map(|p| {
+                    Self::opt(
+                        p.value(),
+                        format!(
+                            "{} / {}",
+                            p.back,
+                            self.t.t_args("%lld s", &[Arg::Int(p.forward)])
+                        ),
+                    )
+                })
                 .collect(),
             &skip.value(),
         );
@@ -1468,18 +1490,13 @@ impl<S: KeyValueStore> Builder<'_, S> {
                     self.s.get(&keys::TECHNIKSCHILD),
                 );
                 r.shows_on = ShowsOn::NOT_TV;
-                r.under = Some(self.t.t("Zeigt Format und Bitrate"));
                 r
             },
-            {
-                let mut r = self.switch(
-                    "endzeitImPlayer",
-                    "Endzeit im Player",
-                    self.s.get(&keys::ENDZEIT_IM_PLAYER),
-                );
-                r.under = Some(self.t.t("Zeigt, wann der Titel endet"));
-                r
-            },
+            self.switch(
+                "endzeitImPlayer",
+                "Endzeit im Player",
+                self.s.get(&keys::ENDZEIT_IM_PLAYER),
+            ),
         ];
         // Remove the phone-only row by its key, not by position: `drain(0..2)` once covered "Querformat sperren" plus the
         // upright row; after that row moved, it removed "Technische Daten" on iPad, Mac and desktop too.
@@ -1514,27 +1531,16 @@ impl<S: KeyValueStore> Builder<'_, S> {
                     "Ablauf",
                     vec![
                         self.switch("naechsteAuto", "Nächste Folge automatisch", next_auto),
-                        {
-                            let mut r = self.switch(
-                                "introAbspannAuto",
-                                "Intro und Abspann überspringen",
-                                self.s.get(&keys::INTRO_ABSPANN_AUTO),
-                            );
-                            r.under = Some(self.t.t("Auch Werbung, wenn der Server sie kennt"));
-                            r
-                        },
-                        {
-                            let mut r = self.switch(
-                                "naechsteKnopfAus",
-                                "Nächste-Folge-Knopf ausblenden",
-                                self.s.get(&keys::NAECHSTE_KNOPF_AUS),
-                            );
-                            r.under = Some(
-                                self.t
-                                    .t("Automatisch weiter bleibt, wie du es eingestellt hast"),
-                            );
-                            r
-                        },
+                        self.switch(
+                            "introAbspannAuto",
+                            "Intro und Abspann überspringen",
+                            self.s.get(&keys::INTRO_ABSPANN_AUTO),
+                        ),
+                        self.switch(
+                            "naechsteKnopfAus",
+                            "Nächste-Folge-Knopf ausblenden",
+                            self.s.get(&keys::NAECHSTE_KNOPF_AUS),
+                        ),
                         skip_row,
                     ],
                 ),
@@ -1645,21 +1651,16 @@ impl<S: KeyValueStore> Builder<'_, S> {
 
     fn tiles(&self) -> Page {
         let c = &self.i.ctx;
-        let mut logo = self.switch(
+        let logo = self.switch(
             "titelAlsLogo",
             "Titel als Logo",
             self.s.get(&keys::TITEL_ALS_LOGO),
         );
-        logo.shows_on = ShowsOn {
-            desktop: false,
-            ..ShowsOn::ALL
-        };
-        let mut watchers = self.switch(
+        let watchers = self.switch(
             "gesehenVonAn",
             "Gesehen von",
             self.s.get(&keys::GESEHEN_VON_AN),
         );
-        watchers.under = Some(self.t.t("Wer es auf deinem Server schon gesehen hat"));
         let mut look = self.row(
             "look",
             "Dein Look",
@@ -1698,10 +1699,6 @@ impl<S: KeyValueStore> Builder<'_, S> {
             "Fehlende Folgen zeigen",
             self.s.get(&keys::FEHLENDE_FOLGEN_AN),
         );
-        missing.under = Some(
-            self.t
-                .t("Folgen, die der Server kennt, die aber nicht da sind, bleiben ausgegraut"),
-        );
         // Plex lists no placeholders, so the row is only there for the Jellyfin wire (Jellyfin and Emby).
         missing.shows_on = if self.i.kind.is_jellyfin_wire() {
             ShowsOn::ALL
@@ -1709,14 +1706,10 @@ impl<S: KeyValueStore> Builder<'_, S> {
             ShowsOn::NONE
         };
         lists.push(missing);
-        let mut episode_image = self.switch(
+        let episode_image = self.switch(
             "folgenbildInListen",
             "Folgenbild in Listen",
             self.s.get(&keys::FOLGENBILD_IN_LISTEN),
-        );
-        episode_image.under = Some(
-            self.t
-                .t("Folgen zeigen ihr eigenes Bild statt des Serienposters"),
         );
         lists.push(episode_image);
         lists.push(self.switch(
@@ -1739,22 +1732,17 @@ impl<S: KeyValueStore> Builder<'_, S> {
     /// only arranges the rows of the areas that are on.
     fn features_section(&self) -> Section {
         let c = &self.i.ctx;
-        let mut live = self.switch(
-            "liveAktiv",
-            "Live TV (Beta)",
-            self.i.live_tv && self.s.get(&keys::LIVE_AKTIV),
-        );
+        let mut live = self.switch("liveAktiv", "Live TV (Beta)", self.live_on());
         if !self.i.live_tv {
             live.enabled = false;
             live.under = Some(self.t.t("Dieser Server hat kein Live TV."));
         }
         let mut rows = vec![live];
         if c.capabilities.downloads && c.platform != Platform::Tv {
-            let mut d = self.switch("downloadsAn", "Downloads", self.s.get(&keys::DOWNLOADS_AN));
-            d.under = Some(self.t.t("Titel offline schauen"));
-            // First in the group: the one switch most people look for (B23, "Download-Einstellung sichtbarer").
-            rows.insert(0, d);
+            let d = self.switch("downloadsAn", "Downloads", self.s.get(&keys::DOWNLOADS_AN));
+            rows.push(d);
         }
+        crate::settings_vm::sort_features(&mut rows, |r| &r.key);
         self.section("Funktionen", rows)
     }
 
@@ -1858,7 +1846,8 @@ impl<S: KeyValueStore> Builder<'_, S> {
                 (SyncFooter::Running, _) => Some(self.t.t("Moment…")),
                 (SyncFooter::Idle(Some(age)), _) if i.kind != ServerKind::Plex && sync_on => {
                     Some(self.t.t_args(
-                        "Auf deinem Server gespeichert. Zuletzt abgeglichen: %@",
+                        // Only the age ("Zuletzt abgeglichen: vor 2 Min."): the longer "Auf deinem Server gespeichert. …" sentence is gone.
+                        "Zuletzt abgeglichen: %@",
                         &[Arg::Str(age.clone())],
                     ))
                 }
@@ -1881,20 +1870,11 @@ impl<S: KeyValueStore> Builder<'_, S> {
         let mut seerr = self.link(
             PageId::Seerr,
             "Seerr",
-            c.seerr_connected.then(|| self.t.t("Verbunden")),
+            c.seerr_connected.then(|| self.t.t("Angemeldet")),
         );
-        seerr.under = Some(self.t.t("Anfragen, was noch nicht da ist"));
         seerr.shows_on = ShowsOn::for_seerr(i.kind, c.capabilities);
         more.push(seerr);
-        let mut advanced = self.link(PageId::Advanced, "Erweitert", None);
-        // What lies behind it: the network and header rows everywhere, deletion locks on Jellyfin, Discord on the desktop.
-        let desktop = c.server_rows && c.discord_presence;
-        advanced.under = Some(self.t.t(match (i.kind.is_jellyfin_wire(), desktop) {
-            (true, true) => "Netzwerk, Header, Löschen, Discord",
-            (true, false) => "Netzwerk, Header, Löschen",
-            (false, true) => "Netzwerk, Header, Discord",
-            (false, false) => "Netzwerk, Header",
-        }));
+        let advanced = self.link(PageId::Advanced, "Erweitert", None);
         more.push(advanced);
         sections.push(self.section("", more));
         self.page(PageId::ServerSync, "Server und Abgleich", sections)
@@ -1902,7 +1882,7 @@ impl<S: KeyValueStore> Builder<'_, S> {
 
     fn advanced(&self) -> Page {
         let c = &self.i.ctx;
-        let mut headers = self.link(
+        let headers = self.link(
             PageId::Headers,
             "Eigene Header",
             Some(if c.own_headers > 0 {
@@ -1911,7 +1891,6 @@ impl<S: KeyValueStore> Builder<'_, S> {
                 self.t.t("Keine")
             }),
         );
-        headers.under = Some(self.t.t("Für einen Dienst vor dem Server"));
         let mut lock = self.switch(
             "loeschenSperren",
             "Löschen vom Server sperren",
@@ -2013,18 +1992,11 @@ impl<S: KeyValueStore> Builder<'_, S> {
         if c.seerr_connected {
             sections.push(self.section(
                 "",
-                vec![{
-                    let mut r = self.switch(
-                        "seerrArrivalHint",
-                        "Ankunft-Hinweise",
-                        self.s.get(&keys::SEERR_ARRIVAL_HINT),
-                    );
-                    r.under = Some(
-                        self.t
-                            .t("Zeigt auf Start, wenn ein angefragter Titel da ist."),
-                    );
-                    r
-                }],
+                vec![self.switch(
+                    "seerrArrivalHint",
+                    "Ankunft-Hinweise",
+                    self.s.get(&keys::SEERR_ARRIVAL_HINT),
+                )],
             ));
             let mut off = self.action(
                 "seerrTrennen",

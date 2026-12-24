@@ -18,6 +18,12 @@ object JsonParity {
         "$.aehnliche[].row_key", "$.darsteller[].row_key", "$.extras[].row_key", "$.fassungen[].standard", "$.kopf",
         "$.reihen[].kacheln[].row_key", "$.reihen[].kennung", "$.restzeit", "$.idle", "$.tickMs", "$.staffeln[].nummer", "$.staffelpfeil",
         "$.stand.kopf", "$.stand.restzeit", "$.titel[].row_key", "$.zustand", "$[].kopf", "$[].row_key", "$[].titel[].row_key",
+        // December: the hold-menu line of a tile (1319de705), the Continue Watching line, the runtime of a stream without a length
+        // (dfd2deeee), the TMDB id and share link of a title page (f8fa7c449), the number of seasons (9a3bd5ddf).
+        "$.aehnliche[].menuezeile", "$.titel[].menuezeile", "$[].menuezeile", "$[].titel[].menuezeile", "$.reihen[].kacheln[].menuezeile",
+        "$.reihen[].kacheln[].weiterschauenzeile", "$.dauer", "$.tmdb", "$.teilenLink", "$.staffelzahl",
+        // "Gesehen von": the episode counts and the core's finished text.
+        "$[].watchedCount", "$[].totalCount", "$[].progressText",
     )
 
     fun diff(old: String, new: String): String? = diff(parse(old).also(::dropZeroMinutes), parse(new), "$")
@@ -108,7 +114,7 @@ object JsonParity {
      * Next Up episode of the same series (one card per series). The old answer's tile `droppedId` must be gone from the new first
      * row, the "Nächste Folge" row must carry a tile of the same series (same tile name), and the rest of the page is compared as usual.
      * One more intended change is applied to the old answer: its `restzeit` is the untranslated German catalogue key ("Noch 80 Min.", the old
-     * Swift test run found no English entry); the core now localizes it and words more than an hour as hours and minutes ("1 hr 20 min left" for "en", "Noch 1 Std. 20 Min." for "de").
+     * Swift test run found no English entry); the core now localizes it and words more than an hour as hours and minutes ("1 h 20 min left" for "en", "Noch 1 Std. 20 Min." for "de").
      */
     fun diffContinueYieldsToNextUp(old: String, new: String, droppedId: String): String? {
         val a = JSONObject(old.trim())
@@ -135,8 +141,8 @@ object JsonParity {
                 val t = ts.getJSONObject(i)
                 germanRest.find(t.optString("restzeit"))?.let {
                     val total = it.groupValues[1].toInt(); val h = total / 60; val m = total % 60
-                    // The core words more than an hour as hours and minutes ("1 hr 20 min left", "2 hr left").
-                    t.put("restzeit", if (h == 0) "$m min left" else if (m == 0) "$h hr left" else "$h hr $m min left")
+                    // The core words more than an hour as hours and minutes ("1 h 20 min left", "2 h left").
+                    t.put("restzeit", if (h == 0) "$m min left" else if (m == 0) "$h h left" else "$h h $m min left")
                 }
             }
         }

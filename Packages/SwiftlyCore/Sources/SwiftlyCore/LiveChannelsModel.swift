@@ -51,7 +51,8 @@ public final class LiveChannelsModel {
     public func lastChannel() -> LiveChannelCard? { vm.lastChannel() }
 
     private func send(_ intent: LiveChannelsIntent) {
-        for effect in vm.send(intent: intent) { onEffect?(effect) }
+        vm.send(intent: intent)
+        for effect in vm.takeEffects() { onEffect?(effect) }
     }
 
     public func observe() async {

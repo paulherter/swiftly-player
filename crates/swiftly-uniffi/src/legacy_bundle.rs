@@ -20,7 +20,7 @@ fn kind_raw(kind: ServerKind) -> &'static str {
 }
 
 /// `readBundles`: the object of parts, or the Jellyfin bundle as it was stored before kinds existed.
-fn read(raw: &str) -> ServerBundles {
+pub(crate) fn read(raw: &str) -> ServerBundles {
     if raw.is_empty() {
         return ServerBundles::default();
     }
@@ -247,8 +247,7 @@ pub fn legacy_bundle_overview(bundle: String) -> String {
     let mut cards = Vec::new();
     for kind in all.kinds() {
         let Some(b) = all.bundle(kind) else { continue };
-        for url in b.servers() {
-            let accounts = b.accounts_on(&url);
+        for (url, accounts) in b.by_server() {
             let host = accounts
                 .first()
                 .and_then(|a| a.plex.as_ref().map(|p| p.server_name.clone()))
@@ -379,6 +378,33 @@ mod tests {
         // u2 was checked and is still in use: it goes, u1 takes over.
         let rest = legacy_bundle_sign_out_revoked(both, "http://a.test:8096|u2".into()).unwrap();
         assert_eq!(legacy_bundle_active_id(rest), "http://a.test:8096|u1");
+    }
+
+    /// Two profiles of one Plex server, one stored at home, the other outside: one card with both, each at its own address.
+    /// Red: `perl -pi -e 's/in b\.by_server\(\)/in b.servers().into_iter().map(|u| (u.clone(), b.accounts_on(\&u)))/'
+    /// crates/swiftly-uniffi/src/legacy_bundle.rs`.
+    #[test]
+    fn both_profiles_of_a_plex_server_are_in_its_card_at_different_addresses() {
+        const HOME: &str = "http://192.168.1.5:32400";
+        const AWAY: &str = "https://84-1-2-3.abc.plex.direct:32400";
+        let block = r#","kind":"plex","plex":{"machineIdentifier":"M1","serverName":"Home","accountToken":"made-up"}"#;
+        let first = legacy_bundle_record(s("u1", HOME, block), String::new());
+        let both = legacy_bundle_record(s("u2", AWAY, block), first);
+        let cards: Value = serde_json::from_str(&legacy_bundle_overview(both.clone())).unwrap();
+        assert_eq!(cards.as_array().unwrap().len(), 1, "{cards}");
+        let ids: Vec<_> = cards[0]["konten"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| &a["kennung"])
+            .collect();
+        assert_eq!(ids, ["plex:M1|u1", "plex:M1|u2"]);
+        assert_eq!(cards[0]["aktiv"], true);
+        for (id, at) in [("plex:M1|u1", HOME), ("plex:M1|u2", AWAY)] {
+            let used = legacy_bundle_active(legacy_bundle_switch(both.clone(), id.into()));
+            let used: Value = serde_json::from_str(&used).unwrap();
+            assert_eq!(used["serverURL"], at);
+        }
     }
 
     #[test]

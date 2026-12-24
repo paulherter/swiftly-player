@@ -31,10 +31,11 @@ final class TVLogLink {
         self.listener = listener
         let limit = Int(model.maxRequest())
         let queue = self.queue
-        listener.newConnectionHandler = { connection in
+        // Network calls both handlers on `queue`: without `@Sendable` they belong to the main actor and Swift 6 traps there.
+        listener.newConnectionHandler = { @Sendable connection in
             Self.serve(connection, model: model, limit: limit, queue: queue)
         }
-        listener.stateUpdateHandler = { [weak self] state in
+        listener.stateUpdateHandler = { @Sendable [weak self] state in
             Task { @MainActor in
                 guard let self, self.listener === listener else { return }
                 switch state {

@@ -22,6 +22,8 @@
 //! port), every header except `Accept`, `Content-Type` and `User-Agent` is dropped, so the
 //! token and the user's own gateway headers (`Authorization`, `CF-Access-*`) never leave the
 //! server they were meant for. A PATCH is never followed: the 3xx answer is the result (as on iOS and Android).
+//! A request that was sent with content never moves from https to http, whatever the status: the 3xx answer is the
+//! result there, too (the same rule on iOS and Android).
 
 use std::error::Error as StdError;
 use std::io;
@@ -226,6 +228,7 @@ impl ReqwestTransport {
     /// Sends the request and follows redirects; the body of the final answer is left unread.
     async fn open(&self, request: HttpRequest) -> Result<Opened, ErrorKind> {
         let mut current = request;
+        let with_content = current.body.is_some();
         for _ in 0..=MAX_REDIRECTS {
             let mut builder = self
                 .client_for(&current.url, current.timeout.is_some())
@@ -239,7 +242,16 @@ impl ReqwestTransport {
             if let Some(t) = current.timeout {
                 builder = builder.timeout(t);
             }
-            let response = builder.send().await.map_err(map_error)?;
+            // Name and port: two servers on one machine are two.
+            let host = &current.url[url::Position::BeforeHost..url::Position::AfterPort];
+            let response = builder
+                .send()
+                .await
+                .map_err(map_error)
+                .inspect_err(|e| crate::reach().failed(host, e))?;
+            if let Some(peer) = response.remote_addr() {
+                crate::reach().answered(host, peer);
+            }
             let status = response.status().as_u16();
             let headers: Vec<(String, String)> = response
                 .headers()
@@ -255,8 +267,13 @@ impl ReqwestTransport {
             let changes_method = matches!(status, 301..=303) && current.method != Method::Get;
             // A PATCH is never followed (iOS and Android hand the 3xx back too): the answer is the result.
             let is_redirect = matches!(status, 301 | 302 | 303 | 307 | 308);
-            if (current.keep_method && changes_method)
-                || (current.method == Method::Patch && is_redirect)
+            // Content sent over https stays there.
+            let leaves_https = current.url.scheme() == "https"
+                && location.as_ref().is_some_and(|l| l.scheme() == "http");
+            if (current.no_redirects && is_redirect)
+                || (current.keep_method && changes_method)
+                || (is_redirect
+                    && (current.method == Method::Patch || (with_content && leaves_https)))
             {
                 // fall through to the answer below
             } else if let (true, Some(next)) =

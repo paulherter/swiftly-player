@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures_util::FutureExt;
 use futures_util::future::join3;
+use swiftly_downloads::{DownloadItem, DownloadRules};
 use swiftly_images::ImageSelection;
 use swiftly_jellyfin::Watcher;
 use swiftly_l10n::Arg;
@@ -36,7 +37,7 @@ use crate::detail_more::{
 };
 use crate::home::Client;
 use crate::host::Host;
-use crate::load_state::{FailKind, Load, LoadFailure};
+use crate::load_state::{Load, LoadFailure, server_silent};
 use crate::parts::{ImageKind, ImageRef, Tile};
 use crate::plex::Plex;
 use crate::tile::{Words, keyed_tiles};
@@ -332,6 +333,10 @@ pub struct MorePart {
     pub similar_loads: bool,
     /// The similar fetch failed and nothing is shown.
     pub similar_failed: bool,
+    /// Something the page needs is missing because the server did not answer
+    /// ([`crate::load_state::server_silent`]): the host sends `Load` again by itself, at the pace of
+    /// `server_retry_after`, while this holds. Never set after a refusal: then only the retry button asks.
+    pub waits_for_server: bool,
 }
 
 /// What the view asks for. Never blocks.
@@ -418,20 +423,32 @@ struct Live<T: HttpTransport + 'static> {
     /// A Plex account: the page asks Plex for seasons, episodes and lists.
     plex: Option<Arc<Plex<T>>>,
     state: Option<Item>,
+    /// The downloaded episode the main button takes while the server names none (`DownloadRules::next_episode`).
+    here: Option<Item>,
+    /// The finished downloads of the series in play order, each with this device's own watch state.
+    held: Vec<Item>,
+    /// The last load reached no server at all (neither the state nor the series itself answered).
+    away: bool,
     /// A press on the main button that came before the episode (or its versions) was known: the next publish that
     /// can decide turns it into a [`SeriesEffect::Play`], once.
     queued: bool,
     state_resolved: bool,
     seasons: Vec<Item>,
+    /// Moves when a switch changes which seasons and episodes are listed: an answer asked for before is dropped.
+    rule: u64,
     seasons_disturbed: bool,
+    /// `seasons_disturbed` was silence, not an answer; the same for the state and the similar titles below.
+    seasons_silent: bool,
     selected: Option<Item>,
     /// How often the viewer picked a season in this visit; zero: the season shown is the core's own choice (the seed's
     /// or the resume rule's) and the fresh state may move it.
     picks: u64,
     /// The fresh playback state could not be read: the seed's state stays, the page says so.
     state_failed: bool,
+    state_silent: bool,
     episodes: Vec<Item>,
-    episodes_disturbed: bool,
+    /// Why the shown season has no episodes; `None` while there are some or nothing failed.
+    episodes_error: Option<ErrorKind>,
     episodes_loads: bool,
     shown: usize,
     cache: HashMap<String, Vec<Item>>,
@@ -463,6 +480,7 @@ struct Live<T: HttpTransport + 'static> {
     message: Option<String>,
     similar: Vec<Item>,
     similar_failed: bool,
+    similar_silent: bool,
     similar_loads: bool,
     extras: Vec<Item>,
     watchers: Vec<Watcher>,
@@ -533,15 +551,21 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
             client,
             plex,
             state: None,
+            here: None,
+            held: Vec::new(),
+            away: false,
             state_resolved: false,
             seasons: Vec::new(),
+            rule: 0,
             seasons_disturbed: false,
+            seasons_silent: false,
             selected: None,
             picks: 0,
             state_failed: false,
+            state_silent: false,
             queued: false,
             episodes: Vec::new(),
-            episodes_disturbed: false,
+            episodes_error: None,
             episodes_loads: true,
             shown: EPISODES_STEP,
             cache: HashMap::new(),
@@ -565,6 +589,7 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
             message: None,
             similar: Vec::new(),
             similar_failed: false,
+            similar_silent: false,
             similar_loads: true,
             extras: Vec::new(),
             watchers: Vec::new(),
@@ -625,6 +650,7 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
                 watchers: Vec::new(),
                 similar_loads: true,
                 similar_failed: false,
+                waits_for_server: false,
             }),
         };
         if let Some(shape) = shape {
@@ -675,7 +701,21 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
         }
         let vm = Self { inner };
         vm.watch_cache();
+        vm.watch_switches();
         Ok(vm)
+    }
+
+    /// "Fehlende Folgen zeigen" or "Leere Serien ausblenden" changed (F-426): both decide which seasons and episodes the server
+    /// answers with, so the page is read again; it keeps what it shows until then.
+    fn watch_switches(&self) {
+        use swiftly_model::switches::{ListSwitch, watch_lists};
+        watch_lists(Arc::downgrade(&self.inner), |inner, switch| match switch {
+            ListSwitch::MissingEpisodes | ListSwitch::HollowSeries => {
+                inner.live().rule += 1;
+                Inner::start_load(inner, false);
+            }
+            ListSwitch::EpisodeImages | ListSwitch::LandscapeCollections => {}
+        });
     }
 
     /// An event naming this title (or the polling fallback) fetches it again; a burst reloads once.
@@ -757,10 +797,7 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
     /// [`SeriesEffect::Play`] when the episode and its versions are known, so no host drops it or keeps its own.
     pub fn play_next(&self, pick: Option<&str>) -> PlayAction {
         let mut live = self.inner.live();
-        let action = match live.state.clone() {
-            Some(episode) => Self::action(&live, &episode, pick),
-            None => PlayAction::Wait,
-        };
+        let action = Self::press(&live, pick);
         if action == PlayAction::Wait && pick.is_none() {
             live.queued = true;
         }
@@ -828,6 +865,7 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
                     .chain(live.cache.values().flatten())
                     .chain(live.state.iter())
                     .chain(live.next_item.iter())
+                    .chain(live.here.iter())
                     .chain(live.seasons.iter())
                     .chain(live.selected.iter())
                     .filter(|e| e.id == id);
@@ -883,9 +921,9 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
     /// [`crate::detail::DetailVm::versions`]): empty with one version or while its versions are not known.
     pub fn versions_next(&self) -> Vec<VersionOption> {
         let live = self.inner.live();
-        live.state
-            .as_ref()
-            .map(|episode| self.versions_for(&live, episode))
+        Inner::up_next(&live)
+            .filter(|(_, file)| !file)
+            .map(|(episode, _)| self.versions_for(&live, episode))
             .unwrap_or_default()
     }
 
@@ -919,6 +957,49 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
             .iter()
             .find(|e| e.id == episode.id && e.media_sources.is_some())
             .unwrap_or(episode)
+    }
+
+    /// What this device holds of the series, for a page the server gives no episode for: the main button then names and plays
+    /// the first finished episode not yet watched ([`DownloadRules::next_episode`]). `entries` may hold other titles too; the
+    /// host hands them over again whenever they change.
+    pub fn set_downloads(&self, entries: &[DownloadItem]) {
+        let own: Vec<DownloadItem> =
+            DownloadRules::episodes_here(entries, &self.inner.series.id, None)
+                .into_iter()
+                .cloned()
+                .collect();
+        let as_held = |entry: &DownloadItem| {
+            let mut item = entry.as_item();
+            let since = entry.point_ticks.filter(|t| !entry.watched && *t > 0);
+            item.user_data = Some(swiftly_model::UserItemData {
+                played: Some(entry.watched),
+                playback_position_ticks: since,
+                ..Default::default()
+            });
+            item
+        };
+        let here = DownloadRules::next_episode(&own).map(as_held);
+        let held: Vec<Item> = own.iter().map(as_held).collect();
+        let mut live = self.inner.live();
+        if live.here != here || live.held != held {
+            live.here = here;
+            live.held = held;
+            self.inner.publish(&mut live, false);
+        }
+    }
+
+    /// The main button's press: the episode the server sees the viewer at, else the downloaded one.
+    fn press(live: &Live<T>, pick: Option<&str>) -> PlayAction {
+        match Inner::up_next(live) {
+            // The file on this device: no version to choose, nothing to ask the server for.
+            Some((episode, true)) => PlayAction::Start {
+                item_id: episode.id.clone(),
+                since: resume_from(episode).unwrap_or(0.0),
+                source_id: None,
+            },
+            Some((episode, false)) => Self::action(live, episode, pick),
+            None => PlayAction::Wait,
+        }
     }
 
     /// An episode known only from a list that carries no `MediaSources` (the next-up entry) takes its
@@ -958,7 +1039,8 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
                         && live.item_answered
                         && !live.seasons.is_empty()
                         && !live.seasons_disturbed
-                        && !live.episodes_disturbed
+                        && live.episodes_error.is_none()
+                        && !live.similar_failed
                 };
                 Inner::start_load(inner, loaded);
             }
@@ -1199,20 +1281,41 @@ impl<T: HttpTransport + 'static> Inner<T> {
     /// The shared load state of the episode list.
     fn load_of(live: &Live<T>) -> Load {
         Load::from_facts(
-            live.episodes_loads && !live.episodes_disturbed,
+            live.episodes_loads && live.episodes_error.is_none(),
             !live.episodes.is_empty(),
-            live.episodes_disturbed
-                .then_some(LoadFailure::Failed(FailKind::Server)),
+            live.episodes_error.as_ref().map(LoadFailure::from_error),
         )
+    }
+
+    /// The episode behind the main button, and whether it is the file on this device. It is the server's; once the load is over
+    /// without one, the downloaded one. With no server in reach an episode remembered from an earlier visit counts only when
+    /// its file is here and not yet watched, else the downloaded one stands in for it.
+    fn up_next(live: &Live<T>) -> Option<(&Item, bool)> {
+        let file = |item| (item, true);
+        match live.state.as_ref() {
+            Some(known) if live.away => {
+                let same = live.held.iter().find(|e| {
+                    e.id == known.id
+                        && !e.user_data.as_ref().and_then(|d| d.played).unwrap_or(false)
+                });
+                same.or(live.here.as_ref())
+                    .map(file)
+                    .or(Some((known, false)))
+            }
+            Some(known) => Some((known, false)),
+            None => live
+                .here
+                .as_ref()
+                .filter(|_| live.state_resolved && !live.loads)
+                .map(file),
+        }
     }
 
     /// Rebuilds the parts and moves the version for the ones that differ.
     fn publish(&self, live: &mut Live<T>, first: bool) {
         // A press that waited for the episode starts it now, once (the host sees it as an effect).
-        if live.queued
-            && let Some(episode) = live.state.clone()
-        {
-            let action = SeriesVm::<T>::action(live, &episode, None);
+        if live.queued {
+            let action = SeriesVm::<T>::press(live, None);
             if action != PlayAction::Wait {
                 live.queued = false;
                 live.effects.push(SeriesEffect::Play(action));
@@ -1247,7 +1350,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         };
         let load = Self::load_of(live);
         let status = match load {
-            _ if live.episodes_disturbed => EpisodesStatus::Disturbed,
+            _ if live.episodes_error.is_some() => EpisodesStatus::Disturbed,
             Load::Failed(_) | Load::Offline => EpisodesStatus::Disturbed,
             Load::Loading | Load::Idle => EpisodesStatus::Loading,
             Load::Empty if !live.seasons.is_empty() && !live.loads => EpisodesStatus::Empty,
@@ -1266,7 +1369,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             more_available: live.episodes.len() > live.shown,
         };
         let loading_label = live.loads || !live.state_resolved;
-        let state = live.state.as_ref();
+        let state = Self::up_next(live).map(|(episode, _)| episode);
         let mark = live
             .mark
             .as_ref()
@@ -1283,7 +1386,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             image: addr.as_ref().and_then(|a| {
                 header_image_waiting(
                     live.fresh.as_ref().unwrap_or(&self.series),
-                    state,
+                    live.state.as_ref(),
                     a,
                     live.item_answered,
                 )
@@ -1302,18 +1405,17 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 .or_else(|| live.fresh_facts.as_ref().and_then(|f| f.2.clone())),
             label: self.text.series_button(state, loading_label),
             label_ready: live.state_resolved && (state.is_some() || !live.loads),
-            enabled: server.is_some() && !(state.is_none() && live.state_resolved && !live.loads),
+            enabled: (server.is_some() || state.is_some())
+                && !(state.is_none() && live.state_resolved && !live.loads),
             next_episode: state.map(|s| s.id.clone()),
             remaining: state.and_then(|s| self.text.resume_slot(s)),
             progress: state.and_then(progress),
             watched: live.watched,
             favorite: live.watchlist == WatchlistState::On,
             watchlist: live.watchlist,
-            favorite_caption: self.text.key(if live.watchlist == WatchlistState::On {
-                "Gemerkt"
-            } else {
-                "Merken"
-            }),
+            favorite_caption: self
+                .text
+                .watchlist_caption(live.watchlist == WatchlistState::On),
             toggle_error: live.toggle_error.clone(),
             message: live.message.clone(),
             proof: ProofPart {
@@ -1364,10 +1466,14 @@ impl<T: HttpTransport + 'static> Inner<T> {
             watchers: live
                 .watchers
                 .iter()
-                .map(|w| watcher_tile(w, addr.as_ref()))
+                .map(|w| watcher_tile(w, &self.words, addr.as_ref()))
                 .collect(),
             similar_loads: live.similar_loads,
             similar_failed: live.similar_failed,
+            waits_for_server: (live.state_failed && live.state_silent)
+                || (live.seasons_disturbed && live.seasons_silent && live.seasons.is_empty())
+                || live.episodes_error.as_ref().is_some_and(server_silent)
+                || (live.similar_failed && live.similar_silent),
         };
         let changed = [
             first || seasons != *live.seasons_part,
@@ -1419,6 +1525,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             ..PlanFlight::default()
         };
         let token = live.flight.token;
+        let rule = live.rule;
         // The facts of the series (rating, overview, year) paint from the stored copy of an
         // earlier visit; seasons, state and episodes still come from the server only.
         let remembered = self
@@ -1451,7 +1558,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         let state_answer = {
             let c = c.clone();
             let id = self.series.id.clone();
-            async move { c.state_in_series_checked(&id).await.map_err(|_| ()) }
+            async move { c.state_in_series_checked(&id).await }
                 .boxed()
                 .shared()
         };
@@ -1491,26 +1598,30 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     if post {
                         None
                     } else {
-                        Some(c.seasons(&id).await.ok())
+                        Some(c.seasons(&id).await)
                     }
                 },
                 c.item(&id),
             )
             .await;
-            let (seasons_now, seasons_failed, state_now, state_failed, kept, picks) = {
+            let (seasons_now, seasons_failed, seasons_silent, state_now, state_error, kept, picks) = {
                 let live = inner.live();
-                if live.switch != switch {
+                if live.switch != switch || live.rule != rule {
                     return;
                 }
-                let (seasons_now, seasons_failed) = match seasons {
-                    Some(Some(list)) => (list, false),
-                    Some(None) => (live.seasons.clone(), true),
-                    None => (live.seasons.clone(), live.seasons_disturbed),
+                let (seasons_now, seasons_failed, seasons_silent) = match seasons {
+                    Some(Ok(list)) => (list, false, false),
+                    Some(Err(e)) => (live.seasons.clone(), true, server_silent(&e)),
+                    None => (
+                        live.seasons.clone(),
+                        live.seasons_disturbed,
+                        live.seasons_silent,
+                    ),
                 };
                 // A failed answer is no answer: the seed's state stays (it would read as "no episodes" otherwise).
-                let (state_now, state_failed) = match state {
-                    Ok(state) => (state, false),
-                    Err(_) => (live.state.clone(), true),
+                let (state_now, state_error) = match state {
+                    Ok(state) => (state, None),
+                    Err(e) => (live.state.clone(), Some(e)),
                 };
                 // The season the viewer picked in this visit, or the one a refresh after playback shows, stays while
                 // it exists. Otherwise (the seed's season included) the resume rule picks from the fresh facts, so
@@ -1522,8 +1633,9 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 (
                     seasons_now,
                     seasons_failed,
+                    seasons_silent,
                     state_now,
-                    state_failed,
+                    state_error,
                     kept,
                     live.picks,
                 )
@@ -1539,16 +1651,18 @@ impl<T: HttpTransport + 'static> Inner<T> {
             });
             let fetched = c
                 .episodes(&id, choice.as_ref().map(|s| s.id.as_str()))
-                .await
-                .ok();
+                .await;
             let wanted = {
                 let mut live = inner.live();
-                if live.switch != switch {
+                if live.switch != switch || live.rule != rule {
                     return;
                 }
                 live.state = state_now;
-                live.state_failed = state_failed;
+                live.state_failed = state_error.is_some();
+                live.state_silent = state_error.as_ref().is_some_and(server_silent);
+                live.away = live.state_failed && fresh.is_err();
                 live.seasons_disturbed = seasons_failed;
+                live.seasons_silent = seasons_silent;
                 live.seasons = seasons_now;
                 live.state_resolved = true;
                 // Someone who picked a season meanwhile keeps that list.
@@ -1653,6 +1767,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 live.watchers = watchers;
                 live.similar_loads = false;
                 live.similar_failed = similar.is_err() && live.similar.is_empty();
+                live.similar_silent = similar.as_ref().is_err_and(server_silent);
                 if let Ok(raw) = similar {
                     live.similar = without_double(&similar_cleaned(&raw, &own, SIMILAR_LIMIT));
                 }
@@ -1675,11 +1790,15 @@ impl<T: HttpTransport + 'static> Inner<T> {
     }
 
     /// `episodesAccept`: a failure keeps the list; only an empty page shows it.
-    fn accept(live: &mut Live<T>, fetched: Option<Vec<Item>>) {
+    fn accept(live: &mut Live<T>, fetched: Result<Vec<Item>, ErrorKind>) {
         live.episodes_loads = false;
-        live.episodes_disturbed = fetched.is_none() && live.episodes.is_empty();
-        let Some(fetched) = fetched else {
-            return;
+        live.episodes_error = None;
+        let fetched = match fetched {
+            Ok(list) => list,
+            Err(e) => {
+                live.episodes_error = live.episodes.is_empty().then_some(e);
+                return;
+            }
         };
         if let Some(id) = live.selected.as_ref().map(|s| s.id.clone()) {
             live.cache.insert(id, fetched.clone());
@@ -1699,7 +1818,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         live.selected = Some(season);
         live.picks += 1;
         live.shown = EPISODES_STEP;
-        live.episodes_disturbed = false;
+        live.episodes_error = None;
         self.publish(&mut live, false);
         drop(live);
         self.start_episodes();
@@ -1712,7 +1831,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         let Some(client) = live.server() else {
             return;
         };
-        let switch = live.switch;
+        let (switch, rule) = (live.switch, live.rule);
         let of = live.selected.as_ref().map(|s| s.id.clone());
         let remembered = self
             .host
@@ -1726,9 +1845,12 @@ impl<T: HttpTransport + 'static> Inner<T> {
         drop(live);
         let inner = Arc::clone(self);
         self.host.spawner.spawn(Box::pin(async move {
-            let fetched = client.episodes(&inner.series.id, of.as_deref()).await.ok();
+            let fetched = client.episodes(&inner.series.id, of.as_deref()).await;
             let mut live = inner.live();
-            if live.switch != switch || live.selected.as_ref().map(|s| &s.id) != of.as_ref() {
+            if live.switch != switch
+                || live.rule != rule
+                || live.selected.as_ref().map(|s| &s.id) != of.as_ref()
+            {
                 return;
             }
             Self::accept(&mut live, fetched);
@@ -1867,16 +1989,11 @@ impl<T: HttpTransport + 'static> Inner<T> {
         match kind {
             MenuKind::Play | MenuKind::PlayFromStart | MenuKind::PlayEpisodeFromStart => {
                 let mut live = self.live();
-                let action = match live.state.clone() {
-                    Some(episode) => {
-                        let action = SeriesVm::<T>::action(&live, &episode, None);
-                        if kind == MenuKind::Play {
-                            action
-                        } else {
-                            from_start(action)
-                        }
-                    }
-                    None => PlayAction::Wait,
+                let action = SeriesVm::<T>::press(&live, None);
+                let action = if kind == MenuKind::Play {
+                    action
+                } else {
+                    from_start(action)
                 };
                 self.queue(&mut live, SeriesEffect::Play(action));
             }
@@ -2025,16 +2142,21 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 .as_ref()
                 .and_then(|a| clients(&self.transport, &self.host, Some(a)).ok())
                 .unwrap_or((None, None));
+            live.here = None;
+            live.held.clear();
+            live.away = false;
             live.state = None;
             live.queued = false;
             live.state_resolved = false;
             live.seasons.clear();
             live.seasons_disturbed = false;
+            live.seasons_silent = false;
             live.selected = None;
             live.picks = 0;
             live.state_failed = false;
+            live.state_silent = false;
             live.episodes.clear();
-            live.episodes_disturbed = false;
+            live.episodes_error = None;
             live.episodes_loads = true;
             live.shown = EPISODES_STEP;
             live.cache.clear();
@@ -2050,6 +2172,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             live.message = None;
             live.similar.clear();
             live.similar_failed = false;
+            live.similar_silent = false;
             live.similar_loads = true;
             live.extras.clear();
             live.watchers.clear();

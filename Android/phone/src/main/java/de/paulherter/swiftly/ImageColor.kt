@@ -5,13 +5,13 @@ import de.paulherter.swiftly.rustcore.imageToneColor
 import de.paulherter.swiftly.rustcore.imageTonePoints
 import de.paulherter.swiftly.rustcore.imageTones
 import de.paulherter.swiftly.rustcore.moodMeshClassic
+import de.paulherter.swiftly.rustcore.pictureTonesFromBlurhash
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Shader
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,6 +76,9 @@ object ImageTone {
 
     /** Non-blocking, so a new page can show the tone in its first frame. */
     fun remembered(image: String): List<Double>? = synchronized(barrier) { known[image] }
+
+    /** The hues of a BlurHash, empty without one. */
+    fun ofBlur(hash: String?): List<Double> = hash?.let { pictureTonesFromBlurhash(it) }.orEmpty()
 
     /** Up to five hues in degrees, by weight; empty if none can be derived. */
     suspend fun tones(context: Context, image: String): List<Double> {
@@ -278,25 +281,33 @@ object Noise {
 
 /**
  * The tones of an image once available (`MoodLoader`). Remembered ones are there in the first
- * pass (no fade-in), newly computed ones fade in smoothly (`.smooth(duration: 0.55)`, short with
- * reduced motion).
+ * pass (no fade-in), newly computed ones wash in with `motion.glow-fade`, or stand at once on a page
+ * that arrives still (`LocalArrivalFades`: the film and series pages).
  */
 class AvState(tones: List<Double>, val coverage: Animatable<Float, AnimationVector1D>) {
     var tones by mutableStateOf(tones)
 }
 
+/**
+ * The page colour of [image]. [blur]: the picture's BlurHash when the page has it at once; its hues stand in the first frame while the
+ * picture's own are not known yet, which then replace them.
+ */
 @Composable
-fun rememberImageAudio(image: String?): AvState {
+fun rememberImageAudio(image: String?, blur: String? = null): AvState {
     val context = LocalContext.current
     val calm = de.paulherter.swiftly.shared.motionReduced()
-    val state = remember { AvState(image?.let { ImageTone.remembered(it) }.orEmpty(), Animatable(1f)) }
+    val fades = de.paulherter.swiftly.design.LocalArrivalFades.current
+    val state = remember { AvState(image?.let { ImageTone.remembered(it) } ?: ImageTone.ofBlur(blur), Animatable(1f)) }
     LaunchedEffect(image) {
         if (image == null) { state.tones = emptyList(); return@LaunchedEffect }
         ImageTone.remembered(image)?.let { if (it != state.tones) { state.tones = it; state.coverage.snapTo(1f) }; return@LaunchedEffect }
+        // The page came after its first frame: the blurred picture's hues stand from here on.
+        if (state.tones.isEmpty() && blur != null) state.tones = ImageTone.ofBlur(blur)
         val new = ImageTone.tones(context, image)
+        if (!fades) { state.tones = new; state.coverage.snapTo(1f); return@LaunchedEffect }
         state.coverage.snapTo(0f)
         state.tones = new
-        state.coverage.animateTo(1f, if (calm) Motion.fadeReduced() else tween(550, easing = Motion.soft))
+        state.coverage.animateTo(1f, if (calm) Motion.fadeReduced() else de.paulherter.swiftly.design.SwiftlyTokens.Motion.glowFade.spec())
     }
     return state
 }
@@ -335,17 +346,19 @@ fun imageColor(tones: List<Double>, x: Double, y: Double): Color =
 /**
  * The ground under the detail page (`MoodReason`): attached to the scroll content so the
  * color always sits at the same place relative to the header image. `since` is the header image
- * height in dp.
+ * height in dp. [top]: the content's top relative to the screen (`rememberHeroTop`); pulled down, the colour stretches with the
+ * picture, so no bare strip opens above it (`swiftlyBackdropStretch`).
  */
-fun Modifier.moodReason(state: AvState, since: Dp): Modifier = composed {
+fun Modifier.moodReason(state: AvState, since: Dp, top: () -> Float = { 0f }): Modifier = composed {
     val tones = state.tones
     val area = remember(tones, since) { Mood.area(tones, since.value.toDouble()) }
     drawBehind {
         val f = area ?: return@drawBehind
-        val height = (since.value + Mood.RunOut.toFloat()) * density
+        val stretch = maxOf(0f, top()) * density
+        val height = (since.value + Mood.RunOut.toFloat()) * density + stretch
         val d = state.coverage.value
-        f.draw(this, size.width, height, coverage = d)
-        Noise.draw(this, size.width, height, coverage = d)
+        f.draw(this, size.width, height, top = -stretch, coverage = d)
+        Noise.draw(this, size.width, height, top = -stretch, coverage = d)
     }
 }
 

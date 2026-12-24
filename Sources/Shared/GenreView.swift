@@ -15,22 +15,12 @@ struct GenreView: View {
 
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
-    @State private var items: [Item] = []
-    /// Titles the server has in total, for the count badge and the question "is
-    /// there more".
-    @State private var total = 0
-    /// How many server entries are already fetched. **Not `items.count`:**
-    /// duplicates (one work in two libraries) drop out per page, but the server counts
-    /// them; loading continues from the fetch offset, otherwise the same page would
-    /// come again.
-    @State private var retrieved = 0
-    @State private var loadsPost = false
+    /// The paged list, the same as on the Apple TV.
+    @State private var list = GenreModel()
     /// Changes with watched state or watchlist elsewhere; then reload silently.
     @State private var refreshState = 0
-    @State private var loads = true
-    /// The fetch failed, which is not the same as "the genre is empty".
-    @State private var disrupted = false
     @State private var trouble = Trouble.unreachable
+    #if os(tvOS)
     /// How far it is scrolled, for the fade and the header's scroll edge.
     ///
     /// **No feedback loop:** this header is always the same height (no value row that
@@ -38,6 +28,7 @@ struct GenreView: View {
     /// stays correct even if the inset changes. See the long reasoning in
     /// `WatchlistView`.
     @State private var offset: CGFloat = 0
+    #endif
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -46,12 +37,12 @@ struct GenreView: View {
                 grid(columns: Theme.columns(usableNow: frameRect.size.width - 2 * Theme.margin(wide: wide),
                                              wide: wide))
             }
-            if !loads, disrupted {
+            if !list.loads, list.disrupted {
                 // **`nil` means failed, `[]` means empty.** `model.title` returns both
                 // separately, and `?? []` used to be here, discarding the difference, so a
                 // network error became the statement "there is nothing in this genre".
                 SwiftlyStatusPage.serverDived(model, trouble: trouble, retry: { Task { await fetch() } })
-            } else if !loads, items.isEmpty {
+            } else if !list.loads, list.items.isEmpty {
                 SwiftlyStatusPage(symbol: "tag",
                             title: "Nichts in diesem Genre",
                             text: "In diesem Genre gibt es auf deinem Server gerade keine Filme und Serien.")
@@ -66,82 +57,58 @@ struct GenreView: View {
         // previous bar and checkmark.
         .task(id: "\(name)|\(refreshState)") { await fetch() }
         .catchUp(at: model.listenRefresh) { refreshState = model.listenRefresh }
+        .asksWhenServerSilent(model, silent: list.waitsForServer && !(list.disrupted && !trouble.mayPass)) { await list.askAgain(page) }
     }
 
-    private func fetch() async {
-        loads = items.isEmpty
-        let state = retrieved
-        let reach = min(300, max(AppModel.pagesSize, state))
-        let result = await model.titleWithNumber(genre: name, limit: reach)
-        // A cancelled run (`.task(id:)`) has nothing left to say.
-        guard !Task.isCancelled else { return }
-        // If `loadMore` appended a page meanwhile, this response is shorter than what
-        // is shown: the list would shrink and immediately load more. Then once more
-        // with the new extent.
-        guard state == retrieved else { return await fetch() }
-        if let result {
-            disrupted = false
-            items = result.items
-            total = result.total
-            retrieved = reach
-        } else {
-            // A list that stays is better than an error message.
-            disrupted = items.isEmpty
-            trouble = model.lastTrouble
-        }
-        loads = false
+    private func fetch() async { await list.load(page) }
+
+    private func loadMore() async { await list.loadMore(page) }
+
+    private func page(_ count: Int, _ since: Int) async -> (items: [Item], total: Int)? {
+        let answer = await model.titleWithNumber(genre: name, limit: count, startIndex: since)
+        if answer == nil { trouble = model.lastTrouble }
+        return answer
     }
 
-    private func loadMore() async {
-        guard retrieved < total, !loadsPost, !loads else { return }
-        loadsPost = true
-        defer { loadsPost = false }
-        let since = retrieved
-        guard let page = await model.titleWithNumber(genre: name, startIndex: since),
-              since == retrieved else { return }
-        // Across pages by id: the page only merges its own duplicates.
-        items = ListRules.append(page.items, an: items)
-        total = page.total
-        retrieved = since + AppModel.pagesSize
+    /// The count badge at the right of the header, and nothing else: "have I been through this?" is the same question for a
+    /// genre as in the library. A server name does **not** belong here: only the library page shows it, because with two
+    /// accounts two libraries can have the same name.
+    @ViewBuilder private var countMark: some View {
+        if !list.items.isEmpty { CountMark(count: max(list.total, list.items.count)) }
     }
 
-    /// **The same header as on the other two pushed grid pages.**
-    ///
-    /// It used to sit fixed above the scroll area: no fade, no scroll edge, posters
-    /// ran past a hard edge. Watchlist and the downloads subpage hang their header in
-    /// `BlurHeader` and pass it the offset; genre was the only one of the three
-    /// that did not.
-    ///
-    /// `SubpageHeader` brings its own page margin, as does `BlurHeader`, so the
-    /// inner one is subtracted, exactly as in `WatchlistView` and `DownloadsView`.
+    #if os(tvOS)
+    /// `SubpageHeader` brings its own page margin, as does `BlurHeader`, so the inner one is subtracted, as in `WatchlistView`.
+    /// The name comes from the server and is not translated.
     private var header: some View {
         BlurHeader(offset: offset) {
-            // The name comes from the server and is not translated.
-            //
-            // **The count badge on the right, and nothing else.** A subpage carries arrow,
-            // title and count badge, and it was missing here, although
-            // "have I been through this?" is the same question for a genre as in the
-            // library. A server name explicitly does **not** belong here: only the library
-            // page shows it, because with two accounts two libraries can have the same name.
-            SubpageHeader(title: name, back: { back() }) {
-                if !items.isEmpty { CountMark(count: max(total, items.count)) }
-            }
-            .padding(.horizontal, -Theme.margin(wide: wide))
+            SubpageHeader(title: name, back: { back() }) { countMark }
+                .padding(.horizontal, -Theme.margin(wide: wide))
         }
+    }
+    #endif
+
+    /// The first row's distance to the title. The page's former header brought `md` of it below itself; the TV's still does.
+    private static var firstRowTop: CGFloat {
+        #if os(tvOS)
+        SwiftlyTokens.Spacing.sm
+        #else
+        SwiftlyTokens.Spacing.sm + SwiftlyTokens.Spacing.md
+        #endif
     }
 
     private func grid(columns: Int) -> some View {
         ScrollView {
             // Shape first, then content, as in the library.
-            if items.isEmpty, loads {
+            if list.items.isEmpty, list.loads {
                 GridPlaceholder(columns: columns)
                     .padding(.horizontal, Theme.margin(wide: wide))
-                    .padding(.top, SwiftlyTokens.Spacing.sm)
+                    .padding(.top, Self.firstRowTop)
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.tileSpacing),
                                      count: columns),
                       alignment: .leading, spacing: Theme.gridRowGap) {
-                ForEach(items) { item in
+                ForEach(list.items) { item in
                     TitleLink(item) {
                         SwiftlyTile(model: model, item: item, width: nil)
                     }
@@ -149,17 +116,18 @@ struct GenreView: View {
                     .swiftlyZoomSource(id: item.id)
                     .tileMenu(item, model: model)
                     .onAppear {
-                        guard ListRules.postLoadSection(item.id, in: items, columns: columns)
+                        guard list.solvesLoadMoreOut(item.id, columns: columns)
                         else { return }
                         Task { await loadMore() }
                     }
                 }
             }
             .padding(.horizontal, Theme.margin(wide: wide))
-            .padding(.top, SwiftlyTokens.Spacing.sm)
+            .padding(.top, Self.firstRowTop)
             .padding(.bottom, (SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg))
         }
         .scrollIndicators(.hidden)
+        #if os(tvOS)
         .onScrollGeometryChange(for: CGFloat.self) {
             $0.contentOffset.y + $0.contentInsets.top
         } action: { _, new in
@@ -172,5 +140,10 @@ struct GenreView: View {
         // The top edge is the veil's alone (the header draws it; no system shade under the status bar).
         .swiftlyTopEdgeIsOurs()
         .safeAreaInset(edge: .top, spacing: 0) { header }
+        #else
+        // The header of every other subpage: the big title leaves with the finger and the small one takes its place in the bar.
+        // The page's own header never told it the scroll distance, so the big title stood on the posters (F-224).
+        .fadingUnderSubpageHeader(title: name, back: { back() }) { countMark }
+        #endif
     }
 }

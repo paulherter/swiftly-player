@@ -2,7 +2,6 @@ package de.paulherter.swiftly
 
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -12,26 +11,21 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import de.paulherter.swiftly.rustcore.BadgeKind
 import de.paulherter.swiftly.rustcore.LibraryFailure
 import de.paulherter.swiftly.rustcore.ListLoad
 import de.paulherter.swiftly.rustcore.legacyItemImage
 import de.paulherter.swiftly.rustcore.serverAuthorization
 import de.paulherter.swiftly.rustcore.OwnHeader
-import de.paulherter.swiftly.rustcore.PrimaryKind
-import de.paulherter.swiftly.rustcore.RequestPill
+import de.paulherter.swiftly.rustcore.RowWork
 import de.paulherter.swiftly.rustcore.SeerrBadge
 import de.paulherter.swiftly.rustcore.SeerrConnection
 import de.paulherter.swiftly.rustcore.SeerrDiscoverRails
-import de.paulherter.swiftly.rustcore.SeerrHomeInfo
 import de.paulherter.swiftly.rustcore.SeerrHub
 import de.paulherter.swiftly.rustcore.SeerrLibrary
 import de.paulherter.swiftly.rustcore.SeerrListsScreen
@@ -44,20 +38,15 @@ import de.paulherter.swiftly.rustcore.SeerrArrival
 import de.paulherter.swiftly.rustcore.SeerrTitleScreen
 import de.paulherter.swiftly.rustcore.SeerrRequestResult
 import de.paulherter.swiftly.shared.Glyph
-import de.paulherter.swiftly.shared.PrimaryButton
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Texts
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.parts.swiftlySheetListFade
 import de.paulherter.swiftly.design.parts.SwiftlyPartsTheme
-import de.paulherter.swiftly.design.parts.SwiftlyStatusAction
 import de.paulherter.swiftly.design.parts.SwiftlyStatusMode
-import de.paulherter.swiftly.design.parts.SwiftlyStatusPage
-import de.paulherter.swiftly.design.parts.SwiftlyStatusPlacement
 import de.paulherter.swiftly.design.parts.posterLineIndent
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -89,6 +78,9 @@ class SeerrScreens(private val app: SwiftlyApplication) {
         hubValue = hub
         listsValue = SeerrListsScreen(hub)
     }
+
+    /** For everything that asks Seerr: waits while the start still decides about the move to https ([SeerrStartGate]). */
+    suspend fun ready(): SeerrScreens { app.seerrStart.await(); return this }
 
     fun hub(): SeerrHub { renew(); return hubValue!! }
     fun lists(): SeerrListsScreen { renew(); return listsValue!! }
@@ -212,14 +204,19 @@ object SeerrBadgeMark {
     }
 }
 
+/** Every title of a row once, in order: Seerr lists some twice (across its pages), and a key used twice crashes a lazy row (#91). */
+internal fun List<SeerrTileCard>.eachOnce(): List<SeerrTileCard> = distinctBy { it.key }
+
 /**
  * A poster tile of the core's list for a title the server does not have: the part's tile, faded, with the state at its top right
  * (iOS `SwiftlyTile(card:)`). Without a picture the face is the colour plate with the title on it (`PicturePlate`).
  */
 @Composable
-fun SeerrCardTile(k: SeerrTileCard, modifier: Modifier = Modifier, perform: () -> Unit) {
+fun SeerrCardTile(k: SeerrTileCard, modifier: Modifier = Modifier, zoomRow: String? = null, perform: () -> Unit) {
     val art = translated(if (k.art == "tv") "Serie" else "Film")
     val badge = k.badge?.takeIf { !k.onServer }
+    // With a `zoomRow` the page zooms out of this tile like out of any other (iOS `SeerrTitleLink` is a `swiftlyZoomSource`); the tap notes which tile it was.
+    val pick = de.paulherter.swiftly.design.parts.swiftlyZoomPick()
     de.paulherter.swiftly.design.parts.SwiftlyTile(
         mode = de.paulherter.swiftly.design.parts.SwiftlyTileMode.Poster,
         size = de.paulherter.swiftly.design.parts.SwiftlyTileSize.Phone,
@@ -228,13 +225,15 @@ fun SeerrCardTile(k: SeerrTileCard, modifier: Modifier = Modifier, perform: () -
         // The core's line already starts with the title ("Nordstern, Wird geholt · 62 %").
         accessibilityLabel = k.announcement.takeIf { it.isNotEmpty() },
         corner = badge?.let { b -> { SeerrBadgeCapsule(b) } },
-        onClick = perform,
+        onClick = { zoomRow?.let { pick?.note(it, k.key) }; perform() },
+        zoomRow = zoomRow, zoomId = k.key,
     ) {
         val address = tmdbImage(k.poster, 342)
         var missing by remember(address) { mutableStateOf(address == null) }
         if (missing) PicturePlate(k.title)
-        else AsyncImage(model = address, contentDescription = null, contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(), onError = { missing = true })
+        // Over the plate, not instead of it: the picture comes when the server is back.
+        if (address != null) ServerPicture(model = address, contentDescription = null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(), onMissing = { missing = true })
     }
 }
 
@@ -268,7 +267,7 @@ fun SeerrBadgeCapsule(b: SeerrBadge) {
     de.paulherter.swiftly.design.parts.SwiftlyTileBadgePlate(1f) {
         if (hasWord) {
             Box(Modifier.size((SwiftlyTokens.Spacing.xs + 2).dp).background(SeerrBadgeMark.color(b.kind), CircleShape))
-            Text(b.word, style = de.paulherter.swiftly.design.parts.partText(SwiftlyTokens.TypeScale.captionStrong), color = Theme.font, maxLines = 1)
+            de.paulherter.swiftly.design.parts.SwiftlyTileBadgeWord(b.word, 1f)
         } else {
             Symbol(SeerrBadgeMark.glyph(b.kind), 13.dp, color = SeerrBadgeMark.color(b.kind), strength = Strength.Bold)
         }
@@ -289,13 +288,19 @@ suspend fun openSeerrCard(app: SwiftlyApplication, card: SeerrTileCard, open: (D
     open(Destination(card.key, card.title, "Seerrtitel"))
 }
 
-/** "Seerr antwortet gerade nicht. Deine Bibliothek läuft normal." with one way out: the package's status card (iOS `SwiftlyNotice`). */
+/** A Seerr that does not answer, with one way out: the short state on the phone, the whole sentence wide (iOS `SearchView.offlineBox`).
+ * Wide, it stops at the reading width less the page margins, which the search grid already keeps (iOS `offlineBox`: padding inside the frame).
+ */
 @Composable
-fun SeerrOfflineBox(retry: () -> Unit) {
-    SwiftlyStatusPage(SwiftlyStatusMode.Offline, Modifier.padding(bottom = SwiftlyTokens.Spacing.md.dp), SwiftlyStatusPlacement.Card,
-                      symbol = AppLogin.glyph(Glyph.WlanDisruption), title = translated("Seerr antwortet gerade nicht."),
-                      text = translated("Deine Bibliothek läuft normal."), look = AppLogin.status,
-                      secondary = SwiftlyStatusAction(translated("Erneut versuchen"), perform = retry))
+fun SeerrOfflineBox(retry: () -> Unit) = Box(Modifier.fillMaxWidth()) { // a grid cell forces its width on its direct child
+    // A quiet line and one calm button (iOS `SearchView.offlineBox`), no card.
+    Column(Modifier.readColumn(LocalWide.current, -Theme.margin(true)).padding(bottom = SwiftlyTokens.Spacing.railTitle.dp),
+           verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
+        de.paulherter.swiftly.design.parts.SwiftlyNoticeLine(if (LocalWide.current) translated("Seerr antwortet gerade nicht. Deine Bibliothek läuft normal.") else translated("Seerr nicht erreichbar"),
+            glyph = { Symbol(Glyph.WlanFrom, SwiftlyTokens.TypeScale.bodyDefault.size.dp, color = androidx.compose.material3.LocalContentColor.current) })
+        de.paulherter.swiftly.design.parts.SwiftlyButton(translated("Erneut versuchen"),
+            de.paulherter.swiftly.design.parts.SwiftlyButtonStyle(de.paulherter.swiftly.design.parts.SwiftlyButtonMode.Secondary), retry)
+    }
 }
 
 /**
@@ -347,12 +352,12 @@ fun SeerrDiscoverBlock(app: SwiftlyApplication, rails: SeerrDiscoverRails?, open
             Column(verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
                 de.paulherter.swiftly.design.parts.SwiftlyRailHeader(rail.title, titleColor = Theme.font, linkColor = Theme.fontQuiet,
                     modifier = Modifier.padding(horizontal = margin))
-                androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = margin),
+                androidx.compose.foundation.lazy.LazyRow(flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), contentPadding = PaddingValues(horizontal = margin),
                     horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
                     tilesWithKey(rail.tiles, { it.key }) { t ->
                         val tile = own[t.key]
                         if (tile != null) GridTileView(tile, Modifier.width(poster)) { open(Destination(tile.id, tile.title, tile.type)) }
-                        else SeerrCardTile(t, Modifier.width(poster)) { run.launch { openSeerrCard(app, t, open) } }
+                        else SeerrCardTile(t, Modifier.width(poster), zoomRow = "discover-${rail.title}") { run.launch { openSeerrCard(app, t, open) } }
                     }
                 }
             }
@@ -369,17 +374,17 @@ fun seerrSheetShow(app: SwiftlyApplication, screen: SeerrTitleScreen, season: Lo
 
 /** The request sheet in the package's sheet card (iOS `RequestSheet`): title, rows, one text action and the cancel row. */
 private fun seerrSheetRequest(app: SwiftlyApplication, screen: SeerrTitleScreen, first: SeerrSheetInfo, afterwards: () -> Unit): SheetRequest =
-    SheetRequest(first.title, emptyList(), null, carrier = true, content = { close ->
+    SheetRequest(first.title, emptyList(), null, content = { close ->
         SeerrSheetContent(app, screen, first, close, afterwards)
     }) {}
 
 /** The pick list of quality or folder: the same card, the options as list entries, the cancel row leads back to the request. */
 private fun seerrChoiceRequest(app: SwiftlyApplication, screen: SeerrTitleScreen, title: String, options: List<Pair<String, String>>, selected: String,
                                choose: (String) -> SeerrSheetInfo, afterwards: () -> Unit): SheetRequest =
-    SheetRequest(title, emptyList(), null, carrier = true, content = { _ ->
+    SheetRequest(title, emptyList(), null, content = { _ ->
         val back = { app.sheet.value = seerrSheetRequest(app, screen, screen.info().sheet, afterwards) }
         val list = rememberScrollState()
-        Column(Modifier.heightIn(max = de.paulherter.swiftly.design.parts.SwiftlyPartsTheme.sheetListMax.dp).swiftlySheetListFade(list).verticalScroll(list)) {
+        Column(Modifier.heightIn(max = de.paulherter.swiftly.design.parts.SwiftlyPartsTheme.sheetListMax.dp).swiftlySheetListFade(list).verticalScroll(list, flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling())) {
             options.forEach { (id, name) ->
                 de.paulherter.swiftly.design.parts.SwiftlyRow(de.paulherter.swiftly.design.parts.SwiftlyRowMode.ListEntry, name, selected = id == selected,
                     size = de.paulherter.swiftly.design.parts.sheetRowSize(), look = de.paulherter.swiftly.design.parts.LocalSwiftlySheetLook.current.rowLook,
@@ -400,7 +405,7 @@ private fun SeerrSheetContent(app: SwiftlyApplication, screen: SeerrTitleScreen,
     LaunchedEffect(Unit) { sheet = withContext(Dispatchers.IO) { try { screen.loadSheet() } catch (e: CancellationException) { throw e } catch (_: Exception) { screen.info().sheet } } }
     if (sheet.rows.isNotEmpty()) {
         val list = rememberScrollState()
-        Column(Modifier.heightIn(max = de.paulherter.swiftly.design.parts.SwiftlyPartsTheme.sheetListMax.dp).sheetListFade(list).verticalScroll(list)) {
+        Column(Modifier.heightIn(max = de.paulherter.swiftly.design.parts.SwiftlyPartsTheme.sheetListMax.dp).swiftlySheetListFade(list).verticalScroll(list, flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling())) {
             sheet.rows.forEach { r -> SheetSeason(r) { sheet = screen.toggle(r.number) } }
         }
     }
@@ -473,7 +478,7 @@ fun ColumnScope.SeerrSeasonPicker(rows: List<SeerrSeasonRowInfo>, library: List<
     // `SeasonPickerHost`: the package's list-entry rows (check on the left, the chosen one bold), a hairline and the cancel row.
     val list = rememberScrollState()
     Column(Modifier.heightIn(max = de.paulherter.swiftly.design.parts.SwiftlyPartsTheme.sheetListMax.dp)
-        .swiftlySheetListFade(list).verticalScroll(list)) {
+        .swiftlySheetListFade(list).verticalScroll(list, flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling())) {
         rows.forEach { r ->
             val own = if (r.onServer) library.firstOrNull { it.number?.toLong() == r.number } else null
             if (own != null) {
@@ -506,13 +511,20 @@ private fun ChoiceLine(label: String, value: String, open: Boolean, perform: () 
 
 internal const val dismissedKey = "seerrArrivalDismissed"
 private const val hintKey = "seerrArrivalHint"
-fun seerrArrivalOn(app: SwiftlyApplication): Boolean = app.store.rememberValue(hintKey) != "0"
+/** Like [seerrRequestsOn] and [dismissedRead] it reads `StartOrderStore.version`: an open page asks again when another device changed it (F-417). */
+fun seerrArrivalOn(app: SwiftlyApplication): Boolean { StartOrderStore.version.intValue; return app.store.rememberValue(hintKey) != "0" }
 /** The "Meine Anfragen" rail on Home: off until switched on (core key `seerrRequestsRail`). */
-fun seerrRequestsOn(app: SwiftlyApplication): Boolean = app.store.rememberValue("seerrRequestsRail") == "1"
+fun seerrRequestsOn(app: SwiftlyApplication): Boolean { StartOrderStore.version.intValue; return app.store.rememberValue("seerrRequestsRail") == "1" }
 /** The two Start switches write the setting and tell the Start page (`StartOrderStore.version`), which reloads the Seerr block with them. */
 fun seerrArrivalSet(app: SwiftlyApplication, on: Boolean) { app.store.remember(hintKey, if (on) "1" else "0"); StartOrderStore.version.intValue++ }
 fun seerrRequestsSet(app: SwiftlyApplication, on: Boolean) { app.store.remember("seerrRequestsRail", if (on) "1" else "0"); StartOrderStore.version.intValue++ }
-internal fun dismissedRead(app: SwiftlyApplication): List<Long> = app.store.rememberValue(dismissedKey).orEmpty().split(',').mapNotNull { it.toLongOrNull() }
+/** The closed arrival cards: the synced list of ids as text (`["71","72"]`), or the ids with commas that versions up to 1.2.0-beta.8 wrote. */
+internal fun dismissedRead(app: SwiftlyApplication): List<Long> {
+    StartOrderStore.version.intValue
+    return dismissedId.findAll(app.store.rememberValue(dismissedKey).orEmpty()).mapNotNull { it.value.toLongOrNull() }.toList()
+}
+private val dismissedId = Regex("\\d+")
+internal fun dismissedWrite(app: SwiftlyApplication, ids: List<Long>) = app.store.remember(dismissedKey, org.json.JSONArray(ids.map { "$it" }).toString())
 
 /** "Abspielen" on an arrival: a film plays; a series plays its next episode up (its page only when there is none). */
 fun arrivalPlay(app: SwiftlyApplication, a: SeerrArrival, open: (Destination) -> Unit) {
@@ -538,40 +550,47 @@ fun SeerrRequestsPage(app: SwiftlyApplication, open: (Destination) -> Unit, back
 
 /** The user's requests with the core's state words, filter pills and withdraw: the "Anfragen" section of the hub. */
 @Composable
-fun ColumnScope.SeerrRequestsContent(app: SwiftlyApplication, open: (Destination) -> Unit) {
+fun ColumnScope.SeerrRequestsContent(app: SwiftlyApplication, open: (Destination) -> Unit, /** Inside another page: nothing stands there while it loads. */ embedded: Boolean = false) {
     var info by remember { mutableStateOf<SeerrRequestsInfo?>(null) }
     val run = rememberCoroutineScope()
     LaunchedEffect(RequestsChanged.version.intValue) {
         // The list of the last visit is there at once (the core's stash); the live read below replaces it.
         val stored = try { withContext(Dispatchers.IO) { app.seerr.lists().restoreRequests() } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         if (stored != null && info == null) info = stored
-        val live = withContext(Dispatchers.IO) { try { app.seerr.lists().loadRequests() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
+        val live = withContext(Dispatchers.IO) { try { app.seerr.ready().lists().loadRequests() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
         info = live ?: info
     }
     val i = info
     when {
-        i == null || i.load == ListLoad.LOADING || i.load == ListLoad.IDLE -> Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { Spinner(26.dp) }
+        i == null || i.load == ListLoad.IDLE || (i.load == ListLoad.LOADING && i.rows.isEmpty()) ->
+            if (!embedded) AppStatus(SwiftlyStatusMode.Loading, Glyph.Clock, translated("Wird geladen"))
         i.load == ListLoad.OFFLINE || i.load == ListLoad.FAILED ->
-            SeerrOffline(i.error) { run.launch { info = withContext(Dispatchers.IO) { try { app.seerr.lists().loadRequests() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } } ?: info } }
-        else -> {
+            SeerrOffline(i.error) { run.launch { info = withContext(Dispatchers.IO) { try { app.seerr.ready().lists().loadRequests() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } } ?: info } }
+        i.load == ListLoad.EMPTY -> AppStatus(SwiftlyStatusMode.Empty, Glyph.Tray, translated("Noch nichts angefragt"),
+            translated("Was du bei Seerr anfragst, steht hier mit seinem Stand."))
+        else -> ReadColumn(Alignment.Start) {
             AppChipRow {
-                i.pills.forEach { p -> AppChip(p.title + " " + p.count, selected = p.selected) { info = app.seerr.lists().selectPill(p.pill) } }
+                // A pill without a request says nothing; the chosen one stays.
+                i.pills.filter { it.count > 0 || it.selected }.forEach { p -> AppChip(p.title + " " + p.count, selected = p.selected) { info = app.seerr.lists().selectPill(p.pill) } }
             }
             i.quotaSummary?.let { Text(it, style = Theme.small, color = Theme.fontQuiet, modifier = Modifier.padding(horizontal = Theme.margin(LocalWide.current)).padding(bottom = SwiftlyTokens.Spacing.xs.dp)) }
-            if (i.rows.isEmpty()) AppStatus(SwiftlyStatusMode.Empty, Glyph.Pile, translated("Noch nichts angefragt"),
-                                            translated("Was du bei Seerr anfragst, steht hier mit seinem Stand."))
+
             i.rows.forEach { r -> RequestRow(r, open = { open(Destination(r.id.toString(), r.title, "Anfrage")) },
-                withdraw = { run.launch { info = withContext(Dispatchers.IO) { app.seerr.lists().withdraw(r.id) } } }) }
+                withdraw = {
+                    withdrawing(i, r.id, translated("Wird zurückgezogen…"))?.let { shown -> info = shown; run.launch { info = withContext(Dispatchers.IO) { app.seerr.lists().withdraw(r.id) } } }
+                }) }
         }
     }
 }
 
 @Composable
 private fun RequestRow(r: SeerrRequestRow, open: () -> Unit, withdraw: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = Theme.margin(LocalWide.current)), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = Theme.margin(LocalWide.current), vertical = SwiftlyTokens.Spacing.sm.dp), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
         // The poster and the words open the request; "Zurückziehen" is a sibling of that tap (`RequestEntry`).
         RequestPosterRow(r.title, r.poster, requestMeta(r.art, r.detail), r.badge, Modifier.pressRow(open))
-        if (r.canWithdraw) Box(Modifier.padding(start = SwiftlyPartsTheme.posterLineIndent.dp)) {
+        if (r.work == RowWork.WORKING) Text(r.workText.orEmpty(), style = Theme.small.copy(fontWeight = FontWeight.Medium), color = Theme.accent,
+                                            modifier = Modifier.padding(start = SwiftlyPartsTheme.posterLineIndent.dp))
+        else if (r.canWithdraw) Box(Modifier.padding(start = SwiftlyPartsTheme.posterLineIndent.dp)) {
             AppChip(translated("Zurückziehen"), glyph = Glyph.Undo, perform = withdraw)
         }
     }

@@ -28,8 +28,13 @@ android {
         unitTests.all {
             val flavor = if (it.name.contains("Play")) "play" else "direct"
             it.systemProperty("jna.library.path", rootProject.layout.projectDirectory.dir("../build/android-core/$flavor/host").asFile.absolutePath)
+            // The core's objects are freed through `android.system.SystemCleaner`, whose Robolectric copy reaches into a JDK package that is closed by default.
+            it.jvmArgs("--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED")
             // No expectation depends on the machine: the test JVM is English (US) and UTC, a test that wants another language asks the core.
             it.systemProperty("user.language", "en"); it.systemProperty("user.country", "US"); it.systemProperty("user.timezone", "UTC")
+            // One process per test class. The core library keeps one set of callbacks per process, and Robolectric loads the bindings again in
+            // class loaders of its own: the loader that came last took the callbacks of a plain test ("not enough bytes remaining in buffer").
+            it.setForkEvery(1); it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 4).coerceIn(1, 6)
         }
     }
     signingConfigs {
@@ -57,7 +62,7 @@ android {
             matchingFallbacks += listOf("release")
         }
     }
-    // **Two ways to say thanks, two builds** (`Notizen/Supporter/PLAN-APPS.md`), same applicationId,
+    // **Two ways to say thanks, two builds**, same applicationId,
     // same versionCode:
     // - `play`: Google Play and its Play-signed APK. Tips through Play Billing; no link to the
     //   website, no supporter key, and nothing of either in the binary.
@@ -81,7 +86,7 @@ android {
         minSdk = 28
         targetSdk = 36
         // `versionCode` only rises (Google Play) and is never shown; bump it with `Werkzeuge/bump-version.sh`.
-        versionCode = 49
+        versionCode = 52
         versionName = "1.2.0"
         // The number people see: "Build N" = CURRENT_PROJECT_VERSION in project.yml, which restarts at 1 for every new
         // version (same as the Apple apps and the desktop apps).
@@ -154,6 +159,8 @@ dependencies {
     testImplementation("net.java.dev.jna:jna:5.19.1")
     // Compose UI checks that render a screen from the exact core state and assert the visible text (`UnreadableAccountsListTest`).
     testImplementation("org.robolectric:robolectric:4.14.1")
+    // A server with one settings document per account (`ProfileSwitchSyncTest`), the version `:rustcore` uses.
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     // Only for the device tests (`CertificatesTest`), on the emulator.
@@ -162,6 +169,20 @@ dependencies {
     // The real-window tap test (`EdgeToEdgeTapTest`).
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+}
+
+// **Connecting devices is a switch, off** (`-Pshare=true`, with a core built by `SHARE=1 Werkzeuge/android-build-linux.sh`): without
+// it only the empty names of `src/noshare` are compiled.
+val share = findProperty("share") == "true"
+android.sourceSets.getByName("main").kotlin.srcDir(if (share) "src/share/kotlin" else "src/noshare/kotlin")
+if (share) {
+    // Its texts, next to those of `main` and `direct` (`Texts.kt` reads every `<lang>.*.json`).
+    android.sourceSets.getByName("main").assets.srcDir("src/share/assets")
+    // What counts as this device's purchase besides the store's: the stored key in the direct build, nothing in the Play build.
+    android.sourceSets.getByName("direct").kotlin.srcDir("src/shareDirect/kotlin")
+    android.sourceSets.getByName("play").kotlin.srcDir("src/sharePlay/kotlin")
+    // The link in the QR code opens the app (`ShareLinkActivity`).
+    androidComponents.onVariants { it.sources.manifests.addStaticManifestFile("src/share/AndroidManifest.xml") }
 }
 
 // **The subtitle typeface lives once in the repo** (`Sources/Shared/Assets/Inter-SemiBold.ttf`, the file the Apple overlay

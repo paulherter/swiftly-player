@@ -58,6 +58,8 @@ struct MainView: View {
     /// On iPhone a comment says `allCases.count` is tempting but dangerous because it grows
     /// silently. That is true and still weighs less than a crash: growing silently means it
     /// works; not growing means it breaks, only when the last tab is tapped.
+    /// The page being left fades over the one that opens (Home's root only).
+    @State private var handover = PageHandover()
     @State private var paths = Array(repeating: NavigationPath(),
                                      count: Region.allCases.count)
 
@@ -74,8 +76,6 @@ struct MainView: View {
     @State private var live: TVLiveModel?
     @State private var livePlaying = false
     #if DEBUG
-    /// `-SwiftlyLiveLookPage`: the subtitle look page, opened by the live run for a shot.
-    @State private var liveLookPage = false
     @State private var liveLicences = false
     /// `-SwiftlyOpenManagement`: the management hub opened by a launch argument for a running-app proof.
     @State private var liveHub: ManagementHubRoute?
@@ -107,6 +107,8 @@ struct MainView: View {
                 if LiveBack.press?() != true { tabFocus += 1 }
                 return
             }
+            // In the hits Back leads to the keyboard; from the keyboard and the tab bar it goes to Start as everywhere.
+            if section == .search, SearchBack.press?() == true { return }
             section = .start
         }
     }
@@ -316,7 +318,7 @@ struct MainView: View {
         .environment(\.liveTune, { @MainActor @Sendable in livePlaying = true })
         .environment(\.panelOpen, $panelOpen)
         // The same fade as on iPhone and Mac.
-        .animation(Theme.motion(SwiftlyMotion.spring(SwiftlyTokens.Motion.emphasizedLand)), value: play?.id)
+        .animation(Theme.motion(SwiftlyMotion.land), value: play?.id)
         .animation(fromEmblem ? Theme.spring : Theme.motion(SwiftlyMotion.select),
                    value: selectionOpen)
         .animation(fromEmblem ? Theme.spring : Theme.motion(SwiftlyMotion.select),
@@ -380,11 +382,15 @@ struct MainView: View {
         }
         .onDisappear { takeover.finish() }
         // u1-4: another account is active: the takeover flow follows (core `rebind`).
-        .onChange(of: model.session?.accountKey) { _, _ in takeover.accountChanged(model) }
+        .onChange(of: model.session?.accountKey) { _, _ in
+            // The previous account's "Live TV" leaves with it, not only once the new account's model stands.
+            live = nil
+            takeover.accountChanged(model)
+        }
         .task(id: model.session?.accountKey) { live = TVLiveModel.make(app: model) }
         // Only a tab that was shown and went away sends the page home; a freshly made model starts without
         // the tab list, which must not undo a jump to Live TV.
-        .onChange(of: live?.showsTab) { was, shown in if was == true, shown == false, section == .live { section = .start } }
+        .onChange(of: live?.showsTab) { was, shown in if was == true, shown != true, section == .live { section = .start } }
         #if DEBUG
         .task { await debugJump() }
         .task {
@@ -396,8 +402,25 @@ struct MainView: View {
         }
         #endif
         #if DEBUG
-        .task { LiveRun.start(model, open: { play = $0 }, close: { play = nil }, look: { liveLookPage = $0 }) }
-        .fullScreenCover(isPresented: $liveLookPage) { TVSubtitleLookView(model: model) { liveLookPage = false } }  // lint-components: allow tv full-screen flow host, no package tv sheet host yet
+        .task {
+            // The same proof hooks as iPhone and iPad (`Sources/Shared/MainView.swift`): a scripted run can switch the
+            // section, open a title or the profile page and step back, so its views are reachable on Apple TV too.
+            LiveRun.showRegion = { name in section = Region.allCases.first { String(describing: $0) == name } ?? .start }
+            LiveRun.showDetail = { item in paths[section.rawValue].append(item) }
+            LiveRun.popPage = { if !paths[section.rawValue].isEmpty { paths[section.rawValue].removeLast() } }
+            LiveRun.openSettings = { paths[section.rawValue].append(ProfileRoute()) }
+            LiveRun.start(model, open: { play = $0 }, close: { play = nil })
+        }
+        .task {
+            // Proof hook: `-SwiftlySnowTour` walks Start -> Live TV -> Start -> profile open -> closed -> Start, for a
+            // screen recording of the snow (it must run on, never start anew or freeze).
+            guard ProcessInfo.processInfo.arguments.contains("-SwiftlySnowTour") else { return }
+            func pause(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+            await pause(8); section = .live
+            await pause(5); section = .start
+            await pause(3); paths[section.rawValue].append(ProfileRoute())
+            await pause(3); paths[section.rawValue] = NavigationPath()
+        }
         .fullScreenCover(isPresented: $liveLicences) { TVLicensesView { liveLicences = false } }  // lint-components: allow tv full-screen flow host, no package tv sheet host yet
         // Proof hook: `-SwiftlyOpenLicences` opens the licence page once the home page stands.
         .task {
@@ -409,6 +432,25 @@ struct MainView: View {
             guard LiveRun.resignInRoute != nil else { return }
             try? await Task.sleep(for: .seconds(6))
             paths[section.rawValue].append(ProfileRoute())
+        }
+        // Proof hooks as on iPhone and iPad: `-SwiftlyOpenSettings <page>` opens the profile page (Apple TV has one page
+        // for all settings), `-SwiftlyOpenSeries <id>` that series page, both once the home page stands.
+        .task {
+            let args = ProcessInfo.processInfo.arguments
+            guard args.contains("-SwiftlyOpenSettings") else { return }
+            try? await Task.sleep(for: .seconds(4))
+            paths[section.rawValue].append(ProfileRoute())
+        }
+        .task {
+            let args = ProcessInfo.processInfo.arguments
+            guard let at = args.firstIndex(of: "-SwiftlyOpenSeries"), at + 1 < args.count else { return }
+            for _ in 0..<30 {
+                try? await Task.sleep(for: .seconds(1))
+                if let item = await model.item(id: args[at + 1]) {
+                    paths[Region.start.rawValue].append(item)
+                    return
+                }
+            }
         }
         // Proof hook: `-SwiftlyLiveOpenDetail <item id>` opens that title's detail page once the home page stands.
         .task {
@@ -503,6 +545,12 @@ struct MainView: View {
         }
     }
 
+    /// The Live TV tab of the account in use. An arriving account starts without it, as its model does (`LiveTvTab`).
+    private var liveInBar: Bool {
+        LiveTvTab.shows(active: live?.showsTab ?? false, account: model.session?.accountKey,
+                        arriving: AccountSwitchTransition.shared.transition?.account, known: { _ in false })
+    }
+
     /// Every stack back to its root; a stack belongs to an account.
     private func emptyStack() {
         for i in paths.indices where !paths[i].isEmpty {
@@ -521,6 +569,7 @@ struct MainView: View {
                         stack(b)
                             .opacity(section == b ? 1 : 0)
                             .disabled(section != b)
+                            .environment(\.sectionActive, section == b)
                             // `disabled` keeps focus away, VoiceOver not. Swiping walked through movies and series
                             // nobody sees: two or three whole screens of invisible tiles between two visible ones.
                             // The Mac already does it this way.
@@ -528,6 +577,9 @@ struct MainView: View {
                     }
                 }
             }
+            // Winter's snow: behind the pages' content, a few crystals in front (the same recipe as everywhere). Only on
+            // the root page of a snowing section: not in the profile and settings (they open in the section's stack).
+            .snowFall(active: section.snows && paths[section.rawValue].isEmpty)
             // The side margin is dropped in the pages themselves, not here: the `NavigationStack` in
             // `stack(b)` resets the safe area for its content, and the setting here had no effect
             // (tried and measured).
@@ -555,28 +607,30 @@ struct MainView: View {
             //
             // On the remaining sections it stays: tiles scroll under the bar, and without it they
             // hit it bright.
-            // Filme, Serien and Suche: their lists scroll under the tabs. Elsewhere nothing lies
-            // behind the bar, and a shade there read as a bar of its own. On Suche only the hits scroll;
-            // the keyboard beside them stays clear of it.
-            if (barPresent || anRoot), section == .movies || section == .seriesList || section == .search {
+            // Every section whose page scrolls under the tabs (`Region.scrollsUnderTabs`). Elsewhere nothing lies
+            // behind the bar, and a shade there read as a bar of its own. On Suche only the hits scroll, but
+            // it runs across there too: it ends above the keyboard, and as a column it cut the page's glow off in a hard
+            // vertical line (F-267).
+            if (barPresent || anRoot), section.scrollsUnderTabs {
                 // The strong stepped curve (.9 down to the tab strip's bottom edge): a poster title that scrolls
                 // under the tabs must not stay readable next to the tab names. The soft curve left it at about
                 // half and the titles ran through the tab labels. It only shows once the grid has moved.
                 // The shared top veil, as on iPhone/iPad; full once the grid has moved.
                 // Like the iPad's wide veil: it comes at one point and fades in by time, shade and blur together.
-                TVTopVeil(on: anRoot && barPresent && LibraryScroll.shared.scrolled)
+                TVTopVeil(on: anRoot && barPresent && LibraryScroll.shared.scrolled.contains(section))
                     .frame(maxHeight: .infinity, alignment: .top)
+                    // **Edge to edge.** Inside the safe area the veil ended at the content margins; with the page at rest
+                    // (veil on) the glow behind it stood out there as bright strips at the far left and right while the
+                    // middle was dark (measured in the sim: outer 5 % columns at 21 / 15 against 11 in the middle).
+                    .ignoresSafeArea(edges: .horizontal)
                     .allowsHitTesting(false)
                     .zIndex(1)
                     .accessibilityIdentifier("top-scrim")
-                    .frame(width: section == .search
-                           ? Theme.screenWidth - (SearchLayout.historyLeft - SearchLayout.columnTrim) : nil)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
 
             if barPresent || anRoot {
                 HeaderBar(section: $section, model: model,
-                           liveShown: live?.showsTab ?? false,
+                           liveShown: liveInBar,
                            onProfile: {
                                paths[section.rawValue].append(ProfileRoute())
                            },
@@ -595,11 +649,14 @@ struct MainView: View {
                 // **Gone in the same frame the page opens**, not one animation later: in that frame the bar was still a
                 // focus target, tvOS put focus on "Start" (white, top left) and the bar then faded out over the new
                 // page. Coming back it still fades in with `barPresent`.
-                .opacity(anRoot && barPresent ? 1 : 0)
+                .swiftlyFadeAsOne(anRoot && barPresent ? 1 : 0)
                 // Hidden, it is no longer a target: focus should not jump into something that is
                 // disappearing. Likewise while a sheet is open; see `panelOpen`.
                 .disabled(!anRoot || !barPresent || panelOpen || livePlaying)
             }
+
+            // Above the bar: the still shows the bar as it was and takes it along.
+            PageHandoverLayer(handover: handover).zIndex(3)
         }
         // The change runs here in its own transaction; the path itself is deliberately set
         // without animation, see `stack`.
@@ -877,7 +934,10 @@ struct MainView: View {
                 UIView.setAnimationsEnabled(false)
                 var without = Transaction()
                 without.disablesAnimations = true
-                withTransaction(without) { paths[b.rawValue] = new }
+                withTransaction(without) {
+                    if b == .start, section == .start { handover.change(from: old.count, to: new.count) }
+                    paths[b.rawValue] = new
+                }
                 DispatchQueue.main.async { UIView.setAnimationsEnabled(true) }
             }
         )
@@ -1064,8 +1124,7 @@ private struct TVTopVeil: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         Color.clear.modifier(TVTimedVeil(strength: on ? 1 : 0))
-            // lint-components: allow lint debt after beta 3, replace with token/component (Design-Arbeit NACH-REDESIGN.md)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: on)
+            .animation(SwiftlyMotion.animation(.blurIn, reduceMotion: reduceMotion), value: on)
     }
 }
 

@@ -175,6 +175,8 @@ pub struct SubtitleTextStyle {
     pub shadow: bool,
     /// Box behind the text.
     pub background: bool,
+    /// Opacity of that box, 0 to 255 (the look's `BoxOpacity`: 128 is black at 50 %).
+    pub box_alpha: u32,
     /// Distance of the text from the bottom of the picture: this many points (logical pixels at the window's UI
     /// scale; 16 like the Apple overlay) ...
     pub margin_px: f64,
@@ -281,9 +283,26 @@ pub enum Route {
     Local,
 }
 
+/// What the engine has to show, as far as it can tell: a clock alone does not prove a picture (after a jump on a dead server
+/// AetherEngine's clock runs on to the end with nothing to show).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Supply {
+    /// Pictures handed to the display so far; it only grows while this engine lives. `None`: the engine cannot tell, its clock
+    /// is trusted.
+    pub pictures: Option<u64>,
+    /// Seconds of the title that lie ready ahead of the clock; `None` when unknown.
+    pub ahead: Option<f64>,
+    /// Bytes read from the source so far; `None` when unknown.
+    pub bytes: Option<u64>,
+    /// The engine itself says it plays and waits for data.
+    pub waiting: bool,
+}
+
 /// Driver to core (D4). The host forwards these to `PlayerState::apply`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineEvent {
+    /// What there is to show. Sent before the clock it belongs to and whenever `waiting` changes.
+    Supply(Supply),
     /// Playback state changed.
     State(EngineState),
     /// The first picture is ready for display (`hasFirstFrameReadyForDisplay`).

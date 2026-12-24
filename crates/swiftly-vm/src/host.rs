@@ -34,9 +34,85 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> f64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0.0, |d| d.as_secs_f64())
+        wall_secs()
+    }
+}
+
+/// The wall clock in seconds since 1970: every clock-driven text and the guide read it. In debug builds (the render runner's)
+/// the environment variable `SWIFTLY_FIXED_NOW` freezes it, so a picture of the Live TV guide, "Endet um" or "vor 2 Min." is
+/// the same every run. Release builds do not read the variable.
+#[must_use]
+pub fn wall_secs() -> f64 {
+    #[cfg(debug_assertions)]
+    if let Some(t) = fixed_now() {
+        return t;
+    }
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// The fixed instant of `SWIFTLY_FIXED_NOW`, read once: unix seconds, or RFC 3339 with an offset
+/// (`2026-12-17T20:15:00+01:00`, `...Z`). Text that does not read is ignored (the real clock runs).
+#[cfg(debug_assertions)]
+fn fixed_now() -> Option<f64> {
+    static FIXED: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *FIXED.get_or_init(|| {
+        let v = std::env::var("SWIFTLY_FIXED_NOW").ok()?;
+        let t = parse_instant(v.trim());
+        if t.is_none() {
+            eprintln!("SWIFTLY_FIXED_NOW: cannot read {v:?}; the real clock runs");
+        }
+        t
+    })
+}
+
+/// Unix seconds, or `yyyy-mm-ddThh:mm:ss[.fff]` followed by `Z` or `+hh:mm` / `-hh:mm`.
+#[cfg(any(debug_assertions, test))]
+fn parse_instant(v: &str) -> Option<f64> {
+    if let Ok(secs) = v.parse::<f64>() {
+        return secs.is_finite().then_some(secs);
+    }
+    let (date, rest) = v.split_once(['T', ' '])?;
+    let mut d = date.split('-');
+    let (y, m, day): (i64, i64, i64) = (
+        d.next()?.parse().ok()?,
+        d.next()?.parse().ok()?,
+        d.next()?.parse().ok()?,
+    );
+    let split = rest.find(['Z', 'z', '+', '-'])?;
+    let (clock, zone) = rest.split_at(split);
+    let mut c = clock.split(':');
+    let (h, mi): (f64, f64) = (c.next()?.parse().ok()?, c.next()?.parse().ok()?);
+    let sec: f64 = c.next().map_or(Some(0.0), |s| s.parse().ok())?;
+    let offset = if zone.eq_ignore_ascii_case("z") {
+        0.0
+    } else {
+        let sign = if zone.starts_with('-') { -1.0 } else { 1.0 };
+        let (zh, zm) = zone[1..].split_once(':')?;
+        sign * (zh.parse::<f64>().ok()? * 3600.0 + zm.parse::<f64>().ok()? * 60.0)
+    };
+    // Days since 1970-01-01 of a civil date (Howard Hinnant).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days as f64 * 86_400.0 + h * 3600.0 + mi * 60.0 + sec - offset)
+}
+
+#[cfg(test)]
+mod fixed_now_tests {
+    use super::parse_instant;
+
+    #[test]
+    fn the_fixed_instant_reads_unix_seconds_and_rfc3339() {
+        assert_eq!(parse_instant("1797538500"), Some(1_797_538_500.0));
+        assert_eq!(parse_instant("1970-01-02T00:00:00Z"), Some(86_400.0));
+        assert_eq!(parse_instant("1970-01-01T01:00:00+01:00"), Some(0.0));
+        assert_eq!(parse_instant("2026-12-17T20:15:00Z"), Some(1_797_538_500.0));
+        assert_eq!(parse_instant("soon"), None);
     }
 }
 

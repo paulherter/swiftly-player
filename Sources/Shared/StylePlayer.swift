@@ -475,29 +475,6 @@ struct DescriptionSlot: View {
     }
 }
 
-/// Remaining time and watched bar under the Play button, with their place reserved from frame 1.
-///
-/// Whether a title has a resume point is only known when the server's item has arrived (a tile from a library row
-/// carries none), and the two lines used to be added then, moving everything below Play. The slot is always there at
-/// its final height (a 12 pt line and a 4 pt bar); the text and the bar fade in inside it.
-struct ResumeSlot: View {
-    var remaining: String?
-    var progress: Float?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
-            Text(verbatim: remaining ?? "0")
-                .growing(SwiftlyTokens.TypeScale.captionDefault.size).monospacedDigit()
-                .foregroundStyle(Theme.fontQuiet)
-                .opacity(remaining == nil ? 0 : 1)
-            AppParts.bar(Double(progress ?? 0))
-                .clipShape(RoundedRectangle(cornerRadius: SwiftlyPending.progressBarCorner, style: .continuous))
-                .opacity((progress ?? 0) > 0 ? 1 : 0)
-        }
-        .accessibilityHidden(remaining == nil)
-    }
-}
-
 /// The "Gesehen von" row as a placeholder of its final height (60 pt avatars), while the viewers have not answered.
 struct WatchersSlot: View {
     @Environment(\.wide) private var wide

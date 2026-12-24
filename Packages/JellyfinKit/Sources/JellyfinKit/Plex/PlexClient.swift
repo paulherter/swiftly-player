@@ -79,6 +79,11 @@ public actor PlexClient {
 
     public typealias Resolver = @Sendable (PlexSessionDetails) async throws -> PlexResolvedRoute
 
+    /// Says before every request where the server is asked: another way than the session's, or `nil` when that one is right.
+    /// Throws when nobody proved to be the server; nothing goes out then. The app passes the core's rule and search
+    /// (`swiftly_plex::SharedRoute`), so there is one for the whole account.
+    public typealias Gate = @Sendable (Session) async throws -> PlexResolvedRoute?
+
     public nonisolated let identity: PlexIdentity
     public nonisolated let capabilities = PlexFeatures.capabilities
     /// One value per client, so the server can tell this play session from another one
@@ -100,10 +105,21 @@ public actor PlexClient {
     private var user: (id: String, name: String)?
     private(set) var details: PlexSessionDetails?
     private let resolver: Resolver?
+    private let gate: Gate?
     private var switching: Task<Void, any Error>?
     /// Whether the address in use has answered since the client was built (or was just
     /// chosen by a probe). A stored address is not trusted until then.
     private var routeConfirmed = false
+    /// A stored public http address was looked up once (``leavePublicHTTP()``).
+    private var leftPublicHTTP = false
+    /// That search took longer than ``publicHTTPLimit``: the next requests wait for it to its end.
+    private var publicHTTPSlow = false
+    /// How long the first requests wait for the search that replaces a stored public http address. After it they fail like
+    /// on a server that does not answer; they never go out over http unsearched. The search goes on, and a later request
+    /// waits for its end, so a slow plex.tv delays a server that has only http, but does not shut it out.
+    private var publicHTTPLimit: Duration = .seconds(5)
+    /// Another limit (tests).
+    func setPublicHTTPLimit(_ limit: Duration) { publicHTTPLimit = limit }
     private var routeObserver: (@Sendable (Session) -> Void)?
     private var unauthorizedObserver: (@Sendable () -> Void)?
     /// Set once the observer has been told, so a check that itself gets a `401` does not
@@ -122,12 +138,13 @@ public actor PlexClient {
         self.identity = identity
         self.session = urlSession
         self.resolver = nil
+        self.gate = nil
     }
 
     /// A client for a stored account. `resolver` asks plex.tv for the addresses of the
     /// server again; the default does that with the real network.
     public init(session stored: Session, identity: PlexIdentity,
-                urlSession: URLSession = .localNetworkCapable, resolver: Resolver? = nil) {
+                urlSession: URLSession = .localNetworkCapable, resolver: Resolver? = nil, gate: Gate? = nil) {
         self.route = PlexRoute(base: stored.serverURL, token: stored.accessToken)
         self.identity = identity
         self.session = urlSession
@@ -135,6 +152,7 @@ public actor PlexClient {
         self.details = stored.plex
         self.resolver = stored.plex == nil ? nil
             : resolver ?? Self.standardResolver(identity: identity, urlSession: urlSession)
+        self.gate = stored.plex == nil ? nil : gate
     }
 
     // MARK: - Account
@@ -194,7 +212,7 @@ public actor PlexClient {
             let token = server.accessToken ?? details.accountToken
             // The probes get their own session: one that waits for connectivity would
             // ignore their short timeouts (see `PlexConnector.probeSession`).
-            let connector = PlexConnector(identity: identity, token: token,
+            let connector = PlexConnector(identity: identity,
                                           machineIdentifier: server.machineIdentifier)
             let chosen = try await connector.choose(from: server)
             return PlexResolvedRoute(connection: chosen, token: token)
@@ -257,6 +275,7 @@ public actor PlexClient {
     /// Sends what `build` makes. If it does not get through, looks for another address
     /// and builds the request again (the address is part of it).
     func fetch(_ build: () throws -> URLRequest) async throws -> Data {
+        try await passGate()
         let used = route.base
         do {
             if !routeConfirmed, details != nil, resolver != nil {
@@ -267,6 +286,43 @@ public actor PlexClient {
             try await moveToBestConnection(failed: used)
             return try await fetchOnce(try build())
         }
+    }
+
+    /// Nothing carries the token to an address before the gate has let it. Without one (tests, tools) only the rule for a
+    /// stored public http address holds.
+    private func passGate() async throws {
+        guard let gate, let stored = currentSession() else { return try await leavePublicHTTP() }
+        guard let way = try await gate(stored) else { return }
+        // Another request may have moved the client while this one waited.
+        guard route.base == stored.serverURL,
+              way.connection.uri != route.base || way.token != route.token else { return }
+        adopt(way)
+    }
+
+    /// Before the first request on a stored http address outside the home network: chooses the address anew, once, so a
+    /// server that has https is not asked over http with the token. Nothing found, or no plex.tv: the stored one stays.
+    /// Throws when that is not decided within ``publicHTTPLimit``: the request must not go out then.
+    private func leavePublicHTTP() async throws {
+        let base = route.base
+        guard !routeConfirmed, !leftPublicHTTP, resolver != nil, details?.onPublicHTTP(base) == true else { return }
+        let search = Task {
+            try? await self.moveToBestConnection(failed: base)
+            self.leftPublicHTTP = true
+        }
+        if publicHTTPSlow { return await search.value }
+        let limit = publicHTTPLimit
+        // Not a task group: it would wait for the search as well.
+        let (ends, end) = AsyncStream.makeStream(of: Bool.self)
+        Task { await search.value; end.yield(true) }
+        let timer = Task { try? await Task.sleep(for: limit); end.yield(false) }
+        defer { timer.cancel() }
+        var decided = false
+        for await inTime in ends { decided = inTime; break }
+        guard !decided else { return }
+        // A caller that went away ends the loop too; that says nothing about the search.
+        try Task.checkCancellation()
+        publicHTTPSlow = true
+        throw JellyfinError.network(code: -1001)
     }
 
     /// **How long a stored address may stay silent before the others are tried.** The address
@@ -294,7 +350,7 @@ public actor PlexClient {
                 case .none: continue
                 }
             }
-            throw JellyfinError.transport("Keine Antwort.")
+            throw JellyfinError.transport(translated("Der Server hat nicht geantwortet."))
         }
         switch outcome {
         case .data(let data):

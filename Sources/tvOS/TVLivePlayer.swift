@@ -22,6 +22,8 @@ struct TVLivePlayerView: View {
     @State private var menu = PlayerMenuSession()
     @State private var controlsVisible = true
     @State private var hideMark = 0
+    /// Top edge of the bottom controls on screen, measured (see `SubtitleLiftWatch`).
+    @State private var barTop: CGFloat?
     @FocusState private var focus: Target?
 
     private enum Target: Hashable { case picture, channels, tracks, settings }
@@ -34,7 +36,7 @@ struct TVLivePlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             LiveSurface(view: live.surface).ignoresSafeArea()
-            PlayerScrim().opacity(controlsShown || layerOpen ? 1 : 0)
+            PlayerScrim().swiftlyVeilFade(controlsShown || layerOpen)
             // The picture holds focus while the controls are away: Up/Down zap, a click or a side step fetches them.
             // **A click is a button's press**, not a tap gesture: the real Siri Remote's click got lost on the gesture
             // (the controls could not be opened; the same tvOS 18 loss as in the guide).
@@ -51,7 +53,7 @@ struct TVLivePlayerView: View {
                     }
                 }
             controls
-                .opacity(controlsShown ? 1 : 0)
+                .swiftlyFadeOverVeil(controlsShown)
                 .disabled(!controlsShown)
             status
             if menu.kind == .folgen || menu.kind == .tracks || menu.kind == .settings {
@@ -61,14 +63,16 @@ struct TVLivePlayerView: View {
                     .focusSection()
             }
         }
+        .swiftlyGlassOverVideo()
         // The film player's frame: the whole screen, its own margins (the system's safe area added a second one).
         .ignoresSafeArea()
+        .background(SubtitleLiftWatch(area: live.surface, controlsShown: controlsShown, barTop: barTop) { live.port.subtitleLiftChanged(spring: $0) })
         .animation(Theme.motion(SwiftlyMotion.quick), value: controlsShown)
         // A failure card takes the remote focus onto its button (OK = try again); Up/Down still zap through the press recognizers.
         .background { if isFailed { ZapPresses(up: { live.zapUp() }, down: { live.zapDown() }) } }
-        .onAppear { live.vm.sendSession(intent: .visible(on: true)); show() }
-        .onDisappear { live.vm.sendSession(intent: .visible(on: false)) }
-        .onExitCommand(perform: back)
+        .onAppear { live.vm.sendSession(intent: .visible(on: true)); show(); BackWatch.arm(back) }
+        .onDisappear { live.vm.sendSession(intent: .visible(on: false)); BackWatch.disarm() }
+        .onExitCommand { BackWatch.answered(); back() }
         .onChange(of: focus) { _, _ in if controlsShown { hideMark += 1 } }
         .onChange(of: live.phase) { _, _ in if controlsShown { hideMark += 1 } }
         .task(id: hideMark) {
@@ -82,15 +86,14 @@ struct TVLivePlayerView: View {
 
     // MARK: - Controls
 
-    private var playingRow: LiveChannelRow? {
-        guard case .playing(let id, _) = live.phase else { return nil }
-        return live.channelRows.first { $0.channel.id == id }
-    }
+    private var playingRow: LiveChannelRow? { live.playingRow }
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            header.swiftlyFollowsFade()
+            // The end of the free space is where the bottom controls start, with or without a programme line.
             Spacer(minLength: 0)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { barTop = $0 }
             if let row = playingRow, let now = row.now {
                 // The programme's range, how far it is and when it ends: the shared live row, `.live` mode on the TV.
                 SwiftlyPlayerLiveRow(start: Self.clock(now.start),
@@ -99,6 +102,7 @@ struct TVLivePlayerView: View {
                                      after: row.afterText, barHeight: PlayerMetric.bar,
                                      spoken: row.remainingText ?? "", device: .tv)
                     .appParts()
+                    .swiftlyFollowsFade()
             }
             pills.padding(.top, PlayerMetric.rowTop)
         }
@@ -161,7 +165,7 @@ struct TVLivePlayerView: View {
         var host = PlayerMenuHost()
         host.inputs = {
             PlayerMenusInputs(language: AppCore.language, techBadge: UserDefaults.standard.bool(forKey: "technikschild"), group: nil,
-                              look: app.subtitleLook.info, seasons: [], shownSeason: nil, handoff: .devices(devices: []), airplay: false)
+                              look: app.subtitleLook.info, seasons: [], shownSeason: nil, handoff: .devices(devices: []), system: .here)
         }
         host.perform = { action in
             switch action {
@@ -225,7 +229,7 @@ private struct FailurePane: View {
         VStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
             Text(text.text).font(Theme.titleLarge).foregroundStyle(Theme.font)
             if let detail = text.detail { Text(detail).font(Theme.body).foregroundStyle(Theme.fontQuiet) }
-            HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
+            HStack(spacing: TVActionBlock<EmptyView, EmptyView>.gap) {
                 Button { live.retry() } label: { Text("Erneut versuchen") }
                     .buttonStyle(.tv())
                     .focused($retryFocused)
@@ -234,6 +238,7 @@ private struct FailurePane: View {
                         .buttonStyle(.tv())
                 }
             }
+            .padding(.top, Theme.spacingAboveButtons)
         }
         .padding(SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.xs).background(Theme.reason.opacity(0.85), in: RoundedRectangle(cornerRadius: TVSpec.cornerArea))
         .onAppear { Task { @MainActor in retryFocused = true } }

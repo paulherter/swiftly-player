@@ -18,6 +18,46 @@ const LIST_TAKE: u32 = 50;
 /// How many the home block reads.
 pub const HOME_TAKE: u32 = 20;
 
+/// The admin queue's read (everyone's requests); the stash keys on exactly this query.
+pub(crate) fn queue_query() -> RequestQuery {
+    RequestQuery {
+        filter: RequestFilter::All,
+        by_modified: true,
+        take: 100,
+        ..RequestQuery::default()
+    }
+}
+
+/// The read of the own requests of account `user`; the stash keys on exactly this query.
+fn mine_query(user: i64, take: u32) -> RequestQuery {
+    RequestQuery {
+        requested_by: Some(user),
+        take,
+        ..queue_query()
+    }
+}
+
+/// Seerr agreed to withdraw the request `id`: every stored list loses it, whichever page withdrew it (F-441), and the counts
+/// are read again. That read also learns the account when the page was only painted from the stash, and a list that was on
+/// its way since before the withdrawal has been stored by then: so once more after it.
+pub(crate) async fn withdrawn<T: HttpTransport, J: CookieJar>(hub: &SeerrHub<T, J>, id: i64) {
+    forget(hub, id);
+    let _ = hub.refresh_counts().await;
+    forget(hub, id);
+}
+
+fn forget<T: HttpTransport, J: CookieJar>(hub: &SeerrHub<T, J>, id: i64) {
+    let Some(c) = hub.client() else { return };
+    let user = lock(&hub.vm).user_id();
+    for query in [
+        queue_query(),
+        mine_query(user, LIST_TAKE),
+        mine_query(user, HOME_TAKE),
+    ] {
+        c.drop_request_from_stash(&query, id);
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -56,23 +96,13 @@ impl<T: HttpTransport, J: CookieJar> MyRequests<T, J> {
         g
     }
 
-    /// The read of the account's own requests; the stash keys on exactly this query.
-    fn query(&self, take: u32) -> RequestQuery {
-        RequestQuery {
-            filter: RequestFilter::All,
-            requested_by: Some(lock(&self.hub.vm).user_id()),
-            by_modified: true,
-            take,
-            ..RequestQuery::default()
-        }
-    }
-
     /// The account's own requests, newest change first (`take` rows): the list and the home block read them.
     pub async fn rows(&self, take: u32) -> Result<Vec<RequestRow>, AskError> {
         let Some(c) = self.hub.client() else {
             return Ok(Vec::new());
         };
-        Ok(c.request_list(&self.query(take)).await?.results)
+        let user = lock(&self.hub.vm).user_id();
+        Ok(c.request_list(&mine_query(user, take)).await?.results)
     }
 
     /// The list now.
@@ -97,8 +127,14 @@ impl<T: HttpTransport, J: CookieJar> MyRequests<T, J> {
             return self.info();
         }
         {
-            let summary = lock(&self.hub.vm).info().quota_summary;
+            let (summary, uid, perms) = {
+                let hub = lock(&self.hub.vm);
+                (hub.info().quota_summary, hub.user_id(), hub.perms())
+            };
             if let Some(vm) = self.vm().as_mut() {
+                // A list made before the account was read (the stash paint, a first frame) knows nobody: "Zurückziehen" asks
+                // whose request a row is, so the account goes in again once the hub has it.
+                vm.set_account(uid, perms);
                 vm.begin();
                 vm.set_quota_summary(summary);
             }
@@ -167,12 +203,11 @@ impl<T: HttpTransport, J: CookieJar> MyRequests<T, J> {
         if let Some(vm) = self.vm().as_mut() {
             vm.verdict_done(id, Verdict::Withdraw, result);
         }
-        if let Some(c) = self.hub.client().filter(|_| agreed) {
-            for take in [LIST_TAKE, HOME_TAKE] {
-                c.drop_request_from_stash(&self.query(take), id);
-            }
+        if agreed {
+            withdrawn(&self.hub, id).await;
+        } else {
+            let _ = self.hub.refresh_counts().await;
         }
-        let _ = self.hub.refresh_counts().await;
         self.info()
     }
 

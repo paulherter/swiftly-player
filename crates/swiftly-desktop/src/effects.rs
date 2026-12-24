@@ -2,8 +2,6 @@
 //! screens only record the request ([`Effect`]); the window shell performs it ([`perform`]). That keeps the screens
 //! testable (the test reads the effect) and the platform calls in one place.
 
-/// "Swiftly unterstützen": the supporter page of the website (the old Linux and Windows apps opened it too).
-pub const SUPPORT_URL: &str = "https://swiftlyplayer.com/supporter";
 /// "Discord beitreten" (`Community.discord`).
 pub const DISCORD_URL: &str = "https://discord.gg/MeGwfv3UwN";
 /// Base of "Fehler melden" (`Community.errorReport`).
@@ -16,6 +14,8 @@ pub enum Effect {
     OpenUrl(String),
     /// Hand the log file to the system (reveal it in the file manager; there is no share sheet on the desktop).
     ShareLog,
+    /// Open the system's own page for caption looks ("Systemeinstellungen" of the subtitle page).
+    OpenCaptionSettings,
 }
 
 thread_local! {
@@ -69,6 +69,19 @@ pub fn perform(effect: &Effect) {
         Effect::OpenUrl(u) => {
             let _ = crate::signin_flows::open_url(u);
         }
+        Effect::OpenCaptionSettings => {
+            // Windows has a Settings page for captions; GNOME's universal access page is the nearest on Linux (no page: nothing
+            // happens, the failure is ignored like the others).
+            let _ = if cfg!(target_os = "windows") {
+                std::process::Command::new("explorer.exe")
+                    .arg("ms-settings:easeofaccess-closedcaptioning")
+                    .spawn()
+            } else {
+                std::process::Command::new("gnome-control-center")
+                    .arg("universal-access")
+                    .spawn()
+            };
+        }
         Effect::ShareLog => {
             let dir = crate::store::config_dir();
             let _ = if cfg!(target_os = "macos") {
@@ -120,11 +133,6 @@ mod tests {
             offenders.is_empty(),
             "direct browser calls in {offenders:?}"
         );
-    }
-
-    #[test]
-    fn the_support_address_is_one_constant() {
-        assert_eq!(crate::support_card::SUPPORTER_PAGE, SUPPORT_URL);
     }
 
     #[test]

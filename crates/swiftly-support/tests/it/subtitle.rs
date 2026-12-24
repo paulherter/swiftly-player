@@ -26,7 +26,8 @@ fn standard_matches_the_former_fixed_style() {
             "--freetype-outline-opacity=230",
             "--freetype-outline-color=0",
             "--freetype-shadow-opacity=0",
-            "--freetype-background-opacity=1",
+            "--freetype-background-opacity=128",
+            "--freetype-background-color=0",
             "--sub-margin=16",
         ]
     );
@@ -124,12 +125,16 @@ fn colour_outline_shadow_background() {
             1080,
             engine,
         );
-        assert!(has(&got, "--freetype-background-opacity=160"));
+        assert!(has(&got, "--freetype-background-opacity=128"));
         assert!(has(&got, "--freetype-background-color=0"));
     }
-    assert!(has(&std_opts(look()), "--freetype-background-opacity=1"));
+    let off = SubtitleLook {
+        background: false,
+        ..look()
+    };
+    assert!(has(&std_opts(off), "--freetype-background-opacity=1"));
     assert!(has(
-        &opts(look(), 0.82, 1080, Engine::Vlc3),
+        &opts(off, 0.82, 1080, Engine::Vlc3),
         "--freetype-background-opacity=0"
     ));
     for l in [
@@ -194,6 +199,7 @@ fn storage_json_is_swift_compatible_and_tolerant() {
         background: true,
         position: Position::Raised,
         keep_file_style: false,
+        style: swiftly_support::subtitle::Style::System,
     };
     assert_eq!(SubtitleLook::read(Some(&all.encoded())), all);
     assert_eq!(SubtitleLook::read(None), SubtitleLook::STANDARD);
@@ -209,11 +215,11 @@ fn storage_json_is_swift_compatible_and_tolerant() {
     // The exact bytes Swift's sorted-key encoder writes for the synced `utAussehen` value.
     assert_eq!(
         String::from_utf8(look().encoded()).unwrap(),
-        r#"{"background":false,"boxOpacity":"medium","colour":"white","keepFileStyle":true,"outline":"normal","position":"bottom","shadow":false,"size":"normal"}"#
+        r#"{"background":true,"boxOpacity":"medium","colour":"white","keepFileStyle":true,"outline":"normal","position":"bottom","shadow":false,"size":"normal","style":"own"}"#
     );
     assert_eq!(
         String::from_utf8(all.encoded()).unwrap(),
-        r#"{"background":true,"boxOpacity":"medium","colour":"yellow","keepFileStyle":false,"outline":"thin","position":"raised","shadow":true,"size":"huge"}"#
+        r#"{"background":true,"boxOpacity":"medium","colour":"yellow","keepFileStyle":false,"outline":"thin","position":"raised","shadow":true,"size":"huge","style":"system"}"#
     );
     // An empty object and a wrongly typed field read as defaults.
     assert_eq!(SubtitleLook::read(Some(b"{}")), SubtitleLook::STANDARD);
@@ -264,20 +270,7 @@ fn words() {
     assert_eq!(Position::Raised.name_key(), "Höher");
     assert_eq!(
         look().sentence_keys().join(", "),
-        "Normal, Weiß, Rand normal, ohne Schatten, ohne Hintergrund, unten"
-    );
-    assert!(
-        look()
-            .file_style_line()
-            .starts_with("Bei ASS und SSA bestimmt die Datei")
-    );
-    assert!(
-        SubtitleLook {
-            keep_file_style: false,
-            ..look()
-        }
-        .file_style_line()
-        .starts_with("Auch ASS und SSA")
+        "Normal, Weiß, Rand normal, ohne Schatten, mit Hintergrund, unten"
     );
     assert_eq!(FontChoice::AppleInter.family(), "Inter18pt-SemiBold");
     assert_eq!(FontChoice::Windows.family(), "Segoe UI Semibold");
@@ -285,7 +278,11 @@ fn words() {
 
 #[test]
 fn mpv_mapping_matches_the_desktop_player() {
-    let style = look().mpv_style(1080, FontChoice::LinuxInter.family());
+    let style = SubtitleLook {
+        background: false,
+        ..look()
+    }
+    .mpv_style(1080, FontChoice::LinuxInter.family());
     let o: Vec<(String, String)> = style.options();
     let get = |k: &str| o.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
     assert_eq!(get("sub-font"), Some("Inter 18pt SemiBold"));
@@ -309,6 +306,7 @@ fn mpv_mapping_matches_the_desktop_player() {
         background: true,
         position: Position::Raised,
         keep_file_style: false,
+        style: swiftly_support::subtitle::Style::Own,
     };
     let o = full.mpv_style(1080, "Sans").options();
     let get = |k: &str| o.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
@@ -318,7 +316,7 @@ fn mpv_mapping_matches_the_desktop_player() {
     assert_eq!(get("sub-ass-override"), Some("force"));
     assert_eq!(get("sub-shadow-color"), Some("#A0000000"));
     assert_eq!(get("sub-shadow-offset"), Some("2.2"));
-    assert_eq!(get("sub-back-color"), Some("#A0000000"));
+    assert_eq!(get("sub-back-color"), Some("#80000000"));
     // 22 + 76 * 720 / 1080 = 72.67 -> 73
     assert_eq!(get("sub-margin-y"), Some("73"));
     // Zero outline.

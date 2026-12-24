@@ -290,3 +290,56 @@ fn a_series_without_backdrop_seeds_the_next_episodes_still_after_a_restart() {
     let seed: serde_json::Value = serde_json::from_str(&restarted.series_seed("ser")).unwrap();
     assert_eq!(seed["kopfbild"], answer["kopfbild"], "{seed}");
 }
+
+/// The head picture and the episode stills carry their BlurHash as the native pages' facts do, so the old facade's pages
+/// show the picture's blur in the first frame too; without hashes the keys are absent.
+#[test]
+fn heads_and_stills_carry_their_blur_hash_when_the_server_named_one() {
+    const HASH: &str = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
+    let cache = ViewCache::new(EntityCache::in_memory(CacheConfig::default()).unwrap());
+    let scope = ViewCache::scope(&account("TOKEN-A"));
+    let tile = |id: &str, kind: &str, hashes: bool| -> Item {
+        let mut item = serde_json::json!({"Id": id, "Name": "Hafenlichter", "Type": kind, "BackdropImageTags": ["b1"]});
+        if hashes {
+            item["ImageBlurHashes"] = serde_json::json!({"Backdrop": {"b1": HASH}});
+        }
+        serde_json::from_value(item).unwrap()
+    };
+    let ticket = cache.ticket(&scope);
+    cache.note_tiles(
+        &ticket,
+        &[
+            tile("m1", "Movie", true),
+            tile("m2", "Movie", false),
+            tile("s1", "Series", true),
+            tile("s2", "Series", false),
+        ],
+    );
+    let net = Script::new(|r| {
+        r.url.path().ends_with("Shows/s1/Episodes").then(|| {
+            let episode = |n: i64| {
+                serde_json::json!({"Id": format!("e{n}"), "Name": format!("Folge {n}"), "Type": "Episode",
+                "IndexNumber": n, "ParentIndexNumber": 1, "SeasonId": "se1", "SeriesId": "s1",
+                "ImageTags": {"Primary": "still"}})
+            };
+            let mut hashed = episode(1);
+            hashed["ImageBlurHashes"] = serde_json::json!({"Primary": {"still": HASH}});
+            common::script::list(&[hashed, episode(2)], 2)
+        })
+    });
+    let detail = LegacyDetail::new(&net, &with(&cache), &account("TOKEN-A")).unwrap();
+    let read = |text: String| -> serde_json::Value { serde_json::from_str(&text).unwrap() };
+
+    let film = read(detail.title_seed("m1"));
+    assert_eq!(film["kopfbildUnschaerfe"], HASH, "{film}");
+    let film = read(detail.title_seed("m2"));
+    assert!(film.get("kopfbildUnschaerfe").is_none(), "{film}");
+    let series = read(detail.series_seed("s1"));
+    assert_eq!(series["kopfbildUnschaerfe"], HASH, "{series}");
+    let series = read(detail.series_seed("s2"));
+    assert!(series.get("kopfbildUnschaerfe").is_none(), "{series}");
+
+    let rows = read(futures_executor::block_on(detail.episodes("s1", "se1")).unwrap());
+    assert_eq!(rows[0]["bildUnschaerfe"], HASH, "{rows}");
+    assert!(rows[1].get("bildUnschaerfe").is_none(), "{rows}");
+}

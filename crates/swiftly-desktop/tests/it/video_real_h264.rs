@@ -257,7 +257,12 @@ fn play(cx: &Cx, file: &Path, external: Option<&Path>, secs: f64) -> Played {
             && engine_clock.clock_now().is_some_and(|c| c >= 1.0)
             && tee.frames.load(std::sync::atomic::Ordering::Relaxed) >= frames_at_pick + 5
     };
-    while t0.elapsed().as_secs_f64() < secs || !ready(picked, frames_at_pick) {
+    // Since when the controls are away; after half a second they have faded out.
+    let mut away: Option<f64> = None;
+    while t0.elapsed().as_secs_f64() < secs
+        || !ready(picked, frames_at_pick)
+        || away.is_none_or(|since| t0.elapsed().as_secs_f64() * 1000.0 - since < 500.0)
+    {
         assert!(
             t0.elapsed().as_secs_f64() < 150.0,
             "hang guard: no picture within 150 s (picked {picked}, clock {:?}, frames {})",
@@ -266,6 +271,13 @@ fn play(cx: &Cx, file: &Path, external: Option<&Path>, secs: f64) -> Played {
         );
         let now_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let _ = screen.frame(now_ms);
+        // The controls lift the line; it is judged where it stands without them, like a tap on the picture leaves it.
+        if screen.vm().controls().visible {
+            away = None;
+            screen.send_intent(PlayerIntent::ToggleControls, now_ms);
+        } else if away.is_none() {
+            away = Some(now_ms);
+        }
         let ids = tee.seen.lock().unwrap().0.clone();
         tracks = ids.len();
         if !ids.is_empty() && !picked {
@@ -329,7 +341,7 @@ fn a_real_h264_file_shows_a_picture_and_its_subtitles() {
             "round {round}: the picture is black (lit share {share:.2})"
         );
         if round == 1 {
-            // libass draws the subtitle into the picture itself (no cue for the UI to draw).
+            // The app draws the line over the picture (`translate::app_draws`).
             assert!(
                 white_in_bottom(&p.shot) > 150,
                 "the embedded subtitle is drawn on top of the picture"

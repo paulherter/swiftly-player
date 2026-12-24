@@ -121,7 +121,7 @@ struct ArtistScreen: View {
                     PageHeading(title: view!.topSongsTitle, all: topSongs.count >= 5 ? { push(.artistTop(id: artistId, name: head.name)) } : nil)   // token-lint: allow the list pays off from five rows
                         .padding(.top, ArtistMetric.sectionGap)
                     LazyVStack(spacing: 0) {
-                        ForEach(topSongs, id: \.id) { row in
+                        ForEach(topSongs, id: \.rowKey) { row in
                             StableRow(row: row) { row in
                                 SongRowView(row: row, play: { model?.play(from: Int(row.index)); played() }, actions: songActions(row))
                             }
@@ -197,7 +197,7 @@ struct ArtistScreen: View {
                 .id(title)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: Theme.tileSpacing) {
-                    ForEach(cards, id: \.id) { card in
+                    ForEach(cards, id: \.rowKey) { card in
                         StableRow(row: card, extra: AnyHashable(wide)) { card in
                             AlbumCardTile(card: card, side: StartMetric.largeSide(wide: wide))
                         }

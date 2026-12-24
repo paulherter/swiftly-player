@@ -440,6 +440,22 @@ pub struct DiscordStep {
     pub action: DiscordAction,
 }
 
+/// What the player shows at a tick (`DiscordPresenceModel::report`).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DiscordReading {
+    pub title: String,
+    pub subline: Option<String>,
+    /// The position in seconds.
+    pub spot: f64,
+    /// The runtime in seconds.
+    pub duration: f64,
+    pub running: bool,
+    /// Whether the user allows the status.
+    pub allowed: bool,
+    /// The Unix time now.
+    pub now: f64,
+}
+
 /// The "send only when something changes" decision of the player ticks (`DiscordState`).
 #[derive(uniffi::Object)]
 pub struct DiscordPresenceModel {
@@ -456,31 +472,20 @@ impl DiscordPresenceModel {
         })
     }
 
-    /// One tick: what to show (and the log line) from the title, the optional subline, the position,
-    /// the runtime, whether it runs, whether the user allows the status, and the Unix time now.
-    #[allow(clippy::too_many_arguments)]
-    pub fn report(
-        &self,
-        title: String,
-        subline: Option<String>,
-        spot: f64,
-        duration: f64,
-        running: bool,
-        allowed: bool,
-        now: f64,
-    ) -> DiscordStep {
+    /// One tick: what to show (and the log line).
+    pub fn report(&self, reading: DiscordReading) -> DiscordStep {
         let step = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .report(
-                &title,
-                subline.as_deref(),
-                spot,
-                duration,
-                running,
-                allowed,
-                now,
+                &reading.title,
+                reading.subline.as_deref(),
+                reading.spot,
+                reading.duration,
+                reading.running,
+                reading.allowed,
+                reading.now,
                 &play_time_text,
             );
         DiscordStep {
@@ -640,8 +645,15 @@ mod tests {
             format!("{{\"client_id\":\"{}\",\"v\":1}}", discord::CLIENT_ID).as_bytes()
         );
         assert_eq!(discord_pipe_names().len(), 10);
-        let step =
-            DiscordPresenceModel::new().report("T".into(), None, 0.0, 60.0, true, true, 1000.0);
+        let step = DiscordPresenceModel::new().report(DiscordReading {
+            title: "T".into(),
+            subline: None,
+            spot: 0.0,
+            duration: 60.0,
+            running: true,
+            allowed: true,
+            now: 1000.0,
+        });
         assert!(matches!(step.action, DiscordAction::Show { .. }));
         assert_eq!(marks_wordmark().len(), 2981);
         assert_eq!(marks_wordmark_frame().width, 3005.0);

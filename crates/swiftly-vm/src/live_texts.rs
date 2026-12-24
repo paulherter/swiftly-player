@@ -130,7 +130,7 @@ pub fn updated_text(translator: &Translator, now_ms: i64, fetched_ms: i64) -> St
     } else if age < DAY_MS {
         translator.t_args("vor %lld Std.", &[Arg::Int(age / HOUR_MS)])
     } else {
-        translator.t_args("vor %lld Tagen", &[Arg::Int(age / DAY_MS)])
+        translator.plural("vor %lld Tagen", age / DAY_MS, &[])
     };
     translator.t_args("Aktualisiert %@", &[Arg::Str(ago)])
 }
@@ -306,8 +306,8 @@ mod tests {
 
     #[test]
     fn remaining_time_is_translated() {
-        assert_eq!(words("en", 68, true), "1 hr 8 min left");
-        assert_eq!(words("en", 120, true), "2 hr left");
+        assert_eq!(words("en", 68, true), "1 h 8 min left");
+        assert_eq!(words("en", 120, true), "2 h left");
         assert_eq!(words("ru", 68, true), "Осталось 1 ч 8 мин");
     }
 
@@ -434,6 +434,14 @@ mod tests {
     }
 
     #[test]
+    fn updated_days_ago_follows_the_plural_of_the_language() {
+        let at = |lang: &str, days: i64| updated_text(&tr(lang), days * DAY_MS, 0);
+        assert_eq!(at("en", 1), "Updated 1 day ago");
+        assert_eq!(at("en", 3), "Updated 3 days ago");
+        assert_eq!(at("de", 1), "Aktualisiert vor 1 Tag");
+    }
+
+    #[test]
     fn hit_meta_airing_has_channel_running_and_time_left() {
         let z = swiftly_livetv::time::FixedOffset(60);
         let now = 1_000 * MINUTE_MS;
@@ -444,7 +452,7 @@ mod tests {
         );
         assert_eq!(
             hit_meta_text(&tr("en"), &z, "Das Erste", 0, end, now, true),
-            "Das Erste \u{b7} on now \u{b7} 1 hr 8 min left"
+            "Das Erste \u{b7} on now \u{b7} 1 h 8 min left"
         );
     }
 
@@ -590,7 +598,7 @@ mod tests {
         let en = Translator::new(Locale::parse("en"));
         assert_eq!(
             detail_meta_text(&en, Some("Sport"), T0 + 65 * MIN, T0 + 110 * MIN, T0),
-            "Sport \u{b7} 45 min \u{b7} in 1 hr 5 min"
+            "Sport \u{b7} 45 min \u{b7} in 1 h 5 min"
         );
         assert_eq!(tune_label(&en, "Das Erste"), "Tune in to Das Erste");
         assert_eq!(tune_label(&de(), "Das Erste"), "Das Erste einschalten");

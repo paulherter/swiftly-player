@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - Apple's own presentations, in one place
 
-// Where the design chose the system's own sheet, cover or menu (09.–11.12.: the play button's versions as Apple's menu, Profil
+// Where the design chose the system's own sheet, cover or menu (the play button's versions as Apple's menu, Profil
 // and Merkliste as a sheet from below, a title's cover), the app asks for it here and nowhere else, so every system
 // presentation has one host and looks exactly as Apple draws it.
 

@@ -6,6 +6,10 @@
 
 #![deny(missing_docs)]
 
+// Every test gets a folder of its own before the first one runs.
+#[cfg(test)]
+swiftly_test_support::own_test_profile!(swiftly_desktop::store::set_config_dir_override);
+
 pub mod host;
 pub mod http_wire;
 

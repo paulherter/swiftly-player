@@ -1182,12 +1182,14 @@ fn finished_counts_only_after_the_subtitle_files_are_written() {
             .any(|e| matches!(e, Effect::Report(Report::Done { .. })))
     );
     assert!(r.m.item("a").expect("a").subtitles_pending);
+    assert!(r.m.subtitles_loading("a"));
     // A failed fetch keeps it open; the next catch-up asks again.
     r.send(Intent::SubtitlesFetched {
         id: "a".into(),
         ok: false,
     });
     assert!(r.m.item("a").expect("a").subtitles_pending);
+    assert!(!r.m.subtitles_loading("a"), "the row no longer waits");
     let fx = r.send(Intent::SectionsCatchUp);
     assert!(
         fx.iter()

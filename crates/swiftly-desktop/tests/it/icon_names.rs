@@ -101,7 +101,20 @@ fn asked_for() -> BTreeSet<String> {
             let talks = ["icon", "symbol", "glyph", "asset", "mark"]
                 .iter()
                 .any(|k| line.to_lowercase().contains(k));
-            if in_call || talks {
+            // A function that answers with a symbol's name has its names on lines that say nothing about icons. The words
+            // left of an arm's arrow are what it is asked with, no names.
+            let fn_at = text[..at].rfind("fn ").unwrap_or(0);
+            let fn_line = text[fn_at..].lines().next().unwrap_or("");
+            let fn_name = fn_line.split('(').next().unwrap_or("");
+            let after = text[at + lit.len() + 2..].trim_start();
+            let answers = ["icon", "symbol", "glyph", "asset"]
+                .iter()
+                .any(|k| fn_name.contains(k))
+                && fn_line.contains("&'static str")
+                && !text[fn_at..at].contains("\n}")
+                && !after.starts_with("=>")
+                && !after.starts_with('|');
+            if in_call || talks || answers {
                 names.insert(lit);
             }
         }
@@ -113,6 +126,11 @@ fn asked_for() -> BTreeSet<String> {
 /// `player_glyphs.rs` or mapped there to an asset that the scan finds as its own literal), control keys, file and host
 /// names, script marks and plain words.
 const NOT_ASSETS: &[&str] = &[
+    // SF symbol names the core sends; `seerr_views::badge_asset` maps them to the assets "check", "x" and "warning".
+    "checkmark",
+    "checkmark.circle",
+    "exclamationmark.triangle",
+    "xmark",
     // Action keys of the sign-in buttons (`login_flow.rs`), on lines that pass the `icons` set.
     "cancel",
     "connect",
@@ -129,6 +147,8 @@ const NOT_ASSETS: &[&str] = &[
     "close",
     "delete",
     "download",
+    // Action key of the pencil on the Downloads page.
+    "edit",
     "report",
     "fail-close",
     "fullscreen",
@@ -138,7 +158,6 @@ const NOT_ASSETS: &[&str] = &[
     "glyph-play",
     "gobackward",
     "goforward",
-    "home.ghost",
     "jellyfin.beispiel.de",
     "layer-close",
     "layer-x",
@@ -156,15 +175,40 @@ const NOT_ASSETS: &[&str] = &[
     "nav.forward",
     "pause",
     "pick.l.",
+    // Key of the icon's frame in the hand-over menu (`player_handover_icons.rs` asks for it), no picture name.
+    "pm-device-icon",
     "pip",
     "plexstart",
     "sel.go",
     "sel.retry",
     "settings.json",
     "skip-end",
+    // Player glyph names: `player_glyphs::asset_of` maps them to the assets "sliders-horizontal" and "warning".
+    "sliders",
+    "warning-outline",
     "surface",
     "until-player-timeout",
     "app.icon",
+    // Action keys of the settings pages (`settings_screen.rs` `is("...")`, `settings_pages.rs` row keys) and the avatar ground picture
+    // key, on lines that pass the `icons` set.
+    "avatar.default.ground",
+    "seerr.addr",
+    "seerr.go",
+    "seerr.off",
+    "sub.pick.",
+    "t.row",
+    // Buttons and rows named by their key beside a separate symbol: giving support to a device (`settings_pages.rs`), the
+    // trailer row, full screen on the page of a remote player.
+    "give.again",
+    "give.done",
+    "give.no",
+    "give.yes",
+    "remote-full",
+    "trailer",
+    // The pages a marked text stands on (`LogMark::show_page`) and the content of the import's mark file.
+    "imported",
+    "lizenz",
+    "offering",
     "wordmark.letters",
     "wordmark.mark",
 ];

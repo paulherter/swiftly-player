@@ -479,6 +479,8 @@ fn copy_placeholders_and_wording() {
     for t in SupportCopy::ALL {
         assert_eq!(tokens(t.de), tokens(t.en), "{}", t.key());
         assert!(!t.de.contains('!') && !t.en.contains('!'), "{}", t.key());
+        // The extra app icons never existed; no text promises them.
+        assert!(!t.de.contains("App-Icons"), "{}", t.key());
         for word in [
             "seamless",
             "nahtlos",

@@ -98,12 +98,14 @@ pub fn readable_url_error_system(tr: &Translator, code: i32, description: &str) 
 
 fn transport_text(tr: &Translator, reason: &TransportReason) -> String {
     match reason {
-        TransportReason::NoHttpResponse => "Keine HTTP-Antwort.".into(),
+        TransportReason::NoHttpResponse => tr.t("Keine HTTP-Antwort."),
         TransportReason::LoginPage => login_page_text(tr),
         TransportReason::QuickConnectDisabled => tr.t("Der Server hat Quick Connect abgeschaltet."),
-        TransportReason::RefreshRejected => "Der Server hat die Auffrischung abgelehnt.".into(),
+        TransportReason::RefreshRejected => tr.t("Der Server hat die Auffrischung abgelehnt."),
         TransportReason::RemoteDeviceSilent => tr.t("Das andere Gerät hat nicht reagiert."),
-        TransportReason::Other(text) => text.clone(),
+        // The clients' own sentences are catalogue keys, some kept in a constant because a caller recognises the failure
+        // by them; what a server wrote itself is no key and stays as it is.
+        TransportReason::Other(text) => tr.t(text),
     }
 }
 
@@ -205,6 +207,11 @@ pub fn needs_sign_in_notice(tr: &Translator, revoked: bool, unreadable: &[&str])
 /// every shell and in every sign-in flow.
 pub fn login_page_text(tr: &Translator) -> String {
     tr.t("Vor dem Server sitzt eine Anmeldeseite.")
+}
+
+/// A sign-out or a switch could not be written: the accounts are as they were.
+pub fn account_change_not_saved(tr: &Translator) -> String {
+    tr.t("Das hat nicht geklappt.")
 }
 
 /// The short label on an account row that cannot be used until the user signs in again.
@@ -420,6 +427,22 @@ mod tests {
     }
 
     #[test]
+    fn a_clients_own_sentence_is_translated_and_a_servers_stays() {
+        let en = Translator::new(crate::Locale::parse("en"));
+        let said =
+            |t: &str| readable_error(&en, &ErrorKind::Transport(TransportReason::Other(t.into())));
+        assert_eq!(said("Der Code ist zu kurz."), "The code is too short.");
+        assert_ne!(
+            said("Seerr hat keine Sitzung mitgegeben."),
+            "Seerr hat keine Sitzung mitgegeben."
+        );
+        assert_eq!(
+            said("Quota exceeded: 100% used."),
+            "Quota exceeded: 100% used."
+        );
+    }
+
+    #[test]
     fn every_catalogue_sentence_exists_in_all_three_languages() {
         let errors = [
             ErrorKind::NotAuthenticated,
@@ -439,6 +462,8 @@ mod tests {
             ErrorKind::Transport(TransportReason::LoginPage),
             ErrorKind::Transport(TransportReason::QuickConnectDisabled),
             ErrorKind::Transport(TransportReason::RemoteDeviceSilent),
+            ErrorKind::Transport(TransportReason::NoHttpResponse),
+            ErrorKind::Transport(TransportReason::RefreshRejected),
             ErrorKind::Http {
                 status: 401,
                 body: None,

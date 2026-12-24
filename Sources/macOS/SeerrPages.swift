@@ -661,8 +661,7 @@ struct MacRequestsContent: View {
     var body: some View {
         // In a stack: `content` is empty until the first answer, and a modifier on an empty view never appears, so its `.task` never ran.
         VStack(alignment: .leading, spacing: 0) { content }
-            .opacity(flow.settled ? 1 : 0)
-            .animation(Theme.reveal, value: flow.settled)
+            .arrives(flow.settled)
             .task { await flow.load(model) }
             .requestDetailSheet($opened, model: model, flow: detailFlow) { Task { await flow.load(model) } }
             .task { await MacRequestsContent.openForProof($opened) }
@@ -719,8 +718,7 @@ struct MacAdminContent: View {
     var body: some View {
         // In a stack: `content` is empty until the first answer, and a modifier on an empty view never appears, so its `.task` never ran.
         VStack(alignment: .leading, spacing: 0) { content }
-            .opacity(flow.settled ? 1 : 0)
-            .animation(Theme.reveal, value: flow.settled)
+            .arrives(flow.settled)
             .task { await flow.load(model) }
             .requestDetailSheet($opened, model: model, flow: flow) {}
             .task { await MacRequestsContent.openForProof($opened) }
@@ -740,9 +738,14 @@ struct MacAdminContent: View {
     }
 
     @ViewBuilder private var content: some View {
-        if flow.settled, !flow.connected || flow.tabs.isEmpty {
+        if flow.settled, !flow.connected || flow.tabs.isEmpty || flow.queue == nil {
             SwiftlyStatusPage(symbol: "tray", title: "Nichts zu verwalten",
                        text: "Hier erscheint, worüber du bei Seerr entscheidest.")
+                .frame(minHeight: 360)
+        } else if let error = flow.queueError {
+            SwiftlyStatusPage(.offline, symbol: "wifi.slash", title: "Seerr antwortet gerade nicht",
+                       text: LocalizedStringKey(error),
+                       quiet: ("Erneut versuchen", { Task { await flow.load(model) } }))
                 .frame(minHeight: 360)
         } else if let info = flow.queue {
             VStack(alignment: .leading, spacing: 0) {

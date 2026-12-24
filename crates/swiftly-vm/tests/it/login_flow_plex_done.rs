@@ -105,3 +105,58 @@ fn emby_authenticate_carries_its_kind() {
         }]
     ));
 }
+
+/// Signs in to an account with the profiles "Paul" and "Mama" (PIN) and picks them in order; returns the greeted name.
+fn greeted_after_picking(picks: &[&str]) -> String {
+    let profile = |name: &str, protected| PlexProfileChoice {
+        id: name.into(),
+        name: name.into(),
+        image: None,
+        protected,
+    };
+    let (mut f, _) = LoginFlow::start(Entry::FirstRun);
+    f.reduce(Event::PickKind(ServerKind::Plex));
+    f.reduce(Event::Plex(PlexAnswer::Profiles {
+        account: Some("owner@plex.test".into()),
+        profiles: vec![profile("Paul", false), profile("Mama", true)],
+    }));
+    for (i, pick) in picks.iter().enumerate() {
+        if i > 0 {
+            f.reduce(Event::Back);
+            assert_eq!(f.step().name(), "PlexProfiles");
+        }
+        f.reduce(Event::PlexPickProfile((*pick).into()));
+        if f.step().name() == "PlexPin" {
+            f.reduce(Event::PlexSubmitPin);
+            f.reduce(Event::PlexPinChecked {
+                wrong: false,
+                had_pin: true,
+                refused: String::new(),
+            });
+        }
+        f.reduce(Event::Plex(PlexAnswer::Servers {
+            account: Some("owner@plex.test".into()),
+            profile: None,
+            servers: vec![PlexServerChoice {
+                id: "s".into(),
+                name: "s".into(),
+                shared_by: None,
+                local: true,
+                online: true,
+            }],
+        }));
+    }
+    f.reduce(Event::PlexTapServer(0));
+    f.reduce(Event::PlexSignedIn(plex_session()));
+    match f.step() {
+        Step::WelcomeIn { name } => name.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_welcome_greets_the_chosen_plex_profile_and_not_the_account() {
+    assert_eq!(greeted_after_picking(&["Paul"]), "Paul");
+    assert_eq!(greeted_after_picking(&["Mama"]), "Mama");
+    assert_eq!(greeted_after_picking(&["Mama", "Paul"]), "Paul");
+}

@@ -19,8 +19,7 @@ public struct SwiftlyTopSearch<Field: View, Picture: View>: View {
     /// The field's height (the floating search field's own); the picture at the row's end is as tall.
     public static var fieldHeight: CGFloat { SwiftlyTokens.Size.searchField }
     /// **`avatarTopBar`**: the profile picture in the top row. The capsule's visible body is a little smaller than its 48 pt
-    /// frame (dark glass on a dark page), so the picture at 48 looked larger („das Profilbild soll einfach
-    /// nur kleiner, so dass es so groß ist wie das Suchfeld“). One value for the Duo (open) and the iPad.
+    /// frame (dark glass on a dark page), so the picture at 48 looked larger (it has to be as large as the search field). One value for the Duo (open) and the iPad.
     public static var avatarTopBar: CGFloat { 42 }
 
     public init(_ mode: SwiftlyTopSearchMode, pictureFirst: Bool = false, @ViewBuilder field: () -> Field, @ViewBuilder picture: () -> Picture) {
@@ -32,8 +31,7 @@ public struct SwiftlyTopSearch<Field: View, Picture: View>: View {
 
     public var body: some View {
         HStack(spacing: SwiftlyTokens.Spacing.md) {
-            // The whole row up to the picture („vielleicht machen wir die Suche oben doch ganz lang … sieht
-            // ein bisschen random aus, wenn die Suchzeile da so in der Mitte aufhört“).
+            // The whole row up to the picture (a search row that stops in the middle looks random).
             if pictureFirst { picture.accessibilityIdentifier("top-profile") }
             field
                 .accessibilityIdentifier(mode == .search ? "search-field" : "top-search")

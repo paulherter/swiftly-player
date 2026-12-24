@@ -138,3 +138,32 @@ fn series_mood_backdrop_appears_when_the_hues_arrive_late() {
         "no mood colour on the page ({tinted} tinted samples)"
     );
 }
+
+/// A head picture that never comes leaves the plain ground: `HeroImage` of the Mac names no symbol (the film strip stood
+/// small in the middle of the title page while the server was away).
+#[test]
+fn a_head_picture_that_fails_shows_no_symbol() {
+    let cx = Cx::deterministic().with_image_page(4096);
+    let h = hub(&cx);
+    let gone = swiftly_vm::ImageRef {
+        address: "no address".into(),
+        kind: swiftly_vm::ImageKind::Backdrop,
+        wanted_width: 400,
+        wanted_height: 225,
+    };
+    let env = Env::new(Size::new(400.0, 225.0), 1.0, Idiom::Desktop);
+    let mut u = swiftly_ui::Ui::new(
+        move |_: &(), _: &Env, _: &Cx| h.hero_node(Some(&gone), &[], None, 400.0, 225.0),
+        (),
+        env,
+        cx,
+    );
+    let list = u.frame(0.0);
+    let img = u.render(&list, swiftly_render::Color::new(0.0, 0.0, 0.0, 1.0));
+    let ground = img.pixel(20, 20);
+    for y in 80..145 {
+        for x in 150..250 {
+            assert_eq!(img.pixel(x, y), ground, "something is drawn at {x},{y}");
+        }
+    }
+}

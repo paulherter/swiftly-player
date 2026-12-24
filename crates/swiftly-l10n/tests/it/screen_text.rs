@@ -11,6 +11,11 @@ fn tr_follows_the_process_language() {
         "Was läuft bei dir?",
         "German is the key language"
     );
+    assert_eq!(
+        tr("Anfragen (Bereich)"),
+        "Anfragen",
+        "a key with a context suffix shows its German text"
+    );
 
     set_locale(Locale::parse("en"));
     assert_eq!(tr("Was läuft bei dir?"), "What do you run?");

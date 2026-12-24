@@ -195,7 +195,7 @@ struct SwiftlyBackdropGlowLayer: View {
             GlowArt(glow: glow, device: device, width: geometry.size.width)
                 .equatable()
         }
-        .frame(height: 0, alignment: .top)
+        .frame(height: .zero, alignment: .top)
         .frame(maxHeight: .infinity, alignment: .top)
         // The position is read in the effect (it runs without this body), not in the body: the glow moves with the
         // screen and the scroll, the body stays out of it.
@@ -222,7 +222,7 @@ private struct GlowArt: View, Equatable {
 
     var body: some View {
         // Never deeper than the TV's reach: grown with the width alone it ran 620 pt down an iPad in landscape, more than
-        // half the screen, and read as the strong glow („der scheint hier ein bisschen zu doll … too much“).
+        // half the screen, and read as too strong a glow.
         // Phones (at most 232 pt) are not touched; the iPad keeps about the phone's share of the screen.
         let reach = device == .tv
             ? SwiftlyTokens.Backdrop.glowReachTv
@@ -288,7 +288,7 @@ extension View {
             VStack(spacing: 0) {
                 SwiftlyBackdropCurve.gradient(SwiftlyTokens.Backdrop.headerUnder, from: .top, to: .bottom)
                     .frame(height: SwiftlyTokens.Backdrop.headerUnderHeight)
-                Color.black
+                SwiftlyTokens.Colors.baseBlack.color
             }
             .ignoresSafeArea()
         }

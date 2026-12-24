@@ -155,7 +155,7 @@ private struct MusicAccountCard: View {
                                 .growing(12)
                                 .foregroundStyle(Theme.fontVeryQuiet)
                                 .lineLimit(1)
-                            Text(verbatim: account?.kind == .subsonic ? "Navidrome" : "Jellyfin")
+                            Text(verbatim: AccountRow.serverName(account))
                                 .growing(12)
                                 .foregroundStyle(Theme.fontVeryQuiet)
                                 .lineLimit(1)
@@ -271,7 +271,7 @@ private struct MusicServerPage: View {
     private var line: String {
         if checking { return String(localized: "Moment…") }
         if let verification { return verification }
-        return active?.kind == .subsonic ? "Navidrome" : "Jellyfin"
+        return AccountRow.serverName(active)
     }
 
     private func runCheck() {
@@ -563,5 +563,12 @@ private struct AddAccountScreen: View {
             .background(MusicSwipeBack())
             .onAppear { model.reset() }
             .onChange(of: model.view.step) { _, step in if step == .signedIn { back() } }
+    }
+}
+
+private extension AccountRow {
+    /// The product name of the kind of server, the same in every language.
+    static func serverName(_ account: AccountRow?) -> String {
+        account?.kind == .subsonic ? "Navidrome" : "Jellyfin"
     }
 }

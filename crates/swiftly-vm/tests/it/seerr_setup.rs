@@ -293,3 +293,308 @@ fn a_jellyfin_account_without_a_password_signs_in_with_the_name_alone() {
     ));
     assert_eq!(s.info().phase, SetupPhase::Connected);
 }
+
+// ---- The settings page: mode, finding Seerr by itself, the status row ----
+
+mod linked {
+    use super::*;
+    use swiftly_seerr::SeerrMode;
+    use swiftly_vm::LinkState;
+
+    const MEDIA: &str = "http://192.168.1.5:8096";
+
+    fn seerr_there() -> MockTransport {
+        let ok = HttpResponse::new(200, r#"{"displayName":"Lena"}"#)
+            .with_header("Set-Cookie", "connect.sid=s%3Aneu; Path=/");
+        MockTransport::new()
+            .route("api/v1/status", 200, r#"{"version":"2.0.0"}"#)
+            .route_response("auth/jellyfin", ok.clone())
+            .route_response("auth/local", ok)
+            .route_method(
+                swiftly_net::Method::Get,
+                "auth/me",
+                200,
+                r#"{"displayName":"Lena"}"#,
+            )
+    }
+
+    fn account() -> Option<SignInKind> {
+        Some(SignInKind::Jellyfin {
+            user: "lena".into(),
+            password: "geheim".into(),
+        })
+    }
+
+    #[test]
+    fn automatic_finds_seerr_next_to_the_media_server_and_signs_in_without_input() {
+        let s = vm(seerr_there());
+        block_on(s.start_linked(SeerrMode::Auto, Some(MEDIA), false, None, None, account));
+        let link = s.link_info();
+        assert_eq!(link.state, LinkState::SignedIn);
+        assert_eq!(link.status, "Angemeldet als Lena");
+        assert_eq!(link.user.as_deref(), Some("Lena"));
+        // Not the admin, yet the derived address is kept for the server (no typing happened).
+        let stored =
+            SeerrServerConfig::from_json(s.info().server_config.unwrap().as_bytes()).unwrap();
+        assert_eq!(stored.address, "http://192.168.1.5:5055");
+    }
+
+    #[test]
+    fn automatic_without_a_seerr_says_not_signed_in_and_why() {
+        let none = MockTransport::new().route("api/v1/status", 404, "");
+        let s = vm(none);
+        block_on(s.start_linked(SeerrMode::Auto, Some(MEDIA), true, None, None, account));
+        let link = s.link_info();
+        assert_eq!(link.state, LinkState::NeedsAddress);
+        assert_eq!(link.status, "Seerr nicht gefunden");
+        assert!(link.detail.unwrap().contains("kein Seerr gefunden"));
+        // A stored password exists: only the address is asked for.
+        assert!((link.asks_address, link.asks_password) == (true, false));
+    }
+
+    #[test]
+    fn no_seerr_found_asks_every_user_for_the_address_and_signs_in_with_the_account() {
+        // Not the admin; no password stored: both fields. Then the typed address and the password sign in.
+        let ok = HttpResponse::new(200, r#"{"displayName":"Lena"}"#)
+            .with_header("Set-Cookie", "connect.sid=s%3Aneu; Path=/");
+        let t = MockTransport::new()
+            .route("api/v1/status", 404, "")
+            .route_response("auth/jellyfin", ok)
+            .route_method(
+                swiftly_net::Method::Get,
+                "auth/me",
+                200,
+                r#"{"displayName":"Lena"}"#,
+            );
+        let s = vm(t);
+        block_on(s.start_linked(SeerrMode::Auto, Some(MEDIA), false, None, None, || None));
+        let link = s.link_info();
+        assert_eq!(link.state, LinkState::NeedsAddress);
+        assert!((link.asks_address, link.asks_password) == (true, true));
+        block_on(s.sign_in(
+            "seerr.example.de",
+            &[],
+            SignInKind::Jellyfin {
+                user: "lena".into(),
+                password: "geheim".into(),
+            },
+        ));
+        let link = s.link_info();
+        assert_eq!(link.state, LinkState::SignedIn);
+        assert!((link.asks_address, link.asks_password) == (false, false));
+        // The address is kept for the server (synced, so every device of the profile finds it).
+        assert!(
+            s.info()
+                .server_config
+                .is_some_and(|c| c.contains("seerr.example.de"))
+        );
+    }
+
+    #[test]
+    fn a_wrong_typed_address_keeps_asking_for_the_address() {
+        let t =
+            MockTransport::new()
+                .route("api/v1/status", 404, "")
+                .route("auth/jellyfin", 404, "");
+        let s = vm(t);
+        block_on(s.start_linked(SeerrMode::Auto, Some(MEDIA), false, None, None, account));
+        block_on(s.sign_in(
+            "seerr.example.de",
+            &[],
+            SignInKind::Jellyfin {
+                user: "lena".into(),
+                password: "geheim".into(),
+            },
+        ));
+        let link = s.link_info();
+        assert_ne!(link.state, LinkState::SignedIn);
+        assert!(link.asks_address);
+    }
+
+    #[test]
+    fn automatic_without_a_stored_password_asks_for_the_manual_way() {
+        let s = vm(seerr_there());
+        block_on(s.start_linked(SeerrMode::Auto, Some(MEDIA), false, None, None, || None));
+        let link = s.link_info();
+        assert_eq!(
+            (link.state, link.status.as_str()),
+            (LinkState::NeedsPassword, "Passwort nötig")
+        );
+        assert!(
+            link.detail
+                .unwrap()
+                .contains("einmal dein Jellyfin-Passwort")
+        );
+    }
+
+    #[test]
+    fn the_password_asked_for_on_the_page_signs_in_and_ends_signed_in() {
+        let s = vm(seerr_there());
+        block_on(s.start_linked(SeerrMode::Auto, Some(MEDIA), false, None, None, || None));
+        assert_eq!(s.link_info().state, LinkState::NeedsPassword);
+        // The page's field: the typed address is ignored (the found address is known), the name is the media server's.
+        block_on(s.sign_in(
+            "",
+            &[],
+            SignInKind::Jellyfin {
+                user: "lena".into(),
+                password: "geheim".into(),
+            },
+        ));
+        let link = s.link_info();
+        assert_eq!(link.state, LinkState::SignedIn);
+        assert_eq!(link.status, "Angemeldet als Lena");
+    }
+
+    #[test]
+    fn automatic_with_a_refused_account_shows_the_reason() {
+        let refuse = MockTransport::new()
+            .route("api/v1/status", 200, r#"{"version":"2.0.0"}"#)
+            .route("auth/jellyfin", 401, "{}");
+        let s = vm(refuse);
+        block_on(s.start_linked(SeerrMode::Auto, Some(MEDIA), false, None, None, account));
+        let link = s.link_info();
+        assert_eq!(link.state, LinkState::Failed);
+        assert!(
+            link.detail
+                .unwrap()
+                .contains("Seerr kennt dein Jellyfin-Konto nicht")
+        );
+    }
+
+    #[test]
+    fn a_known_seerr_that_does_not_answer_is_unreachable() {
+        let down = MockTransport::new().route("auth/jellyfin", 503, "");
+        let s = vm(down);
+        block_on(s.start_linked(
+            SeerrMode::Auto,
+            Some(MEDIA),
+            false,
+            Some(config()),
+            None,
+            account,
+        ));
+        let link = s.link_info();
+        assert_eq!(link.state, LinkState::Unreachable);
+        assert_eq!(link.status, "Seerr antwortet nicht");
+        assert!(link.detail.is_none());
+    }
+
+    /// What a real device got: a Seerr address and session of a test run (this device only) in the synced settings.
+    fn leftover() -> (SeerrServerConfig, SeerrAccess) {
+        let json = r#"{"address":"http://127.0.0.1:18970","headers":[]}"#;
+        (
+            SeerrServerConfig::from_json(json.as_bytes()).unwrap(),
+            SeerrAccess::new("http://127.0.0.1:18970", "connect.sid=fixture", &[]),
+        )
+    }
+
+    #[test]
+    fn a_leftover_of_a_test_run_in_the_sync_is_replaced_by_what_the_search_finds() {
+        let s = vm(seerr_there());
+        let (config, stored) = leftover();
+        block_on(s.start_linked(
+            SeerrMode::Auto,
+            Some(MEDIA),
+            false,
+            Some(config),
+            Some(stored),
+            account,
+        ));
+        let info = s.info();
+        // The found address overwrites the stray value (so the sync is cleaned), the old session goes, and it signs in.
+        assert!(
+            info.server_config
+                .as_deref()
+                .is_some_and(|c| c.contains("192.168.1.5:5055") && c.contains("found"))
+        );
+        assert!(info.forget_session);
+        assert!(!info.forget_server_config);
+        let link = s.link_info();
+        assert_eq!(link.state, LinkState::SignedIn);
+        assert!(
+            link.address
+                .as_deref()
+                .is_some_and(|a| !a.contains("127.0.0.1"))
+        );
+    }
+
+    #[test]
+    fn a_leftover_with_no_seerr_found_is_forgotten_and_the_address_is_asked() {
+        let none = MockTransport::new().route("api/v1/status", 404, "");
+        let s = vm(none);
+        let (config, stored) = leftover();
+        block_on(s.start_linked(
+            SeerrMode::Auto,
+            Some(MEDIA),
+            false,
+            Some(config),
+            Some(stored),
+            account,
+        ));
+        let info = s.info();
+        assert!(info.forget_server_config && info.forget_session);
+        let link = s.link_info();
+        assert_eq!(link.state, LinkState::NeedsAddress);
+        assert!(link.address.is_none());
+    }
+
+    #[test]
+    fn manual_keeps_what_is_stored() {
+        let s = vm(seerr_there());
+        let (config, stored) = leftover();
+        block_on(s.start_linked(
+            SeerrMode::Manual,
+            Some(MEDIA),
+            false,
+            Some(config),
+            Some(stored),
+            || None,
+        ));
+        assert!(!s.info().forget_server_config && !s.info().forget_session);
+    }
+
+    #[test]
+    fn a_stored_session_is_checked_and_named() {
+        let s = vm(seerr_there());
+        let stored = SeerrAccess::new(ADDRESS, "connect.sid=alt", &[]);
+        block_on(s.start_linked(
+            SeerrMode::Auto,
+            Some(MEDIA),
+            false,
+            Some(config()),
+            Some(stored),
+            || None,
+        ));
+        let link = s.link_info();
+        assert_eq!(link.status, "Angemeldet als Lena");
+        assert_eq!(link.address.as_deref(), Some(ADDRESS));
+    }
+
+    #[test]
+    fn manual_lets_everyone_type_the_address_and_signs_in() {
+        let s = vm(seerr_there());
+        block_on(s.start_linked(SeerrMode::Manual, Some(MEDIA), false, None, None, account));
+        // Nothing was looked for and nobody signed in by itself.
+        assert_eq!(s.info().entry, SetupEntry::AskAddress);
+        let link = s.link_info();
+        assert_eq!(
+            (link.state, link.status.as_str()),
+            (LinkState::Manual, "Nicht angemeldet")
+        );
+        block_on(s.sign_in("seerr.example.de", &[], local()));
+        assert_eq!(s.link_info().status, "Angemeldet als Lena");
+        assert!(s.disconnect());
+        assert_eq!(s.link_info().state, LinkState::Manual);
+    }
+
+    #[test]
+    fn disconnecting_in_automatic_says_so() {
+        let s = vm(seerr_there());
+        block_on(s.start_linked(SeerrMode::Auto, Some(MEDIA), false, None, None, account));
+        assert!(s.disconnect());
+        let link = s.link_info();
+        assert_eq!(link.state, LinkState::Failed);
+        assert!(link.detail.unwrap().contains("getrennt"));
+    }
+}

@@ -74,7 +74,10 @@ fn add_server_address_field_has_the_keyboard_on_arrival_in_the_real_app() {
         let out = std::process::Command::new(me)
             .args([
                 "--exact",
-                "add_server_address_field_has_the_keyboard_on_arrival_in_the_real_app",
+                &swiftly_test_support::test_name(
+                    module_path!(),
+                    "add_server_address_field_has_the_keyboard_on_arrival_in_the_real_app",
+                ),
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -82,6 +85,7 @@ fn add_server_address_field_has_the_keyboard_on_arrival_in_the_real_app() {
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         assert!(
             out.status.success(),
             "{}{}",
@@ -139,11 +143,17 @@ fn in_child(name: &str) -> bool {
     let dir = std::env::temp_dir().join(format!("swiftly-live-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            &swiftly_test_support::test_name(module_path!(), name),
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("SWIFTLY_CONFIG_DIR", &dir)
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+    swiftly_test_support::assert_one_test_ran(&out);
     assert!(
         out.status.success(),
         "{}{}",

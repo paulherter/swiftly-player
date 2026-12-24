@@ -1,4 +1,4 @@
-//! Stress modes of the fixture server (`cargo xtask fixture-server --mode empty|long|huge|i18n|slow|offline-flaky|auth-expire|refuse-userdata`).
+//! Stress modes of the fixture server (`cargo xtask fixture-server --mode empty|long|huge|i18n|slow|offline-flaky|auth-expire|refuse-userdata|outside-hours`).
 //! Purely additive: with no mode every request goes to the old routing untouched. Modes can be combined with commas
 //! (`--mode huge,i18n,slow`). `GET /fixture/mode` tells the tester what is on.
 
@@ -26,6 +26,8 @@ pub(crate) struct Config {
     pub sessions: bool,
     /// `POST UserItems/{id}/UserData` (the tile menu's "remove from Continue Watching") answers 500.
     pub refuse_user_data: bool,
+    /// A child's account outside its hours: the token stays good, but every countable request answers 403 with a sentence.
+    pub outside_hours: bool,
     /// Fixed latency per request in ms (0 = off).
     pub latency_ms: u64,
     /// Every Nth countable request fails (0 = off): odd failures answer 503, even ones drop the connection.
@@ -52,12 +54,13 @@ impl Config {
                 "i18n" => c.i18n = true,
                 "sessions" => c.sessions = true,
                 "refuse-userdata" => c.refuse_user_data = true,
+                "outside-hours" => c.outside_hours = true,
                 "slow" => c.latency_ms = latency.unwrap_or(400),
                 "offline-flaky" => c.flaky_every = flaky.unwrap_or(5),
                 "auth-expire" => c.expire_after = expire.unwrap_or(20),
                 other => {
                     return Err(format!(
-                        "unknown mode `{other}` (empty|long|huge|i18n|sessions|refuse-userdata|slow|offline-flaky|auth-expire)"
+                        "unknown mode `{other}` (empty|long|huge|i18n|sessions|refuse-userdata|outside-hours|slow|offline-flaky|auth-expire)"
                     ));
                 }
             }
@@ -81,6 +84,7 @@ impl Config {
             (self.i18n, "i18n"),
             (self.sessions, "sessions"),
             (self.refuse_user_data, "refuse-userdata"),
+            (self.outside_hours, "outside-hours"),
             (self.latency_ms > 0, "slow"),
             (self.flaky_every > 0, "offline-flaky"),
             (self.expire_after > 0, "auth-expire"),
@@ -295,6 +299,9 @@ fn huge_page(cfg: &Config, query_types: &str, parent: &str, start: usize, limit:
     )
 }
 
+/// The body of a 403 outside a child's hours, in the shape of the Swiftly Engine.
+const OUTSIDE_HOURS: &str = r#"{"code":"forbidden","message":"Zu dieser Zeit darfst du nicht auf Swiftly zugreifen.","requestId":"fx"}"#;
+
 // ---- the gate ----
 
 /// Answers one request. `fallback` is the normal routing (sync play, then the old routes).
@@ -326,6 +333,13 @@ pub(crate) fn handle(
     if countable(path) {
         let total = state.total.fetch_add(1, Ordering::SeqCst) + 1;
         let since = state.since_login.fetch_add(1, Ordering::SeqCst) + 1;
+        if cfg.outside_hours {
+            return Outcome::Reply(Reply(
+                403,
+                "application/json",
+                OUTSIDE_HOURS.as_bytes().to_vec(),
+            ));
+        }
         if cfg.expire_after > 0 && since > cfg.expire_after {
             return Outcome::Reply(Reply(401, "text/plain", b"token expired".to_vec()));
         }
@@ -654,6 +668,16 @@ mod tests {
             200,
             "handshake and tester endpoints never fail"
         );
+    }
+
+    #[test]
+    fn outside_hours_refuses_everything_with_a_sentence_but_the_sign_in() {
+        let (c, s) = (cfg("outside-hours"), State::new());
+        let refused = reply(&c, &s, "/Users/u1/Views");
+        assert_eq!(refused.0, 403);
+        assert!(body(&refused).contains("Zu dieser Zeit darfst du nicht"));
+        assert_eq!(reply(&c, &s, "/Users/u1").0, 403);
+        assert_eq!(reply(&c, &s, "/System/Info/Public").0, 200);
     }
 
     #[test]

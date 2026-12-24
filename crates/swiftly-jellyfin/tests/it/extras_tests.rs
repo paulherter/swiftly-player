@@ -314,6 +314,61 @@ fn quick_connect_share_failures() {
     );
 }
 
+/// A person with the German app reads the refusal of a short code in German, one with the English app in English.
+#[test]
+fn a_short_quick_connect_code_is_refused_in_the_apps_language() {
+    for (tag, text) in [
+        ("de", "Der Code ist zu kurz."),
+        ("en", "The code is too short."),
+    ] {
+        swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse(tag)));
+        let c = client(MockTransport::new(), ServerKind::Jellyfin);
+        assert_eq!(
+            block_on(c.quick_connect_share("12")),
+            Err(ErrorKind::Transport(swiftly_net::TransportReason::Other(
+                text.into()
+            )))
+        );
+    }
+    swiftly_l10n::set_thread_locale(None);
+}
+
+/// Every way approving a Quick Connect code can fail has its sentence in every language of the catalogue: none shows
+/// the German wording to someone who does not read German.
+#[test]
+fn every_quick_connect_share_failure_is_said_in_the_apps_language() {
+    let said = |tag: &str, status: u16, body: &str, code: &str| {
+        let locale = swiftly_l10n::Locale::parse(tag);
+        swiftly_l10n::set_thread_locale(Some(locale.clone()));
+        let c = client(
+            MockTransport::new().route("/QuickConnect/Authorize", status, body),
+            ServerKind::Jellyfin,
+        );
+        let error = block_on(c.quick_connect_share(code)).expect_err("a failure");
+        swiftly_l10n::set_thread_locale(None);
+        swiftly_l10n::error_text::readable_error(&swiftly_l10n::Translator::new(locale), &error)
+    };
+    let mut german_elsewhere = vec![];
+    for (status, body, code) in [
+        (200, "", "12"),
+        (200, "false", "1234"),
+        (401, "", "1234"),
+        (403, "", "1234"),
+        (404, "", "1234"),
+        (500, "", "1234"),
+        (503, "", "1234"),
+        (418, "", "1234"),
+    ] {
+        let german = said("de", status, body, code);
+        for tag in ["en", "ru"] {
+            if said(tag, status, body, code) == german {
+                german_elsewhere.push(format!("{tag} {status}: {german}"));
+            }
+        }
+    }
+    assert!(german_elsewhere.is_empty(), "{german_elsewhere:#?}");
+}
+
 #[test]
 fn quick_connect_enabled_reads_true_only_on_200() {
     let run = |status: u16, body: &str| {

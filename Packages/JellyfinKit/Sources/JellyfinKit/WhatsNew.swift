@@ -3,7 +3,7 @@ import Foundation
 /// **"What's new": one sheet after an update, filled from one JSON per version.**
 ///
 /// The file is `Resources/whatsnew/<version>.json` in this package, so every platform reads
-/// the same one. Shape and rules: `Notizen/Supporter/WHATS-NEW-SYSTEM.md`.
+/// the same one.
 public struct WhatsNewEntry: Sendable, Equatable, Decodable {
     /// A text in both languages of the app.
     public struct Text: Sendable, Equatable, Decodable {

@@ -13,10 +13,11 @@ use swiftly_seerr::requests::{RequestQuery, ServiceDetail};
 use swiftly_seerr::types::{RequestRow, TitleCard};
 use swiftly_seerr::{AskError, CookieJar, SeerrClient};
 
+use crate::bell::{Bell, Changed};
 use crate::seerr_lists::{
     LibraryHit, RailId, RequestPill, SeerrDiscoverRails, SeerrDiscoverVm, SeerrHomeInfo,
     SeerrHomeVm, SeerrHubInfo, SeerrHubVm, SeerrRequestsInfo, SeerrSearchInfo, SeerrSearchVm,
-    TitleCache, request_status,
+    TitleCache, recent_cards, request_status,
 };
 use crate::seerr_title::{
     RequestEnd, SeerrSeasonRowInfo, SeerrSheetInfo, SeerrTileCard, SeerrTitleInfo, SeerrTitleVm,
@@ -84,10 +85,18 @@ pub struct SeerrHub<T: HttpTransport, J: CookieJar> {
     /// Held while [`Self::warm_up`] runs; shared with every twin of this hub, so a screen can wait for it. Holds the time
     /// the last warm-up finished, so a page that asks again moments later finds the stash fresh and reads nothing.
     warm: Arc<futures_util::lock::Mutex<Option<std::time::Instant>>>,
+    /// Rings when the counts or the rights of the account changed ([`Self::changed`]).
+    bell: Arc<Bell>,
+    /// The counts were read live at least once (not only painted from the stash).
+    counted: std::sync::atomic::AtomicBool,
 }
 
 /// How long a finished warm-up counts: a new `warm_up` inside it reads nothing (the stash holds what it would fetch).
 pub const WARM_FRESH: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// How long an opened page waits at most for a running warm-up. After it the page reads for itself: a warm-up that is slow
+/// or gets no answer must not keep the page blank.
+pub const WARM_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
     /// The client of the connection (`None`: this account has no Seerr).
@@ -142,7 +151,48 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
             Ok(m) => c.quota(m.id).await.ok(),
             Err(_) => None,
         };
-        lock(&self.vm).loaded(me, quota, public.ok());
+        let changed = {
+            let mut vm = lock(&self.vm);
+            let before = (vm.available(), vm.perms());
+            vm.loaded(me, quota, public.ok());
+            before != (vm.available(), vm.perms())
+        };
+        if changed {
+            self.bell.bump(&[]);
+        }
+    }
+
+    /// The version of the counts and rights; moves whenever one of them changes. Read it before [`Self::info`], so a
+    /// change between the two is not missed.
+    pub fn version(&self) -> u64 {
+        self.bell.version()
+    }
+
+    /// Waits until the counts or the rights are newer than `seen`. Every page that shows a count of this connection
+    /// outside the list that changes it (the tabs of the management page, the Profile row) follows this.
+    pub fn changed(&self, seen: u64) -> Changed {
+        self.bell.changed(seen)
+    }
+
+    /// Takes over the counts another hub of the same account has read live (a host with one hub per page). Returns
+    /// whether they differed; counts that were never read live, or are another account's, are left alone.
+    pub fn adopt_counts(&self, other: &Self) -> bool {
+        if !other.counted.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        let (theirs, uid) = {
+            let vm = lock(&other.vm);
+            (vm.counts(), vm.user_id())
+        };
+        {
+            let mut vm = lock(&self.vm);
+            if uid == 0 || vm.user_id() != uid || vm.counts() == theirs {
+                return false;
+            }
+            vm.counts_loaded(theirs);
+        }
+        self.bell.bump(&[]);
+        true
     }
 
     /// Reads the quota again (after a request, when a sheet opens).
@@ -221,7 +271,19 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
             futures_util::future::join(pending, open_issues),
         )
         .await;
-        lock(&self.vm).counts_answered(a, b, p, i);
+        let changed = {
+            let mut vm = lock(&self.vm);
+            let before = vm.counts();
+            vm.counts_answered(a, b, p, i);
+            before != vm.counts()
+        };
+        if !swiftly_seerr::is_replaying() {
+            self.counted
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        if changed {
+            self.bell.bump(&[]);
+        }
     }
 
     /// Reads the titles of these requests that the cache does not know yet.
@@ -276,6 +338,8 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
             gate: futures_util::lock::Mutex::new(()),
             from_stash: std::sync::atomic::AtomicBool::new(false),
             warm,
+            bell: Bell::new(),
+            counted: std::sync::atomic::AtomicBool::new(false),
             locale,
         })
     }
@@ -338,12 +402,14 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
 
     /// A screen whose stash probe found nothing waits here while a warm-up runs: the warm-up is filling exactly what
     /// the screen would read, so the screen asks again from the stash instead of reading the same calls a second time.
-    /// `true` = it had to wait (probe again); `false` = no warm-up runs.
+    /// `true` = it had to wait (probe again); `false` = no warm-up runs. It waits [`WARM_WAIT`] at most.
     pub async fn after_warm_up(&self) -> bool {
         if self.warm.try_lock().is_some() {
             return false;
         }
-        let _ = self.warm.lock().await;
+        let limit = std::pin::pin!(crate::timer::sleep()(WARM_WAIT));
+        let done = std::pin::pin!(self.warm.lock());
+        let _ = futures_util::future::select(done, limit).await;
         true
     }
 
@@ -775,11 +841,12 @@ impl<T: HttpTransport, J: CookieJar> SeerrListsScreen<T, J> {
         lock(&self.home).dismiss(request_id)
     }
 
-    // ---- titles around a library page
+    // ---- titles around a library page: a page may ask with a hub nobody has read yet, so each waits for the account first
 
     /// Similar and recommended titles that are not on the server (for "Ähnliches").
     pub async fn similar(&self, art: String, tmdb: i64) -> Vec<SeerrTileCard> {
-        let Some(c) = self.hub.client().filter(|_| self.hub.available()) else {
+        let ready = self.hub.ensure().await;
+        let Some(c) = self.hub.client().filter(|_| ready) else {
             return Vec::new();
         };
         let cards = c.related(&art, tmdb).await;
@@ -788,7 +855,8 @@ impl<T: HttpTransport, J: CookieJar> SeerrListsScreen<T, J> {
 
     /// The parts of a collection that are not on the server.
     pub async fn collection_parts(&self, id: i64) -> Vec<SeerrTileCard> {
-        let Some(c) = self.hub.client().filter(|_| self.hub.available()) else {
+        let ready = self.hub.ensure().await;
+        let Some(c) = self.hub.client().filter(|_| ready) else {
             return Vec::new();
         };
         let cards = c.collection(id).await.map(|col| col.parts);
@@ -797,7 +865,8 @@ impl<T: HttpTransport, J: CookieJar> SeerrListsScreen<T, J> {
 
     /// The credits of a person that are not on the server.
     pub async fn person_credits(&self, tmdb: i64) -> Vec<SeerrTileCard> {
-        let Some(c) = self.hub.client().filter(|_| self.hub.available()) else {
+        let ready = self.hub.ensure().await;
+        let Some(c) = self.hub.client().filter(|_| ready) else {
             return Vec::new();
         };
         let cards = c.person_credits(tmdb).await.map(|cr| {
@@ -817,38 +886,7 @@ impl<T: HttpTransport, J: CookieJar> SeerrListsScreen<T, J> {
     ) -> Result<swiftly_seerr::types::Page<TitleCard>, AskError> {
         let rows = c.recently_requested(12).await?;
         self.hub.resolve_requests(&rows).await;
-        let cache = lock(&self.hub.titles).clone();
-        let results = rows
-            .into_iter()
-            .filter_map(|r| {
-                let media = r.media.as_deref()?.clone();
-                let art = r.media_type.clone().unwrap_or_else(|| "movie".into());
-                let tmdb = media.tmdb_id?;
-                let lite = cache.get(&art, tmdb)?;
-                Some(TitleCard {
-                    hit: swiftly_seerr::SeerrHit {
-                        id: tmdb,
-                        art,
-                        title: lite.title.clone(),
-                        year: lite.year,
-                        poster_path: lite.poster.clone(),
-                        backdrop_path: None,
-                        state: media.status,
-                    },
-                    release_date: lite.release_date.clone(),
-                    overview: None,
-                    rating: None,
-                    media: Some(media),
-                })
-            })
-            .collect::<Vec<_>>();
-        let total = i64::try_from(results.len()).unwrap_or(0);
-        Ok(swiftly_seerr::types::Page {
-            page: 1,
-            total_pages: 1,
-            total_results: total,
-            results,
-        })
+        Ok(recent_cards(rows, &lock(&self.hub.titles)))
     }
 }
 

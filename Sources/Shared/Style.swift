@@ -30,11 +30,7 @@ extension Theme {
 /// out four times in the curves below: one role, four places, and anyone
 /// writing a fifth curve would type it a fifth time. On iPhone the fade lives in
 /// `SwiftlyMotion.reducedFade`, beside the role table.
-#if os(iOS)
 static let fadeReduced: Animation = SwiftlyMotion.reducedFade   // the one Reduce Motion fallback of the role aliases: ease-out 0.14 s, never a spring
-#else
-static let fadeReduced: Animation = .linear(duration: SwiftlyTokens.Motion.reduced.response)
-#endif
 
 /// Opacity of a pressed button: token `state.pressed-opacity` (1.0, the press only scales); the other platforms keep 0.85.
 #if os(iOS)
@@ -192,7 +188,7 @@ static var loopsStopped: Bool {
     /// Button and tile therefore carry the **same** corner: both are small objects,
     /// and the hierarchy only starts above them.
     #if os(iOS)
-    static let corner: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.radiusControl)   // token radius.control
+    static let corner: CGFloat = SwiftlyTokens.Radius.control   // token radius.control
     #else
     static let corner: CGFloat = 10
     #endif
@@ -225,7 +221,7 @@ static var loopsStopped: Bool {
     /// listed here as an example anyway. Whoever read the note instead of looking at
     /// the building block built a sheet with 16.
     #if os(iOS)
-    static let cornerArea: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.radiusArea)   // token radius.area
+    static let cornerArea: CGFloat = SwiftlyTokens.Radius.area   // token radius.area
     #else
     static let cornerArea: CGFloat = 16
     #endif
@@ -234,7 +230,7 @@ static var loopsStopped: Bool {
     /// round as a sheet: two kinds of object with one corner. 14 stands in the
     /// ladder for cards and groups.
     #if os(iOS)
-    static let cornerCard: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.radiusCard)   // token radius.card
+    static let cornerCard: CGFloat = SwiftlyTokens.Radius.card   // token radius.card
     #else
     static let cornerCard: CGFloat = 16
     #endif
@@ -255,7 +251,7 @@ static var loopsStopped: Bool {
     #endif
     /// Side margin of a page. iPhone/iPad: token `space.page` (touch set, 20); the other Apple platforms keep their own 18 until their migration.
     #if os(iOS)
-    static let edgeSpacing: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.spacePage)
+    static let edgeSpacing: CGFloat = SwiftlyTokens.Spacing.page
     #else
     static let edgeSpacing: CGFloat = 18
     #endif
@@ -281,28 +277,32 @@ static var loopsStopped: Bool {
     /// It is the token `size.tab-bar` (83, with the 34 pt home-indicator area) minus that area.
     #if os(iOS)
     static let stripHeight: CGFloat = SwiftlyTabTheme.stripHeight
+    /// Room a page with the bar keeps under its last line (above the safe area), so it ends above the bar's veil. `above`: the mini
+    /// player on the strip.
+    @MainActor static func scrollRoom(above: CGFloat = 0) -> CGFloat { SwiftlyTabTheme.scrollRoom(above: above) }
     #else
     static let stripHeight: CGFloat = 54
+    @MainActor static func scrollRoom(above: CGFloat = 0) -> CGFloat { stripHeight + 12 + above }
     #endif
     // Round 2 system sizes.
     #if os(iOS)
-    static let controlHeight: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.sizeControlHeight)   // token size.control-height
-    static let primaryHeight: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.sizePrimaryHeight)   // token size.primary-height
+    static let controlHeight: CGFloat = SwiftlyTokens.Size.controlHeight   // token size.control-height
+    static let primaryHeight: CGFloat = SwiftlyTokens.Size.primaryHeight   // token size.primary-height
     #else
     static let controlHeight: CGFloat = 56
     #endif
-    static let rowHeight: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.sizeRowHeight)
+    static let rowHeight: CGFloat = SwiftlyTokens.Size.rowHeight
     static let rowIconWidth: CGFloat = 26
     static let rowTitleSize: CGFloat = 17
     static let chevronSize: CGFloat = 13
     static let rowSymbolSize: CGFloat = 20
     /// Vertical padding of every settings row (Profile, Settings, all sub pages). Design prototype "Prototyp": 14 above and below
     /// (2-line row 66, 1-line row 21 + 28); the same constant in every row type so no page drifts.
-    static let rowPadV: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.spaceRowPadV)
+    static let rowPadV: CGFloat = SwiftlyTokens.Spacing.rowPadV
     /// Radius of the detail page's main button: token `radius.button` (16).
-    static let primaryDetailCorner: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.radiusButton)
+    static let primaryDetailCorner: CGFloat = SwiftlyTokens.Radius.button
     /// Thin watched line inside the detail page's main button (token `size.button-progress`, 3 pt; accent on a black 8 % track).
-    static let primaryProgressHeight: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.sizeButtonProgress)
+    static let primaryProgressHeight: CGFloat = SwiftlyTokens.Size.buttonProgress
     static let gridRowGap: CGFloat = 32
     #if os(iOS)
     static let groupTop: CGFloat = SwiftlyTokens.Spacing.groupTop   // token space.group-top
@@ -431,7 +431,7 @@ static var loopsStopped: Bool {
     /// row wider than 1036 pt puts the checkmark half a meter from the title.
     /// Galleries and grids still use the full width; they are for skimming, not
     /// reading.
-    static let readWidth: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.sizeReadWidth)   // token size.read-width
+    static let readWidth: CGFloat = SwiftlyTokens.Size.readWidth   // token size.read-width
 
     static func margin(wide: Bool) -> CGFloat { wide ? edgePageWide : edgeSpacing }
 
@@ -454,7 +454,7 @@ static var loopsStopped: Bool {
     /// wordmark sit at different heights, which is immediately visible: the page
     /// starts at the top, the sidebar next to it a bit lower.
     #if os(iOS)
-    static let headerTop: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.spaceHeaderTop)   // token space.header-top
+    static let headerTop: CGFloat = SwiftlyTokens.Spacing.headerTop   // token space.header-top
     #else
     static let headerTop: CGFloat = 28
     #endif
@@ -655,7 +655,7 @@ static var loopsStopped: Bool {
     /// Quiet second line (a role under a name, a date, a count): caption.default, 13 regular. 12 was on no step of the
     /// touch ladder.
     #if os(iOS)
-    static let small = Font.app(size: CGFloat(SwiftlyDesignTokens.Touch.textCaptionDefaultSize))   // token caption.default
+    static let small = Font.app(size: SwiftlyTokens.TypeScale.captionDefault.size)   // token caption.default
     #else
     static let small       = Font.app(size: 12)
     #endif
@@ -997,6 +997,8 @@ struct PlaceClose {
 
 extension EnvironmentValues {
     @Entry var placeClose: PlaceClose? = nil
+    /// The X stands over the top right of the profile's right column: a control in that column's title row keeps clear of it.
+    @Entry var closeOverColumn = false
 }
 
 /// **The X of a place sheet**: the player's one X (`SwiftlyCloseButton`, the glass circle), in the 44 pt slot the back
@@ -1049,6 +1051,8 @@ struct SubpageHeader<Right: View>: View {
     /// page. With `back == nil` the title would jump to the root look (large, at the left edge) in one frame (Prüfer #19).
     var holdsBackPlace = false
     @Environment(\.screenTopGap) private var screenTopGap
+    /// The iPad in a window: iPadOS lays its own buttons over the top left corner, over the way back (F-456).
+    @Environment(\.windowButtons) private var windowButtons
     /// How far the page behind has scrolled (the stacked title follows it); `nil`: this header stands above the scroll
     /// area. The header draws no veil: the frame lays the page's one top veil behind it (``PageTopVeil``).
     var scrolled: CGFloat?
@@ -1056,6 +1060,9 @@ struct SubpageHeader<Right: View>: View {
     /// In a place sheet (Profil, Merkliste on the phone) a page one level deeper has one pinned row: arrow, small title in
     /// the middle, X (`PlaceClose`).
     @Environment(\.placeClose) private var placeClose
+    /// In the profile's right column the X stands over this row's right end (`PadProfile`): the arrow on its line, the page's own
+    /// control beside it.
+    @Environment(\.closeOverColumn) private var closeOverColumn
     #if os(tvOS)
     /// Apple TV: Menu goes back, so no arrow; the title stands as on a root page, inside the safe area (top 60).
     private var pushed: Bool { false }
@@ -1095,7 +1102,9 @@ struct SubpageHeader<Right: View>: View {
                           stacked: pushed && !title.isEmpty && !inPlace, pinned: inPlace,
                           compact: title.isEmpty ? nil : SwiftlyHeaderCompact(Text(verbatim: title)),
                           leadingInset: tvSide ?? (!pushed ? Theme.rootHeaderInset : pushedInset), trailingInset: tvSide ?? (!pushed ? SwiftlyTokens.Spacing.md : pushedInset),
-                          top: screenTopGap + (inPlace ? Theme.placeSheetTop : 0) + tvTop, bottom: bottom + tvBottom) {
+                          top: screenTopGap + (windowButtons && !inPlace && !closeOverColumn ? WindowButtons.height : 0)
+                              + (inPlace ? Theme.placeSheetTop : 0) + (closeOverColumn && pushed ? Theme.placeHeaderTop(columns: true) : 0) + tvTop,
+                          bottom: bottom + tvBottom) {
             #if os(tvOS)
             Text(verbatim: title).font(.app(size: TVSpec.detailTitle * 0.6, weight: .bold)).foregroundStyle(Theme.font).lineLimit(1)
             #else
@@ -1114,6 +1123,7 @@ struct SubpageHeader<Right: View>: View {
         } trail: {
             right()
             if inPlace, let placeClose { if holdsBackPlace { Color.clear.frame(width: SwiftlyTokens.Size.controlHeight, height: SwiftlyTokens.Size.controlHeight) } else { placeClose.button } }
+            else if closeOverColumn, pushed { Color.clear.frame(width: SwiftlyTokens.Size.controlHeight, height: SwiftlyTokens.Size.controlHeight) }
         } below: {
             EmptyView()
         }
@@ -1155,8 +1165,6 @@ struct PageTopVeil: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The scroll distance at which the wide layouts' veil comes.
     static let trigger: CGFloat = 2
-    /// slow in, slow out.
-    static let fadeSeconds: Double = 0.45
 
     var body: some View {
         veil
@@ -1179,7 +1187,7 @@ extension PageTopVeil {
         if wide {
             let on = distance.value >= Self.trigger
             Color.clear.modifier(TimedTopVeil(strength: on ? 1 : 0))
-                .animation(reduceMotion ? nil : .easeInOut(duration: Self.fadeSeconds), value: on)
+                .animation(SwiftlyMotion.animation(.blurIn, reduceMotion: reduceMotion), value: on)
         } else {
             // top-veil: allow the wide/phone split of the frames' own reader (PageTopVeil), same part, same place
             SwiftlyTopVeil(scrolled: distance.value)
@@ -1218,12 +1226,17 @@ private struct FadingUnderSubpageHeader<Right: View>: ViewModifier {
             } action: { _, new in
                 distance.value = new
             }
+            .modifier(HeaderComesToRest(on: !padColumnRoot && placeClose == nil && !title.isEmpty))
             .safeAreaInset(edge: .top, spacing: 0) {
                 if padColumnRoot {
                     // The iPad profile's right column: the page is chosen in the list beside it, so no way back; its title
                     // stands like "Konto" and "Profil" (element-18 „Wiedergabe“).
                     SwiftlyHeaderTitle(Text(verbatim: title), style: .large)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        // The page's own control (Downloads: edit) as an overlay, so the title row keeps its height.
+                        .overlay(alignment: .trailing) {
+                            right().padding(.trailing, closeOverColumn ? SwiftlyTokens.Size.controlHeight + SwiftlyTokens.Spacing.md : 0)
+                        }
                         .padding(.horizontal, Theme.margin(wide: true))
                         .padding(.top, Theme.headerTop)
                         .padding(.bottom, SwiftlyTokens.Spacing.md)
@@ -1236,17 +1249,55 @@ private struct FadingUnderSubpageHeader<Right: View>: ViewModifier {
             .swiftlyTopVeilMeasured(ownBar: padColumnRoot ? Theme.headerTop : 0)
     }
     @Environment(\.padColumnRoot) private var padColumnRoot
+    @Environment(\.placeClose) private var placeClose
+    @Environment(\.closeOverColumn) private var closeOverColumn
+}
+
+/// **The big title of a stacked header never rests half behind the way back** (``HeaderRest``): a scroll that would end
+/// there goes on or springs back. Touch only: a mouse wheel has no lift-off that could be led on, so the Mac keeps its own
+/// stop. The page's insets stay as they are: room added here for short pages answered its own measurement, and the layout
+/// of the guide with few channels never ended (F-350).
+private struct HeaderComesToRest: ViewModifier {
+    /// Off where the title does not travel: the iPad's right column and the pinned row of a place sheet.
+    let on: Bool
+    /// The path after which the small title has fully taken over (`SwiftlyPageHeader.compactOpacity`).
+    nonisolated static let travel = SwiftlyTokens.Backdrop.headerCompactFrom + SwiftlyTokens.Backdrop.headerCompactSpan
+
+    func body(content: Content) -> some View {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        content
+            .scrollTargetBehavior(Behavior(on: on))
+        #else
+        content
+        #endif
+    }
+
+    private struct Behavior: ScrollTargetBehavior {
+        let on: Bool
+        func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+            guard on, context.axes.contains(.vertical) else { return }
+            target.rect.origin.y = HeaderRest.offset(target: target.rect.minY, travel: HeaderComesToRest.travel)
+        }
+    }
+}
+
+/// ``HeaderComesToRest`` for a page that hangs its own header with a row under the title (collection, playlist).
+struct SubpageTitleRest: ViewModifier {
+    @Environment(\.placeClose) private var placeClose
+    func body(content: Content) -> some View { content.modifier(HeaderComesToRest(on: placeClose == nil)) }
 }
 
 /// The subpage header that alone reads the scroll distance, so the page itself is never rebuilt.
-private struct ScrollingSubpageHeader<Right: View>: View {
+struct ScrollingSubpageHeader<Right: View>: View {
     let title: String
     let back: () -> Void
     let distance: ScrollDistance
+    /// What stays free below (``SubpageHeader/bottom``); a page with a row under its title passes 0.
+    var bottom: CGFloat = 18
     @ViewBuilder var right: () -> Right
 
     var body: some View {
-        SubpageHeader(title: title, back: back, scrolled: distance.value, right: right)
+        SubpageHeader(title: title, back: back, bottom: bottom, scrolled: distance.value, right: right)
     }
 }
 
@@ -1384,11 +1435,7 @@ extension SwiftlyFactRow {
 extension View {
     /// A light selection tick whenever `trigger` changes (iPhone only).
     @ViewBuilder func selectionHaptic<T: Equatable>(_ trigger: T) -> some View {
-        #if os(iOS)
-        sensoryFeedback(.selection, trigger: trigger)
-        #else
-        self
-        #endif
+        swiftlySelectionTick(trigger)
     }
 }
 
@@ -1412,15 +1459,9 @@ extension Theme {
     /// Switching between two states, such as play and pause.
     ///
     /// The `toggle` role (0.15 s, damping 1, so it flips without overshoot); the other platforms fade linearly under Reduce Motion.
-    #if os(iOS)
     static var toggle: Animation {
         motionReduced ? fadeReduced : SwiftlyMotion.toggle
     }
-    #else
-    static var toggle: Animation {
-        motionReduced ? .linear(duration: SwiftlyTokens.Motion.toggle.response) : SwiftlyMotion.toggle
-    }
-    #endif
 }
 #endif
 
@@ -1570,7 +1611,7 @@ struct SearchCloseEntry: View {
             .buttonStyle(.quietLink(accent: true))
             .fixedSize()
             .transition(.asymmetric(
-                insertion: .opacity.animation(SwiftlyMotion.standard.delay(0.06)),
+                insertion: .opacity.animation(SwiftlyMotion.standard.delay(SwiftlyTokens.Motion.pressRowsDelay.response)),
                 removal: .opacity.animation(SwiftlyMotion.quick)))
     }
 }
@@ -1673,8 +1714,10 @@ extension View {
     /// - hidden: the page has no place for the bar (held sideways, a subpage of its own).
     /// - aside: the page's on-screen keyboard is up (Search): the bar steps aside but its band keeps swallowing touches
     /// until the keyboard covers it, see `SwiftlyTabBarMode.aside`.
-    func sectionBar(hidden: Bool = false, aside: Bool = false) -> some View {
-        modifier(SectionBar(hidden: hidden, aside: aside))
+    /// - miniAway: the page puts a bar of its own above the area bar (Downloads while editing): the mini player for another
+    /// device leaves that place, the area bar stays.
+    func sectionBar(hidden: Bool = false, aside: Bool = false, miniAway: Bool = false) -> some View {
+        modifier(SectionBar(hidden: hidden, aside: aside, miniAway: miniAway))
     }
     #endif
 
@@ -1777,6 +1820,8 @@ private struct SectionBar: ViewModifier {
     var hidden = false
     /// The page's keyboard is up: the strip steps aside but keeps its band (`.aside`).
     var aside = false
+    /// The page's own bar stands where the mini player for another device floats.
+    var miniAway = false
     @Environment(\.wide) private var wide
     @Environment(\.statusColumn) private var statusColumn
     @Environment(\.sectionSelection) private var choice
@@ -1802,7 +1847,7 @@ private struct SectionBar: ViewModifier {
     /// Something plays on another device and the bar stands at the bottom (not on Suche, whose field floats there).
     private var elsewhere: RemoteSession? {
         // Wide (iPad, Mac window) too: the sidebar has no bar to stand above, so the capsule floats at the bottom, centred.
-        guard let choice, !(hidden || covered || aside), choice.wrappedValue != .search else { return nil }
+        guard let choice, !(hidden || covered || aside || miniAway), choice.wrappedValue != .search else { return nil }
         return takeover?.offering
     }
     #endif
@@ -1964,7 +2009,8 @@ struct ValueRail<ContentBody: View>: View {
             // is less than was planned, and it is what works without feedback. The space
             // would only be given back if the row moved into the scroll area instead of the
             // header; then it scrolls along, and that was exactly not wanted.
-            .opacity(opened)
+            // The pills are glass.
+            .swiftlyFadeAsOne(opened)
             // Otherwise the pills stick out at the bottom while collapsing.
             .clipped()
             // Half collapsed, nothing sensible can be hit anymore, and a sheet that opens

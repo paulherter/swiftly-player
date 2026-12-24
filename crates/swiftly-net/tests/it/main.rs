@@ -3,7 +3,9 @@
 
 mod fallback_matrix;
 mod layer;
+mod local_services;
 mod loopback;
 mod plain_http_port;
+mod redirect_to_plain_http;
 mod security_loopback;
 mod test_hook_release_guard;

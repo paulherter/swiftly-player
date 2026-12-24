@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.repeatOnLifecycle
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.parts.SwiftlyAskDialog
 import de.paulherter.swiftly.design.parts.SwiftlyCode
@@ -60,25 +61,31 @@ import coil3.toBitmap
 import kotlinx.coroutines.delay
 
 /**
- * **The Jellyfin sign-in, drawn from the core's `LoginFlowState`** (twin of `LoginFlowView.swift` / `LoginPages.swift`).
+ * **The sign-in of every server kind, drawn from the core's `LoginFlowState`** (twin of `LoginFlowView.swift` / `LoginPages.swift`).
  * One `when` over the core's step, every step its own page on the form frame (`Subpage(app, form = …)`): the glow, one big thing
  * (the server card, the code, the people), one short line and the buttons in the dock. Title, line, note, account and error come
  * from the core, the page only labels its buttons. Built from the design parts: `SwiftlyField`, `SwiftlyButton`, `SwiftlyServerCard`,
  * `SwiftlyCode`, `SwiftlySwitcher`, `SwiftlyKindGrid`, `SwiftlyLoginTitle`, `SwiftlyAskDialog`.
- * `otherKind` is called when Plex or Emby is picked: they keep their own pages, as on Apple.
+ * [startKind]: the kind is known but its address is not (Plex has none), so the flow opens on that kind's first page and the arrow there leaves it. [unreadable]: what a tap on an account the core
+ * could not read does (first start only; its rows stand above the kinds, iOS `UnreadableAccountsSection`).
  */
 @Composable
-fun LoginFlowPage(app: SwiftlyApplication, entry: LoginFlowEntry, otherKind: (ServerKind) -> Unit,
-                  back: () -> Unit, finished: () -> Unit) {
+fun LoginFlowPage(app: SwiftlyApplication, entry: LoginFlowEntry, back: () -> Unit, finished: () -> Unit,
+                  startKind: de.paulherter.swiftly.rustcore.ServerKind? = null, unreadable: ((ServerKind, String?, String?) -> Unit)? = null) {
     val scope = rememberCoroutineScope()
-    val run = remember { LoginFlowRun(app, entry, scope, finished) }
+    val run = remember { LoginFlowRun(app, entry, scope, finished, startKind) }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { run.close() } }
     LaunchedEffect(run) { run.begin() }
+    SearchNetworkWhileChoosing(run)
     val s = run.state
     val send: (LoginFlowIntent) -> Unit = { run.send(it) }
     val firstWelcome = s.step == LoginFlowStep.WELCOME && entry == LoginFlowEntry.FirstRun
     val canGoBack = s.step != LoginFlowStep.WELCOME_IN && s.step != LoginFlowStep.DONE
-    fun leave() { if (s.step == LoginFlowStep.WELCOME) { if (!firstWelcome) back() } else if (canGoBack) send(LoginFlowIntent.Back) }
+    fun leave() = when {
+        s.step == LoginFlowStep.WELCOME -> if (!firstWelcome) back() else Unit
+        !canGoBack -> Unit
+        else -> run.back(back)  // nothing earlier in the core: the arrow leaves the flow (iOS `LoginFlowView.page`)
+    }
     BackHandler(enabled = !firstWelcome) { leave() }
     // The greeting as it stood while "Hallo, <Name>" showed (iOS `LoginFlowView.hello`): drawn unchanged through the hand-over, so
     // name and picture do not change under the fade.
@@ -112,7 +119,7 @@ fun LoginFlowPage(app: SwiftlyApplication, entry: LoginFlowEntry, otherKind: (Se
     val headers = rememberHeaderRow()
     val page = LoginPageContext(app, run, s, send, chromeTitle, headers, if (canGoBack && !firstWelcome) ({ leave() }) else null)
     when (s.step) {
-        LoginFlowStep.WELCOME -> page.Welcome(firstWelcome, otherKind)
+        LoginFlowStep.WELCOME -> page.Welcome(firstWelcome, unreadable)
         LoginFlowStep.ADDRESS -> page.Address()
         LoginFlowStep.CHECKING, LoginFlowStep.FOUND, LoginFlowStep.INSECURE -> page.Check()
         LoginFlowStep.WRONG_KIND, LoginFlowStep.UNREACHABLE, LoginFlowStep.CERTIFICATE, LoginFlowStep.PLEX_FAILED, LoginFlowStep.SAVE_FAILED -> page.Problem()
@@ -122,7 +129,18 @@ fun LoginFlowPage(app: SwiftlyApplication, entry: LoginFlowEntry, otherKind: (Se
         // Until the picture has been fetched the page stays empty rather than showing the initial first.
         LoginFlowStep.WELCOME_IN, LoginFlowStep.DONE -> if (hello != null || s.step == LoginFlowStep.DONE) page.Hello(hello?.state ?: s, hello?.picture) else Box(Modifier.fillMaxSize())
         LoginFlowStep.SIGN_IN_AGAIN -> page.SignInAgain()
-        else -> Unit  // Plex pages: not reached on this page (Plex has its own)
+        LoginFlowStep.PLEX_OPENING, LoginFlowStep.PLEX_LINK, LoginFlowStep.PLEX_LOADING, LoginFlowStep.PLEX_PROFILES, LoginFlowStep.PLEX_PIN,
+        LoginFlowStep.PLEX_SERVERS -> LoginPlexPage(app, run, s, send, chromeTitle, page.leave)
+    }
+}
+
+/** Searches the local network while the first page of the sign-in stands on screen, on phone, tablet and TV; not in the background. */
+@Composable
+internal fun SearchNetworkWhileChoosing(run: LoginFlowRun) {
+    val choosing = run.state.step == LoginFlowStep.WELCOME
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(run, choosing, lifecycle) {
+        if (choosing) lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { run.searchNetwork() }
     }
 }
 
@@ -132,8 +150,15 @@ private fun de.paulherter.swiftly.rustcore.ServerKind?.toShell(): ServerKind = w
     else -> ServerKind.Jellyfin
 }
 
+/** The core's name of a kind. */
+internal fun ServerKind.toCore(): de.paulherter.swiftly.rustcore.ServerKind = when (this) {
+    ServerKind.Plex -> de.paulherter.swiftly.rustcore.ServerKind.PLEX
+    ServerKind.Emby -> de.paulherter.swiftly.rustcore.ServerKind.EMBY
+    ServerKind.Jellyfin -> de.paulherter.swiftly.rustcore.ServerKind.JELLYFIN
+}
+
 /** Spacing of the pages, all from the design's spacing tokens (iOS `Gap`). */
-private object Gap {
+internal object Gap {
     val title get() = SwiftlyTokens.Spacing.blockGap.dp
     val block get() = SwiftlyTokens.Spacing.cardGap.dp
     val small get() = SwiftlyTokens.Spacing.sm.dp
@@ -146,7 +171,7 @@ private object Gap {
  * server's logo sits in it, a page without one leaves it empty, so the title stands at the same height on every page.
  */
 @Composable
-private fun LoginSlot(content: @Composable () -> Unit = {}) {
+internal fun LoginSlot(content: @Composable () -> Unit = {}) {
     Box(Modifier.fillMaxWidth().height(112.dp), contentAlignment = androidx.compose.ui.Alignment.Center) { content() }
 }
 
@@ -186,8 +211,8 @@ private class LoginPageContext(
 
     /** First start / "Server hinzufügen": which server. Servers found on the network come first, then the kinds as a grid. */
     @Composable
-    fun Welcome(firstRun: Boolean, otherKind: (ServerKind) -> Unit) {
-        val hasFound = s.found.isNotEmpty() || s.needsSignIn.isNotEmpty()
+    fun Welcome(firstRun: Boolean, unreadable: ((ServerKind, String?, String?) -> Unit)?) {
+        val hasFound = s.found.isNotEmpty()
         Subpage(app, form = chromeTitle, glow = LookGlow.Bright, back = leave,
                 // The quiet way in for a Swiftly Engine server (iOS `LoginDock.quiet`): straight to the address.
                 dock = { LoginDock.Quiet(translated("Adresse eingeben")) { send(LoginFlowIntent.PickKind(de.paulherter.swiftly.rustcore.ServerKind.SWIFTLY)) } }) {
@@ -200,15 +225,9 @@ private class LoginPageContext(
                                action = { send(LoginFlowIntent.PickFound(card)) })
                 }
             }
-            if (s.needsSignIn.isNotEmpty()) SettingGroup(translated("Neu anmelden")) {
-                s.needsSignIn.forEach { n ->
-                    SwiftlyRow(SwiftlyRowMode.Navigation, n.user, icon = AppRow.icon(Glyph.Person), look = AppRow.look, under = n.address,
-                               action = { send(LoginFlowIntent.PickNeedsSignIn(n.user, n.address, n.kind)) })
-                }
-            }
-            KindGrid(hasFound) { kind ->
-                if (kind == ServerKind.Jellyfin) send(LoginFlowIntent.PickKind(de.paulherter.swiftly.rustcore.ServerKind.JELLYFIN)) else otherKind(kind)
-            }
+            // Saved accounts the core could not read (u7-1b): a row leads to that server's sign-in.
+            if (unreadable != null) UnreadableAccountsAtStart(app, unreadable)
+            KindGrid(hasFound) { kind -> send(LoginFlowIntent.PickKind(kind.toCore())) }
         }
     }
 
@@ -252,7 +271,7 @@ private class LoginPageContext(
             LoginField(address, { address = it; send(LoginFlowIntent.EditAddress(it)) }, Glyph.Globe, translated("Adresse"), address = true,
                        modifier = Modifier.padding(top = Gap.block).swiftlyShake(s.shake.toInt())) { connect() }
             SwiftlyLoginText(s.error?.takeIf { it.isNotEmpty() }, SwiftlyLoginTextRole.Error, look = AppLogin.look)
-            AdvancedSection(headers, intro = s.headersIntro, designRows = true, modifier = Modifier.padding(top = Gap.small))
+            AdvancedSection(headers, intro = s.headersIntro, modifier = Modifier.padding(top = Gap.small))
         }
     }
 
@@ -281,7 +300,7 @@ private class LoginPageContext(
     /** Not reachable, certificate, wrong kind, Plex failed, not saved: the cause on a card, what to do at the bottom. */
     @Composable
     fun Problem() {
-        val cardHoldsCause = s.step == LoginFlowStep.UNREACHABLE || s.step == LoginFlowStep.CERTIFICATE
+        val cardHoldsCause = causeOnCard(s)
         val head = s.certificateHost ?: s.serverCard?.name ?: if (s.address.isEmpty()) s.user else s.address
         val symbol = when (s.step) { LoginFlowStep.UNREACHABLE -> Glyph.WlanDisruption; LoginFlowStep.CERTIFICATE -> Glyph.Warning; else -> Glyph.CircleAlert }
         Subpage(app, form = chromeTitle, back = leave,
@@ -291,21 +310,22 @@ private class LoginPageContext(
                             LoginDock.Primary(translated("Weiter")) { send(LoginFlowIntent.SwitchKind) }
                             LoginDock.Quiet(translated("Andere Adresse")) { send(LoginFlowIntent.OtherAddress) }
                         }
-                        LoginFlowStep.PLEX_FAILED -> LoginDock.Primary(translated("Noch mal versuchen")) { send(LoginFlowIntent.PlexSearchAgain) }
-                        LoginFlowStep.SAVE_FAILED -> LoginDock.Primary(translated("Noch mal versuchen")) { send(LoginFlowIntent.Retry) }
+                        LoginFlowStep.PLEX_FAILED -> LoginDock.Primary(translated("Erneut versuchen")) { send(LoginFlowIntent.PlexSearchAgain) }
+                        LoginFlowStep.SAVE_FAILED -> LoginDock.Primary(translated("Erneut versuchen")) { send(LoginFlowIntent.Retry) }
                         else -> {
                             // The design's text link for unreachable and certificate: "Adresse ändern" in the accent colour.
-                            LoginDock.Primary(translated("Noch mal versuchen")) { send(LoginFlowIntent.Retry) }
+                            LoginDock.Primary(translated("Erneut versuchen")) { send(LoginFlowIntent.Retry) }
                             LoginDock.Quiet(translated("Adresse ändern"), accent = true) { send(LoginFlowIntent.OtherAddress) }
                         }
                     }
                 }) {
-            LoginSlot { KindSlotMark(s.wrongKind ?: s.kind) }
-            // Unreachable and certificate: the cause sits inside the card (design), so the title stands alone.
+            // plex.tv failed before a server was known: the page still says whose sign-in it is (iOS `LoginProblemPage`).
+            LoginSlot { KindSlotMark(s.wrongKind ?: s.kind ?: de.paulherter.swiftly.rustcore.ServerKind.PLEX.takeIf { s.step == LoginFlowStep.PLEX_FAILED }) }
+            // Unreachable, certificate and Plex failed: the cause sits inside the card (design), so the title stands alone.
             Title(line = if (cardHoldsCause) null else s.line, note = if (cardHoldsCause) null else s.note, modifier = Modifier.padding(top = Gap.title))
             if (s.step == LoginFlowStep.WRONG_KIND && s.serverCard != null) ServerCardOf(kind, s.serverCard, s.address, Modifier.padding(top = Gap.block))
             else SwiftlyStatusPage(SwiftlyStatusMode.Error, Modifier.padding(top = Gap.block), SwiftlyStatusPlacement.Card,
-                                   symbol = AppLogin.glyph(symbol), title = head,
+                                   symbol = AppLogin.glyph(symbol), title = head.ifEmpty { null },
                                    text = if (cardHoldsCause) (s.line ?: s.error) else s.error, look = AppLogin.status)
         }
     }
@@ -313,7 +333,6 @@ private class LoginPageContext(
     /** "Wer schaut?": the people as round pictures; Quick Connect sits at the bottom for Jellyfin. */
     @Composable
     fun Who() {
-        val jellyfin = s.kind.toShell() == ServerKind.Jellyfin
         Subpage(app, form = chromeTitle, back = leave) {
             LoginSlot { KindSlotMark(s.kind) }
             Title(modifier = Modifier.padding(top = Gap.title))
@@ -322,7 +341,7 @@ private class LoginPageContext(
                 Modifier.padding(top = Gap.block), other = SwiftlySwitcherOther(translated("Andere Person"), AppLogin.glyph(Glyph.Plus, 26f)) { send(LoginFlowIntent.OtherUser) },
                 accent = Theme.accent, line = Theme.line, pick = { send(LoginFlowIntent.PickUser(it)) })
             // The same control in the same place as on the password page: one accent link directly under the people (LoginPages.swift:376).
-            if (jellyfin && s.code == null) Box(Modifier.padding(top = Gap.big)) {
+            if (s.quickConnect) Box(Modifier.padding(top = Gap.big)) {
                 LoginDock.Quiet(translated("Mit Quick Connect anmelden"), accent = true) { send(LoginFlowIntent.UseQuickConnect) }
             }
         }
@@ -339,22 +358,21 @@ private class LoginPageContext(
         fun jump() { if (s.userEditable && user.isBlank()) jumpUser += 1 else if (password.isEmpty()) jumpPassword += 1 }
         fun signIn() { send(LoginFlowIntent.SignIn); jump() }
         LaunchedEffect(s.error) { if (!s.error.isNullOrEmpty()) jump() }
-        val jellyfin = s.kind.toShell() == ServerKind.Jellyfin
         Subpage(app, form = chromeTitle, back = leave, dock = { LoginDock.Primary(translated("Anmelden"), busy = s.working) { signIn() } }) {
             // The slot holds the big avatar for a known person, the kind's logo for a typed name (LoginPages.swift:398).
             LoginSlot { if (s.userEditable) KindSlotMark(s.kind) else SwiftlyLoginAvatar(s.user, size = 112f, look = AppLogin.look) }
             if (s.userEditable) {
                 Title(modifier = Modifier.padding(top = Gap.title))
                 LoginField(user, { user = it; send(LoginFlowIntent.EditUser(it)) }, Glyph.Person, translated("Benutzername"), SwiftlyFieldKind.Username,
-                           focus = jumpUser, modifier = Modifier.padding(top = Gap.block))
+                           focus = jumpUser, modifier = Modifier.padding(top = Gap.block).formFirstField())
             } else {
                 Title(s.user, null, null, null, Modifier.padding(top = Gap.title))
             }
             LoginField(password, { password = it; send(LoginFlowIntent.EditPassword(it)) }, Glyph.Padlock, translated("Passwort"), SwiftlyFieldKind.Password,
                        secret = true, focus = jumpPassword, enabled = !s.working,
-                       modifier = Modifier.padding(top = if (s.userEditable) Gap.field else Gap.big).swiftlyShake(s.shake.toInt())) { signIn() }
+                       modifier = Modifier.padding(top = if (s.userEditable) Gap.field else Gap.big).then(if (s.userEditable) Modifier else Modifier.formFirstField()).swiftlyShake(s.shake.toInt())) { signIn() }
             SwiftlyLoginText(s.error?.takeIf { it.isNotEmpty() }, SwiftlyLoginTextRole.Error, look = AppLogin.look)
-            if (jellyfin && s.code == null) Box(Modifier.padding(top = Gap.small)) {
+            if (s.quickConnect) Box(Modifier.padding(top = Gap.small)) {
                 LoginDock.Quiet(translated("Mit Quick Connect anmelden"), accent = true) { send(LoginFlowIntent.UseQuickConnect) }
             }
         }
@@ -402,7 +420,7 @@ private class LoginPageContext(
         // Only what the core names: no kind fallback, so a greeting without server facts has no line (iOS `LoginHelloPage.line`).
         val line = h.line?.takeIf { it.isNotEmpty() } ?: listOfNotNull(h.serverCard?.name, (h.serverCard?.kind ?: h.kind)?.toShell()?.displayName)
             .joinToString(" \u00b7 ").takeIf { it.isNotEmpty() }
-        Subpage(app, form = chromeTitle, glow = LookGlow.Bright, centered = true) {
+        Subpage(app, form = chromeTitle, glow = LookGlow.Bright, blockCentred = true) {
             SwiftlyLoginAvatar(h.user, image = picture?.let { drawn -> { m -> Image(drawn, null, m, contentScale = ContentScale.Crop) } },
                                size = 128f, look = AppLogin.look)
             SwiftlyLoginTitle(h.title.takeIf { it != chromeTitle }, Modifier.padding(top = Gap.big), line, h.account, h.note, AppLogin.look)
@@ -413,10 +431,10 @@ private class LoginPageContext(
     @Composable
     fun SignInAgain() {
         Subpage(app, form = chromeTitle, back = leave, dock = { LoginDock.Primary(translated("Anmelden")) { send(LoginFlowIntent.Continue) } }) {
-            KindPill(kind)
+            LoginSlot { KindSlotMark(s.kind) }
             Title(modifier = Modifier.padding(top = Gap.title))
             SwiftlyStatusPage(SwiftlyStatusMode.Error, Modifier.padding(top = Gap.block), SwiftlyStatusPlacement.Card,
-                              symbol = AppLogin.glyph(Glyph.Person), title = s.user, text = s.address, look = AppLogin.status)
+                              symbol = AppLogin.glyph(Glyph.Person), title = s.user.ifEmpty { s.address }, text = s.address.takeIf { s.user.isNotEmpty() }, look = AppLogin.status)
         }
     }
 }

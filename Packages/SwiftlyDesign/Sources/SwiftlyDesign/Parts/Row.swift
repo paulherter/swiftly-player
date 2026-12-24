@@ -237,8 +237,8 @@ struct SwiftlyRowButtonStyle: ButtonStyle {
                     .background {
                         RoundedRectangle(cornerRadius: SwiftlyPartsTheme.rowFocusRadius, style: .continuous)
                             .fill(SwiftlyTokens.Colors.stateFocusFill.color)
-                            .shadow(color: SwiftlyTokens.Shadows.small.color.color.opacity(0.5), radius: SwiftlyTokens.Shadows.small.blur,
-                                    y: SwiftlyTokens.Shadows.small.y / 2)
+                            .shadow(color: SwiftlyTokens.Shadows.smallSoft.color.color, radius: SwiftlyTokens.Shadows.smallSoft.blur,
+                                    y: SwiftlyTokens.Shadows.smallSoft.y)
                             .opacity(focused ? 1 : 0)
                     }
                     // A locked row is muted; the whole column being off before you enter it is not that.
@@ -265,22 +265,29 @@ struct SwiftlyRowButtonStyle: ButtonStyle {
     }
 }
 
-/// The Apple TV row of a pick list (track, choice, setting) whose label the page draws: the calm focus surface (white 12 %),
-/// the label a step heavier on focus, no ring. `quiet` rests in the secondary colour (a side action), `compact` is as
-/// wide as its label and answers a press.
+/// The Apple TV row of a pick list (track, choice, setting) whose label the page draws: a white surface with dark type on focus,
+/// no ring. `quiet` rests in the secondary colour (a side action), `compact` is as wide as its label and answers a press.
+/// `tall` is for a label with its own height and padding (an episode with its still, a card): the row takes both from it.
+/// Without it the row is one line high, and a taller label would lie over its neighbours.
 public struct SwiftlyPlainRowTV: ButtonStyle {
     public var quiet: Bool
     public var compact: Bool
-    public init(quiet: Bool = false, compact: Bool = false) { self.quiet = quiet; self.compact = compact }
+    public var tall: Bool
+    public init(quiet: Bool = false, compact: Bool = false, tall: Bool = false) {
+        self.quiet = quiet
+        self.compact = compact
+        self.tall = tall
+    }
 
     public func makeBody(configuration: Configuration) -> some View {
-        Face(configuration: configuration, quiet: quiet, compact: compact)
+        Face(configuration: configuration, quiet: quiet, compact: compact, tall: tall)
     }
 
     private struct Face: View {
         let configuration: ButtonStyleConfiguration
         let quiet: Bool
         let compact: Bool
+        let tall: Bool
         @Environment(\.isFocused) private var focused
         @Environment(\.isEnabled) private var enabled
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -298,8 +305,8 @@ public struct SwiftlyPlainRowTV: ButtonStyle {
                 // pixel by pixel on every move. The white surface alone shows focus.
                 .partText(SwiftlyPartsTheme.rowTitleTV)
                 .foregroundStyle(foreground)
-                .padding(.horizontal, SwiftlyPartsTheme.rowInsetTV)
-                .frame(height: SwiftlyPartsTheme.rowHeightTV)
+                .padding(.horizontal, tall ? 0 : SwiftlyPartsTheme.rowInsetTV)
+                .frame(height: tall ? nil : SwiftlyPartsTheme.rowHeightTV)
                 .frame(maxWidth: compact ? nil : .infinity, alignment: .leading)
                 // Padding and height first, then the surface, so it fills the row and not the text.
                 .background(focused ? SwiftlyPartsTheme.buttonFill : .clear,
@@ -314,8 +321,8 @@ public struct SwiftlyPlainRowTV: ButtonStyle {
 
 extension ButtonStyle where Self == SwiftlyPlainRowTV {
     /// `.buttonStyle(.tvRow())`: a row of a pick list on Apple TV.
-    public static func tvRow(quiet: Bool = false, compact: Bool = false) -> SwiftlyPlainRowTV {
-        SwiftlyPlainRowTV(quiet: quiet, compact: compact)
+    public static func tvRow(quiet: Bool = false, compact: Bool = false, tall: Bool = false) -> SwiftlyPlainRowTV {
+        SwiftlyPlainRowTV(quiet: quiet, compact: compact, tall: tall)
     }
 }
 
@@ -342,7 +349,7 @@ public struct SwiftlyRowTVStyle: ButtonStyle {
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         private var animation: Animation {
-            reduceMotion ? .linear(duration: SwiftlyPartsTheme.tvFocusReducedDuration) : .easeOut(duration: SwiftlyTokens.Motion.tvFocus.response)
+            SwiftlyMotion.animation(.focus, reduceMotion: reduceMotion)
         }
         private var ink: Color { focused ? SwiftlyTokens.Colors.surfaceBase.color : SwiftlyTokens.Colors.textPrimary.color }
         private var shape: RoundedRectangle {
@@ -370,7 +377,7 @@ public struct SwiftlyRowTVStyle: ButtonStyle {
                         .background {
                             shape.fill(SwiftlyTokens.Colors.stateFocusFill.color)
                                 .padding(.horizontal, -inset)
-                                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                                .shadow(color: SwiftlyTokens.Shadows.rowLift.color.color, radius: SwiftlyTokens.Shadows.rowLift.blur, y: SwiftlyTokens.Shadows.rowLift.y)
                                 .opacity(focused ? 1 : 0)
                         }
                         // A row that does not apply right now is muted; the whole column being off before you enter it is not that.
@@ -434,8 +441,8 @@ public struct SwiftlySettingGroup<Content: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     // The row glyph sits centred in its column, so its ink starts 4 pt inside the row padding; the
                     // heading starts on that same line (the inset-group header in Apple's Settings does the same).
-                    .padding(.horizontal, size == .mac || size == .tv ? 0 : SwiftlyTokens.Spacing.rowPadH + SwiftlyTokens.Spacing.xs)
-                    .padding(.top, top ?? (size == .tv ? 0 : SwiftlyTokens.Spacing.groupTop))
+                    .padding(.horizontal, size == .mac || size == .tv ? .zero : SwiftlyTokens.Spacing.rowPadH + SwiftlyTokens.Spacing.xs)
+                    .padding(.top, top ?? (size == .tv ? .zero : SwiftlyTokens.Spacing.groupTop))
                     .padding(.bottom, size == .tv ? SwiftlyPartsTheme.rowGroupTitleGapTV : SwiftlyTokens.Spacing.md)
                     .accessibilityAddTraits(.isHeader)
             }
@@ -447,7 +454,7 @@ public struct SwiftlySettingGroup<Content: View>: View {
                 .clipShape(shape)
                 // Without a heading the card keeps the same gap above it as a headed group, like the system's settings;
                 // the lone "Hilfe" group sat glued to the one above.
-                .padding(.top, title == nil ? (top ?? (size == .tv ? 0 : SwiftlyTokens.Spacing.groupTop)) : 0)
+                .padding(.top, title == nil ? (top ?? (size == .tv ? .zero : SwiftlyTokens.Spacing.groupTop)) : .zero)
             if let footer {
                 footer
                     .partText(size == .tv ? SwiftlyPartsTheme.rowUnderTV : SwiftlyTokens.TypeScale.captionSmall)
@@ -489,6 +496,7 @@ public struct SwiftlyRow<Custom: View>: View {
     private let mediaKind: SwiftlyRowMediaKind
     private let accessory: SwiftlyRowAccessory
     private let mark: AnyView?
+    private let markWidth: CGFloat?
     private let playing: Bool
     private let onUnder: (() -> Void)?
     private let onUnderLabel: Text?
@@ -507,12 +515,13 @@ public struct SwiftlyRow<Custom: View>: View {
     private init(mode: SwiftlyRowMode, icon: Image?, title: Text, under: Text?, value: Text?, isOn: Binding<Bool>?,
                  selected: Bool, expanded: Bool, external: Bool, trailingIcon: Image?, dimmed: Bool, hovers: Bool?,
                  size: SwiftlyRowSize, look: SwiftlyRowLook, tick: (() -> Void)?, action: (() -> Void)?, custom: Custom,
-                 cover: AnyView? = nil, mediaKind: SwiftlyRowMediaKind = .song, accessory: SwiftlyRowAccessory = .none, mark: AnyView? = nil, playing: Bool = false,
+                 cover: AnyView? = nil, mediaKind: SwiftlyRowMediaKind = .song, accessory: SwiftlyRowAccessory = .none, mark: AnyView? = nil, markWidth: CGFloat? = nil, playing: Bool = false,
                  onUnder: (() -> Void)? = nil, onUnderLabel: Text? = nil) {
         self.playing = playing
         self.onUnder = onUnder
         self.onUnderLabel = onUnderLabel
         self.mark = mark
+        self.markWidth = markWidth
         self.cover = cover
         self.mediaKind = mediaKind
         self.accessory = accessory
@@ -560,7 +569,7 @@ public struct SwiftlyRow<Custom: View>: View {
     private var locked: Bool { dimmed || (!enabled && active) }
     private var interactive: Bool { SwiftlyRowRules.isInteractive(mode: mode, hasAction: action != nil) }
     /// A pointer over a row that does something: the Mac's, and an iPad trackpad or the Mac running the iPad app
-    /// („während ich hover auf die Dinger, passiert nichts“). A finger never hovers, so touch stays as it was.
+    /// (hover has to show that the row is live). A finger never hovers, so touch stays as it was.
     private var lit: Bool { hovering && size != .tv && (hovers ?? interactive) && !locked }
     private var onFocusSurface: Bool { size == .tv && focused }
     private var underGap: CGFloat { size == .tv ? SwiftlyTokens.Spacing.xs : SwiftlyTokens.Spacing.xs / 2 }
@@ -581,8 +590,9 @@ public struct SwiftlyRow<Custom: View>: View {
                 face.accessibilityElement(children: .contain)
                     .underAction(onUnder, label: onUnderLabel)
             } else if let action, interactive {
-                Button(action: action) { face }
+                Button { if !SwiftlyScrollGate.swallowsTap { action() } } label: { face }
                     .buttonStyle(SwiftlyRowButtonStyle(size: size, look: look))
+                    .swiftlyListensForScroll()
                     .accessibilityAddTraits(selected ? .isSelected : [])
             } else if mode == .value {
                 // Title and value as one statement ("Server, 10.9.11").
@@ -605,8 +615,8 @@ public struct SwiftlyRow<Custom: View>: View {
                 Button(action: flip) { face }.buttonStyle(SwiftlyRowButtonStyle(size: size, look: look))
             } else {
                 // A `Button` like every other row: its press veil gives way to a scroll or the edge swipe at once, and a
-                // reorder handle in the row still drags.
-                Button(action: flip) { face }.buttonStyle(SwiftlyRowButtonStyle(size: size, look: look))
+                // reorder handle in the row still drags. A finger that scrolled the page does not flip it on lifting.
+                SwiftlySwitchRowButton(size: size, look: look, flip: flip) { face }
             }
         }
         // The whole row is the switch: VoiceOver says the title once and the state, not three stops.
@@ -658,7 +668,7 @@ public struct SwiftlyRow<Custom: View>: View {
                     .clipShape(mediaShape)
                     .accessibilityHidden(true)
             } else if let mark {
-                mark.frame(width: SwiftlyRowRules.markSide(size), height: SwiftlyRowRules.markSide(size))
+                mark.frame(width: markWidth ?? SwiftlyRowRules.markSide(size), height: SwiftlyRowRules.markSide(size))
                     .accessibilityHidden(true)
             } else if let icon {
                 // The glyph is as big as the title beside it, as on the phone (on the TV it stood at the phone's 17 pt next
@@ -745,7 +755,7 @@ public struct SwiftlyRow<Custom: View>: View {
         case .listEntry:
             // With an icon the check column is not there: the chosen entry carries its check at the end, in the accent.
             if icon != nil, selected {
-                look.glyph("checkmark").partFont(SwiftlyTokens.TypeScale.headingCategory).foregroundStyle(look.accent)
+                look.glyph("checkmark").partFont(SwiftlyTokens.TypeScale.headingCategory).foregroundStyle(onFocusSurface ? look.onFocus : look.accent)
                     .accessibilityHidden(true)
             }
         default:
@@ -797,7 +807,7 @@ public struct SwiftlyRow<Custom: View>: View {
     @ViewBuilder private var hairline: some View {
         if inGroup {
             Rectangle().fill(look.line).frame(height: SwiftlyPartsTheme.rowHairline)
-                .padding(.leading, SwiftlyRowRules.padH(size) + (cover != nil ? SwiftlyRowRules.coverSide(size) + SwiftlyRowRules.gap(size) : mark != nil ? SwiftlyRowRules.markSide(size) + SwiftlyRowRules.gap(size) : (icon != nil || mode == .listEntry ? SwiftlyRowRules.iconColumn(size) + SwiftlyRowRules.gap(size) : 0)))
+                .padding(.leading, SwiftlyRowRules.padH(size) + (cover != nil ? SwiftlyRowRules.coverSide(size) + SwiftlyRowRules.gap(size) : mark != nil ? (markWidth ?? SwiftlyRowRules.markSide(size)) + SwiftlyRowRules.gap(size) : (icon != nil || mode == .listEntry ? SwiftlyRowRules.iconColumn(size) + SwiftlyRowRules.gap(size) : 0)))
                 .opacity(onFocusSurface ? 0 : 1)
                 .accessibilityHidden(true)
         }
@@ -817,12 +827,13 @@ extension SwiftlyRow where Custom == EmptyView {
 }
 
 extension SwiftlyRow where Custom == EmptyView {
-    /// A row that starts with a brand's own mark (a logo file) instead of a glyph; the mark is fitted into a square box.
-    public init<Mark: View>(_ mode: SwiftlyRowMode, mark: Mark, title: Text, under: Text? = nil, trailingIcon: Image? = nil,
+    /// A row that starts with a brand's own mark (a logo file) instead of a glyph; the mark is fitted into a square box,
+    /// or `markWidth` wide (the overlapping look icons).
+    public init<Mark: View>(_ mode: SwiftlyRowMode, mark: Mark, markWidth: CGFloat? = nil, title: Text, under: Text? = nil, value: Text? = nil, trailingIcon: Image? = nil,
                             size: SwiftlyRowSize = .platform, look: SwiftlyRowLook = .tokens, action: (() -> Void)? = nil) {
-        self.init(mode: mode, icon: nil, title: title, under: under, value: nil, isOn: nil, selected: false, expanded: false,
+        self.init(mode: mode, icon: nil, title: title, under: under, value: value, isOn: nil, selected: false, expanded: false,
                   external: false, trailingIcon: trailingIcon, dimmed: false, hovers: nil, size: size, look: look, tick: nil,
-                  action: action, custom: EmptyView(), mark: AnyView(mark))
+                  action: action, custom: EmptyView(), mark: AnyView(mark), markWidth: markWidth)
     }
 }
 

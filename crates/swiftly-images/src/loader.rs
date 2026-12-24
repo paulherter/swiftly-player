@@ -6,13 +6,16 @@
 //! decode run on a small thread pool and never block it.
 
 use crate::decode::{Decoded, PixelDecoder, RustDecoder};
+use crate::held::{held_number, settle};
 use crate::memory::{Device, MemoryImageCache};
 use crate::slab::{DiskCache, name};
 use crate::tone::{ToneCache, tones_from_rgba};
 use futures_executor::ThreadPool;
 use std::collections::HashMap;
+use std::future::poll_fn;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::task::Poll;
 use swiftly_net::{HttpRequest, HttpTransport, Method};
 use url::Url;
 
@@ -84,6 +87,19 @@ pub enum LoadError {
     Decode(String),
 }
 
+impl LoadError {
+    /// Whether the reason can pass by itself: no connection, or a server that is starting or busy (`PictureMiss.mayPass`). A
+    /// picture the server does not have (404) stays missing.
+    #[must_use]
+    pub fn may_pass(&self) -> bool {
+        match self {
+            LoadError::Network => true,
+            LoadError::Status(status) => *status >= 500 || matches!(status, 408 | 429),
+            LoadError::Decode(_) => false,
+        }
+    }
+}
+
 /// What the UI sees for one address.
 #[derive(Debug, Clone)]
 pub enum Slot {
@@ -101,6 +117,8 @@ struct Job {
     border: u32,
     priority: Priority,
     seq: u64,
+    /// How often the server had returned when this attempt began (see [`ImageLoader::server_back`]).
+    round: u64,
     cancel: Arc<AtomicBool>,
 }
 
@@ -118,6 +136,8 @@ struct State {
     decoding: usize,
     done: Vec<(String, Result<Arc<Decoded>, LoadError>)>,
     seq: u64,
+    /// Counts the returns of the server.
+    round: u64,
     stats: Stats,
     /// The list is flying: only pictures on screen are started, newest first.
     fast: bool,
@@ -230,6 +250,7 @@ impl<T: HttpTransport + 'static> ImageLoader<T> {
                     decoding: 0,
                     done: Vec::new(),
                     seq: 0,
+                    round: 0,
                     stats: Stats::default(),
                     fast: false,
                     placeholders: HashMap::new(),
@@ -278,6 +299,7 @@ impl<T: HttpTransport + 'static> ImageLoader<T> {
             border,
             priority,
             seq: s.seq,
+            round: s.round,
             cancel: Arc::clone(&cancel),
         };
         s.running.insert(key, Running { cancel });
@@ -386,6 +408,31 @@ impl<T: HttpTransport + 'static> ImageLoader<T> {
         s.failed.remove(&key);
     }
 
+    /// The server answers again after a silence (F-355): forgets every failure that can pass, so each of those pictures is
+    /// asked for once more when a view wants it. An attempt that began before the return and fails after it counts too. Returns
+    /// the keys that were forgotten.
+    pub fn server_back(&self) -> Vec<String> {
+        let mut guard = lock(&self.shared.state);
+        let s = &mut *guard;
+        s.round += 1;
+        let mut keys = Vec::new();
+        s.failed.retain(|key, e| {
+            let passes = e.may_pass();
+            if passes {
+                keys.push(key.clone());
+            }
+            !passes
+        });
+        s.done.retain(|(key, result)| {
+            let passes = result.as_ref().is_err_and(LoadError::may_pass);
+            if passes {
+                keys.push(key.clone());
+            }
+            !passes
+        });
+        keys
+    }
+
     /// Takes finished work into the caches. Returns the keys that became ready or failed since the last call,
     /// so the UI knows to upload and redraw.
     pub fn poll(&self) -> Vec<String> {
@@ -476,7 +523,8 @@ impl<T: HttpTransport + 'static> ImageLoader<T> {
                 .max_by_key(|(_, j)| (j.priority, if fast { j.seq } else { u64::MAX - j.seq }))
                 .map(|(i, _)| i);
             let Some(i) = best else { break };
-            let job = s.queue.remove(i);
+            let mut job = s.queue.remove(i);
+            job.round = s.round;
             s.fetching += 1;
             s.stats.peak_fetching = s.stats.peak_fetching.max(s.fetching);
             let this = self.clone();
@@ -491,11 +539,13 @@ impl<T: HttpTransport + 'static> ImageLoader<T> {
     }
 
     async fn run(&self, mut job: Job) {
-        let outcome = self.work(&job).await;
+        let outcome = self.work(&mut job).await;
         let mut arrived = false;
         let mut s = lock(&self.shared.state);
         s.running.remove(&job.key);
-        if let Some(result) = outcome {
+        // The server came back while this attempt was failing: it runs once more.
+        let missed_return = job.round < s.round && matches!(&outcome, Some(Err(e)) if e.may_pass());
+        if let Some(result) = outcome.filter(|_| !missed_return) {
             if Self::cancelled(&job) {
                 s.stats.cancelled += 1;
             } else {
@@ -505,8 +555,9 @@ impl<T: HttpTransport + 'static> ImageLoader<T> {
         } else if Self::cancelled(&job) {
             s.stats.cancelled += 1;
         } else {
-            // The job stopped because it was cancelled, but the picture was asked for again (`request` revived it)
-            // after the worker had looked at the flag for the last time: nobody else would start it, so it runs again.
+            // The job has its real address now (`held`). Or it stopped because it was cancelled, but the picture was asked
+            // for again (`request` revived it) after the worker had looked at the flag for the last time: nobody else would
+            // start it, so it runs again. Or the server came back meanwhile.
             s.seq += 1;
             job.seq = s.seq;
             s.running.insert(
@@ -525,8 +576,8 @@ impl<T: HttpTransport + 'static> ImageLoader<T> {
         }
     }
 
-    /// `None` when cancelled before a result existed.
-    async fn work(&self, job: &Job) -> Option<Result<Arc<Decoded>, LoadError>> {
+    /// `None` when cancelled before a result existed, or when the job has to run again with its real address.
+    async fn work(&self, job: &mut Job) -> Option<Result<Arc<Decoded>, LoadError>> {
         let slab = name(&job.url);
         let from_disk = slab
             .as_deref()
@@ -539,6 +590,27 @@ impl<T: HttpTransport + 'static> ImageLoader<T> {
             if Self::cancelled(job) {
                 self.release_fetch();
                 return None;
+            }
+            if held_number(&job.url).is_some() {
+                let mut real = Box::pin(settle(job.url.clone()));
+                let at_once = poll_fn(|cx| Poll::Ready(real.as_mut().poll(cx))).await;
+                match at_once {
+                    // The usual case, the server has just proven itself: the picture keeps its turn.
+                    Poll::Ready(Some(real)) => job.url = real,
+                    Poll::Ready(None) => {
+                        self.release_fetch();
+                        return Some(Err(LoadError::Network));
+                    }
+                    // Not in anyone's way while it waits: the fetch places are for pictures that can load now.
+                    Poll::Pending => {
+                        self.release_fetch();
+                        let Some(real) = real.await else {
+                            return Some(Err(LoadError::Network));
+                        };
+                        job.url = real;
+                        return None;
+                    }
+                }
             }
             lock(&self.shared.state).stats.fetches += 1;
             let mut request = HttpRequest::new(Method::Get, job.url.clone());

@@ -51,6 +51,26 @@ data class LicenseState(val components: List<LicenseComponent>, val offeringTitl
     }
 }
 
+/**
+ * Paragraphs of a full text (`LicenseState.paragraphs` on Apple). The license texts carry hard line breaks; what belongs to one paragraph is
+ * joined so the lines wrap at any width. Indented lines (titles, bullets) form their own paragraphs, separate from the others.
+ */
+fun licenseParagraphs(text: String): List<String> {
+    val result = ArrayList<String>()
+    val current = ArrayList<String>()
+    var indented = false
+    fun complete() { if (current.isNotEmpty()) result += current.joinToString(" "); current.clear() }
+    for (raw in text.replace("\r\n", "\n").split('\n')) {
+        val shortened = raw.trim()
+        if (shortened.isEmpty()) { complete(); continue }
+        val inset = raw.startsWith("   ") || raw.startsWith("\t")
+        if (inset != indented) { complete(); indented = inset }
+        current += shortened
+    }
+    complete()
+    return result
+}
+
 /** Intro sentence at the top of the page. The obligation depends on its wording, so it is the same in both versions. */
 fun licenseInLine(): String = translated("Swiftly Player spielt mit AetherEngine und FFmpeg (Apple), Media3 (Android) und libmpv (Windows, Linux). Was sonst noch drinsteckt, steht darunter, mit Lizenz und Urheber.")
 

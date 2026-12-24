@@ -26,6 +26,9 @@ public enum PlaybackTick {
     public nonisolated static let tickLength: Duration = .milliseconds(500)
     /// How often the server learns the progress.
     public nonisolated static let reportSpacing: Double = 10
+    /// The first progress report follows the start report after this long, so the server sees a real position
+    /// about two seconds into the film (the core's `FIRST_REPORT_SPACING`).
+    public nonisolated static let firstReportSpacing: Double = 2
 
     /// Changes that require a new Now Playing entry. The system tracks elapsed time separately.
     public struct NowPlayingTitle: Equatable, Sendable {
@@ -278,6 +281,7 @@ public enum PlaybackTick {
         if !state.startReported {
             state.startReported = true
             job.startReport = true
+            state.sinceMessage = reportSpacing - firstReportSpacing
             return job
         }
 

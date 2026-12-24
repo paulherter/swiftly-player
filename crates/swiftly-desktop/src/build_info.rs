@@ -14,11 +14,11 @@ pub fn build_number() -> i64 {
     BUILD.and_then(|b| b.parse().ok()).unwrap_or(0)
 }
 
-/// The Settings row of the Mac (`Version.row`): "Swiftly Player 1.1.0 (Build 49)". Without a build number the bracket is
+/// The Settings row of the Mac (`Version.row`): "Swiftly Player 1.1.0 (49)". Without a build number the bracket is
 /// left out instead of showing a made-up one.
 pub fn version_row_for(version: &str, build: Option<&str>) -> String {
     match build.filter(|b| !b.is_empty()) {
-        Some(build) => format!("Swiftly Player {version} (Build {build})"),
+        Some(build) => format!("Swiftly Player {version} ({build})"),
         None => format!("Swiftly Player {version}"),
     }
 }
@@ -40,7 +40,7 @@ mod tests {
     fn the_row_names_the_build_when_there_is_one() {
         assert_eq!(
             version_row_for("1.1.0", Some("49")),
-            "Swiftly Player 1.1.0 (Build 49)"
+            "Swiftly Player 1.1.0 (49)"
         );
     }
 

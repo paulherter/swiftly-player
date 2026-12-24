@@ -307,3 +307,48 @@ fn libraries_that_are_off_are_not_searched() {
     assert!(searches[0].contains("parentId=f1"), "{}", searches[0]);
     assert!(net.urls().iter().all(|u| !u.contains("parentId=f2")));
 }
+
+/// F-426: "Leere Serien ausblenden" reaches the hits that are shown; they stand meanwhile, and stay when the server is away.
+#[test]
+fn the_empty_series_switch_changes_the_shown_hits() {
+    if swiftly_test_support::alone(
+        module_path!(),
+        "the_empty_series_switch_changes_the_shown_hits",
+    ) {
+        return;
+    }
+    let net = Script::new(|_| {
+        Some(list(
+            &[
+                serde_json::json!({"Id": "s1", "Name": "Dark leer", "Type": "Series", "ChildCount": 0}),
+                serde_json::json!({"Id": "m1", "Name": "Dark 2", "Type": "Movie"}),
+            ],
+            2,
+        ))
+    });
+    let vm = vm(&net, &Arc::new(MemoryKeyValue::new()), &open_gate());
+    query(&vm, "dark");
+    wait_for("done", || vm.status().status == SearchStatus::Done);
+    let shown = || {
+        let results = vm.results();
+        let ids: Vec<_> = results
+            .groups
+            .iter()
+            .flat_map(|g| g.tiles.iter())
+            .map(|t| t.id.clone())
+            .collect();
+        assert!(ids.contains(&"m1".to_owned()), "the hits stand");
+        ids.contains(&"s1".to_owned())
+    };
+    assert!(!shown());
+    swiftly_model::switches::set_hide_empty_series(false);
+    wait_for("the empty series", shown);
+    assert_eq!(vm.status().status, SearchStatus::Done);
+    net.offline.store(true, Ordering::SeqCst);
+    let asked = net.urls().len();
+    swiftly_model::switches::set_hide_empty_series(true);
+    wait_for("asked", || net.urls().len() > asked);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(shown(), "no answer changes nothing");
+    assert_eq!(vm.status().status, SearchStatus::Done);
+}

@@ -168,7 +168,7 @@ pub struct Core {
     /// be built) the handle of the `async-compat` one.
     runtime: Option<Arc<CoreRuntime>>,
     fallback: Option<tokio::runtime::Handle>,
-    transport: CoreTransport,
+    pub(crate) transport: CoreTransport,
     pressure: Arc<MemoryPressure>,
     /// The entity cache every view model paints from first (SQLite in `Platform.cache_dir()`,
     /// in memory when the host gives no directory).
@@ -179,9 +179,28 @@ pub struct Core {
     pub(crate) sync: std::sync::Mutex<crate::settings_sync::SyncStateInfo>,
     /// What the Engines at the known addresses said last (`/swiftly/v1/system`), by address.
     facts: std::sync::Mutex<std::collections::HashMap<String, ServerFacts>>,
+    /// The one model that connects devices to the support of this one.
+    #[cfg(feature = "share")]
+    pub(crate) support_giver: swiftly_licence::give::OneGiver<crate::transport::ForeignTransport>,
+    /// The one receiver of a support from another device.
+    #[cfg(feature = "share-receive")]
+    pub(crate) support_receiver:
+        swiftly_licence::receive::OneReceiver<crate::transport::ForeignTransport>,
 }
 
 impl Core {
+    /// The host's secure store, for the exports that live in their own file.
+    #[cfg(feature = "share")]
+    pub(crate) fn secrets_handle(&self) -> Arc<dyn SecretStore> {
+        Arc::clone(&self.secrets)
+    }
+
+    /// What the host calls this device, for the exports that live in their own file.
+    #[cfg(feature = "share-receive")]
+    pub(crate) fn device_name_of_host(&self) -> String {
+        self.platform.device_name()
+    }
+
     /// The host-backed transport, for the exports that live in their own file.
     pub(crate) fn transport_handle(&self) -> CoreTransport {
         self.transport.clone()
@@ -297,6 +316,10 @@ impl Core {
             stale,
             sync: std::sync::Mutex::new(crate::settings_sync::SyncStateInfo::Off),
             facts: std::sync::Mutex::default(),
+            #[cfg(feature = "share")]
+            support_giver: Default::default(),
+            #[cfg(feature = "share-receive")]
+            support_receiver: Default::default(),
         })
     }
 
@@ -473,6 +496,91 @@ impl Core {
         jar: Option<Arc<dyn crate::seerr::SeerrCookieJar>>,
     ) -> Arc<crate::seerr_setup_screen::SeerrSetupScreen> {
         crate::seerr_setup_screen::SeerrSetupScreen::build(self.transport.clone(), jar, &locale)
+    }
+
+    /// The silent move at the start (`swiftly_seerr::move_to_https`): for a session an earlier search left on http next to
+    /// a media server on https, what the host does with it ([`SeerrMoveEnd`](crate::seerr::SeerrMoveEnd)). From then on no
+    /// request of this core uses the session over http when Seerr is on https, also not from a screen built before. The
+    /// password is only read here, never deleted; a refused account is not tried again before [`Core::seerr_move_retry`].
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn seerr_move_to_https(
+        &self,
+        start: crate::seerr::SeerrMoveStart,
+        secret: Option<Arc<dyn crate::seerr::SeerrPasswordSource>>,
+        jar: Option<Arc<dyn crate::seerr::SeerrCookieJar>>,
+    ) -> Result<crate::seerr::SeerrMoveEnd, CoreError> {
+        use crate::seerr::SeerrMoveEnd as End;
+        let crate::seerr::SeerrMoveStart {
+            server,
+            mode,
+            media_address,
+            config,
+            stored,
+            user,
+            plex_token,
+        } = start;
+        let config = config.and_then(|c| swiftly_seerr::SeerrServerConfig::from_json(c.as_bytes()));
+        let Some(media) = media_address.filter(|m| {
+            swiftly_seerr::needs_https_move(mode, Some(m), config.as_ref(), &stored.address)
+        }) else {
+            return Ok(End::Unchanged);
+        };
+        let stored =
+            swiftly_seerr::SeerrAccess::new(&stored.address, &stored.cookie, &stored.headers);
+        let refused = crate::seerr::RefusedInStore {
+            store: Arc::clone(&self.store),
+            slot: swiftly_seerr::move_refused_slot(&server, user.as_deref().unwrap_or_default()),
+        };
+        // Every page that asks with the old session waits for the end, whether or not its host holds it back.
+        let deciding = self.transport.moved.begin(&stored);
+        let end = swiftly_seerr::move_to_https(
+            &self.transport,
+            &crate::seerr::JarAdapter(jar),
+            &media,
+            config.as_ref(),
+            &stored,
+            &refused,
+            move || {
+                if let (Some(user), Some(secret)) = (user, secret)
+                    && let Some(password) = secret.password()
+                {
+                    return Some(swiftly_seerr::SignInKind::Jellyfin { user, password });
+                }
+                plex_token.map(|token| swiftly_seerr::SignInKind::Plex { token })
+            },
+        )
+        .await;
+        deciding.end(&end);
+        Ok(match end {
+            swiftly_seerr::MoveEnd::Moved(moved) => End::Moved {
+                session: crate::seerr::SeerrMoved {
+                    connection: moved.access.into(),
+                    server_config: moved.config.to_json(),
+                },
+            },
+            swiftly_seerr::MoveEnd::SignInAgain => End::SignInAgain,
+            swiftly_seerr::MoveEnd::Waits(_) | swiftly_seerr::MoveEnd::Stays => End::Unchanged,
+        })
+    }
+
+    /// The account's password was saved again, or the Seerr page opened: the next start tries the move again.
+    pub fn seerr_move_retry(&self, server: String, user: String) {
+        self.store
+            .remove(swiftly_seerr::move_refused_slot(&server, &user));
+    }
+
+    /// Clears, once per device, the Seerr passwords earlier versions kept under names of nobody signed in here, for the host
+    /// that keeps its accounts as one text (Android); `true` when the device is done.
+    pub fn clear_stray_seerr_passwords(
+        &self,
+        names: Arc<dyn crate::seerr_stray::SeerrPasswordNames>,
+        accounts: Arc<dyn crate::seerr_stray::SeerrAccountsText>,
+    ) -> bool {
+        crate::seerr_stray::clear(
+            names,
+            &crate::stores::Blobs(Arc::clone(&self.store)),
+            || swiftly_vm::seerr_password_owners(&crate::legacy_bundle::read(&accounts.text()?)),
+        )
     }
 
     /// Signs in to a Seerr with the Jellyfin user and returns the connection to store
@@ -878,12 +986,9 @@ impl Core {
     /// `player_vm_keyed` whose reports go through the queue of the app's own `PlayReporter`: one stop lock and
     /// one order for the core's start/progress reports and the app's stop, so a stop is never sent twice and a
     /// late progress after it is dropped.
-    #[allow(clippy::too_many_arguments)]
     pub fn player_vm_shared(
         &self,
-        account: AccountRef,
-        account_key: String,
-        locale: String,
+        owner: crate::player::PlayerAccount,
         start: crate::player::PlayerStart,
         prefs: swiftly_vm::PlayerPrefs,
         engine: Arc<dyn crate::player::PlayerEngine>,
@@ -891,11 +996,11 @@ impl Core {
     ) -> Result<Arc<crate::player::PlayerVm>, CoreError> {
         crate::player::PlayerVm::build(
             self.transport.foreign(),
-            &self.host(&locale)?,
+            &self.host(&owner.locale)?,
             &self.store,
             &self.platform,
-            &account,
-            &account_key,
+            &owner.account,
+            &owner.key,
             start,
             prefs,
             engine,
@@ -1016,6 +1121,30 @@ impl Core {
             &locale,
             swiftly_vm::LegacyLibraryCall::Genre(name),
             &swiftly_vm::LegacyPageArgs::default(),
+        )
+        .await
+    }
+
+    /// One page of a genre, most recently added first, with the server's total (`titel`, `gesamt`).
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn legacy_genre_page(
+        &self,
+        account: AccountRef,
+        locale: String,
+        name: String,
+        since: i64,
+        count: i64,
+    ) -> Result<String, CoreError> {
+        let args = swiftly_vm::LegacyPageArgs {
+            since,
+            count,
+            ..Default::default()
+        };
+        self.run_legacy_library(
+            account,
+            &locale,
+            swiftly_vm::LegacyLibraryCall::GenrePage(name),
+            &args,
         )
         .await
     }
@@ -1223,31 +1352,20 @@ impl Core {
         Ok(crate::legacy_library::LegacyLibrary::new(inner))
     }
 
-    /// The plan of a title alone: one `PlaybackInfo` request with the Aether profile for `max_bitrate`
-    /// (`hardware_av1`: the device decodes AV1 in hardware)
-    /// (`JellyfinClient.playbackPlan`), without resume, tracks, next episode or extras. `subtitle`: the track a running
-    /// transcode must now show or drop (the `reloadForSubtitle` effect): the plan comes with it burned in or out.
-    #[allow(clippy::too_many_arguments)] // the foreign-language call carries every input separately
+    /// The plan of a title alone: one `PlaybackInfo` request with the Aether profile
+    /// (`JellyfinClient.playbackPlan`), without resume, tracks, next episode or extras.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn play_plan_only(
         &self,
         account: AccountRef,
         locale: String,
-        item_id: String,
-        source_id: Option<String>,
-        hardware_av1: bool,
-        max_bitrate: i64,
-        subtitle: Option<i64>,
+        request: crate::play_start::PlanOnlyRequest,
     ) -> Result<crate::play_start::PlanOnly, CoreError> {
         crate::play_start::play_plan_only(
             self.transport.foreign(),
             &self.host(&locale)?,
             &account,
-            &item_id,
-            source_id.as_deref(),
-            hardware_av1,
-            max_bitrate,
-            subtitle,
+            &request,
         )
         .await
     }
@@ -1573,7 +1691,7 @@ impl Core {
             .map_err(|e| CoreError::page(&e))
     }
 
-    fn host(&self, locale: &str) -> Result<Host, CoreError> {
+    pub(crate) fn host(&self, locale: &str) -> Result<Host, CoreError> {
         let spawner = match (&self.runtime, &self.fallback) {
             (Some(owned), _) => CoreSpawner {
                 handle: owned.handle().clone(),
@@ -1666,7 +1784,9 @@ mod stale_tests {
         fn set(&self, _name: String, _value: String) -> Result<(), crate::stores::SecretError> {
             Ok(())
         }
-        fn remove(&self, _name: String) {}
+        fn remove(&self, _name: String) -> Result<(), crate::stores::SecretError> {
+            Ok(())
+        }
     }
     impl KeyValueStore for Empty {
         fn get(&self, _key: String) -> Option<Vec<u8>> {
@@ -1692,6 +1812,7 @@ mod stale_tests {
             device_id: "d".into(),
             plex_machine_id: None,
             plex_account_token: None,
+            plex_is_local: None,
         }
     }
 
@@ -1880,6 +2001,305 @@ mod stale_tests {
         );
     }
 
+    /// Answers one channel and counts how often the list was asked for.
+    #[derive(Default)]
+    struct Lineup(std::sync::atomic::AtomicUsize);
+    #[async_trait::async_trait]
+    impl HttpClient for Lineup {
+        async fn send(&self, r: NetRequest) -> Result<NetResponse, HttpFailure> {
+            let list = r.url.contains("/LiveTv/Channels");
+            if list {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            let body = if list {
+                r#"{"Items":[{"Id":"c1","Name":"One","ChannelNumber":"1","Type":"TvChannel"}],"TotalRecordCount":1}"#
+            } else {
+                r#"{"Items":[],"TotalRecordCount":0}"#
+            };
+            Ok(NetResponse {
+                status: 200,
+                headers: vec![],
+                body: body.as_bytes().to_vec(),
+                url: None,
+            })
+        }
+    }
+
+    /// Runs view model work on the test's runtime, whose clock is paused.
+    struct TestSpawner;
+    impl swiftly_vm::Spawner for TestSpawner {
+        fn spawn(&self, task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>) {
+            drop(tokio::spawn(task));
+        }
+    }
+    struct TestTime(tokio::time::Instant);
+    impl swiftly_vm::Clock for TestTime {
+        fn now(&self) -> f64 {
+            1_800_000_000.0 + self.0.elapsed().as_secs_f64()
+        }
+    }
+
+    /// Every app over these bindings loads the channel list again every five minutes while it is in sight.
+    #[tokio::test(start_paused = true)]
+    async fn the_channel_list_loads_again_every_five_minutes() {
+        use crate::livetv::LiveChannelsIntent as Do;
+        use std::sync::atomic::Ordering;
+        let http = Arc::new(Lineup::default());
+        let core = Core::new(
+            Arc::new(Quiet),
+            Arc::new(Empty),
+            Arc::new(Empty),
+            Arc::clone(&http) as Arc<dyn HttpClient>,
+        );
+        let mut host = core.host("de").unwrap();
+        host.spawner = Arc::new(TestSpawner);
+        host.clock = Arc::new(TestTime(tokio::time::Instant::now()));
+        let tv = crate::livetv::LiveTv::build(
+            Arc::new(core.transport.clone()),
+            host,
+            &account("u1"),
+            0,
+            "de",
+            Arc::clone(&core.blobs.0),
+            Arc::new(|_: &str| {}),
+        )
+        .unwrap();
+        let channels = tv.channels_vm(vec![], vec![]);
+        let asked = || http.0.load(Ordering::SeqCst);
+        let pass = |seconds| tokio::time::sleep(std::time::Duration::from_secs(seconds));
+        channels.send(Do::Open);
+        channels.send(Do::Visible { on: true });
+        pass(290).await;
+        assert_eq!(asked(), 1, "one load when the page opens");
+        // Nobody reads the list meanwhile: the core does not wait for the app to pick anything up.
+        pass(80).await;
+        assert_eq!(asked(), 2, "again after five minutes");
+        channels.send(Do::Visible { on: false });
+        pass(900).await;
+        assert_eq!(asked(), 2, "not while it is out of sight");
+        channels.send(Do::Visible { on: true });
+        pass(70).await;
+        assert_eq!(asked(), 3, "again once it is back in sight");
+    }
+
+    /// Live TV as one start of the app builds it from what the app stored.
+    fn live_channels(
+        server: ServerKind,
+        favourites: Vec<String>,
+        hidden: Vec<String>,
+    ) -> Arc<crate::livetv::LiveChannelsVm> {
+        let core = Core::new(
+            Arc::new(Quiet),
+            Arc::new(Empty),
+            Arc::new(Empty),
+            Arc::new(Offline),
+        );
+        let account = AccountRef {
+            server_kind: server,
+            plex_machine_id: (server == ServerKind::Plex).then(|| "m1".into()),
+            ..account("u1")
+        };
+        let tv = core.live_tv(account, "de".into(), 0).unwrap();
+        let vm = tv.live_tv_vm(
+            Arc::new(NoEngine),
+            swiftly_vm::PlayerPrefs {
+                back_seconds: 10,
+                forward_seconds: 10,
+                auto_skip: false,
+                next_automatic: false,
+                network_favorable: true,
+                direct_play: true,
+                bitrate_limit: 0,
+                convert_allowed: true,
+            },
+            "s1".into(),
+            crate::livetv::AppTabInputs {
+                live_available: true,
+                live_enabled: true,
+                wide: false,
+                watchlist: true,
+                downloads_on: true,
+                hidden: vec![],
+                active_downloads: 0,
+            },
+            favourites,
+            hidden,
+        );
+        let channels = vm.channels();
+        channels.loaded_for_test(
+            ["ch1", "ch2"]
+                .map(|id| {
+                    swiftly_livetv::Channel::new(
+                        id,
+                        "1",
+                        id,
+                        swiftly_livetv::TuneRef::Jellyfin {
+                            item_id: id.to_owned(),
+                        },
+                    )
+                })
+                .to_vec(),
+        );
+        channels
+    }
+
+    /// A hidden channel is found again: the menu of any other channel opens "Sender bearbeiten", and that page has it with its
+    /// switch off.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_single_hidden_channel_is_reached_from_the_menu_of_another() {
+        use crate::livetv::{LiveChannelsIntent as I, page::LiveChannelAction as A};
+        use crate::player_menus::PlayerMenuSystem as S;
+        let channels = live_channels(ServerKind::Jellyfin, vec![], vec!["ch2".into()]);
+        for system in [S::Apple, S::Android, S::Desktop] {
+            let menu = channels.channel_menu("ch1".into(), false, false, system);
+            let last = menu.last().unwrap();
+            assert_eq!(
+                (last.action, last.label.as_str()),
+                (A::Edit, "Sender bearbeiten")
+            );
+        }
+        let shown = || -> Vec<(String, bool)> {
+            channels
+                .edit_list()
+                .into_iter()
+                .map(|e| (e.channel.id, e.shown))
+                .collect()
+        };
+        assert_eq!(shown(), [("ch1".into(), true), ("ch2".into(), false)]);
+        channels.send(I::Hide {
+            channel_id: "ch2".into(),
+            hidden: false,
+        });
+        assert_eq!(shown(), [("ch1".into(), true), ("ch2".into(), true)]);
+    }
+
+    /// F-444: the player asks for the row of its channel, which the chosen group need not list.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_row_of_a_channel_does_not_depend_on_the_group() {
+        use crate::livetv::LiveChannelsIntent as I;
+        let channels = live_channels(ServerKind::Plex, vec!["ch1".into()], vec![]);
+        channels.send(I::Group {
+            id: "favourites".into(),
+        });
+        let listed: Vec<String> = channels
+            .rows(0, 10)
+            .into_iter()
+            .map(|r| r.channel.id)
+            .collect();
+        assert_eq!(listed, ["ch1"]);
+        assert_eq!(channels.row_of("ch2".into()).unwrap().channel.name, "ch2");
+        assert!(channels.row_of("gone".into()).is_none());
+    }
+
+    /// Hidden channels and the favourites of a Plex server outlive a restart: a shell sends the intent, takes the effects,
+    /// stores the lists and hands them to the next start.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn hidden_channels_and_plex_favourites_outlive_a_restart() {
+        use crate::livetv::{LiveChannelsEffect as E, LiveChannelsIntent as I};
+        let first = live_channels(ServerKind::Plex, vec![], vec![]);
+        let seen = first.version();
+        first.send(I::ToggleFavourite {
+            channel_id: "ch1".into(),
+        });
+        first.send(I::Hide {
+            channel_id: "ch2".into(),
+            hidden: true,
+        });
+        assert!(
+            first.version() > seen,
+            "a shell that waits for the bell comes"
+        );
+        let (mut favourites, mut hidden) = (vec![], vec![]);
+        for e in first.take_effects() {
+            match e {
+                E::SaveLocalFavourites { channel_ids } => favourites = channel_ids,
+                E::SaveHidden { channel_ids } => hidden = channel_ids,
+                _ => {}
+            }
+        }
+        let next = live_channels(ServerKind::Plex, favourites, hidden);
+        let ids = |v: Vec<crate::livetv::LiveChannelCard>| -> Vec<String> {
+            v.into_iter().map(|c| c.id).collect()
+        };
+        assert_eq!(ids(next.hidden_channels()), ["ch2"]);
+        assert_eq!(ids(next.mini_list("favourites".into())), ["ch1"]);
+    }
+
+    /// A favourite the server refuses: the flag goes back and the shell gets the finished sentence, once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_live_favourite_brings_its_sentence_to_the_shell() {
+        use crate::livetv::{LiveChannelsEffect, LiveChannelsIntent};
+        let core = Core::new(
+            Arc::new(Quiet),
+            Arc::new(Empty),
+            Arc::new(Empty),
+            Arc::new(Offline),
+        );
+        let tv = core.live_tv(account("u1"), "de".into(), 0).unwrap();
+        let vm = tv.live_tv_vm(
+            Arc::new(NoEngine),
+            swiftly_vm::PlayerPrefs {
+                back_seconds: 10,
+                forward_seconds: 10,
+                auto_skip: false,
+                next_automatic: false,
+                network_favorable: true,
+                direct_play: true,
+                bitrate_limit: 0,
+                convert_allowed: true,
+            },
+            "s1".into(),
+            crate::livetv::AppTabInputs {
+                live_available: true,
+                live_enabled: true,
+                wide: false,
+                watchlist: true,
+                downloads_on: true,
+                hidden: vec![],
+                active_downloads: 0,
+            },
+            vec![],
+            vec![],
+        );
+        let channels = vm.channels();
+        channels.loaded_for_test(vec![swiftly_livetv::Channel::new(
+            "ch1",
+            "101",
+            "One",
+            swiftly_livetv::TuneRef::Jellyfin {
+                item_id: "ch1".to_owned(),
+            },
+        )]);
+        channels.take_effects();
+        channels.send(LiveChannelsIntent::ToggleFavourite {
+            channel_id: "ch1".to_owned(),
+        });
+        let told = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            let mut seen = 0;
+            loop {
+                let told: Vec<_> = channels
+                    .take_effects()
+                    .into_iter()
+                    .filter(|e| matches!(e, LiveChannelsEffect::FavouriteRolledBack { .. }))
+                    .collect();
+                if !told.is_empty() {
+                    return told;
+                }
+                seen = channels.changed(seen).await.unwrap().version;
+            }
+        })
+        .await
+        .expect("the refusal rang the bell");
+        assert_eq!(
+            told,
+            [LiveChannelsEffect::FavouriteRolledBack {
+                channel_id: "ch1".to_owned(),
+                message: "Das hat nicht geklappt.".to_owned(),
+            }]
+        );
+        assert!(channels.take_effects().is_empty(), "told once");
+    }
+
     /// The live player reports through the real reporter: one `Start` with the stream id, and the server's answer
     /// reaches the caller (that answer is the session's `StartAcked`).
     #[tokio::test(flavor = "multi_thread")]
@@ -1928,6 +2348,320 @@ mod stale_tests {
             .collect();
         assert_eq!(starts.len(), 1, "{seen:?}");
         assert!(starts[0].1.contains("LiveStreamId"));
+    }
+
+    /// Seerr on https that refuses the account and the old session: how often it was signed in to, and what came over http.
+    #[derive(Default)]
+    struct Refusing(
+        std::sync::atomic::AtomicUsize,
+        std::sync::atomic::AtomicUsize,
+    );
+    #[async_trait::async_trait]
+    impl HttpClient for Refusing {
+        async fn send(&self, r: NetRequest) -> Result<NetResponse, HttpFailure> {
+            let sign_in = r.url.ends_with("/auth/jellyfin");
+            if sign_in {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            if r.url.starts_with("http://") {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            let refused = sign_in || r.url.ends_with("/auth/me");
+            Ok(NetResponse {
+                status: if refused { 401 } else { 200 },
+                headers: vec![],
+                body: br#"{"version":"2.0.0"}"#.to_vec(),
+                url: Some(r.url),
+            })
+        }
+    }
+
+    /// The account's password; `forget` counts as a loss.
+    #[derive(Default)]
+    struct Password(std::sync::atomic::AtomicBool);
+    impl crate::seerr::SeerrPasswordSource for Password {
+        fn password(&self) -> Option<String> {
+            Some("made-up".into())
+        }
+        fn remember(&self, _: String) {}
+        fn forget(&self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Android's account list as one text. Unknown, damaged and empty lists remove nothing; a whole one clears once, and the
+    /// device remembers it.
+    #[test]
+    fn stray_seerr_passwords_go_once_and_only_with_a_whole_account_list() {
+        use crate::seerr_stray::{SeerrAccountsText, SeerrPasswordNames, replica};
+        struct Text(Option<String>);
+        impl SeerrAccountsText for Text {
+            fn text(&self) -> Option<String> {
+                self.0.clone()
+            }
+        }
+        let kv = Arc::new(Memory::default());
+        let core = Core::new(
+            Arc::new(Quiet),
+            Arc::new(Empty),
+            Arc::clone(&kv) as Arc<dyn KeyValueStore>,
+            Arc::new(Refusing::default()) as Arc<dyn HttpClient>,
+        );
+        let names = Arc::new(replica::Names::new("anna"));
+        let clear = |text: Option<&str>| {
+            core.clear_stray_seerr_passwords(
+                Arc::clone(&names) as Arc<dyn SeerrPasswordNames>,
+                Arc::new(Text(text.map(str::to_owned))),
+            )
+        };
+        let session = format!(
+            r#"{{"accessToken":"t","userID":"1","userName":"Anna","serverURL":"{}"}}"#,
+            replica::HOME
+        );
+        let whole = crate::legacy_bundle::legacy_bundle_record(session, String::new());
+        assert!(whole.contains("Anna"), "{whole}");
+        let damaged = r#"{"konten":"{","aktiveArt":"jellyfin"}"#;
+        for text in [None, Some(""), Some("{"), Some(damaged)] {
+            assert!(!clear(text), "{text:?}");
+            assert_eq!(names.count(), 2, "{text:?}");
+        }
+        assert!(clear(Some(&whole)));
+        assert_eq!(
+            *names.0.lock().unwrap(),
+            [swiftly_seerr::password_slot(replica::HOME, "anna")]
+        );
+        assert!(
+            kv.get(swiftly_seerr::STRAY_PASSWORDS_CLEARED.into())
+                .is_some()
+        );
+        assert!(clear(None), "done: asks nobody again");
+    }
+
+    /// The silent move keeps the password of a refused account and asks again only after `seerr_move_retry`. What it
+    /// stores is the address, nothing of the password. The old session is given up: no request takes it over http again.
+    /// Green: `cargo test -p swiftly-uniffi a_refused_https_move`. Red: the same after
+    /// `perl -pi -e 's/refused\.remember\(&address\)/()/' crates/swiftly-seerr/src/https_move.rs`, or after
+    /// `perl -pi -e 's/self\.transport\.moved\.keep.*//' crates/swiftly-uniffi/src/core.rs`.
+    #[tokio::test]
+    async fn a_refused_https_move_keeps_the_password_and_waits_for_the_retry() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (kv, net, secret) = (
+            Arc::new(Memory::default()),
+            Arc::new(Refusing::default()),
+            Arc::new(Password::default()),
+        );
+        let core = Core::new(
+            Arc::new(Quiet),
+            Arc::new(Empty),
+            Arc::clone(&kv) as Arc<dyn KeyValueStore>,
+            Arc::clone(&net) as Arc<dyn HttpClient>,
+        );
+        let http = "http://media.example.de:5055";
+        let start = || {
+            core.seerr_move_to_https(
+                crate::seerr::SeerrMoveStart {
+                    server: "https://media.example.de".into(),
+                    mode: swiftly_seerr::SeerrMode::Auto,
+                    media_address: Some("https://media.example.de".into()),
+                    config: swiftly_seerr::SeerrServerConfig::found(http).map(|c| c.to_json()),
+                    stored: crate::seerr::SeerrConnection {
+                        address: http.into(),
+                        cookie: "connect.sid=alt".into(),
+                        headers: vec![],
+                    },
+                    user: Some("Tester".into()),
+                    plex_token: None,
+                },
+                Some(Arc::clone(&secret) as Arc<dyn crate::seerr::SeerrPasswordSource>),
+                None,
+            )
+        };
+        let end = crate::seerr::SeerrMoveEnd::SignInAgain;
+        assert_eq!(start().await.unwrap(), end);
+        assert_eq!(start().await.unwrap(), end);
+        let old = crate::seerr::SeerrConnection {
+            address: http.into(),
+            cookie: "connect.sid=alt".into(),
+            headers: vec![],
+        };
+        let _ = core.seerr_model(old, None).applies().await;
+        assert_eq!(net.1.load(SeqCst), 0, "nothing over http");
+        assert_eq!(net.0.load(SeqCst), 1, "asked once");
+        assert!(!secret.0.load(SeqCst), "the password stays");
+        let slot = swiftly_seerr::move_refused_slot("https://media.example.de", "tester");
+        assert_eq!(
+            kv.get(slot).as_deref(),
+            Some(b"https://media.example.de:5055".as_slice())
+        );
+        core.seerr_move_retry("https://media.example.de".into(), "tester".into());
+        assert_eq!(start().await.unwrap(), end);
+        assert_eq!(net.0.load(SeqCst), 2);
+    }
+
+    /// Seerr on https that takes the old session; what still came over http.
+    #[derive(Default)]
+    struct Taking(std::sync::Mutex<Vec<String>>);
+    #[async_trait::async_trait]
+    impl HttpClient for Taking {
+        async fn send(&self, r: NetRequest) -> Result<NetResponse, HttpFailure> {
+            self.0.lock().unwrap().push(r.url.clone());
+            Ok(NetResponse {
+                status: 200,
+                headers: vec![],
+                body: br#"{"version":"2.0.0","id":1,"displayName":"Lena"}"#.to_vec(),
+                url: Some(r.url),
+            })
+        }
+    }
+
+    /// Seerr on http and maybe on https; https answers whether Seerr is there only when it is let go. What came in.
+    struct SlowHttps(
+        bool,
+        std::sync::Mutex<Vec<String>>,
+        tokio::sync::watch::Sender<bool>,
+    );
+    #[async_trait::async_trait]
+    impl HttpClient for SlowHttps {
+        async fn send(&self, r: NetRequest) -> Result<NetResponse, HttpFailure> {
+            self.1.lock().unwrap().push(r.url.clone());
+            if r.url.starts_with("https://") {
+                let _ = self.2.subscribe().wait_for(|go| *go).await;
+                if !self.0 {
+                    return Err(HttpFailure::Network { code: -1004 });
+                }
+            }
+            Ok(NetResponse {
+                status: 200,
+                headers: vec![],
+                body: br#"{"version":"2.0.0","id":1,"displayName":"Lena"}"#.to_vec(),
+                url: Some(r.url),
+            })
+        }
+    }
+
+    /// Many pages ask Seerr at the start, none of them waits by itself: while the move is being decided nothing goes out over
+    /// http. Then they ask where it ended: on https, or, without Seerr there, over http as before. The same while the opened
+    /// Seerr page moves the session.
+    /// Green: `cargo test -p swiftly-uniffi the_requests_of_a_start`. Red: the same after
+    /// `perl -pi -e 's/if self\.decides\(request\)/if false/' crates/swiftly-seerr/src/https_move.rs`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_requests_of_a_start_wait_for_the_move() {
+        for (on_https, page) in [(true, false), (false, false), (true, true), (false, true)] {
+            let go = tokio::sync::watch::Sender::new(false);
+            let net = Arc::new(SlowHttps(on_https, std::sync::Mutex::default(), go));
+            let core = Core::new(
+                Arc::new(Quiet),
+                Arc::new(Empty),
+                Arc::new(Memory::default()),
+                Arc::clone(&net) as Arc<dyn HttpClient>,
+            );
+            let http = "http://media.example.de:5055";
+            let old = || crate::seerr::SeerrConnection {
+                address: http.into(),
+                cookie: "connect.sid=alt".into(),
+                headers: vec![],
+            };
+            let (mode, media) = (swiftly_seerr::SeerrMode::Auto, "https://media.example.de");
+            let config = swiftly_seerr::SeerrServerConfig::found(http).map(|c| c.to_json());
+            let moving = {
+                let (core, stored) = (Arc::clone(&core), old());
+                tokio::spawn(async move {
+                    if page {
+                        let start = crate::seerr_setup_screen::SeerrLinkStart {
+                            mode,
+                            media_address: Some(media.into()),
+                            is_admin: false,
+                            config,
+                            stored: Some(stored),
+                            user: Some("tester".into()),
+                            plex_token: None,
+                        };
+                        let page = core.seerr_setup("de".into(), None);
+                        page.start_linked(start, None).await.unwrap();
+                    } else {
+                        let start = crate::seerr::SeerrMoveStart {
+                            server: media.into(),
+                            mode,
+                            media_address: Some(media.into()),
+                            config,
+                            stored,
+                            user: Some("tester".into()),
+                            plex_token: None,
+                        };
+                        core.seerr_move_to_https(start, None, None).await.unwrap();
+                    }
+                })
+            };
+            while net.1.lock().unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            let pages: Vec<_> = (0..12)
+                .map(|n| {
+                    let model = core.seerr_model(old(), None);
+                    tokio::spawn(async move {
+                        if n % 2 == 0 {
+                            let _ = model.applies().await;
+                        } else {
+                            let _ = model.detail("movie".into(), n).await;
+                        }
+                    })
+                })
+                .collect();
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let over_http = || {
+                let seen = net.1.lock().unwrap();
+                seen.iter().filter(|u| u.starts_with("http://")).count()
+            };
+            // Let go before the assertion, so a red run ends too.
+            let early = over_http();
+            net.2.send_replace(true);
+            assert_eq!(early, 0, "over http while the move was being decided");
+            moving.await.unwrap();
+            for page in pages {
+                page.await.unwrap();
+            }
+            assert_eq!(over_http() == 0, on_https, "{:?}", net.1.lock().unwrap());
+        }
+    }
+
+    /// The Seerr page moves the session: a page built before with the old one asks over https from then on.
+    /// Green: `cargo test -p swiftly-uniffi an_open_page_follows`. Red: the same after
+    /// `perl -pi -e 's/self\.moved\.keep.*//' crates/swiftly-uniffi/src/seerr_setup_screen.rs`.
+    #[tokio::test]
+    async fn an_open_page_follows_the_move_of_the_seerr_page() {
+        let net = Arc::new(Taking::default());
+        let core = Core::new(
+            Arc::new(Quiet),
+            Arc::new(Empty),
+            Arc::new(Memory::default()),
+            Arc::clone(&net) as Arc<dyn HttpClient>,
+        );
+        let http = "http://media.example.de:5055";
+        let old = || crate::seerr::SeerrConnection {
+            address: http.into(),
+            cookie: "connect.sid=alt".into(),
+            headers: vec![],
+        };
+        let open = core.seerr_model(old(), None);
+        let page = core.seerr_setup("de".into(), None);
+        let start = crate::seerr_setup_screen::SeerrLinkStart {
+            mode: swiftly_seerr::SeerrMode::Auto,
+            media_address: Some("https://media.example.de".into()),
+            is_admin: false,
+            config: swiftly_seerr::SeerrServerConfig::found(http).map(|c| c.to_json()),
+            stored: Some(old()),
+            user: Some("tester".into()),
+            plex_token: None,
+        };
+        page.start_linked(start, None).await.unwrap();
+        assert!(page.info().moved);
+        net.0.lock().unwrap().clear();
+        let _ = open.applies().await;
+        let seen = net.0.lock().unwrap().clone();
+        assert!(
+            !seen.is_empty() && seen.iter().all(|u| u.starts_with("https://")),
+            "{seen:?}"
+        );
     }
 
     /// What a host that draws its own pages does: read the count, wait for more, reload. The socket's messages, the

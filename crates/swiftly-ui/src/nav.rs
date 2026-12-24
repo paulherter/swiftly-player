@@ -573,10 +573,15 @@ pub fn stack_view_driven(
                     Node::rect(Color::CLEAR, 0.0)
                         .paint(Paint::Shadow {
                             style: ShadowStyle {
-                                color: Color::new(0.0, 0.0, 0.0, 1.0),
+                                color: Color::new(
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                    swiftly_design::look_generated::shadow::PAGE_EDGE.alpha as f32,
+                                ),
                                 dx: -3.0,
-                                dy: 0.0,
-                                blur: 12.0,
+                                dy: swiftly_design::look_generated::shadow::PAGE_EDGE.y as f32,
+                                blur: swiftly_design::look_generated::shadow::PAGE_EDGE.blur as f32,
                                 spread: 0.0,
                             },
                             radius: 0.0,
@@ -997,13 +1002,15 @@ mod tests {
         assert!(!nav.is_animating());
     }
 
+    /// `withAnimation(motionReduced ? fadeReduced : timePagesPush)`: the design's ease-out over 0.14 s
+    /// (`SwiftlyMotion.reducedFade`), 96.6 % done at half its time.
     #[test]
-    fn reduce_motion_makes_the_push_linear_014() {
+    fn reduce_motion_makes_the_push_ease_out_in_014() {
         let mut nav = Nav::new('a', NavStyle::Desktop);
         nav.set_reduce_motion(true);
         nav.push('b', 0.0);
         nav.update(70.0);
-        assert!(near(nav.position(), 0.5, 0.01));
+        assert!(near(nav.position(), 0.966, 0.001), "{}", nav.position());
         nav.update(141.0);
         assert_eq!(nav.position(), 1.0);
     }

@@ -50,8 +50,7 @@ import org.json.JSONObject
  * point halved. The rules (once per version, only after an update, a draft never) are the
  * package's (`WhatsNew.decide`); this file is only the surface and the moment.
  *
- * Not here, as on Apple TV: the gift offer and the pick-up animation. "Hol ihn dir" picks the
- * gift up and opens the looks page.
+ * The gift on its own page and its pick-up are in `TvGift.kt`.
  */
 
 /**
@@ -63,7 +62,7 @@ import org.json.JSONObject
 @Composable
 private fun TvWhatsNewWatcher(app: SwiftlyApplication, startBare: Boolean) {
     val context = LocalContext.current
-    val idle = app.play.value == null && app.support.tvPanel.value == null && !app.looks.tvPage.value && startBare
+    val idle = app.play.value == null && app.support.tvPanel.value == null && !app.looks.tvPage.value && app.looks.tvGift.value == null && startBare
     LaunchedEffect(idle) {
         if (!idle) return@LaunchedEffect
         delay(3_000)
@@ -80,10 +79,16 @@ private fun TvWhatsNewWatcher(app: SwiftlyApplication, startBare: Boolean) {
                     if (gift.isNotEmpty() && looks.giftAvailable(gift)) looks.markOffered(gift)
                     looks.askedThisSession = true
                     looks.tvWhatsNew.value = entry
+                    return@LaunchedEffect
                 }
             }
             "markSeen" -> looks.whatsNewSeen(version)
         }
+        // Nothing new to tell: the gift, once in its season.
+        val gift = looks.giftDue(playing = false, secondsOnHome = 3.0) ?: return@LaunchedEffect
+        looks.markOffered(gift.id)
+        looks.askedThisSession = true
+        looks.tvGift.value = de.paulherter.swiftly.support.Looks.TvGiftStage(gift.id, claiming = false)
     }
 }
 
@@ -91,6 +96,7 @@ private fun TvWhatsNewWatcher(app: SwiftlyApplication, startBare: Boolean) {
 @Composable
 fun TvWhatsNewLayer(app: SwiftlyApplication, startBare: Boolean) {
     TvWhatsNewWatcher(app, startBare)
+    TvGiftLayer(app)
     val entry = app.looks.tvWhatsNew.value ?: return
     TvWhatsNewPage(app, entry)
 }
@@ -110,6 +116,7 @@ private fun TvWhatsNewPage(app: SwiftlyApplication, entry: JSONObject) {
         looks.tvWhatsNew.value = null
     }
     BackHandler(onBack = close)
+    val calm = de.paulherter.swiftly.shared.motionReduced()
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { delay(2 * TvTheme.focusDeadline); runCatching { first.requestFocus() } }
 
@@ -134,18 +141,18 @@ private fun TvWhatsNewPage(app: SwiftlyApplication, entry: JSONObject) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                        .padding(horizontal = TvTheme.edgePage, vertical = TvTheme.edgeTop)) {
                 Text(translated("Neu in Version %@", entry.optString("version")), style = TvTheme.small, color = Theme.fontVeryQuiet)
-                Text(entry.localized("title"), style = TvTheme.titleLarge, color = Theme.font,
+                Text(entry.localized("title"), style = TvTheme.titleLarge, color = Theme.fontText,
                      modifier = Modifier.padding(top = 4.dp).semantics { heading() })
 
-                Column(Modifier.padding(top = 20.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     for (i in 0 until (items?.length() ?: 0)) {
                         val item = items!!.getJSONObject(i)
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
                                 Symbol(whatsNewGlyph(item.optString("symbol")), 17.dp, color = Theme.fontQuiet)
                             }
-                            Column(Modifier.widthIn(max = 550.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(item.localized("title"), style = TvTheme.button, color = Theme.font)
+                            Column(Modifier.widthIn(max = 550.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(item.localized("title"), style = TvTheme.button, color = Theme.fontText)
                                 val detail = item.localized("detail")
                                 if (detail.isNotEmpty()) Text(detail, style = TvTheme.small, color = Theme.fontQuiet)
                             }
@@ -154,13 +161,13 @@ private fun TvWhatsNewPage(app: SwiftlyApplication, entry: JSONObject) {
                 }
 
                 if (gift != null) {
-                    Row(Modifier.padding(top = 18.dp).widthIn(max = 550.dp).fillMaxWidth()
+                    Row(Modifier.padding(top = 16.dp).widthIn(max = 550.dp).fillMaxWidth()
                             .clip(smoothRoundedShape(TvTheme.cornerArea)).background(TvTheme.groupsArea).padding(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         LookTileView(looks.tileIcon(gift), 44.dp)
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(gift.name, style = TvTheme.button, color = Theme.font)
-                            Text(translated("Geschenk, bleibt für immer in deiner Sammlung"), style = TvTheme.small, color = Theme.fontQuiet)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(gift.name, style = TvTheme.button, color = Theme.fontText)
+                            Text(looks.seasonNotice(gift) ?: translated("Geschenk, bleibt für immer in deiner Sammlung"), style = TvTheme.small, color = Theme.fontQuiet)
                         }
                     }
                 }
@@ -169,7 +176,7 @@ private fun TvWhatsNewPage(app: SwiftlyApplication, entry: JSONObject) {
                     TvButton(text, modifier = Modifier.focusRequester(first)) {
                         close()
                         when {
-                            grab -> { looks.claim(gift!!.id, context); tvLooksOpen(app) }
+                            grab -> tvGiftGrab(app, gift!!.id, context, calm)
                             action == "open:looks" || label == "try" || label == "tryLook" -> tvLooksOpen(app)
                         }
                     }

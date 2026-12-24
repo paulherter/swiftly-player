@@ -20,6 +20,7 @@ use crate::home::{ANIME_RAIL, ANIME_TITLE, Source, build_source};
 use crate::host::Host;
 use crate::load_state::{FailKind, Load, LoadFailure};
 use crate::parts::{ImageKind, ImageRef};
+use crate::plex::ImageAddresses;
 use crate::tile::Words;
 use crate::title_text::{TitleText, resume_from};
 
@@ -149,7 +150,7 @@ pub struct LegacyHome {
     /// error state with a retry; a page that renders only `reihen` shows nothing at all.
     #[serde(rename = "zustand")]
     pub load: &'static str,
-    /// Why the page is disrupted: `offline`, `server`, `abgelehnt` or `unlesbar`; absent while it is not.
+    /// Why the page is disrupted: `offline`, `server`, `abgelehnt`, `verwehrt` or `unlesbar`; absent while it is not.
     #[serde(rename = "ausfall", skip_serializing_if = "Option::is_none")]
     pub failure: Option<&'static str>,
 }
@@ -167,6 +168,7 @@ pub fn home_load(
         Load::Offline => ("offline", Some("offline")),
         Load::Failed(FailKind::Server) => ("fehler", Some("server")),
         Load::Failed(FailKind::Denied) => ("fehler", Some("abgelehnt")),
+        Load::Failed(FailKind::Forbidden) => ("fehler", Some("verwehrt")),
         Load::Failed(FailKind::Unreadable) => ("fehler", Some("unlesbar")),
         Load::Empty => ("leer", None),
         Load::Idle | Load::Loading | Load::Refreshing | Load::Loaded => ("inhalt", None),
@@ -285,7 +287,7 @@ fn note_pictures(items: &[Item], tiles: &[LegacyTile], landscape: bool) {
 
 async fn home_with(
     client: &impl HomePageSource,
-    addresses: &ImageAddress,
+    addresses: &ImageAddresses,
     args: &LegacyHomeArgs,
     host: &Host,
 ) -> (LegacyHome, Vec<Item>) {
@@ -337,6 +339,8 @@ async fn home_with(
         }
     };
 
+    // After the answers: only now it is decided where a Plex server is asked.
+    let addresses = &addresses.now();
     let hidden: std::collections::HashSet<String> = args.from.iter().cloned().collect();
     let mut rails: Vec<LegacyRail> = Vec::new();
     // One row: the resume items, then the next episodes of the other series; the Next Up row is then empty, unless
@@ -504,15 +508,21 @@ pub async fn legacy_home_json<T: HttpTransport + 'static>(
     let source = build_source(transport, host, account)?;
     let (home, shown) = match &source {
         Source::Jellyfin(c) => {
-            let a = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;
+            let a = source
+                .image_addresses()
+                .ok_or(ErrorKind::NotAuthenticated)?;
             home_with(&**c, &a, args, host).await
         }
         Source::Engine(_, e) => {
-            let a = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;
+            let a = source
+                .image_addresses()
+                .ok_or(ErrorKind::NotAuthenticated)?;
             home_with(&**e, &a, args, host).await
         }
         Source::Plex(c) => {
-            let a = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;
+            let a = source
+                .image_addresses()
+                .ok_or(ErrorKind::NotAuthenticated)?;
             home_with(&**c, &a, args, host).await
         }
     };

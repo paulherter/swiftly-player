@@ -26,9 +26,14 @@ use crate::bell::{Bell, Changed};
 use crate::downloads_vm::{decimal_separator, size_text};
 use crate::home::{Client, build_client};
 use crate::host::{Host, Sleeper};
+use crate::parts::ImageRef;
+use crate::title_text::{addresses, user_image};
 
 /// Seconds between two live reads while the page is on screen.
 pub const TICK_SECONDS: f64 = 1.0;
+
+/// Pixels of the viewer's small picture on a stream card (about 20 points at three times the density).
+const USER_IMAGE_EDGE: u32 = 60;
 
 /// Does this account's server have the page? Only Jellyfin; the host also needs `Policy.IsAdministrator` of the account
 /// (`AccountDefaultsInfo::is_administrator`), see [`crate::profile_entry`].
@@ -95,8 +100,8 @@ pub struct ServerStreamCard {
     pub user_name: String,
     /// The viewer's id, for the profile picture.
     pub user_id: Option<String>,
-    /// The tag of the viewer's picture.
-    pub user_image_tag: Option<String>,
+    /// The viewer's profile picture; `None` without one (the host shows the initial).
+    pub user_image: Option<ImageRef>,
     /// The film, the series, the song.
     pub title: String,
     /// "2026", "S1 · F3", the artist.
@@ -1023,7 +1028,14 @@ impl<T: HttpTransport + 'static> Inner<T> {
             session_id: s.session_id.clone(),
             user_name: s.user_name.clone(),
             user_id: s.user_id.clone(),
-            user_image_tag: s.user_image_tag.clone(),
+            user_image: s
+                .user_id
+                .as_deref()
+                .zip(s.user_image_tag.as_deref())
+                .and_then(|(id, tag)| {
+                    let addresses = addresses(&*self.client)?;
+                    user_image(id, tag, &addresses, USER_IMAGE_EDGE)
+                }),
             title: s.title(),
             addition: s.addition().map(|a| match a {
                 TitleAddition::Year(y) => y.to_string(),

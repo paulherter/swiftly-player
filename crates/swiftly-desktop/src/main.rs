@@ -11,6 +11,12 @@ use swiftly_desktop::{app, cli, headless};
 
 fn main() -> ExitCode {
     swiftly_desktop::win_shell::attach_parent_console();
+    // A check run (a script, a picture, a smoke run) never touches the profile of the person, not even its crash.log.
+    if let Ok(Some(opts)) = cli::parse(std::env::args().skip(1))
+        && opts.is_check_run()
+    {
+        swiftly_desktop::own_dir::require();
+    }
     // A panic is written to `<config dir>/crash.log` and stderr, and ends the process with a defined exit code.
     swiftly_desktop::crash::install();
     match std::panic::catch_unwind(run) {

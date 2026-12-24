@@ -17,6 +17,8 @@ import Observation
 final class QuickConnectModel {
     private(set) var preGait: LoginCode?
     private(set) var error: String?
+    /// The server has Quick Connect switched off (`error` says so): name and password are the only way.
+    private(set) var switchedOff = false
     private(set) var secondsLeft = QuickConnectDeadline.seconds
     /// Set as soon as someone has approved the code. The view signs in with it.
     private(set) var released: LoginCode?
@@ -35,6 +37,7 @@ final class QuickConnectModel {
         halt()
         let myOwn = run
         error = nil
+        switchedOff = false
         preGait = nil
         released = nil
         secondsLeft = QuickConnectDeadline.seconds
@@ -51,6 +54,7 @@ final class QuickConnectModel {
         } catch {
             guard myOwn == run else { return }
             self.error = model.readable(error)
+            switchedOff = (error as? AccountFailure)?.quickConnectOff == true
         }
     }
 

@@ -40,17 +40,17 @@ use swiftly_playback::trickplay::{Tile, Trickplay};
 use swiftly_playback::{pause_jump_back, prebuffer};
 use swiftly_rules::chapter::{Chapter, ChapterBar};
 use swiftly_rules::delay::Delay;
-use swiftly_rules::episodes_end;
 use swiftly_rules::playback_tick::{self as tick, Reading, Snapshot};
+use swiftly_rules::{episodes_end, stream_wait};
 
 use crate::autoplay_chain::{AutoplayChain, AutoplayEvent};
 use crate::bell::{Bell, Changed};
 use crate::next_card::{NextCard, NextCardEvent};
 use crate::player_controls::{ChainEvent, Controls, ControlsEvent, SeekChain, Side};
 use crate::player_extra::{
-    AfterPlay, Failure, HINT_SECONDS, Nudge, ORIGINAL_QUALITY_HINT, Quality, RELOAD_FAILED_HINT,
-    STALL_HINT_SECONDS, STALL_LOADER_SECONDS, STILL_WATCHING_HINT, SWITCH_FAILED_HINT,
-    TrackMemoryStore, counts_as_ready,
+    AfterPlay, Failure, HINT_SECONDS, Nudge, ORIGINAL_QUALITY_HINT, Quality, READY_SHARE,
+    RELOAD_FAILED_HINT, STALL_HINT_SECONDS, STALL_LOADER_SECONDS, STILL_WATCHING_HINT,
+    SWITCH_FAILED_HINT, TrackMemoryStore, counts_as_ready,
 };
 use crate::player_menu::{self, PlayerMenu};
 use crate::player_more::{PlayerExtra, SMALL_WINDOW_TEXT, StreamReading};
@@ -65,6 +65,10 @@ pub const CONTROLS_HIDE: f64 = 4.0;
 /// Seconds the "+10 s" indicator of repeated skips stays (PlayerScreen.swift:1603).
 pub const JUMP_DISPLAY: f64 = 0.7;
 const FULL_TICK: f64 = 0.5;
+/// A clock at the end without the engine's own word for it counts as the end after this long (the last frames play).
+const END_GRACE_SECONDS: f64 = 1.0;
+/// One look at a waiting stream counts at most this many seconds: a longer gap means the app itself stood still.
+const WAIT_LOOK_GAP: f64 = 5.0;
 
 /// Settings the player reads.
 #[derive(Debug, Clone, PartialEq)]
@@ -267,7 +271,13 @@ pub enum PlayerIntent {
     NextEpisode,
     /// Picture in picture.
     Pip(PipCmd),
-    /// Close the player (reports the stop).
+    /// Something of the shell stands over the picture that the end of the title must not take away: an open menu or
+    /// sheet, a marker on the timeline that is not confirmed yet, a group that still has a next episode to choose. The
+    /// player closes at the end ([`swiftly_rules::episodes_end::closes_at_end`]) once this is `false` again. Nobody
+    /// pressed anything: the chain of automatic episodes is left alone.
+    KeepOpen(bool),
+    /// Close the player (reports the stop). A shell sends it whenever its screen goes, also after
+    /// [`PlayerEffect::Close`]: at the end of a title the last picture stays in the engine until then.
     Close,
     /// Quality: `None` Direct Play, `Some(n)` a cap of n Mbit/s. Reloads at the same position.
     Quality(Option<i64>),
@@ -305,6 +315,15 @@ pub enum PlayerIntent {
 
 /// Called with the cause of every lost live channel.
 type LiveLostHook = Arc<dyn Fn(LiveLostCause) + Send + Sync>;
+
+/// What a title leaves behind when its player closes or changes ([`PlayerVm::closing`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Closing {
+    /// The position to report and remember.
+    pub seconds: f64,
+    /// Whether it may count as watched for the questions afterwards ("Gefällt dir Swiftly?"); never after a broken stream.
+    pub counts: bool,
+}
 
 /// Something only the host can do.
 #[derive(Debug, Clone, PartialEq)]
@@ -690,6 +709,12 @@ struct Live {
     group: Option<Arc<dyn GroupHook>>,
     opened: f64,
     ended: bool,
+    /// When the clock reached the end and the engine had not said so yet (it plays the last frames, or never says it).
+    end_reached: Option<f64>,
+    /// The player closed itself at the end: the last picture stays in the engine until the screen's own `Close`.
+    picture_left: bool,
+    /// The shell keeps the player open over the end ([`PlayerIntent::KeepOpen`]).
+    keep_open: bool,
     has_audio_tracks: bool,
     at_push: bool,
     restoring: bool,
@@ -712,6 +737,10 @@ struct Live {
     sleep_end: bool,
     /// This title already counted as watched to the end (it counts once, whatever ends it: the switch, the close).
     finished_counted: bool,
+    /// This title really played: a picture came, or sound alone got going. Not only the loading screen's time limit.
+    pictured: bool,
+    /// Tried again after a failure, and no picture came yet.
+    retried: bool,
     /// Automatic episode switches since someone last touched the player (the "still watching" limit).
     autoplay: AutoplayChain,
     /// The "still watching" line was said for this title (the held chain asks every tick, the line comes once).
@@ -719,6 +748,12 @@ struct Live {
     watchdog: Option<(u32, f64)>,
     /// A stall after the first picture (`Phase::Waiting`).
     wait: Wait,
+    /// Seconds waited for a picture, and when that was last counted: a pause of the whole app (background) is no wait for the
+    /// stream, so one look adds at most [`WAIT_LOOK_GAP`].
+    waited: f64,
+    waited_at: f64,
+    /// The bytes the engine had read, and when they last grew.
+    fed: Option<(u64, f64)>,
     paused_since: Option<f64>,
     reported_paused: bool,
     tracks: TrackIndices,
@@ -1075,6 +1110,11 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         })
     }
 
+    /// What to remember of the title when the screen goes: a shell that reports or counts by itself takes both from here.
+    pub fn closing(&self) -> Closing {
+        Self::closing_of(&self.lock())
+    }
+
     /// The chain of automatic episodes as one number ([`AutoplayChain::run`]), for a host that builds a new
     /// player per episode and hands it to the next with [`Self::set_autoplay_run`].
     pub fn autoplay_run(&self) -> u8 {
@@ -1147,13 +1187,13 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     }
 
     /// The speed and subtitle-offset rows of the player menu (the same rows on every platform).
-    /// `decimal_separator` is the host locale's ("," or ".").
-    pub fn menu(&self, decimal_separator: &str) -> PlayerMenu {
+    /// `language` is the UI language; it decides the decimal separator and the word for seconds.
+    pub fn menu(&self, language: &str) -> PlayerMenu {
         let parts = self.parts();
         player_menu::build(
             parts.transport.tempo,
             parts.tracks.subtitle_delay_ms,
-            decimal_separator,
+            language,
         )
     }
 
@@ -1431,7 +1471,10 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         let finished_counted = l.finished_counted;
         let autoplay = l.autoplay;
         let (old_tempo, old_rate) = (l.state.tempo(), l.state.engine_rate());
+        // The picture format is the user's, not the title's. The state says it to the engine with the first picture.
+        let picture = l.state.picture();
         *l = Live::new(spec, prefs, now);
+        l.state.intent(Intent::SetPicture(picture));
         l.sleep = sleep;
         l.sleep_wall = sleep_wall;
         l.sleep_end = sleep_end;
@@ -1509,16 +1552,21 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     /// An event from the engine.
     pub fn engine_event(&self, event: EngineEvent, now: f64) {
         self.update(|vm, l| {
+            let broke_off = event == EngineEvent::State(EngineState::Ended) && l.state.ends_early();
             match &event {
                 // A channel never ends: its end is a lost channel (`Command::LiveLost`), the screen stays up.
+                // A stream that broke off stays on its last picture and waits (`PlayerState::ends_early`), then says so
+                // (`give_up_waiting`): the bar offers play and the way out.
+                _ if broke_off => {
+                    l.ended = false;
+                    if !l.controls && l.error.is_none() {
+                        Self::set_controls(l, true, now, Opening::Beside);
+                    }
+                }
+                // A real end closes the player (`run_out`), and no bar comes up before it.
                 EngineEvent::State(EngineState::Ended) if !l.live() => {
                     l.ended = true;
                     l.stage = l.stage.reduce(StageEvent::Ended);
-                    // The last title stays open on its last frame, so its bar must be there to replay or close (the bar
-                    // may have faded while it played; it never fades again once the engine is not running).
-                    if l.spec.next.is_none() && !l.controls {
-                        Self::set_controls(l, true, now, Opening::Beside);
-                    }
                 }
                 EngineEvent::Tracks { audio, .. } if !audio.is_empty() => {
                     l.has_audio_tracks = true;
@@ -1526,14 +1574,29 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
                 _ => {}
             }
             let loaded = matches!(event, EngineEvent::LoadFinished { .. });
-            let cmds = l.state.apply(event);
+            let landed = match event {
+                EngineEvent::SeekLanded { target } if l.spec.next.is_none() => Some(target),
+                _ => None,
+            };
+            let cmds = if broke_off {
+                l.state.break_off()
+            } else {
+                l.state.apply(event)
+            };
+            l.pictured |= l.state.picture_shown();
+            l.retried &= !l.state.picture_shown();
             vm.run(l, cmds, now);
+            if let Some(target) = landed {
+                l.state.ends_at(target);
+                l.ended |= l.state.is_ended();
+            }
             Self::wait_step(l, now);
             // A stream rebuilt after wake-up stays paused if it was paused.
             if loaded && std::mem::take(&mut l.extra.pause_after_load) {
                 let cmds = l.state.intent(Intent::Pause);
                 vm.run(l, cmds, now);
             }
+            vm.run_out(l, now);
         });
     }
 
@@ -1548,7 +1611,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             let reported = if l.restoring {
                 l.state.last_good()
             } else {
-                l.state.position()
+                Self::shown(l).0
             };
             tick::time_adopt(&mut l.snap, reported, l.at_push, l.opened, now);
         });
@@ -1556,7 +1619,10 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
 
     /// The full tick (500 ms): time, start/progress report, offering, auto-skip, advance.
     pub fn tick(&self, now: f64) {
-        self.update(|vm, l| vm.full_tick(l, now));
+        self.update(|vm, l| {
+            vm.full_tick(l, now);
+            vm.run_out(l, now);
+        });
     }
 
     /// The title's `OriginalLanguage` (item field): the audio track in that language is listed
@@ -1573,7 +1639,12 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
 
     /// An intent.
     pub fn send(&self, intent: PlayerIntent, now: f64) {
-        self.update(|vm, l| vm.intent(l, intent, now));
+        self.update(|vm, l| {
+            if !vm.answered_by_the_end(l, &intent, now) {
+                vm.intent(l, intent, now);
+                vm.run_out(l, now);
+            }
+        });
     }
 
     fn update(&self, f: impl FnOnce(&Self, &mut Live)) {
@@ -1631,6 +1702,9 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
 
     fn run(&self, l: &mut Live, cmds: Vec<Command>, now: f64) {
         for c in cmds {
+            if matches!(c, Command::Load(_)) {
+                l.end_reached = None;
+            }
             // A title that was over opens again (replay, or a seek on its last frame): it is no longer over, and its
             // stage starts again, or the screen would keep saying "ended" over a playing film.
             if matches!(c, Command::Load(_)) && l.ended {
@@ -1682,6 +1756,13 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     }
 
     fn report(&self, l: &Live, kind: ReportKind, seconds: f64) {
+        // A server counts a title as watched by the position alone, so one on a stream that visibly stands is measured too.
+        let stands = l.error.is_some() || l.wait.shown().is_some();
+        let seconds = if stands && matches!(kind, ReportKind::Progress { .. }) {
+            Self::closing_of(l).seconds
+        } else {
+            seconds
+        };
         // A channel reports its session with position 0 and never a stop: the live session closes the stream. Without
         // the handle's stream id there is nothing to report: the film path would send the channel id as a film.
         let (seconds, live_stream_id) = match &l.spec.playback {
@@ -1760,6 +1841,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             return;
         }
         Self::wait_step(l, now);
+        self.give_up_waiting(l, now);
         // Every hint goes after the same time, whatever set it (`notify`: the line stays 3 s, then it goes).
         if l.hint.as_ref().is_some_and(|(_, until)| now >= *until) {
             l.hint = None;
@@ -1778,16 +1860,30 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         // No time limit on a scrub: a finger that rests keeps the bar for as long as it rests. A scrub ends by the
         // release, by the host reporting the lost touch (a cancel arrives as `ScrubEnd`), or when the app leaves the
         // foreground (`scrub_lost`).
+        let (position, duration) = Self::shown(l);
         let reading = Reading {
-            duration: l.state.duration_seconds(),
-            position: l.state.position(),
+            duration,
+            position,
             good_point: l.state.last_good(),
             shows_image: l.state.picture_shown(),
             seeks_to_start: !l.state.start_settled(),
             running: l.state.is_playing(),
             has_audio_tracks: l.has_audio_tracks,
         };
-        let mut job = tick::compute(&mut l.snap, &reading, l.restoring, l.at_push, l.opened, now);
+        // The time limit of the loading screen is for an engine that plays without ever saying that it shows a picture. While it
+        // still opens, or after the start failed, there is nothing to uncover: "Das startet nicht" stays what it is (F-307).
+        let plays = l.error.is_none() && l.state.is_playing() && !l.state.engine_waits();
+        let opened = if l.live() || l.pictured || plays {
+            l.opened
+        } else {
+            now
+        };
+        let mut job = tick::compute(&mut l.snap, &reading, l.restoring, l.at_push, opened, now);
+        // A title without any picture (sound alone) plays once its clock moves on data that came.
+        l.pictured |= plays
+            && l.snap.first_image_present
+            && l.state.bytes_read() != Some(0)
+            && l.state.last_good() > l.spec.start_at + 1.0;
         // A channel has no duration, which `compute` needs before it reports: it takes the same rules here.
         if l.live() && l.snap.duration <= 0.0 {
             tick::live_report(&mut l.snap, &mut job);
@@ -1867,6 +1963,16 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         // Sleep timer.
         if let Some((_, at)) = l.sleep
             && now >= at
+            && l.sleep_end
+            && !l.live()
+            && l.spec.next.is_none()
+        {
+            // "Ende dieser Folge" with nothing after it: the title runs out and the player closes. Stopping it here would
+            // leave a still a moment before the end.
+            l.sleep = None;
+        }
+        if let Some((_, at)) = l.sleep
+            && now >= at
         {
             l.sleep = None;
             // `sleep_end` stays: the deadline can pass before the engine reports the end (or after), and the episode the
@@ -1875,7 +1981,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             self.run(l, cmds, now);
             l.controls = true;
             l.controls_state = l.controls_state.reduce(ControlsEvent::Show { now });
-            l.say(swiftly_l10n::tr("Schlafzeit abgelaufen."), now);
+            l.say("Schlafzeit abgelaufen.", now); // l10n:keep (catalogue key: `transport` translates it)
         }
         if matches!(
             l.controls_state,
@@ -1907,8 +2013,9 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     }
 
     /// Only from the server, only when it may convert, not in a group (a switch would bypass it).
+    /// Never for a channel: nobody answers the reload there, and the choice is the stored one of films and episodes.
     fn quality_offered(l: &Live) -> bool {
-        !l.spec.downloaded && l.prefs.convert_allowed && l.group.is_none()
+        !l.live() && !l.spec.downloaded && l.prefs.convert_allowed && l.group.is_none()
     }
 
     fn offering(l: &Live) -> ButtonOffering {
@@ -1936,7 +2043,9 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             l.prefs.auto_skip && SectionLogic::automatic(p, d, &l.sections, has_next).is_some();
         let card_due = (l.prefs.next_automatic || auto_next)
             && SectionLogic::card_due_with_tail(p, d, &l.sections, has_next);
-        let running = l.snap.running && l.snap.first_image_present && !l.at_push;
+        // A card does not count down over a stream that delivers nothing.
+        let running =
+            l.snap.running && l.snap.first_image_present && !l.at_push && !l.state.engine_waits();
         let countdown = SectionLogic::countdown(p, d);
         // A clip under a minute is no "end of file" for the long-file rules, but once the engine reports the end
         // the card must finish its countdown all the same, or it would stay on screen forever.
@@ -1945,6 +2054,35 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         let offering = Self::offering(l);
         l.layer
             .tick(offering, card_due, running, elapsed, countdown, at_end)
+    }
+
+    /// The title is over and the next episode is still to start by itself: the card counts down, or the hand-over without
+    /// a card has not been tried yet. No picture and no clock arrives any more, so a shell that draws only when the
+    /// engine wakes it must keep ticking while this is `true` (F-416). `false` as soon as nothing more happens by itself:
+    /// a card sent away, a sleep timer at the end, "Schaust du noch?", a failed switch.
+    pub fn hands_over_soon(&self) -> bool {
+        let l = self.lock();
+        if !Self::at_the_end(&l)
+            || l.live()
+            || l.at_push
+            || l.spec.next.is_none()
+            || l.group.is_some()
+            || !l.switch.allows_automatic()
+        {
+            return false;
+        }
+        let (p, d) = Self::shown(&l);
+        if d <= 0.0 || p < d - 1.0 {
+            return false;
+        }
+        if l.layer.card_counts() {
+            // Under controls the user opened the countdown stands.
+            return matches!(l.layer.display(), OfferingPresentation::Card { .. });
+        }
+        l.layer.next_at_end_with(l.prefs.next_automatic)
+            && d > 60.0
+            && !l.sleep_end
+            && (l.autoplay.allows_automatic() || !l.held_said)
     }
 
     fn press_offering(&self, l: &mut Live, automatic: bool, now: f64) {
@@ -2004,9 +2142,10 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     }
 
     /// Stops the running title and asks the host for the plan of `id` (next episode, or the same
-    /// title again for a quality switch, then with `since`).
+    /// title again for a quality switch, then with `since`). Never for a channel: its host has no plan to answer with,
+    /// so the picture would stop for good.
     fn switch_to(&self, l: &mut Live, id: String, from_card: bool, since: f64, now: f64) {
-        if l.switch.busy() || l.group.is_some() {
+        if l.live() || l.switch.busy() || l.group.is_some() {
             return;
         }
         let back = if l.ended {
@@ -2028,7 +2167,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         l.stage = l.stage.reduce(StageEvent::SwitchBegan);
         self.count_finished(l);
         // The old title's end goes out now, exactly once (`StopLock` in the reporter).
-        let seconds = l.snap.position;
+        let seconds = Self::closing_of(l).seconds;
         self.report(l, ReportKind::Stop, seconds);
         l.beat.stopped();
         let cmds = l.state.intent(Intent::Stop {
@@ -2044,9 +2183,10 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     }
 
     /// Whether choosing subtitle `i` on this stream needs a new plan and a reload
-    /// ([`swiftly_playback::transcode_subtitle::delivery`]); never for a download or inside a group.
+    /// ([`swiftly_playback::transcode_subtitle::delivery`]); never for a download, a channel or inside a group.
     fn subtitle_needs_reload(l: &Live, i: i64) -> bool {
-        !l.spec.downloaded
+        !l.live()
+            && !l.spec.downloaded
             && l.group.is_none()
             && !l.switch.busy()
             && swiftly_playback::transcode_subtitle::delivery(
@@ -2059,7 +2199,11 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
 
     /// `AppModel.doneWatch`: a title watched to the end counts for the prompts.
     fn count_finished(&self, l: &mut Live) {
-        if l.live() || l.finished_counted || !counts_as_ready(l.snap.position, l.snap.duration) {
+        if l.live()
+            || l.finished_counted
+            || !Self::closing_of(l).counts
+            || !counts_as_ready(l.snap.position, l.snap.duration)
+        {
             return;
         }
         let Some(after) = l.after.as_ref() else {
@@ -2197,10 +2341,19 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         l.layer.controls(visible, through);
     }
 
+    /// Play: a stream that broke off opens again where it stopped, not at the beginning.
+    fn play_on(&self, l: &mut Live, now: f64) {
+        let cmds = l.state.intent(if Self::broke_off(l) {
+            Intent::Seek(l.state.last_good())
+        } else {
+            Intent::Resume
+        });
+        self.run(l, cmds, now);
+    }
+
     fn resume(&self, l: &mut Live, now: f64) {
         let jump = pause_jump_back::target(l.snap.position, l.paused_since, now, l.group.is_some());
-        let cmds = l.state.intent(Intent::Resume);
-        self.run(l, cmds, now);
+        self.play_on(l, now);
         if let Some(t) = jump {
             self.seek(l, t, now);
         }
@@ -2208,6 +2361,10 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
 
     fn intent(&self, l: &mut Live, intent: PlayerIntent, now: f64) {
         if l.closed {
+            // The screen goes after the player closed itself at the end: now the last picture may go too.
+            if matches!(intent, PlayerIntent::Close) && std::mem::take(&mut l.picture_left) {
+                self.stop_engine(l, now);
+            }
             return;
         }
         // What takes the picture away from a finger on it ends a running hold first: a panel, the small window, the
@@ -2232,6 +2389,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             | PlayerIntent::StreamLook(_)
             | PlayerIntent::StreamTornDown
             | PlayerIntent::Restoring(_)
+            | PlayerIntent::KeepOpen(_)
             | PlayerIntent::Woke => {}
             PlayerIntent::CarriedSubtitleDelay(_) | PlayerIntent::CarriedAudioDelay(_) => {
                 l.autoplay = l.autoplay.reduce(AutoplayEvent::Carried);
@@ -2244,6 +2402,12 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
                 l.held_said = false;
             }
         }
+        // Play on the page of a broken stream is its "Erneut versuchen": the engine behind it rests or is gone.
+        let broken = l.error.is_some() && l.pictured && !l.live();
+        let intent = match intent {
+            PlayerIntent::TogglePlay | PlayerIntent::EnginePlay if broken => PlayerIntent::Retry,
+            other => other,
+        };
         match intent {
             PlayerIntent::TogglePlay => {
                 if let Some(g) = &l.group {
@@ -2259,10 +2423,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
                 l.hide_at = Some(now + CONTROLS_HIDE);
                 l.controls_state = l.controls_state.reduce(ControlsEvent::Activity { now });
             }
-            PlayerIntent::EnginePlay => {
-                let cmds = l.state.intent(Intent::Resume);
-                self.run(l, cmds, now);
-            }
+            PlayerIntent::EnginePlay => self.play_on(l, now),
             PlayerIntent::EnginePause => {
                 let cmds = l.state.intent(Intent::Pause);
                 self.run(l, cmds, now);
@@ -2367,8 +2528,9 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
                 }
             }
             PlayerIntent::Retry => {
+                l.retried |= l.error.is_some();
                 // A stream that broke off mid-film resumes where it was, not at the title's start point.
-                let start = if l.error.is_some() && l.snap.first_image_present {
+                let start = if l.error.is_some() && l.pictured {
                     l.state.last_good()
                 } else {
                     l.spec.start_at
@@ -2549,6 +2711,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
                 });
                 self.run(l, cmds, now);
             }
+            PlayerIntent::KeepOpen(on) => l.keep_open = on,
             PlayerIntent::Close => self.close(l, now),
         }
     }
@@ -2576,22 +2739,155 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         });
     }
 
+    // MARK: The end
+
+    /// Stands on a broken stream: it failed, ended far too early, or shows nothing of the place it is at.
+    fn broken(l: &Live) -> bool {
+        !l.live()
+            && (l.error.is_some() || Self::broke_off(l) || l.state.picture_missing() || l.retried)
+    }
+
+    /// [`Self::closing`]. A jump far to the back that never brought a picture must not mark the title as watched: then the
+    /// place counts where it last really played.
+    fn closing_of(l: &Live) -> Closing {
+        let broken = Self::broken(l);
+        let at = l.snap.position;
+        let near_the_end = l.snap.duration > 0.0 && at / l.snap.duration >= READY_SHARE;
+        Closing {
+            seconds: if broken && near_the_end {
+                l.state.seen().min(at)
+            } else {
+                at
+            },
+            counts: !broken,
+        }
+    }
+
+    /// What the end rule asks ([`episodes_end::closes_at_end`]).
+    fn title_end(l: &Live) -> episodes_end::TitleEnd {
+        episodes_end::TitleEnd {
+            reached: l.state.last_good(),
+            length: l.state.known_length(),
+            live: l.live(),
+            follows: l.spec.next.is_some(),
+            kept_open: l.keep_open || l.at_push || l.open_layer.is_some(),
+        }
+    }
+
+    /// The last title stopped well before its length: the stream broke off. With a next episode nothing changes here.
+    fn broke_off(l: &Live) -> bool {
+        let end = Self::title_end(l);
+        !end.live
+            && !end.follows
+            && (l.ended || l.state.is_ended())
+            && l.state.picture_shown()
+            && episodes_end::cut_short(end.reached, end.length)
+    }
+
+    /// Position and length to show: a broken stream stands where it stopped, not at the end (the stop report would
+    /// mark the title as watched).
+    fn shown(l: &Live) -> (f64, f64) {
+        if Self::broke_off(l) {
+            (l.state.last_good(), l.state.known_length())
+        } else {
+            (l.state.position(), l.state.duration_seconds())
+        }
+    }
+
+    /// Whether the title stands at its end with a picture, no failure and no switch or rebuild under way.
+    fn at_the_end(l: &Live) -> bool {
+        (l.ended || l.state.is_ended())
+            && l.state.picture_shown()
+            && !l.closed
+            && !l.restoring
+            && !l.switch.busy()
+            && l.error.is_none()
+    }
+
+    /// **The end of a title with nothing after it closes the player** (F-264): the end is reported, the shell gets
+    /// [`PlayerEffect::Close`] and goes back with its usual movement. Asked after every event, tick and intent, so it also
+    /// happens when what kept the player open is gone.
+    fn run_out(&self, l: &mut Live, now: f64) {
+        if !Self::at_the_end(l) {
+            return;
+        }
+        // Only the clock is at the end: the last frames still play until the engine stops or says so.
+        if !l.ended && l.state.is_playing() {
+            let since = *l.end_reached.get_or_insert(now);
+            if now - since < END_GRACE_SECONDS {
+                return;
+            }
+        }
+        if !episodes_end::closes_at_end(&Self::title_end(l)) {
+            return;
+        }
+        l.ended = true;
+        l.stage = l.stage.reduce(StageEvent::Ended);
+        // The report carries the end, not the last tick before it.
+        l.snap.position = l.state.position();
+        l.snap.leap = None;
+        if l.state.pip().1 {
+            self.engine.pip(PipCmd::Stop);
+        }
+        l.picture_left = true;
+        self.leave(l);
+    }
+
+    /// Play, or a jump to the end, on a title that is over with nothing after it: that is the end, not a new start
+    /// (the engine would open the film again and count from 0:00, F-246).
+    fn answered_by_the_end(&self, l: &mut Live, intent: &PlayerIntent, now: f64) -> bool {
+        let to_the_end = match intent {
+            PlayerIntent::TogglePlay | PlayerIntent::EnginePlay | PlayerIntent::Forward => true,
+            PlayerIntent::SeekTo(t) | PlayerIntent::EngineSeek(t) | PlayerIntent::ScrubEnd(t) => {
+                *t >= l.state.duration_seconds() - 1.0
+            }
+            _ => false,
+        };
+        let end = Self::title_end(l);
+        if !to_the_end
+            || end.live
+            || end.follows
+            || !Self::at_the_end(l)
+            || episodes_end::cut_short(end.reached, end.length)
+        {
+            return false;
+        }
+        if matches!(intent, PlayerIntent::ScrubEnd(_)) {
+            Self::scrub_lost(l, now);
+        }
+        l.ended = true;
+        self.run_out(l, now);
+        true
+    }
+
+    fn stop_engine(&self, l: &mut Live, now: f64) {
+        let cmds = l.state.intent(Intent::Stop {
+            reset_display: true,
+        });
+        self.run(l, cmds, now);
+    }
+
     fn close(&self, l: &mut Live, now: f64) {
         if l.closed {
             return;
         }
+        let switching = l.switch.busy();
+        self.leave(l);
+        if !switching {
+            self.stop_engine(l, now);
+        }
+    }
+
+    /// The player is over: the stop report goes out and the shell is asked to leave. The engine is not touched.
+    fn leave(&self, l: &mut Live) {
         l.closed = true;
         l.stage = l.stage.reduce(StageEvent::Closed);
         l.surface = l.surface.reduce(SurfaceEvent::Closed);
         self.count_finished(l);
         if !l.switch.busy() {
-            let seconds = l.snap.position;
+            let seconds = Self::closing_of(l).seconds;
             self.report(l, ReportKind::Stop, seconds);
             l.beat.stopped();
-            let cmds = l.state.intent(Intent::Stop {
-                reset_display: true,
-            });
-            self.run(l, cmds, now);
         }
         l.effects.push(PlayerEffect::Close);
     }
@@ -2601,7 +2897,35 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     fn wait_step(l: &mut Live, now: f64) {
         let waits =
             l.snap.first_image_present && l.error.is_none() && !l.ended && l.state.engine_waits();
+        // The look that finds the stall starts the count.
+        l.waited = if waits && l.wait != Wait::Idle {
+            l.waited + (now - l.waited_at).clamp(0.0, WAIT_LOOK_GAP)
+        } else {
+            0.0
+        };
+        l.waited_at = l.waited_at.max(now);
         l.wait = l.wait.step(waits, now);
+        l.fed = l.state.bytes_read().map(|bytes| match l.fed {
+            Some((before, at)) if before == bytes => (bytes, at),
+            _ => (bytes, now),
+        });
+    }
+
+    /// **A stream that brings no picture any more is given up** (F-283, [`stream_wait::gives_up`]): the page "Verbindung
+    /// unterbrochen" with "Erneut versuchen", for every engine. A live channel has its own way back.
+    fn give_up_waiting(&self, l: &mut Live, now: f64) {
+        // Before the first picture only the start's own watchdog speaks ("Das startet nicht").
+        if l.live()
+            || !l.pictured
+            || l.restoring
+            || l.switch.busy()
+            || !stream_wait::gives_up(l.waited, l.fed.map(|(_, at)| now - at))
+        {
+            return;
+        }
+        let cmds = l.state.give_up();
+        self.run(l, cmds, now);
+        Self::wait_step(l, now);
     }
 
     // MARK: Parts
@@ -2640,10 +2964,11 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             holding: l.state.hold() == HoldBoost::On,
             picture_shown: l.snap.first_image_present,
             chapter: ChapterBar::chapter_at(l.snap.position, &l.chapters).map(|c| c.name.clone()),
-            hint: l.hint.as_ref().map(|(text, _)| text.clone()),
+            // The line is kept as its catalogue key (a new try looks for its own); every host draws it as it comes.
+            hint: l.hint.as_ref().map(|(key, _)| self.labels.line(key)),
             error: l.error.clone(),
             // After the first picture the stream broke off: same page, its own words, retry at the last good second.
-            failure: l.error.is_some().then_some(if l.snap.first_image_present {
+            failure: l.error.is_some().then_some(if l.pictured {
                 Failure::MID
             } else {
                 Failure::START
@@ -2783,6 +3108,9 @@ impl Live {
             group: None,
             opened: now,
             ended: false,
+            end_reached: None,
+            picture_left: false,
+            keep_open: false,
             has_audio_tracks: false,
             at_push: false,
             restoring: false,
@@ -2800,10 +3128,15 @@ impl Live {
             sleep_wall: None,
             sleep_end: false,
             finished_counted: false,
+            pictured: false,
+            retried: false,
             autoplay: AutoplayChain::default(),
             held_said: false,
             watchdog: None,
             wait: Wait::Idle,
+            waited: 0.0,
+            waited_at: now,
+            fed: None,
             paused_since: None,
             reported_paused: false,
             hint: None,
@@ -2834,9 +3167,7 @@ impl Live {
 
 /// The wall clock in unix ms (the sleep deadline is a point in time, not a countdown).
 pub(crate) fn wall_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
+    (crate::host::wall_secs() * 1000.0) as i64
 }
 
 /// "noch 14 Min." for a sleep deadline: the whole minutes left, rounded up (never "0"), from the shell's clock.

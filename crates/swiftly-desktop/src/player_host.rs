@@ -13,6 +13,11 @@ use swiftly_vm::{
     SubtitleSearchVm,
 };
 
+/// What Jellyfin calls the picture track of a file: a fixed word of the server, no text of the app.
+pub const STREAM_VIDEO: &str = "Video"; // l10n:keep (Jellyfin stream type)
+/// What Jellyfin calls a sound track of a file.
+pub const STREAM_AUDIO: &str = "Audio"; // l10n:keep (Jellyfin stream type)
+
 /// One look at the core's effects, folded (the last one of a kind wins, like the Swift `PlayerCalls.init`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlayerCalls {
@@ -126,6 +131,30 @@ pub struct PlanAsk {
     pub quality: Quality,
 }
 
+/// What a started title still gets: the skip sections, the chapters, the preview pictures, the next episode and what the
+/// account says. The picture never waits for it.
+pub struct LateParts {
+    /// Skip sections.
+    pub sections: Vec<Segment>,
+    /// Chapters.
+    pub chapters: Vec<Chapter>,
+    /// The preview pictures and how to fetch a sheet.
+    pub trickplay: Option<(Trickplay, crate::trick_preview::SheetSource)>,
+    /// The next episode.
+    pub next: Option<swiftly_vm::NextEpisode>,
+    /// Its picture for the card.
+    pub still: Option<crate::player_card::StillSource>,
+    /// Its code.
+    pub next_code: Option<String>,
+    /// The account's own wish for the next episode.
+    pub account_next: Option<bool>,
+    /// Whether the server may convert for the account.
+    pub convert_allowed: Option<bool>,
+}
+
+/// Asks once a frame whether [`LateParts`] are here; `None`: they will not come.
+pub type LateAsk = Box<dyn FnMut() -> std::task::Poll<Option<LateParts>>>;
+
 /// Everything the screen needs of a title that was planned, ready to load.
 pub struct Switched {
     /// The new title.
@@ -202,6 +231,12 @@ impl<T: swiftly_net::HttpTransport + 'static> SubtitleSearch for SubtitleSearchV
     }
 }
 
+/// Bits per second as the badge shows them: decimal sign and unit in the language of the app.
+fn rate_text(bits: f64) -> String {
+    let t = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
+    swiftly_vm::rate_text(bits, &t).unwrap_or_default()
+}
+
 /// What the technical overlay says about the file (`TechBadge`): the plan's delivery and the file's tracks. The lines are
 /// built from it every 2 seconds with the tracks that play (`TechBadge.audio`, `.subtitle`).
 #[derive(Debug, Clone, Default)]
@@ -241,10 +276,11 @@ impl TechFacts {
                 .collect()
         };
         TechFacts {
-            delivery: td::delivery(plan.method, &swiftly_model::Source),
+            delivery: swiftly_l10n::t(&td::delivery(plan.method, &swiftly_model::Source)),
             good: td::weight(plan.method) == td::Weight::Good,
-            video: of(swiftly_l10n::tr("Video")).into_iter().next(),
-            audios: of(swiftly_l10n::tr("Audio")),
+            // The server's own words for the kind of a track, the same in every language: never translated.
+            video: of(STREAM_VIDEO).into_iter().next(),
+            audios: of(STREAM_AUDIO),
             subtitles: of("Subtitle"),
             container: plan.source.as_ref().and_then(|s| s.container.clone()),
             size: plan.source.as_ref().and_then(|s| s.size),
@@ -295,13 +331,8 @@ impl TechFacts {
             B::file(container.as_deref(), None, Some(duration)).map(|f| {
                 match self.size.filter(|b| *b > 0) {
                     Some(b) if duration > 1.0 => {
-                        let rate = swiftly_playback::tech_details::bitrate(Some(
-                            b as f64 * 8.0 / duration,
-                        ));
-                        match rate {
-                            Some(r) => format!("{} · Ø {r}", container.clone().unwrap_or_default()),
-                            None => f,
-                        }
+                        let rate = rate_text(b as f64 * 8.0 / duration);
+                        format!("{} · Ø {rate}", container.clone().unwrap_or_default())
                     }
                     _ => f,
                 }
@@ -309,7 +340,12 @@ impl TechFacts {
             &swiftly_model::Source,
         )
         .into_iter()
-        .map(|l| (l.name.unwrap_or_default(), l.text))
+        .map(|l| {
+            (
+                l.name.map(|n| swiftly_l10n::t(&n)).unwrap_or_default(),
+                l.text,
+            )
+        })
         .collect()
     }
 }
@@ -319,8 +355,10 @@ impl TechFacts {
 pub struct SeasonRow {
     /// The season's item id.
     pub id: String,
-    /// "Staffel 2".
+    /// The server's own name ("Staffel 2" on a German server); shown only without a number.
     pub name: String,
+    /// The season's number: the core names a numbered season by it, in the language of the app.
+    pub number: Option<i64>,
 }
 
 /// One episode card of the layer (`EpisodeCardMac`): the lines are ready text.
@@ -330,8 +368,16 @@ pub struct EpisodeCardData {
     pub id: String,
     /// The title for the next card and the switch.
     pub title: String,
+    /// The original server fields for the Catalyst episode strip.
+    pub number: Option<i64>,
+    /// Optional synopsis shown below the current episode.
+    pub overview: Option<String>,
     /// "F3 · Name", or the name alone without a number.
     pub header: String,
+    /// Exact seconds for the desktop strip, which follows the player while the episode runs.
+    pub runtime_seconds: Option<f64>,
+    /// The server's playback position, subject to the usual resume limits.
+    pub stored_seconds: Option<f64>,
     /// "52 Min." and, for a started one, "Noch 12 Min.".
     pub sub: Option<String>,
     /// Watched share while not watched.
@@ -438,6 +484,42 @@ mod tests {
     }
 
     #[test]
+    fn the_tracks_of_a_file_are_found_in_every_language() {
+        let track = |kind: &str, index: i64| swiftly_model::MediaStream {
+            type_: Some(kind.to_owned()),
+            index: Some(index),
+            ..Default::default()
+        };
+        let plan = swiftly_playback::playback_plan::PlaybackPlan {
+            source: Some(swiftly_model::MediaSource {
+                media_streams: Some(vec![
+                    track("Video", 0),
+                    track("Audio", 1),
+                    track("Audio", 2),
+                    track("Subtitle", 3),
+                ]),
+                ..Default::default()
+            }),
+            url: String::new(),
+            method: swiftly_model::DeliveryMethod::DirectPlay,
+            media_source_id: None,
+            play_session_id: None,
+            container: None,
+            reasons: Vec::new(),
+            offline_video_codec: None,
+            item_id: None,
+        };
+        for language in ["de", "en", "ru"] {
+            swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse(language)));
+            let facts = TechFacts::from_plan(&plan);
+            swiftly_l10n::set_thread_locale(None);
+            assert!(facts.video.is_some(), "{language}: no picture track");
+            assert_eq!(facts.audios.len(), 2, "{language}: sound tracks");
+            assert_eq!(facts.subtitles.len(), 1, "{language}: subtitles");
+        }
+    }
+
+    #[test]
     fn a_quality_choice_folds_with_its_reload() {
         let q = Quality {
             direct_play: false,
@@ -457,5 +539,19 @@ mod tests {
         assert!(c.forget_prepared);
         assert_eq!(c.switch_to.map(|s| s.since), Some(30.0));
         assert!(PlayerCalls::fold(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_rate_is_written_in_the_language_of_the_app() {
+        for (language, mega, kilo) in [
+            ("de", "6,2 Mbit/s", "640 kbit/s"),
+            ("en", "6.2 Mbps", "640 kbit/s"),
+            ("ru", "6,2 Мбит/с", "640 кбит/с"),
+        ] {
+            swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse(language)));
+            let got = (rate_text(6_222_222.0), rate_text(640_000.0));
+            swiftly_l10n::set_thread_locale(None);
+            assert_eq!(got, (mega.to_owned(), kilo.to_owned()), "{language}");
+        }
     }
 }

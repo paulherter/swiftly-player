@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::script::wait_for;
-use common::{Pool, pool};
+use common::{Gate, Pool, pool};
 use swiftly_cache::{CacheConfig, EntityCache, EpgCache, Scope};
 use swiftly_livetv::favourites::LocalFavourites;
 use swiftly_livetv::provider::{Page, SessionIds};
@@ -41,8 +41,9 @@ impl Sleeper for Idle {
     }
 }
 
-/// A provider that answers `lineup` until `down` is set, then fails with `failure`.
+/// A provider that answers `lineup` until `down` is set, then fails with `failure`. An answer waits for `answers`.
 struct Fake {
+    answers: Arc<Gate>,
     down: AtomicBool,
     failure: GuideFailure,
 }
@@ -73,6 +74,7 @@ impl LiveTvProvider for Fake {
         Err(GuideFailure::Server)
     }
     async fn channels(&self, _page: Page) -> Result<ChannelPage, GuideFailure> {
+        self.answers.wait().await;
         if self.down.load(Ordering::SeqCst) {
             return Err(self.failure);
         }
@@ -128,6 +130,16 @@ fn new_cache(clock: &Arc<Clk>) -> EpgCache {
 /// A cold start: the stored list of an earlier session (stored at `T0`), 20 minutes later, the
 /// server failing with `failure`.
 fn cold_start(failure: GuideFailure, stored: bool) -> (ChannelsVm<LocalFavourites>, Arc<Clk>) {
+    let (vm, clock, answers) = cold_start_held(failure, stored);
+    answers.open();
+    (vm, clock)
+}
+
+/// [`cold_start`] with a server that says nothing until the returned gate opens.
+fn cold_start_held(
+    failure: GuideFailure,
+    stored: bool,
+) -> (ChannelsVm<LocalFavourites>, Arc<Clk>, Arc<Gate>) {
     let clock = Arc::new(Clk(Mutex::new(T0)));
     let cache = new_cache(&clock);
     if stored {
@@ -135,7 +147,9 @@ fn cold_start(failure: GuideFailure, stored: bool) -> (ChannelsVm<LocalFavourite
         cache.put_channels(&ticket, &lineup(4)).unwrap();
     }
     *clock.0.lock().unwrap() = T0 + 20 * MIN;
+    let answers = Arc::new(Gate::default());
     let fake = Arc::new(Fake {
+        answers: Arc::clone(&answers),
         down: AtomicBool::new(true),
         failure,
     });
@@ -147,14 +161,30 @@ fn cold_start(failure: GuideFailure, stored: bool) -> (ChannelsVm<LocalFavourite
         )
         .with_loading(Arc::new(Idle))
         .with_cache(cache, scope());
-    (vm, clock)
+    (vm, clock, answers)
 }
 
+/// Both answers are in: the server's failure and the stored list. They come in either order. The stored list alone shows
+/// plain rows while the server is still asked, so "something is on screen" does not mean the failure has arrived.
 fn settled(vm: &ChannelsVm<LocalFavourites>) -> bool {
-    !matches!(
+    matches!(
         vm.state().view(),
-        ListView::Idle | ListView::Loading | ListView::Failed(_)
+        ListView::Stale(_) | ListView::Offline { .. }
     )
+}
+
+#[test]
+fn the_stored_list_shows_as_rows_until_the_server_has_failed() {
+    let (vm, _clock, answers) = cold_start_held(GuideFailure::Server, true);
+    vm.send(Do::Open);
+    wait_for("the stored rows", || vm.state().view() == ListView::Rows);
+    assert_eq!(vm.state().rows(0, 10).len(), 4);
+    assert_eq!(vm.state().cache_fetched(), Some(T0));
+    assert!(!settled(&vm), "the server has not answered yet");
+    answers.open();
+    wait_for("the failure", || settled(&vm));
+    assert_eq!(vm.state().view(), ListView::Stale(GuideFailure::Server));
+    assert_eq!(vm.state().rows(0, 10).len(), 4);
 }
 
 #[test]

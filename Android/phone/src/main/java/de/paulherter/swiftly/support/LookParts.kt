@@ -5,35 +5,22 @@ import android.os.Looper
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOut
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -43,10 +30,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -56,9 +41,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -78,11 +61,9 @@ import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import androidx.compose.ui.layout.ContentScale
-import de.paulherter.swiftly.R
 import de.paulherter.swiftly.Region
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.motionReduced
-import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import de.paulherter.swiftly.tapOn
 import androidx.compose.material3.LocalContentColor
@@ -98,15 +79,11 @@ import de.paulherter.swiftly.design.parts.SwiftlyButtonStyle
 import de.paulherter.swiftly.design.parts.SwiftlyGlyphSlot
 import de.paulherter.swiftly.design.parts.SwiftlyLookCard
 import de.paulherter.swiftly.design.parts.SwiftlyLookColors
-import de.paulherter.swiftly.design.parts.SwiftlyLookFan
-import de.paulherter.swiftly.design.parts.SwiftlyLookFanIcon
-import de.paulherter.swiftly.design.parts.SwiftlyLookMetric
-import de.paulherter.swiftly.design.parts.SwiftlyPlanCard
+import de.paulherter.swiftly.design.parts.SwiftlyLookMiniature
 import de.paulherter.swiftly.design.parts.SwiftlyRow
 import de.paulherter.swiftly.design.parts.SwiftlyRowMode
 import de.paulherter.swiftly.design.parts.SwiftlySegmented
 import de.paulherter.swiftly.design.parts.SwiftlySegmentedItem
-import kotlin.math.max
 
 // The parts the looks panel, the support sheet and the profile share (`LookGiftSheet`,
 // `SupportGrowSheet`, `SupportProfileParts`, `LookAccentDots` on iPhone).
@@ -156,12 +133,17 @@ fun BoxScope.CardLightBackdrop(tone: Color, tint: Color?) {
  * **The glow of the home page** (`LookGlowLayer`): the look's color from the top center, the
  * second tone from beyond the right edge, as tall as the screen is wide (at least 390 counted).
  * `scrolled` moves it up with the page (read while drawing, so scrolling never recomposes).
+ * `fromPicture`: the colour is a picture's and comes in with the soft reveal of the detail pages (`ContentGlow`), not like a change of look.
  */
 @Composable
-fun LookGlowLayer(color: Color, tint: Color?, strength: Float, modifier: Modifier = Modifier, scrolled: () -> Float = { 0f }) {
-    val c by animateColorAsState(color, Motion.change(), label = "schein")
-    val n by animateColorAsState(tint ?: color, Motion.change(), label = "schein2")
-    val s by animateFloatAsState(strength, Motion.change(), label = "staerke")
+fun LookGlowLayer(color: Color, tint: Color?, strength: Float, modifier: Modifier = Modifier, fromPicture: Boolean = false,
+                  scrolled: () -> Float = { 0f }) {
+    val calm = de.paulherter.swiftly.shared.motionReduced()
+    fun <T> move(): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (!fromPicture) Motion.change() else if (calm) Motion.fadeReduced() else de.paulherter.swiftly.design.SwiftlyTokens.Motion.glowFade.spec()
+    val c by animateColorAsState(color, move(), label = "schein")
+    val n by animateColorAsState(tint ?: color, move(), label = "schein2")
+    val s by animateFloatAsState(strength, move(), label = "staerke")
     val width = LocalConfiguration.current.screenWidthDp
     val reach = de.paulherter.swiftly.design.parts.swiftlyGlowReach(de.paulherter.swiftly.design.parts.SwiftlyDevice.current, width.toFloat())
     val density = LocalDensity.current
@@ -187,30 +169,10 @@ object AppLook {
             border = Color.White.copy(alpha = 0.08f), accent = Theme.accent, onAccent = Theme.onAccent)
 
     /**
-     * The look's icon as a tile picture. iOS draws a copy of each look's app icon as an image (`LookIcon-*`, `look.tileName`), so the
-     * tiles have the icon's own ground; the same pictures are `look_tile_*` here. An icon without one (none yet) falls back to the
-     * adaptive layers: they are 108 wide, the launcher shows the middle 72, the same crop here.
+     * The look's icon as a tile picture: the copy of the iPhone's app icon (`LookIcon-*`, `look.tileName`) that `AppIcons` names.
      */
     val picture: (AppIcons.Icon) -> (@Composable (Modifier) -> Unit) = { icon ->
-        val tile = when (icon.name) {
-            "Standard" -> R.drawable.look_tile_original
-            "LookNeonNight" -> R.drawable.look_tile_neonnight
-            "LookSunset" -> R.drawable.look_tile_sunset
-            "LookAurora" -> R.drawable.look_tile_aurora
-            "LookIce" -> R.drawable.look_tile_ice
-            "LookEmber" -> R.drawable.look_tile_ember
-            "LookGold" -> R.drawable.look_tile_gold
-            "LookEmerald" -> R.drawable.look_tile_emerald
-            "LookHalloween" -> R.drawable.look_tile_halloween
-            else -> null
-        }
-        val draw: @Composable (Modifier) -> Unit = { modifier ->
-            if (tile != null) Image(painterResource(tile), null, modifier, contentScale = ContentScale.Crop)
-            else Box(modifier) {
-                Image(painterResource(icon.background), null, Modifier.fillMaxSize().graphicsLayer { scaleX = 1.5f; scaleY = 1.5f })
-                Image(painterResource(icon.foreground), null, Modifier.fillMaxSize().graphicsLayer { scaleX = 1.5f; scaleY = 1.5f })
-            }
-        }
+        val draw: @Composable (Modifier) -> Unit = { modifier -> Image(painterResource(icon.tile), null, modifier, contentScale = ContentScale.Crop) }
         draw
     }
 
@@ -240,21 +202,6 @@ fun LookCloseButton(modifier: Modifier = Modifier, dark: Boolean = false, action
                   glyph = AppLook.glyph(Glyph.Cross, Strength.Bold))
 }
 
-/** Dark glass without a live blur (`glassPill`): white 16 % at 92 %, a 1 px edge. */
-fun Modifier.glassPill(): Modifier = this.clip(CircleShape)
-    .background(Color(0xFF292929).copy(alpha = 0.92f), CircleShape)
-    .border(Dp.Hairline, Color.White.copy(alpha = 0.14f), CircleShape)
-
-/** "Look ausprobieren ›" as a glass pill. */
-@Composable
-fun LookTryPill(textSize: Float, height: Dp, modifier: Modifier = Modifier) {
-    Row(modifier.height(height).glassPill().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(translated("Look ausprobieren"), style = giftFont(textSize, FontWeight.SemiBold), color = Theme.font, maxLines = 1)
-        Symbol(Glyph.AngleRight, 11.dp, color = Theme.font, strength = Strength.Bold)
-    }
-}
-
 /** The package's segmented control on the raised card of the looks panel (`SwiftlySegmented`). */
 @Composable
 fun Segments(options: List<Pair<String, String>>, value: String, choose: (String) -> Unit, fit: Boolean = false) {
@@ -272,7 +219,7 @@ fun AccentDots(accents: List<Looks.Accent>, chosen: String, choose: (Looks.Accen
             Box(Modifier.size(44.dp).tapOn { choose(accent) }
                     .semantics { role = Role.RadioButton; selected = on; contentDescription = accentName(accent.id) },
                 contentAlignment = Alignment.Center) {
-                Box(Modifier.size(26.dp).drawBehind {
+                Box(Modifier.size((22f + 2 * SwiftlyTokens.Spacing.xs).dp).drawBehind {
                     val stroke = 1.5.dp.toPx()
                     drawCircle(accent.main, radius = 11.dp.toPx())
                     if (ring > 0f) drawCircle(Theme.font.copy(alpha = ring), radius = size.minDimension / 2 - stroke / 2, style = Stroke(stroke))
@@ -308,52 +255,16 @@ private fun bob(distance: Float, seconds: Float, delay: Float): () -> Float {
 
 /** A home page in miniature in a look's colors (`LookMiniPhone`), 104 × 208, bobbing. */
 @Composable
-fun LookMiniPhone(palette: Looks.Palette, delay: Float, modifier: Modifier = Modifier) {
+private fun LookMiniPhone(palette: Looks.Palette, delay: Float, modifier: Modifier = Modifier) {
     val up = bob(-6f, 2f, delay)
-    val accent = palette.accent.main
-    val shape = smoothRoundedShape(14.dp)
-    Box(modifier.graphicsLayer { translationY = up() * density }
-            .size(104.dp, 208.dp).clip(shape).background(Theme.reason)
-            .border(1.dp, Theme.font.copy(alpha = 0.1f), shape)) {
-        Box(Modifier.fillMaxWidth().height(64.dp).drawBehind {
-            ellipseGradient(Offset(size.width / 2, 0f), size.width * 0.75f, size.height * 0.75f,
-                0f to accent.copy(alpha = 0.34f), 1f to accent.copy(alpha = 0f))
-        })
-        // The title the Start page has instead of a logo, at the scale of this picture.
-        Text(translated(Region.Start.title), style = giftFont(11f, FontWeight.Bold), color = Theme.font, maxLines = 1,
-             modifier = Modifier.offset(9.dp, 14.dp))
-        Symbol(Glyph.HeartFilled, 10.dp, color = Theme.font, modifier = Modifier.align(Alignment.TopEnd).padding(end = 9.dp).offset(y = 16.dp))
-        Text(translated("Weiterschauen"), style = giftFont(7.5f, FontWeight.SemiBold), color = Theme.font, maxLines = 1,
-             modifier = Modifier.offset(9.dp, 34.dp))
-        MiniPoster(86.dp, 48.dp, 5.dp, Modifier.offset(9.dp, 47.dp), progress = 0.44f, accent = accent)
-        MiniPoster(40.dp, 60.dp, 4.dp, Modifier.offset(9.dp, 104.dp))
-        MiniPoster(40.dp, 60.dp, 4.dp, Modifier.offset(55.dp, 104.dp))
-        // The tab bar: a line, four squares, the first in the accent.
-        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(24.dp).drawBehind {
-                drawRect(Theme.line, size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx()))
-            }, horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            repeat(4) { i ->
-                Box(Modifier.size(8.dp).background(if (i == 0) accent else Color(0xFF555555), smoothRoundedShape(2.5.dp)))
-            }
-        }
-    }
-}
-
-@Composable
-private fun MiniPoster(width: Dp, height: Dp, corner: Dp, modifier: Modifier, progress: Float? = null, accent: Color = Color.Transparent) {
-    Box(modifier.size(width, height).clip(smoothRoundedShape(corner))
-            .background(Brush.verticalGradient(listOf(Theme.raised, Theme.area)))) {
-        if (progress != null) {
-            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(2.5.dp).background(Theme.font.copy(alpha = 0.3f))) {
-                Box(Modifier.width(width * progress).height(2.5.dp).background(accent))
-            }
-        }
-    }
+    SwiftlyLookMiniature(AppLook.colors.copy(accent = palette.accent.main), translated(Region.Start.title), translated("Weiterschauen"),
+                         AppLook.glyph(Glyph.HeartFilled), Theme.cornerCard.value,
+                         modifier.graphicsLayer { translationY = up() * density })
 }
 
 /**
  * **The support sheet's hero** (`LooksHero`): three small phones in three looks, the middle one in
- * front, fading out above "Look ausprobieren", 252 high.
+ * front, in a 250 high field fading out, and "Look ausprobieren" under them.
  */
 @Composable
 fun LooksHero(app: SwiftlyApplication, modifier: Modifier = Modifier, tryLooks: () -> Unit) {
@@ -365,90 +276,25 @@ fun LooksHero(app: SwiftlyApplication, modifier: Modifier = Modifier, tryLooks: 
             Triple(looks.paletteFor("""{"look":"neonNight"}"""), floatArrayOf(0f, 16f, 0f, 0.4f), 2f),
         )
     }
-    Box(modifier.fillMaxWidth().height(252.dp)) {
-        // The phones end softly above the pill: opaque to 62 %, gone at 90 % of a mask from -40.
-        Box(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+           verticalArrangement = Arrangement.spacedBy((SwiftlyTokens.Spacing.xs / 2).dp)) {
+        // The phones end softly above the pill: opaque to 58 %, gone at 88 % of the field.
+        Box(Modifier.fillMaxWidth().height(250.dp).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithContent {
                     drawContent()
-                    val top = -40.dp.toPx()
-                    val span = size.height - top
-                    drawRect(Brush.verticalGradient(0f to Color.Black, 0.62f to Color.Black, 0.9f to Color.Transparent,
-                                                    startY = top, endY = top + span), blendMode = BlendMode.DstIn)
+                    drawRect(Brush.verticalGradient(0f to Color.Black, 0.58f to Color.Black, 0.88f to Color.Transparent), blendMode = BlendMode.DstIn)
                 }) {
             phones.forEach { (palette, at, z) ->
                 LookMiniPhone(palette, at[3], Modifier.align(Alignment.TopCenter).zIndex(z)
                     .offset(at[0].dp, at[1].dp).graphicsLayer { rotationZ = at[2] })
             }
         }
-        Box(Modifier.align(Alignment.BottomCenter).offset(y = 7.dp).heightIn(min = 44.dp).zIndex(3f).tapOn(tryLooks),
-            contentAlignment = Alignment.Center) {
-            LookTryPill(13f, 30.dp)
-        }
+        SwiftlyLookCard.Pill(translated("Look ausprobieren"), AppLook.colors, tryLooks,
+                             mark = { Symbol(Glyph.Play, 9.dp, color = Theme.accent) })
     }
 }
 
 // MARK: - Profile
-
-/** The icons of the fan (`IconFan`): name, turn, drop, size, delay. */
-private val fanIcons = listOf(
-    listOf("LookSunset", -10f, 12f, 60f, 0f),
-    listOf("LookNeonNight", -4f, 4f, 60f, 0.3f),
-    listOf("Standard", 0f, 0f, 70f, 0.6f),
-    listOf("LookAurora", 4f, 4f, 60f, 0.9f),
-    listOf("LookGold", 10f, 12f, 60f, 1.2f),
-)
-
-@Composable
-private fun IconFan() {
-    SwiftlyLookFan(fanIcons.map { f -> SwiftlyLookFanIcon(f[0] as String, f[1] as Float, f[2] as Float, f[3] as Float, (f[4] as Float).toDouble()) },
-                   stopped = motionReduced(), image = { name, m -> AppLook.picture(AppIcons.forAlias(name))(m) }, corner = Theme.cornerCard.value)
-}
-
-/**
- * **"Wähl deinen Look" in the profile** (`SupportLooksCard`): the fan of icons, the line, the pill (`SwiftlyLookCard.Invite`).
- * Opens the panel on the home page.
- */
-@Composable
-fun SupportLooksCard(app: SwiftlyApplication) {
-    SwiftlyLookCard.Invite(top = { IconFan() }, title = translated("Wähl deinen Look"),
-        caption = translated("Looks und Icons für alle, die Swiftly am Laufen halten."), pill = translated("Look ausprobieren"),
-        chevron = AppLook.glyph(Glyph.AngleRight, Strength.Bold), colors = AppLook.colors, onClick = { openLooksOnHome(app) })
-}
-
-/** **The look being worn, with "Ändern"** (`CurrentLook`) in the profile: `SwiftlyLookCard.Current`. */
-@Composable
-fun CurrentLookCard(app: SwiftlyApplication) {
-    val looks = app.looks
-    val look = looks.info(looks.palette.value.look)
-    SwiftlyLookCard.Current(tile = { LookTileView(looks.tileIcon(look), SwiftlyLookMetric.currentIcon.dp) }, caption = translated("Dein Look"),
-        name = look.name, actionTitle = translated("Ändern"), reserve = false, accessibility = translated("Dein Look: %@", look.name),
-        colors = AppLook.colors, onClick = { openLooksOnHome(app) })
-}
-
-/** **What the support is** (`SupportStatusCard`), supporters only: heart or cup, plan, since when. */
-@Composable
-fun SupportStatusCard(app: SwiftlyApplication) {
-    val support = app.support
-    if (!support.isSupporter) return
-    val plan = app.store.rememberValue(Support.PLAN).orEmpty()
-    val since = support.sinceMillis ?: System.currentTimeMillis()
-    val title = when (plan) {
-        "monthly" -> translated("Monatlich dabei")
-        else -> translated("Unterstützer für immer")
-    }
-    val locale = java.util.Locale.getDefault()
-    fun format(millis: Long, skeleton: String) =
-        java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton), locale).format(java.util.Date(millis))
-    val detail = when (plan) {
-        "monthly" -> {
-            val c = java.util.Calendar.getInstance().apply { timeInMillis = since; add(java.util.Calendar.MONTH, 1) }
-            val price = support.channel.plans.value.firstOrNull { it.plan == "monthly" }?.price.orEmpty()
-            translated("Verlängert sich am %@ für %@. Danke, dass du dabeibleibst.", format(c.timeInMillis, "dMMMM"), price)
-        }
-        else -> translated("Seit %@. Nichts verlängert sich, deine Extras bleiben.", format(since, "dMMMMyyyy"))
-    }
-    SwiftlyPlanCard.Status(title, detail, AppLook.glyph(Glyph.HeartFilled), AppLook.colors)
-}
 
 /** **"Looks" in Darstellung: the look worn, with "Ändern"** (`currentLookRow`), 52 high. */
 @Composable

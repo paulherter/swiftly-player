@@ -17,12 +17,12 @@ fn render(root: &Path) -> Result<(String, usize), String> {
     let package_keys = std::fs::read_to_string(&list)
         .map_err(|e| format!("{}: {e}", list.display()))
         .and_then(|t| codegen::parse_package_keys(&t))?;
-    let keys = translations
-        .table(files::SOURCE_LANG, Group::App)
-        .map_or(0, |t| t.len())
-        + translations
-            .table(files::SOURCE_LANG, Group::Direct)
-            .map_or(0, |t| t.len());
+    let keys = Group::ALL
+        .into_iter()
+        .filter(|g| *g != Group::System)
+        .filter_map(|g| translations.table(files::SOURCE_LANG, g))
+        .map(|t| t.len())
+        .sum();
     Ok((codegen::generate_files(&translations, &package_keys), keys))
 }
 

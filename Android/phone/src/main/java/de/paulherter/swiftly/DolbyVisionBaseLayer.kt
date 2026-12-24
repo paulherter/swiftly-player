@@ -10,6 +10,7 @@ import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.ForwardingExtractor
+import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
 
 /**
@@ -27,13 +28,20 @@ class DolbyVisionBaseLayerExtractors(private val off: () -> Boolean, private val
     override fun createExtractors(): Array<Extractor> = wrap(delegate.createExtractors())
 
     override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> =
-        wrap(delegate.createExtractors(uri, responseHeaders))
+        wrap(delegate.createExtractors(uri, responseHeaders), uri.path?.takeIf { uri.scheme == null || uri.scheme == "file" }?.let { java.io.File(it) })
 
-    private fun wrap(all: Array<Extractor>): Array<Extractor> = Array(all.size) { Base(all[it], off, cues) }
+    private fun wrap(all: Array<Extractor>, stored: java.io.File? = null): Array<Extractor> = Array(all.size) { Base(all[it], off, cues, stored) }
 
-    private class Base(private val inner: Extractor, private val off: () -> Boolean, private val cues: SubtitleCueTable?) : ForwardingExtractor(inner) {
+    /** [stored]: the file on this device, `null` for anything from the network. */
+    private class Base(private val inner: Extractor, private val off: () -> Boolean, private val cues: SubtitleCueTable?,
+                       private val stored: java.io.File?) : ForwardingExtractor(inner) {
         override fun init(output: ExtractorOutput) {
             inner.init(object : ExtractorOutput by output {
+                // A download the server converted has no seek table: jumps and the resume point went back to the start (#92).
+                override fun seekMap(seekMap: SeekMap) = output.seekMap(
+                    if (seekMap.isSeekable || stored == null) seekMap
+                    else MatroskaIndex.read(stored)?.let { MatroskaIndex.Seeks(it, seekMap.durationUs) } ?: seekMap)
+
                 override fun track(id: Int, type: Int): TrackOutput {
                     val real = output.track(id, type)
                     // Text arrives here already parsed (`application/x-media3-cues`), one sample per cue with its real time.

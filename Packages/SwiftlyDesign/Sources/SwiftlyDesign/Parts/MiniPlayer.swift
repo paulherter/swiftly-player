@@ -90,7 +90,7 @@ extension EnvironmentValues {
 /// Values the mini player needs that no design token names as a type step.
 public enum SwiftlyMiniTheme {
     /// Side margin of the capsule: the page's own (`space.page`), so it is exactly as wide as the content, the tabs and
-    /// the floating search field („auf die exakte Size wie die Suchleiste“).
+    /// the floating search field.
     public static let side: CGFloat = SwiftlyTokens.Spacing.page
     /// iPad: the capsule is this wide at most, centred; the phone's capsule takes the width its caller gives.
     public static let padWidth: CGFloat = 420

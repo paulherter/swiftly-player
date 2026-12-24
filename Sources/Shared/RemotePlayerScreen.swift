@@ -66,7 +66,7 @@ struct RemotePlayerScreen: View {
                         footer(now)
                         transport(now)
                         Button { continueHere() } label: {
-                            Label(String(localized: "Hier weiterschauen"), systemImage: "tv")
+                            Label(String(localized: "Hier weiterschauen"), icon: "tv")
                         }
                         .buttonStyle(.primary(loading: false))
                         .accessibilityIdentifier("remote-continue-here")
@@ -245,7 +245,7 @@ struct RemotePlayerScreen: View {
             Button {
                 continueHere()
             } label: {
-                Label(String(localized: "Hier weiterschauen"), systemImage: "iphone")
+                Label(String(localized: "Hier weiterschauen"), icon: "iphone")
             }
             .buttonStyle(.primary(loading: false))
             .accessibilityIdentifier("remote-continue-here")

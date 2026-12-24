@@ -121,8 +121,8 @@ extension View {
 
 extension View {
     /// The page's colour behind the header picture stretches with it on the pull down: its top stays at the screen's top
-    /// while its bottom follows the finger, so no strip of plain ground opens above it (iPad title page: „was
-    /// aber nicht sich mitskaliert, ist die Hintergrundfarbe oben … Die Farbe ist oben fest, genauso wie das Bild oben“).
+    /// while its bottom follows the finger, so no strip of plain ground opens above it (iPad title page: the colour above stays
+    /// fixed at the top, like the picture).
     /// Same frame and pass as `swiftlyHeroParallax`, without the parallax and the cut.
     public func swiftlyBackdropStretch(in space: String) -> some View {
         visualEffect { colour, status in

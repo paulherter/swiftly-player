@@ -9,7 +9,7 @@ use swiftly_desktop::live_downloads::{SeasonRead, SeasonSource};
 use swiftly_desktop::series_screen::SeriesScreen;
 use swiftly_layout::Size;
 use swiftly_model::Item;
-use swiftly_ui::{Cx, Dir, Env, Idiom, NavKey};
+use swiftly_ui::{Cx, Env, Idiom};
 
 fn mac() -> Env {
     Env::new(Size::new(1280.0, 800.0), 2.0, Idiom::Desktop)
@@ -91,18 +91,11 @@ fn the_series_page_asks_for_the_season_sheet() {
         let _ = s.frame(now);
     }
     assert_eq!(s.take_download(), None, "nothing asked yet");
-    let f = s.frame_of("more").expect("the more button");
+    let f = s.frame_of("download").expect("the Laden field of the row");
     let (x, y) = (f[0] + f[2] / 2.0, f[1] + f[3] / 2.0);
     s.touch_down(x, y, now);
     s.touch_up(x, y, now + 40.0);
     let _ = s.frame(now + 60.0);
-    assert!(s.menu_open(), "the more menu is open");
-    // The rows are the core's entries (`more_menu`), "Laden" follows them.
-    let rows = s.vm().more_menu().len() + 1;
-    for i in 0..rows {
-        s.nav_key(NavKey::Arrow(Dir::Down), true, now + 100.0 + i as f64);
-    }
-    s.nav_key(NavKey::Enter, true, now + 140.0 + rows as f64);
     let asked = s.take_download().expect("Laden emits the request");
     assert!(asked.is_some(), "with the rect of the button it came from");
     assert_eq!(s.take_download(), None, "once");
@@ -125,6 +118,8 @@ fn the_live_read_feeds_the_season_sheet() {
     // Pick the whole series: eight episodes go to the list.
     d.press("sel.all");
     d.press("sel.go");
+    assert!(d.vm().entries().is_empty(), "the download sheet asks first");
+    d.press("load.go");
     assert_eq!(d.vm().entries().len(), 8);
 }
 
@@ -142,6 +137,8 @@ fn a_failed_season_ends_the_read_and_can_be_retried() {
     assert!(read.is_none() && d.load_open());
     d.press("sel.all");
     d.press("sel.go");
+    assert!(d.vm().entries().is_empty(), "the download sheet asks first");
+    d.press("load.go");
     assert_eq!(
         d.vm().entries().len(),
         6,

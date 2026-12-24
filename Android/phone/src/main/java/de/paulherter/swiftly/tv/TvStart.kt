@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -56,7 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import coil3.compose.AsyncImage
+import de.paulherter.swiftly.ServerPicture
 import de.paulherter.swiftly.*
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
@@ -69,7 +70,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 /**
  * Mirrors iOS `Backdrop` / `BackdropsFade`: the landscape backdrop at the top right, fading out
@@ -87,7 +87,10 @@ import org.json.JSONObject
  * calls with `DstIn` instead of SwiftUI's two `.mask` calls. Same anchors as on iOS.
  */
 @Composable
-fun Backdrop(image: String?, modifier: Modifier = Modifier, duration: Int = 400) {
+fun Backdrop(image: String?, modifier: Modifier = Modifier, duration: Int = 400,
+             /** The tile's picture (its memory key): it stands in until the wide one is there (tvOS `Backdrop.stand`). */
+             stand: String? = null) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     Crossfade(image, animationSpec = tween(duration, easing = TvSpec.easeInOutCurve), label = "kulisse", modifier = modifier.size(590.dp, 350.dp)) { url ->
         Box(Modifier.fillMaxSize()
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
@@ -118,7 +121,11 @@ fun Backdrop(image: String?, modifier: Modifier = Modifier, duration: Int = 400)
                         1.00f to Color.White.copy(alpha = 0.00f),
                     ), blendMode = BlendMode.DstIn)
                 }) {
-            AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            val model = remember(url, stand) {
+                if (stand == null || url == null) url
+                else coil3.request.ImageRequest.Builder(context).data(url).placeholderMemoryCacheKey(HeldPicture.memoryName(stand)).build()
+            }
+            ServerPicture(model = model, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
     }
 }
@@ -134,6 +141,8 @@ object TvScrollingBackdrop {
 
     @Composable
     fun claim() {
+        // A page on its way out gives the fixed picture back at once, so the page below has its own from the first frame.
+        if (LocalPageLeaving.current) return
         DisposableEffect(Unit) {
             holders++; claimed = true
             onDispose { holders--; claimed = holders > 0 }
@@ -241,12 +250,23 @@ class TvSections internal constructor(val scroll: ScrollState, private val run: 
     private val situations = HashMap<String, LayoutCoordinates>()
     private var active: String? = null
 
-    internal fun status(key: String, c: LayoutCoordinates) { situations[key] = c }
+    private val heights = HashMap<String, Int>()
+
+    internal fun status(key: String, c: LayoutCoordinates, art: TvSectionKind) {
+        situations[key] = c
+        val before = heights.put(key, c.size.height)
+        // A section that grows under the focus (the episodes give way to "Server ist abgetaucht" with its button) is cleared again.
+        if (art == TvSectionKind.NearHeader && active == key && before != null && c.size.height > before) settle(key, art)
+    }
     internal fun leave(key: String) { if (active == key) active = null }
 
     internal fun enter(key: String, art: TvSectionKind) {
         if (active == key) return
         active = key
+        settle(key, art)
+    }
+
+    private fun settle(key: String, art: TvSectionKind) {
         val target = if (art == TvSectionKind.Header) 0f else {
             val c = situations[key] ?: return
             val i = content ?: return
@@ -282,8 +302,14 @@ fun TvSectionPage(content: @Composable ColumnScope.(TvSections) -> Unit) {
 
 /** Reports position and focus entry of a section to `TvSections`. */
 fun Modifier.tvSection(sections: TvSections, key: String, art: TvSectionKind = TvSectionKind.Flush): Modifier =
-    this.onGloballyPositioned { sections.status(key, it) }
+    this.onGloballyPositioned { sections.status(key, it, art) }
         .onFocusChanged { if (it.hasFocus) sections.enter(key, art) else sections.leave(key) }
+
+/** The poster as the head's picture, for a title with nothing landscape: asked for at the head's height, not the tile's (blurred when enlarged). */
+internal fun headPicture(poster: String?): String? = poster?.replace(Regex("([?&]maxHeight=)\\d+"), "$11200")
+
+/** The head's picture of a tile: the model's wide one, else the tile's own wide one, else its poster. */
+internal fun headAddress(wide: String?, tile: Tile): String? = wide ?: tile.landscape ?: headPicture(tile.poster)
 
 /**
  * The facts line of the home header (tvOS `HeaderInfo.factsWords`): a film or series reads the core's line of its own page;
@@ -315,15 +341,20 @@ private val EPISODE_CODE_PART = Regex("^\\p{L}{1,3}\\s?\\d+$")
 fun HeaderInfo(title: String, secondLine: String?, detailsRow: String?, rating: Double?,
                  sharing: String?, description: String?, modifier: Modifier = Modifier,
                  logo: String? = null,
-                 /** Start keeps two lines for the description; a title page lets it take its own height (tvOS `part: .description`). */
-                 descriptionReserved: Boolean = true, closing: @Composable () -> Unit = {}) {
+                 /** Start keeps two lines for the description and one for the title; a title page lets the description take its own height
+                  *  and a long name a second line (tvOS `part: .description`, `TitleMark(slot: .wrapping)`). */
+                 descriptionReserved: Boolean = true,
+                 /** Whether the two lines cut the description; the "..." menu then offers the whole text. */
+                 onDescriptionCut: (Boolean) -> Unit = {}, closing: @Composable () -> Unit = {}) {
     Column(modifier.width(TvTheme.detailWidth)) {
         // With 'title as logo' (Settings, Appearance) the logo goes here. The slot keeps its 31 dp (62 pt);
         // a taller logo grows upwards into the free space and pushes nothing below.
-        Box(Modifier.height(TvTheme.titleSlot).wrapContentHeight(Alignment.Bottom, unbounded = true)) {
+        val grows = !descriptionReserved && logo == null
+        Box((if (grows) Modifier.heightIn(min = TvTheme.titleSlot) else Modifier.height(TvTheme.titleSlot))
+                .wrapContentHeight(Alignment.Bottom, unbounded = true)) {
             TitleMark(title, logo, row = 28.dp) {
-                Text(title, style = TvTheme.infoTitle, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                     modifier = Modifier.height(TvTheme.titleSlot))
+                Text(title, style = TvTheme.infoTitle, color = Theme.fontText, maxLines = if (descriptionReserved) 1 else 2, overflow = TextOverflow.Ellipsis,
+                     modifier = Modifier.heightIn(min = TvTheme.titleSlot))
             }
         }
         secondLine?.let {
@@ -350,9 +381,9 @@ fun HeaderInfo(title: String, secondLine: String?, detailsRow: String?, rating: 
             closing()
         }
         }
-        // Two lines always (design body 30/400, line height 1.45), fontQuiet; mt 22 without, 20 with an episode title.
-        Text(description.orEmpty(), style = TvTheme.body, color = Theme.fontQuiet,
-             maxLines = 2, overflow = TextOverflow.Ellipsis,
+        // Two lines always (design body 30/400, line height 1.45), white as on tvOS; mt 22 without, 20 with an episode title.
+        Text(description.orEmpty(), style = TvTheme.flowText, color = Theme.fontText,
+             maxLines = 2, overflow = TextOverflow.Ellipsis, onTextLayout = { onDescriptionCut(it.multiParagraph.didExceedMaxLines) },
              modifier = Modifier.padding(top = if (secondLine == null) 17.dp else 10.dp)
                  .then(if (descriptionReserved) Modifier.height(TvTheme.descriptionHeight(2))
                        // Own height; no text at all is no height (an empty tvOS `Text` is zero high, the padding above stays).
@@ -379,14 +410,41 @@ fun TvRemainingTimeMark(remainingTime: String?, watched: Boolean) {
     }
 }
 
+/** What an episode's header takes from its series: stars, age rating, logo and, when the episode has no text of its own, the description. */
+internal data class TvSeriesFacts(val rating: Double?, val sharing: String?, val logo: String?, val description: String?)
+
+/** The same from the core's facts of the series (tvOS `HomePageModel.seriesFacts(for:)`), until the series itself is loaded. */
+internal fun seriesFactsOf(d: de.paulherter.swiftly.rustcore.TileDetails?, logo: (String, String?) -> String?): TvSeriesFacts? =
+    d?.let { TvSeriesFacts(it.communityRating, it.ageRating?.takeIf(String::isNotBlank), logo(it.id, it.logoImageTag), it.overview?.takeIf(String::isNotBlank)) }
+
 /**
- * Reads whether no single request got through (`HomeResponse.disrupted` from
- * `Kern.home`). Separate from `railsRead` (`StartPage.kt`, phone file): the phone home
- * shows a plain error text inline, the TV a full empty state like tvOS. That is a display
- * difference, not a facade one, so a second small read is enough instead of changing another
- * file.
+ * The header zone's facts per title: what the core kept from before stands in the first frame, the server's answer replaces it
+ * (tvOS `HomePageModel.headerDetails`). A kept title is still asked for: only [answered] ones are not.
  */
-private fun disturbedRead(json: String): Boolean = JSONObject(json).optBoolean("gestoert", false)
+internal data class TvHeaderDetails(val shown: Map<String, de.paulherter.swiftly.rustcore.TileDetails> = emptyMap(), val answered: Set<String> = emptySet()) {
+    fun withKept(kept: Map<String, de.paulherter.swiftly.rustcore.TileDetails>) = copy(shown = kept + shown)
+    fun toAsk(ids: List<String>) = ids.filter { it !in answered }
+    fun withAnswer(fresh: Map<String, de.paulherter.swiftly.rustcore.TileDetails>) = TvHeaderDetails(shown + fresh, answered + fresh.keys)
+}
+
+/** One tile a row has on screen: its place in the row, its left edge from the first tile's resting place, its width. */
+internal class TvRowTile(val index: Int, val offset: Int, val size: Int)
+
+/**
+ * **Where Up and Down land in a Start row** (tvOS `HomeView`, `frontmostMark`): the tile at the row's front, not the one under the tile just
+ * left. The front is the first tile that stands whole from the page edge on; a row caught between two tiles takes the first it shows.
+ */
+internal fun tvFrontTile(seen: List<TvRowTile>, end: Int): Int? =
+    (seen.firstOrNull { it.offset >= -1 && it.offset + it.size <= end } ?: seen.firstOrNull())?.index
+
+/** The rows of the TV's Start page: the same calculation as on the phone, the iPhone and the Apple TV (`HomeVm`). */
+internal suspend fun tvHomeRows(core: de.paulherter.swiftly.rustcore.Core, account: de.paulherter.swiftly.rustcore.AccountRef,
+                                wish: de.paulherter.swiftly.HomeVmFeed.Wish): de.paulherter.swiftly.HomeVmFeed.Answer =
+    de.paulherter.swiftly.HomeVmFeed.load(core, account, wish)
+
+/** The tile with what only the header zone reads (tvOS `Item.withHeaderFacts`); unchanged until the core's answer is there. */
+private fun Tile.withHeader(d: de.paulherter.swiftly.rustcore.TileDetails?): Tile =
+    if (d == null) this else copy(rating = d.communityRating, sharing = d.ageRating, description = d.overview)
 
 /**
  * Mirrors tvOS `HomeView`: a fixed header zone with the rows below. The header zone shows what
@@ -414,25 +472,23 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
     var lastAtTitle by rememberSaveable { mutableStateOf<String?>(null) }
     var focusWant by remember { mutableStateOf<String?>(null) }
 
-    suspend fun load(quiet: Boolean = false) {
+    /** [alone]: the media server's rows without the Seerr block, which has its own state. */
+    suspend fun load(quiet: Boolean = false, alone: Boolean = false) {
         // An account switch in progress does the loading; returning to the page does not (it would fetch the old account).
         if (de.paulherter.swiftly.AccountSwitchTransition.waits && !de.paulherter.swiftly.AccountSwitchTransition.switched) return
         running++
-        run.launch { seerrFlow.load() }
+        if (!alone) run.launch { seerrFlow.load() }
         val key = de.paulherter.swiftly.startKey(e)
         try { runCatching {
-            withContext(Dispatchers.IO) {
-                app.rk.home(e.newAccessDisconnected, e.startRails.toTypedArray(), e.startOut.toTypedArray(),
-                                    app.store.rememberValue("bibliothek-movies").orEmpty(), app.store.rememberValue("bibliothek-tvshows").orEmpty(),
-                                    e.startGenres.toTypedArray(), e.genreChips, e.startLibrariesJson(),
-                                    !e.nextUpRewatching, e.nextUpMaxDays.toLong(), e.continueAndNextUpOneRow).await()
-            }
-        }.onSuccess { json ->
+            // The core's `HomeVm`, the model the Apple TV reads: which rows there are is decided there, for every device alike.
+            tvHomeRows(withContext(Dispatchers.IO) { app.rk.core() }, app.rk.account() ?: throw IllegalStateException("home"),
+                       withContext(Dispatchers.IO) { de.paulherter.swiftly.HomeVmFeed.wish(app) })
+        }.onSuccess { answer ->
             // A reload the core started (`followListsStale`) never takes an answer that says the server is away: the rows stay.
-            if (quiet && de.paulherter.swiftly.homeDisturbed(json)) return@onSuccess
-            val answered = railsRead(json)
+            if (quiet && answer.disturbed) return@onSuccess
+            val answered = answer.rails
             adoptResolvedLibraryNames(e, answered)
-            val why = de.paulherter.swiftly.homeFailure(json)
+            val why = answer.failure
             // **A silent server over rows that are already there**: an answer that says "no answer" has no rows of its own, and
             // taking it blanked the page. The rows stay (as on tvOS) and the notice stands above them.
             val keeps = answered.isEmpty() && de.paulherter.swiftly.homeSilent(why) && !rails.isNullOrEmpty()
@@ -440,9 +496,9 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
             failure = why
             // A reload must not move the user: while a tile holds focus, note where focus goes once the rows are replaced
             // (the same tile, else the one that took its place, else the row above); `TvStartPage` puts it there after layout.
-            if (rowsFocused) focusWant = focusAfterReload(lastAtTitle, rails?.withoutRemoved(app.continueHidden.value), list.withoutRemoved(app.continueHidden.value))
+            if (rowsFocused && !keeps) focusWant = focusAfterReload(lastAtTitle, rails?.withoutRemoved(app.continueHidden.value), list.withoutRemoved(app.continueHidden.value))
             rails = list
-            disrupted = disturbedRead(json)
+            disrupted = answer.disturbed
             if (!disrupted) { app.startLoaded = System.currentTimeMillis(); app.startKey = key } else app.startKey = ""
             // Mirrors `shelfWrite()` in `HomeView.swift`: on every home load, write the same categories
             // for the Watch Next shelf. Off the main thread: the system provider needs several accesses
@@ -458,6 +514,7 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
     }
     // The reloads the core starts by itself (another device, the link back, a delete): the rows patch in quietly.
     LaunchedEffect(Unit) { de.paulherter.swiftly.followListsStale(app, { running > 0 }) { load(quiet = true) } }
+    de.paulherter.swiftly.AsksWhenServerSilent(app, de.paulherter.swiftly.homeSilent(failure)) { load(alone = true) }
     // The player refreshes without delay; the foreground refreshes with a 30 s grace period.
     // Same flow as `StartPage.kt` on the phone. The player is its own activity on the TV too
     // (picture-in-picture, foreground service), not an overlay as on tvOS, so "comes back" here is
@@ -489,28 +546,37 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
     val list = rails?.withoutRemoved(app.continueHidden.value)
     // The core's facts line of every title in the rows, one request once the rows are there (tvOS `factsLines`): the same
     // words as the title's own page, so nothing shifts when it opens. An episode keeps its own code line.
-    var factsLines by remember { mutableStateOf(emptyMap<String, String>()) }
+    var headerDetails by remember { mutableStateOf(TvHeaderDetails()) }
+    val details = headerDetails.shown
     LaunchedEffect(list?.flatMap { r -> r.tiles.map { it.id } }?.distinct()) {
-        val ids = list?.flatMap { r -> r.tiles.filter { it.type != "Episode" }.map { it.id } }?.distinct().orEmpty()
-        val missing = ids.filter { it !in factsLines }
-        if (missing.isNotEmpty()) factsLines = factsLines + de.paulherter.swiftly.HomeVmFeed.factsLines(app, missing)
+        val ids = list?.flatMap { r -> r.tiles.map { it.id } }?.distinct().orEmpty()
+        if (ids.isEmpty()) return@LaunchedEffect
+        if (headerDetails.shown.isEmpty()) headerDetails = headerDetails.withKept(de.paulherter.swiftly.HomeVmFeed.keptDetails(app))
+        val missing = headerDetails.toAsk(ids)
+        if (missing.isNotEmpty()) headerDetails = headerDetails.withAnswer(de.paulherter.swiftly.HomeVmFeed.tileDetails(app, missing))
     }
     // **An episode's header reads its series' stars and age rating** (tvOS `HeaderInfo(series:)`, `HomeView.series(toward:)`): the big title above
     // the line is the series, and so are the facts. The episode's own values were the bug: its age rating is mostly empty and its stars
     // are another number than the series page shows. Loaded once per series after the rows are there (tvOS `SeriesCache.prefetchBundle`),
-    // keyed by the series' name, which is the tile's name for an episode; until one arrives the badges stay out, never the episode's.
-    var seriesFacts by remember { mutableStateOf(emptyMap<String, Pair<Double?, String?>>()) }
+    // keyed by the series' name, which is the tile's name for an episode; until one arrives the core's kept facts of the series stand there
+    // (`seriesFactsOf`), else the badges stay out, never the episode's.
+    var seriesFacts by remember { mutableStateOf(emptyMap<String, TvSeriesFacts>()) }
     LaunchedEffect(list?.flatMap { r -> r.tiles.filter { it.type == "Episode" }.map { it.id } }?.distinct()) {
         val todo = list.orEmpty().flatMap { r -> r.tiles.filter { it.type == "Episode" } }.filter { it.name !in seriesFacts }.distinctBy { it.name }
         todo.chunked(3).forEach { group ->
             val got = coroutineScope {
                 group.map { e -> async(Dispatchers.IO) {
-                    runCatching { seriesRead(app.rk.series(e.id).await()) }.getOrNull()?.let { e.name to (it.rating to it.sharing?.takeIf { w -> w.isNotBlank() }) }
+                    runCatching { seriesRead(app.rk.series(e.id).await()) }.getOrNull()?.let { s ->
+                        e.name to TvSeriesFacts(s.rating, s.sharing?.takeIf { w -> w.isNotBlank() }, s.logo, s.description?.takeIf { w -> w.isNotBlank() })
+                    }
                 } }.awaitAll().filterNotNull()
             }
             if (got.isNotEmpty()) seriesFacts = seriesFacts + got
         }
     }
+    val stands = rails != null && !disrupted
+    LaunchedEffect(stands) { app.homeStands.value = stands }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { app.homeStands.value = false } }
     // **The server does not answer over rows that are already there** (`noticeOverRows` on tvOS): the rows stay and the notice
     // takes the header zone. Without rows, or for a refused sign-in or an unreadable answer, the whole page is the notice.
     val noticeOverRows = disrupted && !de.paulherter.swiftly.AccountSwitchTransition.waits && de.paulherter.swiftly.homeSilent(failure) && !list.isNullOrEmpty()
@@ -522,18 +588,18 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
     // With the restored title, show the matching image immediately; otherwise the backdrop fades in
     // from empty after coming back.
     //
-    // `backdrop`, not `landscape`. `landscape` is the tile image (600 wide); the detail page used a different
-    // URL, so a different image in memory, its own tone, and a pixelated backdrop on home. `backdrop`
-    // is the same URL as `Title.backdrop` / `Series.backdrop` (`Kern.backdrop`, tvOS `backdropsURL`). The
-    // fallbacks only apply to an old core.
-    fun backdropFrom(k: Tile?) = k?.let { it.backdrop ?: it.landscape ?: it.poster }
+    // The core's hero picture, not `landscape`. `landscape` is the tile image; the detail page used a different
+    // URL, so a different image in memory, its own tone, and a pixelated backdrop on home. The hero
+    // is the same URL as `Title.backdrop` / `Series.backdrop` (tvOS `heroURL`).
+    fun backdropFrom(k: Tile?) = k?.let { headAddress(de.paulherter.swiftly.HomeVmFeed.heroImage(it.id), it) }
     var image by remember { mutableStateOf(backdropFrom(current)) }
     LaunchedEffect(shown) { delay(250); image = backdropFrom(shown) }
 
     // Pass along what is already known when opening, see `TvPreOff`. An episode leads to the series
     // page, whose details, rating and description are the series', not the episode's: only name and
     // backdrop there. For a series the target page shows only the year.
-    fun openWithPreOff(k: Tile) {
+    fun openWithPreOff(tile: Tile) {
+        val k = tile.withHeader(details[tile.id])
         val episode = k.type == "Episode"
         val details = when (k.type) {
             "Episode" -> null
@@ -571,7 +637,7 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
     //
     // So `entryTarget` decides from the layout: the remembered tile if fully in view (tvOS:
     // `defaultFocus(lastAtTitle)`), otherwise the frontmost visible tile of the topmost visible
-    // row (tvOS: `frontmostMark`). Genre chips do not count; the tvOS default always points at a
+    // row (tvOS: `frontmostMark`). The tvOS default always points at a
     // tile. Each tile has its own `FocusRequester` so `enter` can redirect exactly there; only tiles
     // present in the layout are reliably attached.
     val askFor = remember { HashMap<String, FocusRequester>() }
@@ -587,11 +653,12 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
             // the edge and should still count.
             y - top + h / 2 >= 0 && y - top < window
         }
+        // By the tile's place, not by the row's key: the requesters are named after the title's id.
         fun wholeVisible(i: Int): List<String> {
             val row = railStates[i]?.layoutInfo ?: return emptyList()
             return row.visibleItemsInfo
                 .filter { it.offset >= row.viewportStartOffset && it.offset + it.size <= row.viewportEndOffset }
-                .mapNotNull { it.key as? String }
+                .mapNotNull { l[i].tiles.getOrNull(it.index)?.id }
         }
         lastAtTitle?.let { m ->
             val i = m.substringBefore('|').toIntOrNull() ?: -1
@@ -612,7 +679,9 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
     // while the error page was up holds the empty list of that time. After a successful "Erneut versuchen" it would look at no
     // rows for ever and focus fell to the top bar; the flip to "not disrupted" starts it afresh with the new rows.
     val rowsReady = list != null && (!disrupted || noticeOverRows)
+    val heldByTab = remember { TvFocusClaim.heldByTab }
     LaunchedEffect(rowsReady, focusLocked) {
+        if (heldByTab) return@LaunchedEffect
         if (list == null || (disrupted && !noticeOverRows) || focusLocked) return@LaunchedEffect
         val target = snapshotFlow { entryTarget() }.first { it != null }
         // The request can come before the tile is attached; ask again for a few frames until a tile of the rows has focus.
@@ -664,8 +733,6 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
     // jitter stays away (see `TvNoVerticalRightsBringIntoView` below).
     LaunchedEffect(focusRail, list) {
         if (list == null) return@LaunchedEffect
-        // On the first row, scroll all the way up so the genre chips are in view again, not just to the
-        // row title, which would leave the chip row just above it.
         // The row flush at the top; all rows are composed and their position is known after the first
         // layout, so no fallback with its own motion (see `listsState`).
         val target = if (focusRail == 0) 0 else snapshotFlow { railsStatus[focusRail]?.first }.first { it != null } ?: 0
@@ -675,8 +742,7 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
         listsState.animateScrollTo(should, tween(railsSwitchDuration, easing = railsSwitchCurve))
     }
 
-    // As on Apple: "nothing loaded" differs from "nothing there". Genre chips are an entry point,
-    // not content, and so do not count.
+    // As on Apple: "nothing loaded" differs from "nothing there".
     val inSwitch = de.paulherter.swiftly.AccountSwitchTransition.waits
     val allEmpty = list != null && list.isEmpty() && !disrupted && !inSwitch
 
@@ -708,7 +774,7 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                     cause = failure, top = 0.dp, retry = retryNow)
             }
             allEmpty -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                TvEmpty(translated("Hier ist noch nichts"), translated("Sobald auf dem Server etwas liegt, taucht es hier auf."), top = 0.dp)
+                TvEmpty(translated("Hier ist noch nichts"), translated("Sobald auf dem Server etwas liegt, taucht es hier auf."), Glyph.PlayRectangle, top = 0.dp)
             }
             else -> {
                 Column(Modifier.fillMaxSize()) {
@@ -722,8 +788,7 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                         // above this zone (see `TvMain.kt`) and does not shift the content; `headerBottom` was left over
                         // from a version that did and put the home title 12 dp lower than the detail page's.
                         //
-                        // Short crossfade (200 ms), not a hard jump: the text still changes immediately with focus
-                        // (no debounce as for the image), just softly.
+                        // The text changes at once with the focus, without a fade (tvOS `HomeView`); only the picture waits and fades.
                         // While the server is silent over the rows, the notice takes the place of the readout: the readout belongs to a
                         // title, the notice to the whole page (tvOS `HomeView`).
                         //
@@ -732,15 +797,23 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                         Crossfade(noticeOverRows, animationSpec = Motion.change(), label = "serverhinweis") { notice ->
                             if (notice) TvDisturbNotice(app, loads = retryBusy || running > 0,
                                 modifier = Modifier.padding(start = TvTheme.edgePage, top = TvTheme.contentTop), retry = retryNow)
-                            else Crossfade(shown, animationSpec = tween(200), label = "kopfauskunft") { k ->
+                            else {
+                                val k = shown?.withHeader(details[shown.id])
                                 if (k != null) {
+                                    val episode = k.type == "Episode"
+                                    val ofSeries = if (episode) seriesFacts[k.name] ?: seriesFactsOf(k.seriesId?.let { details[it] }) { id, tag -> app.rk.logoImage(id, tag) } else null
                                     // tvOS `HeaderInfo(secondLine:)` is declared but never drawn: an episode reads the series
                                     // title, then ONE facts line "S5 · E1 · episode title" with the rating chip behind it.
                                     // The remaining time is not repeated up here, the tile below says it (tvOS: `{ EmptyView() }`).
-                                    HeaderInfo(k.name, null, homeFacts(k, factsLines[k.id]),
-                                                 if (k.type == "Episode") seriesFacts[k.name]?.first else k.rating,
-                                                 if (k.type == "Episode") seriesFacts[k.name]?.second else k.sharing, k.description,
-                                                 Modifier.padding(start = TvTheme.edgePage, top = TvTheme.contentTop))
+                                    HeaderInfo(k.name, null, homeFacts(k, details[k.id]?.detailsLine?.takeIf { it.isNotBlank() }),
+                                                 if (episode) ofSeries?.rating else k.rating,
+                                                 if (episode) ofSeries?.sharing else k.sharing,
+                                                 // An episode without a text of its own reads its series' (tvOS `HeaderInfo`).
+                                                 k.description?.takeIf { it.isNotBlank() } ?: ofSeries?.description,
+                                                 Modifier.padding(start = TvTheme.edgePage, top = TvTheme.contentTop),
+                                                 // The logo as on the title's own page; an episode shows its series' one.
+                                                 logo = if (!e.titleAsLogo) null else if (episode) ofSeries?.logo
+                                                        else app.rk.logoImage(k.id, details[k.id]?.logoImageTag))
                                 }
                             }
                         }
@@ -764,15 +837,6 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                             // the first row sits right under it and the next row starts exactly at the fold, so nothing of it
                             // shows until focus scrolls down. Before the window is measured the rows keep their own height.
                             val page = if (window > 0) Modifier.height(with(LocalDensity.current) { window.toDp() }) else Modifier
-                            if (e.genreChips && e.startGenres.isNotEmpty()) key("genres") {
-                                CompositionLocalProvider(LocalBringIntoViewSpec provides TvRailsBringIntoView) {
-                                    LazyRow(modifier = page, contentPadding = PaddingValues(horizontal = TvTheme.edgePage, vertical = TvTheme.railsPadding),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)) { // token-lint: allow genre chip gap, as before; the line only moved when the notice code was added above it
-                                        // With a key like every other row; `distinct` because a duplicate key throws.
-                                        items(e.startGenres.distinct(), key = { it }) { g -> TvChip(g, false) { open(Destination(g, g, "Genre")) } }
-                                    }
-                                }
-                            }
                             // No "Läuft gerade" on the TV's Start: Live TV is its own tab (tvOS `HomeView`).
                             // Nothing until the rows are there (tvOS `HomeView`): no placeholder tiles, the rows fade in when they come.
                             val switches = de.paulherter.swiftly.AccountSwitchTransition.waits
@@ -793,8 +857,17 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                         railStates[i] = row
                                         onDispose { if (railStates[i] === row) railStates.remove(i) }
                                     }
-                                    CompositionLocalProvider(LocalBringIntoViewSpec provides TvRailsBringIntoView) {
-                                        LazyRow(state = row, contentPadding = PaddingValues(horizontal = TvTheme.edgePage, vertical = TvTheme.railsPadding),
+                                    // A row moves only when the focused tile is not whole (tvOS), never to the 30 % pivot.
+                                    CompositionLocalProvider(LocalBringIntoViewSpec provides TvStaticRail) {
+                                        LazyRow(state = row, modifier = Modifier.focusProperties {
+                                                    // Only a press of Up or Down: a requested focus (coming back, a reload) names its own tile.
+                                                    enter = { way ->
+                                                        val at = if (way != FocusDirection.Up && way != FocusDirection.Down) null
+                                                                 else tvFrontTile(row.layoutInfo.visibleItemsInfo.map { TvRowTile(it.index, it.offset, it.size) },
+                                                                                  row.layoutInfo.viewportEndOffset)
+                                                        at?.let { r.tiles.getOrNull(it) }?.let { petition("$i|${it.id}") } ?: FocusRequester.Default
+                                                    }
+                                                }.focusGroup(), contentPadding = PaddingValues(horizontal = TvTheme.edgePage, vertical = TvTheme.railsPadding),
                                                 horizontalArrangement = Arrangement.spacedBy(TvTheme.tileSpacing)) {
                                             itemsIndexed(r.tiles, key = { _, k -> k.rowKey }) { _, k ->
                                                 // "Continue watching" shows the time left: "S2 · E5 · 12 min left".
@@ -808,12 +881,17 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                                          // Menu key or long OK: the same tile menu as on the phone.
                                                          lengthy = {
                                                              de.paulherter.swiftly.tileMenuPanel(app, de.paulherter.swiftly.TileMenuRequest(
-                                                                 k.id, k.name, k.type, null, r.landscape, k.detailsRow, continueWatching = r.landscape, resumeSeconds = k.positionSeconds)) { z ->
+                                                                 k.id, k.name, k.type, null, r.landscape, k.detailsRow, continueWatching = r.landscape, resumeSeconds = k.positionSeconds, runtimeSeconds = k.runtimeSeconds,
+                                                                 watchKnown = true, watched = k.watched)) { z ->
                                                                  if (z.id == k.id) openWithPreOff(k) else open(z)
                                                              }
                                                          }) {
                                                     // "Continue watching" plays directly, as on tvOS.
-                                                    if (KernRules.tileTarget(r.key, k.type) == RuleTileTarget.PLAY) run.launch { if (!de.paulherter.swiftly.continueWatchingAsking(app, k.id)) openWithPreOff(k) }
+                                                    if (KernRules.tileTarget(r.key, k.type) == RuleTileTarget.PLAY) run.launch {
+                                                        // Without a file it says so and stays (tvOS `HomeView.start`), it does not open the page instead.
+                                                        if (!de.paulherter.swiftly.continueWatchingAsking(app, k.id))
+                                                            app.message.value = translated("Der Server hat keine Datei zu diesem Titel.")
+                                                    }
                                                     else openWithPreOff(k)
                                                 }
                                             }

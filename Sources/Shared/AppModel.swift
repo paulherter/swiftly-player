@@ -2,14 +2,20 @@ import Foundation
 import OSLog
 import JellyfinKit
 import enum SwiftlyCore.Trouble
+import func SwiftlyCore.refusalSentenceIn
 import enum SwiftlyCore.PendingProgress
 import enum SwiftlyCore.HomeRowOrder
+import func SwiftlyCore.applyStoredSettings
 import func SwiftlyCore.automaticSubtitlesDefault
 import func SwiftlyCore.maxBitrate
 import func SwiftlyCore.serverAuthorization
-import func SwiftlyCore.settingsSyncProfileSlots
+import func SwiftlyCore.settingsSyncSlotKeys
+import func SwiftlyCore.settingsSyncInheritGroups
+import func SwiftlyCore.settingsSyncInheritPlan
+import struct SwiftlyCore.SlotAccount
 import struct SwiftlyCore.HomeLibraryChoice
 import class SwiftlyCore.PlayReporter
+import class SwiftlyCore.UserDefaultsSettingsStore
 import struct SwiftlyCore.AccountRef
 import struct SwiftlyCore.EpisodeOrderEntry
 import func SwiftlyCore.nextEpisodeAfter
@@ -49,6 +55,11 @@ final class AppModel {
     }
 
     var phase: Phase = .disconnected
+    /// Whether the stored accounts could be read. While they could not, nobody is signed out: the app waits and reads again
+    /// (`AccountsUnreadableGate`) instead of showing the first-start page.
+    enum AccountsRead { case read, waiting, failed }
+    private(set) var accountsRead: AccountsRead = .read
+    @ObservationIgnored private var accountsReading: Task<Void, Never>?
     var errorMessage: String?
     /// The core's `InsecureServer` question while it waits for the answer.
     var insecureAsk: InsecureAsk?
@@ -114,6 +125,7 @@ final class AppModel {
     /// The default look is stored as "not set" (what the core's reset leaves), so adopting a reset never writes it back.
     var subtitleLook: SubtitleLook {
         didSet {
+            guard !readingProfile else { return }
             if subtitleLook.isStandard { UserDefaults.standard.removeObject(forKey: "utAussehen") }
             else { remember(subtitleLook.encoded(), "utAussehen") }
         }
@@ -225,8 +237,15 @@ final class AppModel {
         if list != librariesOff { librariesOff = list }
     }
 
+    /// A server sends a mixed library without a collection type at all (F-277). The core knows it as `mixed`; an empty kind
+    /// is a type it does not know, and the library had no switch.
+    nonisolated static func libraryKind(_ view: Item) -> String {
+        guard let type = view.collectionType, !type.isEmpty else { return "mixed" }
+        return type.lowercased()
+    }
+
     private static func eligible(_ view: Item) -> Bool {
-        ["movies", "tvshows", "mixed"].contains(view.collectionType?.lowercased() ?? "")
+        ["movies", "tvshows", "mixed"].contains(libraryKind(view))
     }
 
     /// The off list that counts. The rule (an off list that covers every library reads as "all on") lives in the
@@ -243,11 +262,10 @@ final class AppModel {
         var hidden: Set<Region> = []
         let on = views.filter { Self.eligible($0) && libraryIsOn($0.id) }
         guard !views.isEmpty, !on.isEmpty else { return hidden }
-        func has(_ art: String) -> Bool { on.contains { $0.collectionType?.lowercased() == art || $0.collectionType?.lowercased() == "mixed" } }
-        let known = views.contains { $0.collectionType?.lowercased() == "movies" || $0.collectionType?.lowercased() == "mixed" }
-        let knownShows = views.contains { $0.collectionType?.lowercased() == "tvshows" || $0.collectionType?.lowercased() == "mixed" }
-        if known, !has("movies") { hidden.insert(.movies) }
-        if knownShows, !has("tvshows") { hidden.insert(.seriesList) }
+        func has(_ art: String, in list: [Item]) -> Bool { list.contains { [art, "mixed"].contains(Self.libraryKind($0)) } }
+        let known = has("movies", in: views), knownShows = has("tvshows", in: views)
+        if known, !has("movies", in: on) { hidden.insert(.movies) }
+        if knownShows, !has("tvshows", in: on) { hidden.insert(.seriesList) }
         return hidden
     }
     /// **Libraries and collections as home page rows of their own**, in the chosen
@@ -273,9 +291,21 @@ final class AppModel {
             libraries: startLibraries.map { HomeLibraryChoice(id: $0.id, name: $0.name, collection: $0.collection) },
             seerr: seerr.connected, live: liveTvOn)
     }
+    /// Whether a settings page has a name for this row: the store keeps only the ids of the chosen libraries, so one that
+    /// Home has not resolved (or that is gone from the server) is not listed. The choice and its place stay stored.
+    func rowNamed(_ id: String) -> Bool {
+        guard let library = HomeRowOrder.library(of: id) else { return true }
+        return startLibraries.contains { $0.id == library && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
     /// A drag in the combined list: stores the order and keeps the fixed rows' own list (`startReihen`) in step.
-    func moveRows(from source: IndexSet, to destination: Int) {
-        storeOrder(HomeRowOrder.moved(rowOrder, from: source, to: destination))
+    /// The places are those of the rows in `shown`; a row that is not listed right now keeps its place.
+    func moveRows(from source: IndexSet, to destination: Int, among shown: [String]) {
+        let all = rowOrder
+        let from = IndexSet(source.compactMap { shown.indices.contains($0) ? all.firstIndex(of: shown[$0]) : nil })
+        let to = shown.indices.contains(destination) ? all.firstIndex(of: shown[destination])
+            : shown.last.flatMap { all.firstIndex(of: $0) }.map { $0 + 1 }
+        guard let to, !from.isEmpty else { return }
+        storeOrder(HomeRowOrder.moved(all, from: from, to: to))
     }
     /// A drop of one row onto another in the combined list.
     func dropRow(_ row: String, onto target: String) {
@@ -375,20 +405,82 @@ final class AppModel {
     func scopeProfileSlots() {
         guard let session else { return }
         let store = UserDefaults.standard
+        var moved = false
+        inheritProfileSlots(session, store)
         // Two groups: the device-wide profile settings (empty suffix) and the server's own.
         for suffix in (serverKey.isEmpty ? [""] : ["", serverKey]) {
-            let ownerKey = "profileSlotsOwner" + suffix
-            let plan = settingsSyncProfileSlots(suffix: suffix, storedOwner: store.string(forKey: ownerKey),
-                                                account: session.accountKey)
+            let keys = settingsSyncSlotKeys(suffix: suffix, account: session.accountKey)
+            let plan = settingsSyncProfileSlots(suffix: suffix, storedOwner: store.string(forKey: keys.owner),
+                                                account: session.accountKey, kept: store.object(forKey: keys.kept) != nil,
+                                                begun: store.object(forKey: keys.begun) != nil)
+            for copy in plan.copies {
+                if let value = store.object(forKey: copy.from) { store.set(value, forKey: copy.to) }
+            }
             for move in plan.moves {
                 if let value = store.object(forKey: move.from) {
                     store.set(value, forKey: move.to)
                     store.removeObject(forKey: move.from)
+                } else if let value = move.otherwise.flatMap({ store.object(forKey: $0) }) {
+                    store.set(value, forKey: move.to)
                 } else {
                     store.removeObject(forKey: move.to)
                 }
             }
-            if let owner = plan.owner { store.set(owner, forKey: ownerKey) }
+            if let owner = plan.owner { store.set(owner, forKey: keys.owner) }
+            for mark in plan.marks { store.set("1", forKey: mark) }
+            if suffix.isEmpty, !plan.moves.isEmpty { moved = true }
+        }
+        if moved { readProfileValues() }
+        loadCoreSwitches()
+    }
+
+    /// The switches the core keeps itself (delete lock, empty series, missing episodes, episode pictures in lists) are the ones of
+    /// the profile in front. The settings page hands them over too, but only once it has been opened (F-411).
+    func loadCoreSwitches() { applyStoredSettings(store: UserDefaultsSettingsStore()) }
+
+    /// The profile settings this model holds, read again after the stored ones changed hands. They stayed those of the profile
+    /// before, and one touch of a setting that is stored whole (the subtitle look, the Home rows) wrote them into the next
+    /// profile's (F-405). Only read: what the profile never set stays unset.
+    private func readProfileValues() {
+        let store = UserDefaults.standard
+        readingProfile = true
+        defer { readingProfile = false }
+        progressOnTiles = store.object(forKey: "fortschritt") as? Bool ?? true
+        collectionsLandscape = store.object(forKey: "sammlungenQuer") as? Bool ?? false
+        watchlistShown = store.object(forKey: "merklisteAn") as? Bool ?? true
+        alphabetShown = store.object(forKey: "alphabetAn") as? Bool ?? true
+        watchersShown = store.object(forKey: "gesehenVonAn") as? Bool ?? true
+        audioLanguage = store.string(forKey: "tonSprache") ?? ""
+        subtitleLanguage = store.string(forKey: "utSprache") ?? ""
+        // After the language, which switches it on by itself.
+        subtitleAutomatic = store.object(forKey: "utAuto") as? Bool ?? automaticSubtitlesDefault()
+        subtitleLook = SubtitleLook.read(store.data(forKey: "utAussehen"))
+        nextAutomaticSelected = store.object(forKey: "naechsteAuto") as? Bool
+        newAccessDisconnected = store.object(forKey: "neuGetrennt") as? Bool ?? true
+        startRails = StartRailsEpisode.applicable(stored: store.stringArray(forKey: "startReihen") ?? [])
+        startOut = Set((store.stringArray(forKey: "startAus") ?? []).compactMap(StartRail.init(rawValue:)))
+        genreChips = store.object(forKey: "genreChips") as? Bool ?? false
+        startGenres = store.stringArray(forKey: "startGenres") ?? []
+        backSeconds = store.object(forKey: "zurueckSek") as? Int ?? 10
+        forwardSeconds = store.object(forKey: "vorSek") as? Int ?? 10
+    }
+    /// While stored values are only read into the model, their `didSet` writes nothing back.
+    @ObservationIgnored private var readingProfile = false
+
+    /// The first start after an update from 1.1.0 or older: every signed-in profile keeps what applied to the whole device
+    /// until then (F-395). Once per group; a value a profile holds already stays, and a profile added later inherits nothing.
+    private func inheritProfileSlots(_ session: Session, _ store: UserDefaults) {
+        let known = accounts.map { SlotAccount(key: $0.accountKey, suffix: $0.serverSuffix) }
+        for group in settingsSyncInheritGroups(active: session.accountKey, accounts: known) {
+            let keys = settingsSyncSlotKeys(suffix: group.suffix, account: session.accountKey)
+            guard store.object(forKey: keys.kept) == nil else { continue }
+            let plan = settingsSyncInheritPlan(suffix: group.suffix, storedOwner: store.string(forKey: keys.owner),
+                                               accounts: group.accounts)
+            for copy in plan.copies where store.object(forKey: copy.to) == nil {
+                if let value = store.object(forKey: copy.from) { store.set(value, forKey: copy.to) }
+            }
+            if let owner = plan.owner { store.set(owner, forKey: keys.owner) }
+            for mark in plan.marks { store.set("1", forKey: mark) }
         }
     }
 
@@ -400,12 +492,15 @@ final class AppModel {
             ?? store.object(forKey: "immerDirectPlay") as? Bool ?? true
         bitratesLimit = store.object(forKey: "bitratenGrenze" + k) as? Int
             ?? store.integer(forKey: "bitratenGrenze")
+        readingProfile = true
         startLibraries = StartLibraries.read(store.data(forKey: "startBibliotheken" + k))
         startOrder = store.stringArray(forKey: "startReihenfolge" + k) ?? []
+        readingProfile = false
         refreshLibrariesOff()
     }
 
     private func remember(_ value: Any, _ name: String) {
+        guard !readingProfile else { return }
         UserDefaults.standard.set(value, forKey: name)
     }
 
@@ -691,16 +786,44 @@ final class AppModel {
     /// Keeps the settings equal across devices through the account's display preferences.
     let settingsSync = SettingsSyncRun()
     /// The last answer for this account, set the moment the session is known: the tab bar shows Live TV (or Downloads)
-    /// from its first frame instead of switching once the server has answered.
+    /// from its first frame instead of switching once the server has answered. An account that has never been asked starts
+    /// without: what the account before may see is not its own.
     func recallLiveTv() {
-        guard let session, let known = UserDefaults.standard.object(forKey: Self.liveTvKey(session)) as? Bool else { return }
+        guard let session else { return }
+        let known = UserDefaults.standard.object(forKey: Self.liveTvKey(session)) as? Bool ?? false
         liveTvOffered = known
         liveTvOn = known && (UserDefaults.standard.object(forKey: "liveAktiv") as? Bool ?? true)
     }
 
-    static func liveTvKey(_ session: Session) -> String { "liveTvAngeboten." + session.accountKey }
+    /// The server's answer is kept for the account it is about and shows only while that account is still in use: a slow
+    /// answer for the account before must not decide for the one after it.
+    func noteLiveTv(_ offered: Bool, of asked: Session) {
+        UserDefaults.standard.set(offered, forKey: Self.liveTvKey(asked))
+        guard session?.accountKey == asked.accountKey else { return }
+        liveTvOffered = offered
+        liveTvOn = offered && (UserDefaults.standard.object(forKey: "liveAktiv") as? Bool ?? true)
+    }
 
-    private(set) var session: Session? { didSet { if session?.serverURL != oldValue?.serverURL || session?.accountKey != oldValue?.accountKey { playbackLoad(); recallLiveTv() } } }
+    static func liveTvKey(_ session: Session) -> String { liveTvKey(session.accountKey) }
+    private static func liveTvKey(_ account: String) -> String { "liveTvAngeboten." + account }
+
+    /// ``liveTvOn`` for the bar: while another account arrives, what is known of that one (`LiveTvTab`).
+    var liveTvInBar: Bool {
+        LiveTvTab.shows(active: liveTvOn, account: session?.accountKey, arriving: AccountSwitchTransition.shared.transition?.account) {
+            UserDefaults.standard.bool(forKey: Self.liveTvKey($0)) && (UserDefaults.standard.object(forKey: "liveAktiv") as? Bool ?? true)
+        }
+    }
+
+    private(set) var session: Session? {
+        didSet {
+            if session?.accountKey != oldValue?.accountKey {
+                settingsSync.accountChanges(to: session) { playbackLoad(); recallLiveTv() }
+            } else if session?.serverURL != oldValue?.serverURL {
+                playbackLoad()
+                recallLiveTv()
+            }
+        }
+    }
     #if DEBUG
     /// Neighbour snapshots (`Tests/GatesIOS`) only: a signed-in model without a sign-in round trip.
     /// With a real address (the gate seed server) the client exists too, so Filme/Serien load their lists from it.
@@ -792,6 +915,7 @@ final class AppModel {
             // Within one server nothing changes.
             seerr.userName = { [weak self] in self?.session?.userName }
             seerr.mediaServer = { [weak self] in self?.client }
+            seerr.mediaAddress = { [weak self] in self?.session?.serverURL.absoluteString }
             seerr.serverSuffix = { [weak self] in self?.session?.serverSuffix }
             seerr.plexToken = { [weak self] in
                 guard let session = self?.session, session.kind == .plex else { return nil }
@@ -1105,6 +1229,7 @@ final class AppModel {
         guard let access = LiveRun.seerrAccess() else { return }
         // Connected in the same turn, as a stored Keychain connection is: the Start page reserves the Seerr block
         // (skeleton) from its first frame and shows it blank while the fixture answers late.
+        if let left = LiveRun.seerrLeftover { seerr.adoptFixtureLeftover(address: left) }
         seerr.adoptFixture(access, lookUp: false)
         Task { [seerr] in
             await LiveRun.seerrRole(for: access)
@@ -1380,7 +1505,8 @@ final class AppModel {
     static func makeServer(session: Session) -> (any MediaServer)? {
         // A Plex server that moved to another address is looked up again by the core (`AccountsHost`).
         MediaServerFactory.make(
-            session: session, deviceID: deviceID, deviceName: deviceName, plexResolver: AccountsHost.plexResolver)
+            session: session, deviceID: deviceID, deviceName: deviceName, plexResolver: AccountsHost.plexResolver,
+            plexGate: AccountsHost.plexGate)
     }
 
     /// What happens the same way after every successful sign-in, whether by
@@ -1417,7 +1543,13 @@ final class AppModel {
     /// What the core has just saved: the stored accounts and the one in use. `nil` with the old
     /// message when the Keychain does not hold it (the write was read back, as `saveBundle` did).
     private func storedAccounts() -> (bundles: ServerBundles, session: Session)? {
-        let stored = loadBundles()
+        let stored: ServerBundles
+        if let all = try? readBundles() { stored = all } else {
+            // An older entry cannot be read, but the new account is saved, next to it or in its own kind (F-15).
+            let some = Self.readableBundles()
+            let isNew = some.active?.activeOne.accountKey == AccountsHost.shared.activeAccountKey
+            stored = isNew ? some : ServerBundles()
+        }
         #if DEBUG
         // Proof only: the first read-back fails, so the flow's "could not save" step shows (the retry then succeeds).
         let blind = Self.proofAdoptFailOnce()
@@ -1425,7 +1557,7 @@ final class AppModel {
         let blind = false
         #endif
         guard !blind, let s = stored.active?.activeOne,
-              Keychain.load(key: stored.activeKind.bundleStorageKey) != nil else {
+              Self.readable(key: stored.activeKind.bundleStorageKey) != nil else {
             Self.log.error("Keychain: Sitzung geschrieben, aber nicht lesbar (Konto \(stored.active?.activeOne == nil ? "fehlt" : "da", privacy: .public), Schlüssel \(stored.activeKind.bundleStorageKey, privacy: .public))")
             errorMessage = String(localized: "Deine Anmeldung ließ sich nicht speichern. Beim nächsten Start musst du dich neu anmelden.")
             return nil
@@ -1678,6 +1810,7 @@ final class AppModel {
 
     /// The open socket connection over which commands arrive from the server.
     @ObservationIgnored private var far: RemoteControl?
+    @ObservationIgnored private var syncPlayPump: Task<Void, Never>?
     /// **Start and stop run in sequence, never side by side.**
     ///
     /// They are triggered from several places: the main view on appearing and
@@ -1786,6 +1919,24 @@ final class AppModel {
             return
         }
         far = controls
+        // Jellyfin may unicast GroupJoined to just one socket per device (#106).
+        // Install the consumer before start and resolve the current controller on
+        // delivery: the view and remote tasks can start in either order.
+        if client.capabilities.contains(.syncPlay) {
+            let events = await controls.syncPlayEvents()
+            syncPlayPump = Task { @MainActor [weak self, weak controls] in
+                for await event in events {
+                    guard !Task.isCancelled, let controls, self?.far === controls,
+                          self?.client === client else { return }
+                    guard let controller = SharedModel.shared.controller else { continue }
+                    switch event {
+                    case .message(let text): controller.feed(text)
+                    case .connectionLost: controller.linkLost()
+                    case .connectionAgain: controller.linkAgain()
+                    }
+                }
+            }
+        }
         await controls.handoffHear { [weak self] name in
             Task { @MainActor in
                 self?.handoffTarget = (name, Date())
@@ -1815,6 +1966,8 @@ final class AppModel {
     }
 
     private func remoteEnd() async {
+        syncPlayPump?.cancel()
+        syncPlayPump = nil
         let old = far
         far = nil
         await old?.finish()
@@ -1825,6 +1978,9 @@ final class AppModel {
     func librariesPreOff(_ preOff: [Item]) {
         if views.isEmpty { views = preOff }
     }
+
+    /// What the last failed `loadViews` put into `errorMessage`.
+    @ObservationIgnored private var viewsError: String?
 
     func loadViews() async {
         guard let client else { return }
@@ -1859,11 +2015,28 @@ final class AppModel {
             guard applies() else { return }
             views = new
             viewsLoad = .ready
+            // The answer is there: what the failed try before it said no longer holds (F-367).
+            if errorMessage != nil, errorMessage == viewsError { errorMessage = nil }
+            viewsError = nil
         } catch {
             guard applies() else { return }
             if views.isEmpty { viewsLoad = .failed }
-            errorMessage = readable(error)
+            // An ask the app itself broke off says nothing about the server: the raw system sentence stood over the start page (F-396).
+            guard !Self.brokenOff(error) else { return }
+            // A server that does not answer is what every page says itself ("Server ist abgetaucht"); on the Apple TV the same
+            // thing stood beside it a second time, in other words (F-396).
+            if case JellyfinError.network = error { return }
+            viewsError = readable(error)
+            errorMessage = viewsError
         }
+    }
+
+    /// Whether the app ended this request itself, so there is nothing to tell.
+    private static func brokenOff(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if case let JellyfinError.network(code) = error { return code == NSURLErrorCancelled }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
     }
 
     /// Fetch a title fresh, mainly for the playback position.
@@ -2113,7 +2286,10 @@ final class AppModel {
 
     private var images: ImageAddress? {
         guard let session else { return nil }
-        let (server, key) = liveAddress(session)
+        guard session.kind == .plex else {
+            return ImageAddress(base: session.serverURL, token: session.accessToken, kind: session.kind)
+        }
+        let (server, key) = Self.address(of: inUse(session), pictures: true)
         return ImageAddress(base: server, token: key, kind: session.kind)
     }
 
@@ -2121,10 +2297,25 @@ final class AppModel {
     /// between addresses** (home network, relay) while the stored session keeps the one
     /// it started with, so those come from the client; for the others it is the session.
     func liveAddress(_ session: Session) -> (server: URL, token: String) {
-        if let plex = client as? PlexClient, session.kind == .plex, !plex.accessToken.isEmpty {
-            return (plex.baseURL, plex.accessToken)
-        }
-        return (session.serverURL, session.accessToken)
+        Self.address(of: inUse(session))
+    }
+
+    /// The account with the address its Plex client uses now.
+    private func inUse(_ session: Session) -> Session {
+        guard let plex = client as? PlexClient, session.kind == .plex, !plex.accessToken.isEmpty else { return session }
+        return Session(accessToken: plex.accessToken, userID: session.userID, userName: session.userName,
+                       serverURL: plex.baseURL, kind: .plex, plex: session.plex)
+    }
+
+    /// The address and token of an account. For Plex the core says them. While it is not decided where the server is asked, and
+    /// for `pictures` on http always, the token is a stand-in: `HeldPicture` asks for the real address at the fetch, since a
+    /// picture may load long after its address was built, in another network.
+    static func address(of session: Session, pictures: Bool = false) -> (server: URL, token: String) {
+        guard session.kind == .plex else { return (session.serverURL, session.accessToken) }
+        let route = AppCore.shared.plexRoute(session)
+        guard let now = pictures ? route?.pictureAddress() : route?.address(), let server = URL(string: now.uri)
+        else { return (session.serverURL, "") }
+        return (server, now.token)
     }
 
     /// A title's poster. **Without token**, since the caller does not always have
@@ -2297,11 +2488,6 @@ final class AppModel {
     /// every spot, and `ImageCache` decodes it down to its own size anyway.
     static let userImageEdge = 480
 
-    /// The picture of any user of the connected server (who is watching, on the server page), `edge` pixels wide.
-    func userImageURL(userID: String, edge: Int) -> URL? {
-        images?.user(userID, border: edge)
-    }
-
     func userImageURL() -> URL? {
         guard let session else { return nil }
         // Plex keeps the picture's address from plex.tv in the session.
@@ -2339,6 +2525,11 @@ final class AppModel {
         if account.kind == .plex { return account.plex?.userImage }
         return ImageAddress(base: account.serverURL, token: account.accessToken, kind: account.kind)
             .user(account.userID, border: Self.userImageEdge)
+    }
+
+    /// The account's picture from memory or from the device, so a list of people shows it without a server (F-436).
+    func storedUserImage(for account: Session) -> Image? {
+        userImageURL(for: account).flatMap { ImageCache.shared.imageOrStored($0, edge: Self.userImageEdge) }
     }
 
     /// Landscape image for the "Continue Watching" row.
@@ -2618,6 +2809,9 @@ final class AppModel {
         return await plan(for: episode.id, still: still, sourceID: sourceID)
     }
 
+    /// Whether a plan waits for the settings run first: only a title that streams (a file on the device starts at once).
+    nonisolated static func waitsForSettings(still: Bool, localFile: Bool) -> Bool { !still && !localFile }
+
     /// Asks the server how it would deliver this title.
     ///
     /// `still`: an error lands only in the log, not as a message; for the background
@@ -2632,9 +2826,11 @@ final class AppModel {
         }
         #endif
         // A title that starts now draws its subtitles in the look the other devices saved: let a settings run that is
-        // under way (launch, new account) finish first, for two seconds at most.
+        // under way (launch, new account) finish first, for two seconds at most. **Not for a file on the device**: it
+        // starts without the server, so it must not wait for one (on the road that was the full two seconds).
         let asked = Date()
-        if !still { await settingsSync.settled() }
+        let local = downloads.file(for: itemID).map { _ in !downloads.playFailed.contains(itemID) } ?? false
+        if Self.waitsForSettings(still: still, localFile: local) { await settingsSync.settled() }
         if !still { AppLog.writeOut("[Start] Einstellungen nach \(Int(Date().timeIntervalSince(asked) * 1000)) ms · Plan für \(itemID) angefragt") }
         defer { if !still { AppLog.writeOut("[Start] Plan da nach \(Int(Date().timeIntervalSince(asked) * 1000)) ms") } }
         // A subtitle picked on a transcoded stream (the core's `reloadForSubtitle`): this one plan names the track so
@@ -2718,8 +2914,17 @@ final class AppModel {
     /// The poster the core picks for an item without a picture tag (`PosterFallback`); `nil` for Plex, whose paths need a tag.
     private func corePoster(_ item: Item, maxHeight: Int) -> URL? {
         guard let session, session.kind != .plex else { return nil }
+        // The stand-in of a core tile has no picture mark, but the core named the tile's picture with it. Only an address with
+        // the mark is kept on the device (`ImageStoreKey`), so that one is used when it is large enough (F-436).
+        if let named = rustLooks[item.id]?.image, Self.maxHeight(of: named) >= maxHeight { return named }
         let (server, key) = liveAddress(session)
         return PosterFallback.address(for: item, base: server, token: key, kind: session.kind, maxHeight: maxHeight)
+    }
+
+    /// How tall a picture address asks for its picture; 0 when it does not say.
+    private static func maxHeight(of address: URL) -> Int {
+        URLComponents(url: address, resolvingAgainstBaseURL: false)?.queryItems?
+            .first { $0.name == "maxHeight" }?.value.flatMap { Int($0) } ?? 0
     }
 
     /// A grid tile's picture, found the way the tile finds it: the core's own address first, else the poster.
@@ -3099,7 +3304,11 @@ final class AppModel {
               let kind = bundles.kinds.first(where: { bundles.bundle(for: $0)?.account(identifier) != nil }),
               let target = bundles.bundle(for: kind)?.account(identifier),
               target.accountKey != current.accountKey else { return }
-        AccountsHost.shared.switchTo(key: target.accountKey)
+        if let problem = AccountsHost.shared.switchTo(key: target.accountKey) {
+            // Nothing changed: the account before stays in use, and the short message of the tiles says so.
+            TileRequest.shared.message = problem
+            return
+        }
         bundles = loadBundles()
         newConnect()
     }
@@ -3131,7 +3340,23 @@ final class AppModel {
         Task { _ = await connectionCheck() }
     }
 
-    func signOut() {
+    /// `false` when it could not be saved: then the account is still signed in, here and at the server, and the user has read
+    /// so. Otherwise it would be back after the next launch without anyone knowing (F-142).
+    @discardableResult
+    func signOut() -> Bool {
+        if let key = session?.accountKey {
+            // The single session of the time before multiple accounts would be adopted again once the last Jellyfin account
+            // is gone; its account is in the bundle by now.
+            // (Asking for the active account puts it there.)
+            _ = AccountsHost.shared.activeAccountKey
+            let last = session?.kind == .jellyfin && bundles.bundle(for: .jellyfin)?.removed(key) == nil
+            let problem = last && !Keychain.delete(key: Self.sessionKey)
+                ? String(localized: "Das hat nicht geklappt.") : AccountsHost.shared.removeAndSignOff(key: key)
+            if let problem {
+                TileRequest.shared.message = problem
+                return false
+            }
+        }
         // The socket used to keep running, with an access token the user had just
         // wanted to get rid of. Since the remote control rebuilds itself after a drop,
         // it would have done so here too.
@@ -3141,7 +3366,7 @@ final class AppModel {
         // stop.
         let ended = remoteInRails { [weak self] in await self?.remoteEnd() }
         let key = session?.accountKey
-        // **The core drops the account at once and tells the server afterwards** (`POST
+        // **The core dropped the account above and tells the server afterwards** (`POST
         // Sessions/Logout`, not waited for). Without a saved account key the old client still does it.
         if key == nil {
             Task {
@@ -3159,13 +3384,12 @@ final class AppModel {
         }
         if let account = key {
             HomeModel.storeDelete(account)
-            AccountsHost.shared.removeAndSignOff(key: account)
         }
-        reloadBundles()
+        reloadBundles(without: key)
         // Another account is left, of the same kind or another one: switch to it.
         if session != nil {
             newConnect()
-            return
+            return true
         }
 
         // Otherwise the Top Shelf keeps showing the previous account's titles.
@@ -3182,6 +3406,7 @@ final class AppModel {
         views = []; viewsLoad = .loading
         errorMessage = nil
         phase = .disconnected
+        return true
     }
 
     // MARK: - Saving the session
@@ -3191,6 +3416,16 @@ final class AppModel {
     private func plexRouteMoved(_ moved: Session, from plex: PlexClient) {
         guard client === plex, session?.accountKey == moved.accountKey,
               bundles.bundle(for: .plex) != nil else { return }
+        #if DEBUG
+        // A test account that lives in memory only is in no store: read back from there, nobody was signed in any more and
+        // the page showed "?" for the name.
+        if LiveRun.inMemory {
+            var kept = bundles.bundle(for: .plex)
+            kept?.record(moved)
+            bundles.set(kept, for: .plex)
+            return
+        }
+        #endif
         AccountsHost.shared.plexMoved(
             key: moved.accountKey, address: moved.serverURL, token: moved.accessToken,
             local: moved.plex?.isLocal ?? false, relay: moved.plex?.isRelay ?? false)
@@ -3200,8 +3435,13 @@ final class AppModel {
     /// The core changed the saved accounts (remove): read them back. Nobody left means every stored trace
     /// is gone; the single session of the time before multiple accounts goes with the Jellyfin bundle,
     /// otherwise `loadBundles` would adopt it again.
-    private func reloadBundles() {
-        let left = ServerBundles.load { Keychain.load(key: $0) }
+    private func reloadBundles(without key: String?) {
+        guard let left = try? ServerBundles.load(read: { try Keychain.find(key: $0) }) else {
+            // Not readable right now: nothing is deleted, only the account that signed out leaves the list in memory.
+            guard let key, let kind = bundles.kinds.first(where: { bundles.bundle(for: $0)?.account(key) != nil }) else { return }
+            bundles.set(bundles.bundle(for: kind)?.removed(key), for: kind)
+            return
+        }
         if left.bundle(for: .jellyfin) == nil { Keychain.delete(key: Self.sessionKey) }
         bundles = loadBundles()
     }
@@ -3220,28 +3460,82 @@ final class AppModel {
     /// **The adoption lives here and not in the package**, because only the state
     /// holder knows where something is stored. The old entry is not deleted: whoever
     /// starts an older version again should not suddenly be signed out.
-    private func loadBundles() -> ServerBundles {
+    private func readBundles() throws -> ServerBundles {
         // **Only the state holder knows where the data lives; what it means is
         // defined in the package.** The Jellyfin bundle is still `konten`, byte for
         // byte, and the single session from before is adopted only into it.
-        var loaded = ServerBundles.load { Keychain.load(key: $0) }
-        if loaded.bundle(for: .jellyfin) == nil,
-           let old = AccountBundle.outStore(bundle: nil, individual: Keychain.load(key: Self.sessionKey)) {
-            let active = loaded.activeKind
-            loaded.set(old, for: .jellyfin)
-            // A kind that was current stays so; otherwise the adopted one is.
-            if loaded.bundle(for: active) != nil { loaded.switchTo(active) }
+        AccountsHost.shared.adoptWaiting()
+        let read = try ServerBundles.stored(singleSession: Self.sessionKey) { try Keychain.find(key: $0) }.bundles
+        StoredAccountsNote.remember(read)
+        return read
+    }
+
+    /// What can be read of the stored accounts right now; for an entry that cannot, the accounts signed in meanwhile.
+    private static func readableBundles() -> ServerBundles { ServerBundles.load { readable(key: $0) } }
+
+    private static func readable(key: String) -> Data? { Keychain.load(key: key) ?? AccountsHost.waiting(key: key) }
+
+    /// The stored accounts; when they cannot be read right now, the ones this app already holds.
+    private func loadBundles() -> ServerBundles { (try? readBundles()) ?? bundles }
+
+    /// The accounts could not be read at the launch (iOS may start an app before the first unlock after a restart): read again,
+    /// soon at first, then every five seconds. The page with the two buttons comes after four tries.
+    private func accountsAwait() {
+        accountsRead = .waiting
+        accountsReading?.cancel()
+        accountsReading = Task { [weak self] in
+            var tries = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(min(0.3 * pow(2, Double(tries)), 5)))
+                guard !Task.isCancelled, let self else { return }
+                if self.accountsRetry() { return }
+                tries += 1
+                guard tries >= 4 else { continue }
+                // One damaged entry must not keep the readable accounts away.
+                let some = Self.readableBundles()
+                if some.active != nil { self.accountsFound(some); return }
+                self.accountsRead = .failed
+            }
         }
-        return loaded
+    }
+
+    /// Reads the stored accounts once more ("Erneut versuchen"); `true` when they could be read.
+    @discardableResult
+    func accountsRetry() -> Bool {
+        guard accountsRead != .read, let anew = try? readBundles() else { return false }
+        accountsFound(anew)
+        return true
+    }
+
+    /// "Neu anmelden" on the same page: on to the sign-in; what is stored stays.
+    func accountsGiveUp() {
+        accountsReading?.cancel()
+        accountsRead = .read
+    }
+
+    private func accountsFound(_ anew: ServerBundles) {
+        accountsReading?.cancel()
+        // Read at the launch from the same keychain, before the session as there.
+        Self.ownHeadersLoad()
+        accountsRead = .read
+        restoreSession(from: anew)
     }
 
     private func restoreSession(from preloaded: ServerBundles? = nil) {
-        let anew = preloaded ?? loadBundles()
+        let anew: ServerBundles
+        if let preloaded { anew = preloaded } else {
+            do { anew = try readBundles() } catch {
+                Self.log.error("Keychain: Konten nicht lesbar (\(String(describing: error), privacy: .public)), neuer Versuch folgt")
+                accountsAwait()
+                return
+            }
+        }
         guard let s = anew.active?.activeOne else { return }
         bundles = anew
         guard let newer = Self.makeServer(session: s) else { return }
         client = newer
         phase = .ready
+        AccountsHost.shared.clearStraySeerrPasswords()
         Task {
             // Name and version are otherwise only available after a fresh connection;
             // settings then showed "Server · ?".
@@ -3276,11 +3570,12 @@ final class AppModel {
         let name = session?.userName
         let revokedKind = session?.kind
         let revokedAddress = session?.serverURL.absoluteString
-        signOut()
-        // Nobody else is signed in: the core lists the kind as "needs sign-in" with its address (the same call as the
-        // page's "Neu anmelden"), so the app opens the accounts page with a row instead of the first-run page.
-        if session == nil, let revokedKind, let revokedAddress {
-            AccountsHost.shared.markRevoked(kind: revokedKind, address: revokedAddress, userName: name ?? "")
+        // Not saved: the account stays, and the next answer of the server asks again.
+        guard signOut() else { return }
+        // The core lists the server as "needs sign-in" with its address (the same call as the page's "Neu anmelden"), also
+        // while another account takes over (F-52). With nobody left the app opens the accounts page instead of the first-run page.
+        if let revokedKind, let revokedAddress {
+            AccountsHost.shared.noteRefused(kind: revokedKind, address: revokedAddress, userName: name ?? "")
         }
         // **After signing out an account can still be there.** Since there are several,
         // `signOut` switches to the next instead of falling back to the server sign-in,
@@ -3294,17 +3589,15 @@ final class AppModel {
     }
 
     /// "Neu anmelden" on the error page of a refused token (r12-r8): signs the account out without asking the server again
-    /// (it may still accept the token while plex.tv refuses it) and marks the kind as needing a new sign-in with the address it
+    /// (it may still accept the token while plex.tv refuses it) and lists the server as needing a new sign-in with the address it
     /// had, so the sign-in opens filled in (u7-5).
     func signInAgainFromPage() {
         guard let session else { return }
         let kind = session.kind
         let address = session.serverURL.absoluteString
         let name = session.userName
-        signOut()
-        if self.session == nil {
-            AccountsHost.shared.markRevoked(kind: kind, address: address, userName: name)
-        }
+        guard signOut() else { return }
+        AccountsHost.shared.noteRefused(kind: kind, address: address, userName: name)
         #if DEBUG
         // Proof hook (r12-r8): `-SwiftlyLiveTapRowMs 3000` taps the first "needs sign-in" row of the first page after that long
         // (the closure a real tap runs), for platforms where a scripted tap is not possible (tvOS).
@@ -3404,6 +3697,7 @@ extension Trouble {
         switch FailureTopic(error) {
         case .network: self = .unreachable
         case .auth: self = .denied
+        case .forbidden(let body): self = .forbidden(body.flatMap { refusalSentenceIn(body: $0) })
         case .server: self = .server
         case .decode: self = .unreadable
         }

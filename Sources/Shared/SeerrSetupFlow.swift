@@ -1,6 +1,7 @@
 import Foundation
 import JellyfinKit
 import Observation
+import os
 import SwiftlyCore
 
 /// The Seerr sign-in page's driver: it forwards fields and taps to the core's `SeerrSetupScreen` and redraws after
@@ -21,9 +22,9 @@ final class SeerrSetupFlow {
     /// The first `start` has returned: only then does the page know whether it asks for the address.
     private(set) var opened = false
 
-    init(seerr: SeerrModel) {
+    /// `screen`: the tests put a scripted server behind it.
+    init(seerr: SeerrModel, screen: SwiftlyCore.SeerrSetupScreen = SeerrCore.setup()) {
         self.seerr = seerr
-        let screen = SeerrCore.setup()
         self.screen = screen
         info = screen.info()
     }
@@ -38,8 +39,11 @@ final class SeerrSetupFlow {
     func open() async {
         let admin = await seerr.isAdmin?() ?? true
         working = true
-        try? await screen.start(isAdmin: admin, config: seerr.serverConfig, stored: nil, user: seerr.userName?(),
-                           secret: seerr.passwordSource, plexToken: seerr.plexToken?())
+        // This call does not know the media server's address: the password stays here where it may not go by itself.
+        let config = seerr.serverConfig
+        let may = SwiftlyCore.SeerrAutomatic.mayUsePassword(mediaAddress: seerr.mediaAddress?(), config: config)
+        try? await screen.start(isAdmin: admin, config: config, stored: nil, user: seerr.userName?(),
+                           secret: may ? seerr.passwordSource : nil, plexToken: may ? seerr.plexToken?() : nil)
         working = false
         opened = true
         refresh()
@@ -53,6 +57,7 @@ final class SeerrSetupFlow {
         let screen = self.screen
         let own = headers.headers.map { SwiftlyCore.OwnHeader(name: $0.name, value: $0.value) }
         let token = seerr.plexToken?() ?? ""
+        let account = seerr.key
         working = true
         let call = Task {
             switch method {
@@ -67,7 +72,62 @@ final class SeerrSetupFlow {
         await call.value
         working = false
         refresh()
-        adoptIfConnected(password: method == .jellyfin ? password : nil)
+        // Another account is active by now: the answer is not for it.
+        guard seerr.key == account else { return }
+        // Another name's password would take the place of the account's own one.
+        adoptIfConnected(password: method == .jellyfin && seerr.isAccount(name) ? password : nil)
+    }
+
+    /// What the settings page's status row and mode picker show (the core's `link()`, read after every await).
+    private(set) var link: SwiftlyCore.SeerrLinkInfo?
+
+    /// Opens the settings page in a mode: the stored session is checked, Seerr is looked for next to the media server
+    /// (automatic, nothing set up yet) and signed in with the media server account; the core's status says how it ended.
+    func openLinked(mode: SwiftlyCore.SeerrMode) async {
+        seerr.moveRetry()
+        let admin = await seerr.isAdmin?() ?? true
+        working = true
+        refresh()
+        var kept = false
+        var before: JellyfinKit.SeerrAccess?
+        // Once more when the stored session changed while Seerr was answering (the silent move, another device).
+        for _ in 0..<2 where !kept {
+            let account = seerr.key
+            before = seerr.access
+            try? await screen.startLinked(
+                start: SwiftlyCore.SeerrLinkStart(
+                    mode: mode, mediaAddress: seerr.mediaAddress?(), isAdmin: admin, config: seerr.serverConfig,
+                    stored: before.map(SeerrCore.connection), user: seerr.userName?(), plexToken: seerr.plexToken?()),
+                secret: seerr.passwordSource)
+            guard seerr.key == account else { break }
+            // What the page ended with counts only for the session it was opened with.
+            kept = seerr.access == before
+        }
+        working = false
+        opened = true
+        refresh()
+        guard kept else { return }
+        // The automatic mode did not trust what was stored (no origin, or an address of this device, e.g. left by a test run
+        // and carried here by the settings sync): delete it, and the session that belongs to it.
+        if info.forgetServerConfig { seerr.forgetServerConfig() }
+        if info.forgetSession { seerr.dropSession() }
+        adoptIfConnected(password: nil, unlessSameAs: before)
+        dropped = info.forgetSession && seerr.access == nil
+    }
+
+    /// Opening the page dropped the session; the page's form is this flow's, so the page need not open again for that.
+    @ObservationIgnored private var dropped = false
+    /// True once after such a drop.
+    func takeDropped() -> Bool {
+        defer { dropped = false }
+        return dropped
+    }
+
+    /// "Verbindung trennen": the core's status moves, the stored session goes.
+    func disconnect() {
+        _ = screen.disconnect()
+        seerr.disconnect()
+        refresh()
     }
 
     /// "Adresse ändern" (admin).
@@ -76,10 +136,26 @@ final class SeerrSetupFlow {
         refresh()
     }
 
-    private func refresh() { info = screen.info() }
+    private func refresh() {
+        info = screen.info()
+        let next = screen.link()
+        // One line per change of the status row, so the cause of a failed automatic sign-in can be read from the device
+        // (state, mode and the core's sentence; never an address, password or token).
+        if next.state != link?.state || next.asksAddress != link?.asksAddress || next.asksPassword != link?.asksPassword {
+            Self.log.info("seerr link state=\(String(describing: next.state), privacy: .public) mode=\(String(describing: next.mode), privacy: .public) asksAddress=\(next.asksAddress, privacy: .public) asksPassword=\(next.asksPassword, privacy: .public) detail=\(next.detail ?? "-", privacy: .public)")
+        }
+        link = next
+    }
+    private static let log = Logger(subsystem: "de.paulherter.swiftly", category: "seerr")
 
-    private func adoptIfConnected(password: String?) {
+    private func adoptIfConnected(password: String?, unlessSameAs before: JellyfinKit.SeerrAccess? = nil) {
         guard info.phase == .connected, let made = screen.connection(), let access = SeerrCore.access(made) else { return }
+        // The page opened on a session that is still good: nothing new to keep, nothing to sync.
+        if let before, before == access, info.serverConfig == nil { return }
+        if info.moved {
+            seerr.moved(access, serverConfig: info.serverConfig)
+            return
+        }
         seerr.signedIn(access, serverConfig: info.serverConfig, password: password)
     }
 }

@@ -11,6 +11,11 @@ struct LibraryGenreTests {
         #expect(LibraryGenre.types(toward: "tvshows") == ["Series"])
     }
 
+    @Test("Heimvideos zeigen keine Fotos")
+    func homeVideos() {
+        #expect(LibraryGenre.types(toward: "homevideos") == ["Video"])
+    }
+
     @Test("Und werden rekursiv gefragt")
     func recursive() {
         #expect(LibraryGenre.recursive(toward: "movies"))

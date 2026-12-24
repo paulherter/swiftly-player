@@ -23,6 +23,7 @@ fn account() -> AccountRef {
         device_id: "dev-1".into(),
         plex_machine_id: None,
         plex_account_token: None,
+        plex_is_local: None,
     }
 }
 
@@ -125,5 +126,56 @@ fn a_refused_removal_from_continue_is_the_core_sentence_not_the_servers_text() {
             d.from_continue_watching_take("1").await,
             "Das Entfernen hat nicht geklappt."
         );
+    });
+}
+
+/// A silent Plex server says nothing about a download's subtitles: the list stays open and is asked for again. A refusal and a
+/// title without a playable version are answers, and so is a file without subtitles.
+#[test]
+fn a_silent_plex_server_leaves_the_subtitles_of_a_download_open() {
+    futures_executor::block_on(async {
+        let net = server();
+        let d = LegacyPlexDetail::new(&net, &host(), &account()).unwrap();
+        let ask = |id: &'static str| d.download_subtitle_files_checked(id, None, false);
+        let there = ask("1").await;
+        assert!(there.is_some(), "the server answered");
+        assert_eq!(
+            ask("999").await.as_deref(),
+            Some("[]"),
+            "no version, no subtitles"
+        );
+
+        net.offline.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(ask("1").await, None, "unreachable");
+        net.offline
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        for (status, answer) in [(503, None), (404, Some("[]")), (500, Some("[]"))] {
+            *net.force.lock().unwrap() = Some((status, String::new()));
+            assert_eq!(ask("1").await.as_deref(), answer, "{status}");
+        }
+        *net.force.lock().unwrap() = None;
+        assert_eq!(ask("1").await, there, "back as before");
+    });
+}
+
+/// The similar titles of Android's title pages: missing by silence, missing by refusal, and simply none.
+#[test]
+fn the_similar_titles_say_why_they_are_missing() {
+    futures_executor::block_on(async {
+        let net = server();
+        let d = LegacyPlexDetail::new(&net, &host(), &account()).unwrap();
+        let ask = || async {
+            let text = d.title_field("1").await.unwrap();
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert!(v["aehnliche"].is_array(), "{v}");
+            (v["aehnlicheFehlt"] == true, v["schweigt"] == true)
+        };
+        assert_eq!(ask().await, (false, false), "answered");
+        net.offline.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(ask().await, (true, true), "silent");
+        net.offline
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        *net.force.lock().unwrap() = Some((500, String::new()));
+        assert_eq!(ask().await, (true, false), "refused");
     });
 }

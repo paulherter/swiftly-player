@@ -1,5 +1,5 @@
 //! The texts of "Support Swiftly" in German and English, the three tips, the Apple product ids
-//! and the supporter icons (`SupportCopy.swift`, `SupportStanding.swift`,
+//! (`SupportCopy.swift`, `SupportStanding.swift`,
 //! `SupportModel.swift:622-627`). The German sentence is the lookup key, as everywhere.
 
 use crate::support::SupportPlan;
@@ -49,10 +49,6 @@ impl SupportCopy {
         "Alles bleibt für alle kostenlos.",
         "Everything stays free for everyone.",
     );
-    pub const STORE_THANK_YOU_GIFTS: Self = Self::new(
-        "Als Dankeschön bekommst du ein Herz in „Über“ und zusätzliche App-Icons.",
-        "As a thank-you, you get a heart in About and extra app icons.",
-    );
     pub const SUPPORT_WITH_PRICE: Self = Self::new("Mit %@ unterstützen", "Support with %@");
     pub const ONE_TIME_PURCHASE: Self = Self::new(
         "Einmaliger Kauf über deinen App-Store. Nichts verlängert sich.",
@@ -72,13 +68,9 @@ impl SupportCopy {
         "Dein Kaffee hilft uns, Swiftly für alle kostenlos zu halten. Das ist neu für dich.",
         "Your coffee helps us keep Swiftly free for everyone. Here is what is new for you.",
     );
-    pub const GIFT_ICONS_TITLE: Self = Self::new("Unterstützer-App-Icons", "Supporter app icons");
-    pub const GIFT_ICONS_DETAIL: Self =
-        Self::new("Neue Icons für die App", "New icons for the app");
     pub const GIFT_HEART_TITLE: Self = Self::new("Ein Herz in „Über“", "A heart in About");
     pub const GIFT_HEART_DETAIL: Self =
         Self::new("Neben deiner Versionsnummer", "Next to your version number");
-    pub const CHOOSE_APP_ICON: Self = Self::new("App-Icon wählen", "Choose an app icon");
     pub const DONE: Self = Self::new("Fertig", "Done");
     /// The notice at the top of Home: says it is free, supporting is a choice.
     pub const CARD_ASK: Self = Self::new(
@@ -91,16 +83,14 @@ impl SupportCopy {
     pub const SUPPORTER_BADGE: Self = Self::new("Unterstützer", "Supporter");
     pub const THANK_YOU: Self = Self::new("Danke", "Thank you");
     pub const APP_ICON: Self = Self::new("App-Icon", "App icon");
-    pub const SUPPORTER_ICONS: Self = Self::new("Unterstützer-Icons", "Supporter icons");
 
     /// Every text above, for catalogue checks. Keys are unique.
-    pub const ALL: [SupportCopy; 29] = [
+    pub const ALL: [SupportCopy; 24] = [
         Self::SUPPORT_SWIFTLY,
         Self::SAY_THANKS,
         Self::SAY_THANKS_FREE_FOR_ALL,
         Self::SHEET_INTRO,
         Self::FREE_FOR_EVERYONE,
-        Self::STORE_THANK_YOU_GIFTS,
         Self::SUPPORT_WITH_PRICE,
         Self::ONE_TIME_PURCHASE,
         Self::ONE_TIME_PURCHASE_APP_STORE,
@@ -111,11 +101,8 @@ impl SupportCopy {
         Self::TIP_MOVIE,
         Self::THANKS_TITLE,
         Self::THANKS_BODY,
-        Self::GIFT_ICONS_TITLE,
-        Self::GIFT_ICONS_DETAIL,
         Self::GIFT_HEART_TITLE,
         Self::GIFT_HEART_DETAIL,
-        Self::CHOOSE_APP_ICON,
         Self::DONE,
         Self::CARD_ASK,
         Self::CARD_SUPPORT,
@@ -123,7 +110,6 @@ impl SupportCopy {
         Self::SUPPORTER_BADGE,
         Self::THANK_YOU,
         Self::APP_ICON,
-        Self::SUPPORTER_ICONS,
     ];
 }
 
@@ -198,65 +184,6 @@ impl SupportProductId {
             Self::MONTHLY => Some(SupportPlan::Monthly),
             Self::LIFETIME => Some(SupportPlan::Lifetime),
             _ => SupportTip::from_product_id(id).map(|_| SupportPlan::Tip),
-        }
-    }
-}
-
-/// The six supporter icons: the regular play mark in other colours. The raw value is the asset
-/// name in the catalogue and of the `.icns` in the Mac bundle; renaming one breaks the icon.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SupporterIcon {
-    /// Heart.
-    Heart,
-    /// Aurora.
-    Aurora,
-    /// Gold.
-    Gold,
-    /// Light.
-    Light,
-    /// Night.
-    Night,
-    /// Coffee.
-    Coffee,
-}
-
-impl SupporterIcon {
-    /// In picker order.
-    pub const ALL: [SupporterIcon; 6] = [
-        Self::Heart,
-        Self::Aurora,
-        Self::Gold,
-        Self::Light,
-        Self::Night,
-        Self::Coffee,
-    ];
-
-    /// The asset name (stored in `support.appIcon` on the Mac).
-    pub fn raw(self) -> &'static str {
-        match self {
-            Self::Heart => "AppIcon-Heart",
-            Self::Aurora => "AppIcon-Aurora",
-            Self::Gold => "AppIcon-Gold",
-            Self::Light => "AppIcon-Light",
-            Self::Night => "AppIcon-Night",
-            Self::Coffee => "AppIcon-Coffee",
-        }
-    }
-
-    /// The icon with this asset name.
-    pub fn from_raw(raw: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|i| i.raw() == raw)
-    }
-
-    /// The German name, also the catalogue key.
-    pub fn name_key(self) -> &'static str {
-        match self {
-            Self::Heart => "Herz",    // l10n:keep (catalogue key: the host translates it)
-            Self::Aurora => "Aurora", // l10n:keep (catalogue key: the host translates it)
-            Self::Gold => "Gold",     // l10n:keep (catalogue key: the host translates it)
-            Self::Light => "Hell",    // l10n:keep (catalogue key: the host translates it)
-            Self::Night => "Nacht",   // l10n:keep (catalogue key: the host translates it)
-            Self::Coffee => "Kaffee", // l10n:keep (catalogue key: the host translates it)
         }
     }
 }

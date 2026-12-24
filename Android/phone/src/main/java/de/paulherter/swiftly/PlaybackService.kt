@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import de.paulherter.swiftly.shared.translated
 
 /**
  * Media controls in the notification and on the lock screen (counterpart of
@@ -33,9 +34,8 @@ class PlaybackService : Service() {
         val app = application as SwiftlyApplication
         val symbolText = app.mediaToken
         val handler = getSystemService(NotificationManager::class.java)
-        if (handler.getNotificationChannel(Channel) == null) {
-            handler.createNotificationChannel(NotificationChannel(Channel, "Wiedergabe", NotificationManager.IMPORTANCE_LOW))
-        }
+        // Again on every start: for a channel that exists this only renames it, to the language of today.
+        handler.createNotificationChannel(NotificationChannel(Channel, translated("Wiedergabe"), NotificationManager.IMPORTANCE_LOW))
         val back = PendingIntent.getActivity(this, 0, Intent(this, PlayerActivity::class.java),
                                                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val postDirection = Notification.Builder(this, Channel)

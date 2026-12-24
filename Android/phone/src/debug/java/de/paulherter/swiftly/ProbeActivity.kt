@@ -12,6 +12,8 @@ class ProbeActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Landscape from the start (an iPhone player is landscape; a rotation later would recreate the activity under the test).
+        if (intent.getBooleanExtra("landscape", false)) requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         host = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         setContentView(host)

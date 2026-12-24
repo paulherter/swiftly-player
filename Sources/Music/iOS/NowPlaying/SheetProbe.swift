@@ -10,8 +10,7 @@ import os
 /// (subsystem `de.paulherter.swiftly.music`, category `SheetProbe`; the per-frame lines stay out of the log). The probes are
 /// compiled in only for DEBUG and for a Release build with `-DSWIFTLY_PROBE` (`Werkzeuge/hitches-geraet.sh --build`).
 ///
-/// Line format: `<seconds> <channel> key=value …`. `Scripts/` of the proof run reads it
-/// (`Notizen/proof/musik-a3/analyse.py`).
+/// Line format: `<seconds> <channel> key=value …`. A proof-run script reads it.
 enum SheetProbe {
     #if DEBUG || SWIFTLY_PROBE
     private nonisolated(unsafe) static var handle: FileHandle? = {

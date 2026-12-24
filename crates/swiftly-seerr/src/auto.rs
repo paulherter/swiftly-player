@@ -18,7 +18,7 @@ use crate::models::SeerrAccess;
 /// Hosts put this name on their secure store (Keychain, Keystore-backed storage, the desktop vault).
 #[must_use]
 pub fn password_slot(server: &str, user: &str) -> String {
-    format!("seerr|{server}|{}|passwort", user.trim().to_lowercase())
+    ["seerr", server, &user.trim().to_lowercase(), "passwort"].join("|")
 }
 
 /// The secure-store slot of one account's Seerr session (address and cookie). One per server AND user: a profile never
@@ -38,7 +38,16 @@ pub fn session_time_slot(server: &str, user: &str) -> String {
 /// The slot an earlier version used (per server, one password for every profile). Hosts delete it.
 #[must_use]
 pub fn legacy_password_slot(server: &str) -> String {
-    format!("seerr|{server}|passwort")
+    ["seerr", server, "passwort"].join("|")
+}
+
+/// Whether `typed` is the media server account's own name (user names are not case sensitive). Only then a password typed in
+/// the Seerr form is kept for the silent sign-in: another name's would take the place of the account's password, or lie in a
+/// slot nothing reads and "disconnect" does not clear.
+#[must_use]
+pub fn is_account_name(account: &str, typed: &str) -> bool {
+    let account = account.trim().to_lowercase();
+    !account.is_empty() && account == typed.trim().to_lowercase()
 }
 
 /// Where the automatic sign-in stands.
@@ -129,10 +138,12 @@ impl AutoSignIn {
                 {
                     Self::Refused
                 }
-                ErrorKind::Transport(swiftly_net::TransportReason::Other(text)) => {
-                    Self::Rejected(text)
-                }
-                other => Self::Rejected(format!("{other:?}")),
+                // The text is shown as it is, so it is the readable sentence in the app's language, never the key or
+                // the name of the failure in the code.
+                other => Self::Rejected(swiftly_l10n::error_text::readable_error(
+                    &swiftly_l10n::Translator::new(swiftly_l10n::current_locale()),
+                    &other,
+                )),
             },
             _ => return Err(AutoRefused),
         })
@@ -141,7 +152,9 @@ impl AutoSignIn {
 
 /// Runs the machine to a resting state: checks the stored session, else signs in with the
 /// Jellyfin user name and the password `password` yields (the host reads its Keychain there).
-/// Returns the final state; a `SignedIn` carries the connection to store.
+/// Returns the final state; a `SignedIn` carries the connection to store. Without `headers` the person's own ones of the
+/// stored session go along ([`SeerrAccess::headers_for`]): a gateway in front would refuse the sign-in otherwise, and the
+/// host would delete a good password.
 pub async fn auto_sign_in<T: HttpTransport, J: CookieJar>(
     transport: &T,
     jar: &J,
@@ -153,6 +166,10 @@ pub async fn auto_sign_in<T: HttpTransport, J: CookieJar>(
 ) -> AutoSignIn {
     let step = |s: AutoSignIn, e: AutoEvent| s.transition(e).unwrap_or(AutoSignIn::Idle);
     let configured = !typed.trim().is_empty() || stored.is_some();
+    let own = match &stored {
+        Some(access) if headers.is_empty() => access.headers_for(typed).to_vec(),
+        _ => headers.to_vec(),
+    };
     let mut state = step(AutoSignIn::Idle, AutoEvent::Begin { configured, stored });
     if let AutoSignIn::Checking(a) = &state {
         let verdict = SeerrClient::<T, J>::session_state(transport, a).await;
@@ -164,7 +181,7 @@ pub async fn auto_sign_in<T: HttpTransport, J: CookieJar>(
         };
         state = step(state, AutoEvent::Password(true));
         let result =
-            SeerrClient::<T, J>::sign_in_typed(transport, jar, typed, user, &secret, headers).await;
+            SeerrClient::<T, J>::sign_in_typed(transport, jar, typed, user, &secret, &own).await;
         state = step(
             state,
             match result {

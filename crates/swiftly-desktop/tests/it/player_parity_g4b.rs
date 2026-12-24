@@ -60,9 +60,9 @@ fn mute_is_volume_zero_and_the_arrow_counts_up_from_it() {
     );
 }
 
-/// The speaker is one control named for what a press does: "Ton aus" while it plays, "Ton an" at volume 0.
+/// Reference is now Catalyst build 61: no speaker button (the system sets the volume); the key M still mutes (above).
 #[test]
-fn the_speaker_is_named_for_its_action() {
+fn there_is_no_speaker_button() {
     let mut s = screen();
     run(&mut s, 0, 120);
     let find = |s: &PlayerScreen, name: &str| {
@@ -71,10 +71,10 @@ fn the_speaker_is_named_for_its_action() {
         }
         walk(&s.a11y_nodes(), name)
     };
-    assert!(find(&s, "Ton aus"));
+    assert!(!find(&s, "Ton aus"));
     s.key(PlayerKey::Char('m'), 2000.0);
     run(&mut s, 125, 250);
-    assert!(find(&s, "Ton an"));
+    assert!(!find(&s, "Ton an"));
 }
 
 /// The account's own next-episode wish counts when the player has no own choice; an own choice wins (`Advance.applies`).
@@ -82,7 +82,7 @@ fn the_speaker_is_named_for_its_action() {
 fn the_accounts_next_episode_wish_reaches_the_player() {
     let mut s = screen();
     let st = store("auto");
-    s.set_title_facts(None, Some(false));
+    s.set_title_facts(None, Some(false), None);
     s.set_store(Arc::clone(&st), 0.0);
     assert!(!s.prefs().next_automatic, "the account says no");
     st.set("naechsteAuto", Value::Bool(true)).unwrap();
@@ -120,9 +120,9 @@ fn ink_box(img: &RgbaImage, b: [f32; 4]) -> (usize, usize) {
     (hi_x.saturating_sub(lo_x), hi_y.saturating_sub(lo_y))
 }
 
-/// The skip buttons grow to 1.06 under the pointer (`PlayerScreen.swift:1973`): more white pixels on the glyph.
+/// The player's buttons keep their size under the pointer, as on the Mac today: only their tips show.
 #[test]
-fn a_skip_button_grows_under_the_pointer() {
+fn a_skip_button_keeps_its_size_under_the_pointer() {
     let mut s = screen();
     run(&mut s, 0, 150);
     let b = walk_find(&s.a11y_nodes(), "Sekunden vor").expect("the forward button");
@@ -135,10 +135,8 @@ fn a_skip_button_grows_under_the_pointer() {
     run(&mut s, 153, 200);
     let (list, _) = s.frame(200.0 * 16.0);
     let after = ink_box(&s.render_software(&list), b);
-    assert!(
-        after.1 > before.1,
-        "the glyph keeps its size under the pointer ({before:?} -> {after:?})"
-    );
+    assert!(before.1 > 10, "the glyph is seen: {before:?}");
+    assert_eq!(after, before, "the glyph changes under the pointer");
 }
 
 /// A downloaded file that gives no picture hands over to the stream, once, at its position.
@@ -225,8 +223,9 @@ fn a_layer_column_scrolls_when_it_is_too_long() {
     let (list, _) = s.frame(330.0 * 16.0);
     let after = s.render_software(&list);
     let mut changed = 0;
+    // Reference is now Catalyst build 61: the columns start at the 20 pt margin (was 28), so the rows' left halves are watched too.
     for y in 90..330 {
-        for x in 270..520 {
+        for x in 20..520 {
             if before.pixel(x, y) != after.pixel(x, y) {
                 changed += 1;
             }
@@ -260,7 +259,7 @@ fn the_episodes_layer_lists_the_sources_episodes_and_switches() {
     all_labels(&s.a11y_nodes(), &mut labels);
     let card = labels
         .iter()
-        .find(|(l, _)| l == "F4 · Die Rückkehr, 45 Min.")
+        .find(|(l, _)| l == "4. Die Rückkehr, 45 Min.")
         .unwrap_or_else(|| panic!("the fourth card is not there: {labels:?}"));
     let b = card.1.expect("bounds");
     s.touch_down(b[0] + 20.0, b[1] + 20.0, 301.0 * 16.0);
@@ -335,18 +334,56 @@ fn the_now_playing_card_has_the_macs_fields() {
     assert!(n.meta.album.is_some(), "the series is the album");
 }
 
-/// The film ends and the player stays open: the system's card stays too, paused at the end (the Mac's now-playing).
+/// The episode ends and the choice of the next one keeps the player open: the system's card stays too, paused at the end (the Mac's now-playing).
 #[test]
-fn an_ended_film_keeps_its_card_paused_at_the_end() {
+fn an_ended_episode_with_a_next_one_keeps_its_card_paused_at_the_end() {
     use swiftly_playback::engine::{EngineEvent, EngineState};
     let mut s = screen();
     run(&mut s, 0, 150);
     assert!(s.now_playing().expect("a card while it plays").playing);
+    // An end far before the length is a stream that broke off (F-283): the title plays to its end first.
+    s.use_external_clock();
+    let length = s.vm().transport().duration;
+    s.jump_clock(length - 1.0, 150.0 * 16.0);
     s.engine_event(EngineEvent::State(EngineState::Ended), 151.0 * 16.0);
     run(&mut s, 152, 400);
     let n = s.now_playing().expect("the card stays at the end");
     assert!(!n.playing, "paused, not playing");
     assert!(n.position_s > 0.0);
+}
+
+/// F-264: nothing follows the title, so its end closes the player; an open menu of the core keeps it until it is shut.
+#[test]
+fn the_end_with_nothing_after_it_closes_the_player() {
+    use swiftly_playback::engine::{EngineEvent, EngineState};
+    use swiftly_vm::{PlayerIntent, PlayerLayer};
+    let at_the_end = |layer: Option<PlayerLayer>| {
+        let mut s = screen();
+        s.vm().set_next(None);
+        run(&mut s, 0, 150);
+        s.use_external_clock();
+        let length = s.vm().transport().duration;
+        s.jump_clock(length - 3.0, 150.0 * 16.0);
+        s.send_intent(PlayerIntent::Layer(layer), 150.0 * 16.0);
+        s.engine_event(EngineEvent::State(EngineState::Ended), 151.0 * 16.0);
+        run(&mut s, 152, 155);
+        s
+    };
+    let s = at_the_end(None);
+    assert!(s.is_closed());
+    assert_eq!(
+        s.engine_calls()
+            .iter()
+            .filter(|c| c.starts_with("stop"))
+            .count(),
+        1,
+        "the engine stops once, with the screen"
+    );
+    let mut s = at_the_end(Some(PlayerLayer::Tracks));
+    assert!(!s.is_closed(), "the open layer keeps it");
+    s.send_intent(PlayerIntent::Layer(None), 156.0 * 16.0);
+    run(&mut s, 157, 160);
+    assert!(s.is_closed());
 }
 
 /// A line the app draws itself follows the stored look (`utAussehen`): a yellow look gives yellow ink, not the fixed white.
@@ -439,4 +476,27 @@ fn the_original_language_tags_its_audio_track() {
     s.vm().set_original_language(Some("de".to_owned()));
     run(&mut s, 150, 160);
     assert_eq!(tag(&s), 1, "{:?}", s.vm().tracks().audio);
+}
+
+/// The title of the desktop header stands whole while there is room for it: a small window shows the same letters as a large one.
+#[test]
+fn the_header_title_is_whole_in_a_small_window() {
+    let glyphs = |w: f32| -> Vec<(i32, i32)> {
+        let env = Env::new(Size::new(w, 600.0), 1.0, Idiom::Desktop);
+        let mut s = PlayerScreen::new(env, Cx::deterministic(), PlayerScenario::Playing, 0.0);
+        let (list, _) = s.frame(0.0);
+        list.quads()
+            .iter()
+            .filter(|q| q.kind == swiftly_render::QuadKind::Glyph)
+            // The title: left in the header, over the line with season and episode.
+            .filter(|q| q.rect.x + q.rect.w < 125.0 && q.rect.y + q.rect.h < 60.0)
+            .map(|q| (q.rect.x.round() as i32, q.rect.w.round() as i32))
+            .collect()
+    };
+    let wide = glyphs(1280.0);
+    assert!(
+        wide.len() >= "Nordlicht".len(),
+        "the title is not there: {wide:?}"
+    );
+    assert_eq!(glyphs(320.0), wide);
 }

@@ -30,6 +30,8 @@ object KernRules {
     fun subtitleLookNormalise(json: String): String = legacySubtitleLookNormalise(json)
     fun subtitleLookStandard(): String = legacySubtitleLookStandard()
     fun subtitleLookChange(json: String, field: String, value: String): String = legacySubtitleLookChange(json, field, value)
+    /** The outline of the one box behind all lines: x, y, width, height per line in, x, y per point out. */
+    fun subtitleBox(lines: List<Float>, size: Float): List<Float> = legacySubtitleBoxOutline(lines, size)
     fun subtitleLookFacts(json: String, baseScale: Double): String = legacySubtitleLookFacts(json, baseScale)
 
     // Account bundles (sign-in group)
@@ -57,12 +59,13 @@ object KernRules {
     fun looksSwitch(lookID: String): String = legacyLooksSwitch(lookID)
     fun looksTryOn(state: String, op: String, arg: String): String = legacyLooksTryOn(state, op, arg)
     fun looksGiftDue(nowMs: Long, homeReady: Boolean, playing: Boolean, askedThisSession: Boolean, secondsOnHome: Double, owned: String, offered: String): String =
-        legacyLooksGiftDue(nowMs, homeReady, playing, askedThisSession, secondsOnHome, owned, offered, offset(nowMs))
+        legacyLooksGiftDue(LegacyGiftContext(nowMs, homeReady, playing, askedThisSession, secondsOnHome, owned, offered), offset(nowMs))
     fun looksGiftOfferID(lookID: String, nowMs: Long): String = legacyLooksGiftOfferId(lookID, nowMs, offset(nowMs))
+    fun looksSeasonActive(lookID: String, nowMs: Long): Boolean = lookSeasonActive(lookID, nowMs / 1000.0, offset(nowMs))
     fun looksGiftAvailable(lookID: String, owned: String, nowMs: Long): Boolean = legacyLooksGiftAvailable(lookID, owned, nowMs, offset(nowMs))
     fun looksAnyGiftAvailable(owned: String, nowMs: Long): Boolean = legacyLooksAnyGiftAvailable(owned, nowMs, offset(nowMs))
     fun looksEffects(lookID: String, nowMs: Long, switchOn: Boolean, playing: Boolean, reduceMotion: Boolean, lowPower: Boolean, foreground: Boolean): String =
-        legacyLooksEffects(lookID, nowMs, switchOn, playing, reduceMotion, lowPower, foreground, offset(nowMs))
+        legacyLooksEffects(LegacyEffectContext(lookID, nowMs, switchOn, playing, reduceMotion, lowPower, foreground), offset(nowMs))
     fun looksProfileEntry(supporterFeatures: Boolean, isSupporter: Boolean, ownsLook: Boolean, giftAvailable: Boolean): String =
         legacyLooksProfileEntry(supporterFeatures, isSupporter, ownsLook, giftAvailable)
 
@@ -78,9 +81,10 @@ object KernRules {
     fun collectionPageSorting(): String = legacyCollectionPageSorting()
 
     // Display rules (`swiftly_rules`): the shell asks, it does not decide.
-    /** What a tap on a home tile does; [railKey] is the raw row name of the core ("Weiterschauen", "Nächste Folge"). */
-    fun tileTarget(railKey: String?, type: String?): RuleTileTarget = ruleTileTarget(
-        when (railKey) { "Weiterschauen" -> RuleHomeRail.CONTINUE_WATCHING; "Nächste Folge" -> RuleHomeRail.NEXT_UP; else -> RuleHomeRail.OTHER },
+    /** What a tap on a home tile does; [railKey] is the raw row name of the core ("Weiterschauen", "Nächste Folge"), [railId] its row id. */
+    fun tileTarget(railKey: String?, type: String?, railId: String = ""): RuleTileTarget = ruleTileTarget(
+        if (railId == DOWNLOADED_ROW) RuleHomeRail.DOWNLOADED
+        else when (railKey) { "Weiterschauen" -> RuleHomeRail.CONTINUE_WATCHING; "Nächste Folge" -> RuleHomeRail.NEXT_UP; else -> RuleHomeRail.OTHER },
         type, hasSeries = type == "Episode", collectionType = null)
     /** The page type a destination routes by: a collection (the core's tile rule, also for a lost type) always reads "BoxSet". */
     fun pageType(type: String?, collectionType: String? = null): String? =
@@ -89,6 +93,8 @@ object KernRules {
     fun begun(resumeSeconds: Double?): Boolean = ruleBegun(resumeSeconds?.let { (it * 10_000_000.0).toLong() })
     /** The second playback resumes at, or null for "from the start" (`ResumePoint.since`): under a minute in or within a minute of the end does not count. */
     fun resumeFrom(positionSeconds: Double?, runtimeSeconds: Double?): Double? = ruleResumeFrom(positionSeconds, runtimeSeconds)
+    /** Whether a title at the end of its file closes the player (F-264): the core's one rule for every app. [reached]: the last position really played or jumped to. */
+    fun closesAtEnd(reached: Double, length: Double, follows: Boolean, keptOpen: Boolean): Boolean = ruleClosesAtEnd(reached, length, follows, keptOpen)
     /** The age rating as its badge text: a plain number reads "ab N", other text stays. */
     fun ageText(raw: String?): String? = ruleAgeBadge(raw)?.let { if (it.fromAge) translated("ab %@", it.text) else it.text }
 
@@ -160,6 +166,8 @@ object KernRules {
     fun streamWatchRat(standstillSince: Double, networkChangeForward: Double, jumpOpen: Boolean, lastJumpForward: Double, bufferGrewPre: Double): String =
         legacyStreamWatchRat(standstillSince, networkChangeForward, jumpOpen, lastJumpForward, bufferGrewPre)
     fun streamWatchImagesState(before: Long, now: Long): Boolean = legacyStreamWatchImagesState(before, now)
+    /** The stream has not brought a picture for too long; [dataAgo] seconds since its last new bytes, `null` when unknown. */
+    fun streamGivesUp(withoutPicture: Double, dataAgo: Double?): Boolean = playerStreamGivesUp(withoutPicture, dataAgo)
     fun streamWatchNetworkChangeDeadline(): Double = legacyStreamWatchNetworkChangeDeadline()
     /** Does a player error mean a dropped connection? Never for a decoder failure (the core decides). */
     fun streamErrorIsDeadStream(decoderFailure: Boolean, position: Double, duration: Double, picturesEver: Boolean, freshNetworkChange: Boolean): Boolean =
@@ -194,7 +202,7 @@ object KernRules {
     fun supportProfileIntroDue(launches: String, usedBefore: Boolean, supporter: Boolean, shown: Boolean): Boolean =
         legacySupportProfileIntroDue(launches, usedBefore, supporter, shown)
     fun supportDecide(status: String, usage: String, history: String, isPlaying: Boolean, secondsSinceLaunch: Double, tv: Boolean, nowMs: Long): String =
-        legacySupportDecide(status, usage, history, isPlaying, secondsSinceLaunch, tv, nowMs, offset(nowMs))
+        legacySupportDecide(LegacySupportContext(status, usage, history, isPlaying, secondsSinceLaunch, tv, nowMs), offset(nowMs))
     fun supportHistoryAfter(history: String, answer: String, nowMs: Long): String = legacySupportHistoryAfter(history, answer, nowMs)
     fun supportStoreStatus(sinceMs: Long): String = legacySupportStoreStatus(sinceMs)
     fun supportSource(status: String): String = legacySupportSource(status)

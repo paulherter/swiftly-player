@@ -34,6 +34,8 @@ public final class PlayerModel {
     public func startPaused() { vm.startPaused() }
     /// The chain of automatic episodes: how many ran, carried to the next model on a switch.
     public func autoplayRun() -> UInt8 { vm.autoplayRun() }
+    /// What to report and count when the screen closes or changes.
+    public func closing() -> PlayerClosing { vm.closing() }
     public func setAutoplayRun(_ run: UInt8) { vm.setAutoplayRun(run: run) }
     /// Someone is there again / the app lost the screen.
     public func present() { vm.present() }

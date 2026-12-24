@@ -184,17 +184,12 @@ fn scenes(f: &Form) {
         &format!("settings_{}_confirm", f.name),
         &shoot!(s, &mut now, 700.0),
     );
-    // Downloads: the list, the menu, the empty state.
+    // Downloads: the list, the empty state.
     let mut d = DownloadsScreen::new(env(f), Cx::deterministic(), Scenario::Mixed);
     let mut now = 0.0;
     check(
         &format!("downloads_{}_initial", f.name),
         &shoot!(d, &mut now, 400.0),
-    );
-    d.show_menu("row:f1");
-    check(
-        &format!("downloads_{}_menu", f.name),
-        &shoot!(d, &mut now, 500.0),
     );
     let mut e = DownloadsScreen::new(env(f), Cx::deterministic(), Scenario::Empty);
     let mut now = 0.0;

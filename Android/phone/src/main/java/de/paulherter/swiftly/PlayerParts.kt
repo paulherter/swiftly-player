@@ -14,13 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.changedToUp
-import androidx.compose.ui.input.pointer.pointerInput
-import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -28,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.SwiftlyPending
 import de.paulherter.swiftly.design.parts.LocalSwiftlyGlyphSize
 import de.paulherter.swiftly.design.parts.SwiftlyCloseButton
+import de.paulherter.swiftly.design.parts.SwiftlyDevice
 import de.paulherter.swiftly.design.parts.SwiftlyMenuLook
 import de.paulherter.swiftly.design.parts.SwiftlyPlayerCircle
 import de.paulherter.swiftly.design.parts.SwiftlyLiveTimeRow
@@ -124,6 +119,15 @@ internal fun PlayerBarRow(
 }
 
 /**
+ * The room of the two times in the film bar and the live bar: one for every title (hours included, digits as 8), so the bar's ends sit
+ * in the same place whatever the length (iOS `PlayerTimeReserve`).
+ */
+private object PlayerTimeReserve {
+    const val START = "88:88:88"
+    const val END = "\u221288:88:88"
+}
+
+/**
  * Elapsed time, the scrubber and the remaining time (iOS `TimeStrip` -> `SwiftlyPlayerTimeRow`). The part owns the drag; this
  * brings the shape of the bar (the core's chapter pieces), the snap marks, the trickplay still and the seek on release.
  *
@@ -134,27 +138,27 @@ internal fun PlayerBarRow(
 internal fun PlayerTimeStrip(
     app: SwiftlyApplication, position: () -> Double, duration: Double, marks: List<Double>, chapterCount: Int,
     preview: (Double) -> android.graphics.Bitmap?, shove: (Boolean) -> Unit, jump: (Double) -> Unit, modifier: Modifier = Modifier,
+    /** Where a swipe across the picture points, `null` without one: the row shows it like a drag of its own, only the bar stays thin. */
+    swiped: () -> Double? = { null },
 ) {
     val jerk = rememberJerk()
     var target by remember { mutableStateOf<Double?>(null) }
     var frozen by remember { mutableStateOf<Double?>(null) }
     val live = position()
-    val shown = target ?: live
+    val swipe = swiped()
+    val shown = swipe ?: target ?: live
     val until = max(duration, 1.0)
-    val partPosition = frozen ?: floor(live)
+    val partPosition = swipe ?: frozen ?: floor(live)
     val passed = remember { DoubleArray(1) }
     passed[0] = partPosition
     val share = if (duration > 0) (shown / duration).coerceIn(0.0, 1.0) else 0.0
-    val held = frozen != null
+    val held = frozen != null || swipe != null
     // The core's bar and snap marks per bar width, asked once: the mask and the snap read them on every move.
     val bars = remember(duration, chapterCount) { HashMap<Int, ChapterBarsShape>() }
     fun bar(width: Float) = bars.getOrPut(width.roundToInt()) {
         chapterBarRead(app.rk.chapterBar(duration, width.toDouble(), ChapterMass.minWidth, ChapterMass.gap))
     }
     val notches = if (duration > 0) marks.map { (it / duration).toFloat() }.filter { it > 0.01f && it < 0.99f } else emptyList()
-    // One fixed room for every film (hours included, digits as 8), so the bar ends sit in the same place whatever the length
-    // (iOS `PlayerTimeReserve`).
-    val digits = "88:88:88"
     // Remaining time ("−12:34") or end ("Endet um 22:41"): a setting ("Endzeit im Player"), not a tap.
     val asEnd = app.settings.endTimeInPlayer
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -165,7 +169,9 @@ internal fun PlayerTimeStrip(
         elapsed = timeText(shown), held = held, share = share,
         previewImage = if (held) preview(shown)?.asImageBitmap() else null,
         chapterName = chapterName, previewTime = timeText(shown),
-        elapsedReserve = digits, remainingReserve = if (asEnd) translated("Endet um %@", "88:88") else "−$digits",
+        // The tablet keeps the phone's row and preview (iOS `PlayerMetric.pad` is never set).
+        device = SwiftlyDevice.Phone,
+        elapsedReserve = PlayerTimeReserve.START, remainingReserve = if (asEnd) translated("Endet um %@", "88:88") else PlayerTimeReserve.END,
         modifier = modifier,
         remaining = {
             val end = if (asEnd) translated("Endet um %@",
@@ -188,7 +194,7 @@ internal fun PlayerTimeStrip(
                     if (on) { frozen = passed[0]; jerk(Jerk.Lightweight); shove(true) }
                     else { target?.let { jump(it) }; target = null; frozen = null; jerk(Jerk.Medium); shove(false) }
                 },
-                accent = Theme.accent,
+                accent = Theme.accent, device = SwiftlyDevice.Phone,
             )
         },
     )
@@ -207,30 +213,6 @@ internal fun rememberFillClock(share: Double?, running: Boolean, length: Double)
     }
 }
 
-/**
- * A long press that comes before the part's own tap (the sheet tile has no long-press slot; iOS puts `tileMenu` on the button around
- * it). It watches on the initial pass and consumes the rest of the touch once it fired, so the release does not also start the episode.
- */
-internal fun Modifier.longPressFirst(onLong: () -> Unit): Modifier = pointerInput(Unit) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        val held = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-            while (true) {
-                val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
-                if (change.changedToUp() || (change.position - down.position).getDistance() > viewConfiguration.touchSlop) return@withTimeoutOrNull false
-            }
-            @Suppress("UNREACHABLE_CODE") false
-        }
-        if (held == null) {
-            onLong()
-            do {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                event.changes.forEach { it.consume() }
-            } while (event.changes.any { it.pressed })
-        }
-    }
-}
-
 /** Live: no timeline to grab; the programme's range, how far it is and when it ends, all from the core's channel row (iOS `liveFooter`). */
 @Composable
 internal fun LiveTimeRow(row: de.paulherter.swiftly.rustcore.LiveChannelRow?, modifier: Modifier = Modifier) {
@@ -241,6 +223,7 @@ internal fun LiveTimeRow(row: de.paulherter.swiftly.rustcore.LiveChannelRow?, mo
         start = row?.now?.let { at(it.start) } ?: "", share = (row?.progress ?: 0f).coerceIn(0f, 1f),
         end = row?.now?.let { at(it.end) }, after = row?.afterText,
         barHeight = 44f, // iOS `PlayerMass.bar` (PlayerBar.swift)
-        spoken = row?.remainingText ?: "", modifier = modifier.padding(horizontal = Theme.edgeSpacing),
+        spoken = row?.remainingText ?: "", modifier = modifier.padding(horizontal = Theme.edgeNarrow),
+        startReserve = PlayerTimeReserve.START, endReserve = PlayerTimeReserve.END, device = SwiftlyDevice.Phone,
     )
 }

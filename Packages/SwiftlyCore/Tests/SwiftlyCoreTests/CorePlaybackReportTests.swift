@@ -80,7 +80,7 @@ import JellyfinKit
         start.seriesId = nil
         start.trackTitle = nil
         let vm = try core.playerVmShared(
-            account: Self.account, accountKey: "u1", locale: "de", start: start, prefs: playerPrefs, engine: driver,
+            owner: PlayerAccount(account: Self.account, key: "u1", locale: "de"), start: start, prefs: playerPrefs, engine: driver,
             reporter: reporter)
         let model = PlayerModel(vm: vm)
         driver.connect { model.engineEvent($0) }
@@ -248,7 +248,7 @@ import JellyfinKit
         start.seriesId = nil
         start.trackTitle = nil
         let vm = try c.playerVmShared(
-            account: Self.account, accountKey: "u1", locale: "de", start: start, prefs: playerPrefs, engine: driver,
+            owner: PlayerAccount(account: Self.account, key: "u1", locale: "de"), start: start, prefs: playerPrefs, engine: driver,
             reporter: reporter)
         let model = PlayerModel(vm: vm)
         driver.connect { model.engineEvent($0) }
@@ -299,7 +299,7 @@ import JellyfinKit
         start.trackTitle = nil
         start.startAt = 12
         let vm = try c.playerVmShared(
-            account: Self.account, accountKey: "u1", locale: "de", start: start, prefs: playerPrefs, engine: driver,
+            owner: PlayerAccount(account: Self.account, key: "u1", locale: "de"), start: start, prefs: playerPrefs, engine: driver,
             reporter: reporter)
         let model = PlayerModel(vm: vm)
         driver.connect { model.engineEvent($0) }

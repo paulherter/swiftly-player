@@ -60,6 +60,15 @@ enum TVFocusGuard {
         }
     }
 
+    /// Returns once the focus system holds an item, i.e. after tvOS's first focus pass; after two seconds in any case.
+    static func firstPass() async {
+        for _ in 0..<100 {
+            if let top = topController(), UIFocusSystem.focusSystem(for: top)?.focusedItem != nil { return }
+            try? await Task.sleep(for: .milliseconds(20))
+            if Task.isCancelled { return }
+        }
+    }
+
     private static func recover(_ reason: String, after delay: Double) {
         guard let top = topController() else { return }
         let system = UIFocusSystem.focusSystem(for: top)

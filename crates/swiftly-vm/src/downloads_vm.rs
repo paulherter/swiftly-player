@@ -15,6 +15,7 @@ use swiftly_downloads::{
     DownloadTransport, Effect, Intent, TransferEvent, apply_effect,
 };
 use swiftly_l10n::{Arg, Locale, Translator};
+use swiftly_rules::download_quality::DownloadQuality;
 
 use crate::bell::{Bell, Changed};
 
@@ -62,6 +63,48 @@ pub fn decimal_separator(language: &str) -> &'static str {
 /// and Russian, "7.5" in English. The one rule behind every rating shown, on every platform.
 pub fn rating_text(value: f64, language: &str) -> String {
     format!("{value:.1}").replace('.', decimal_separator(language))
+}
+
+/// A count with its thousands apart in the writing of the app's language: "1.234" in German, "1,234" in English,
+/// "1 234" with a no-break space in Russian (`count.formatted()` on Apple). The one rule behind every number of titles.
+pub fn count_text(count: i64, language: &str) -> String {
+    let separator = match (language, decimal_separator(language)) {
+        ("ru", _) => '\u{a0}',
+        (_, ".") => ',',
+        _ => '.',
+    };
+    let digits = count.unsigned_abs().to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3 * 2 + 1);
+    if count < 0 {
+        text.push('-');
+    }
+    for (place, digit) in digits.chars().enumerate() {
+        if place > 0 && (digits.len() - place).is_multiple_of(3) {
+            text.push(separator);
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// Bits per second with the decimal mark and the unit of the app's language: "6,2 Mbit/s", "6.2 Mbps", "6,2 Мбит/с".
+/// `None` for nothing measured. The one rule behind every rate of the player's details.
+pub fn rate_text(bits: f64, t: &Translator) -> Option<String> {
+    if bits <= 0.0 {
+        return None;
+    }
+    if bits < 1_000_000.0 {
+        return Some(t.t_args("%@ kbit/s", &[format!("{:.0}", bits / 1_000.0).into()]));
+    }
+    let n =
+        format!("{:.1}", bits / 1_000_000.0).replace('.', decimal_separator(t.locale().language()));
+    Some(t.t_args("%@ Mbit/s", &[n.into()]))
+}
+
+/// The rate of a download level in the app's language ("1,5 Mbit/s"); `None` for the original.
+pub fn download_rate_text(q: DownloadQuality, t: &Translator) -> Option<String> {
+    q.rate_number(decimal_separator(t.locale().language()))
+        .map(|n| t.t_args("%@ Mbit/s", &[n.into()]))
 }
 
 /// "18,6 GB" (thousands steps, like Finder).
@@ -376,6 +419,18 @@ impl<T: DownloadTransport + 'static> DownloadsVm<T> {
         self.inner.live().manager.inquiry(bytes)
     }
 
+    /// The free space last measured (`DownloadManager.free`), without the reserve [`DownloadsVm::inquiry`] keeps back.
+    pub fn free(&self) -> i64 {
+        self.inner.live().manager.free()
+    }
+
+    /// Whether the network and the Wi-Fi rule let a new title start now (`DownloadRules.mayLoad`); it does not matter
+    /// whether anything waits already.
+    pub fn may_load(&self) -> bool {
+        let live = self.inner.live();
+        DownloadRules::may_load(live.manager.wlan(), live.only_over_wlan)
+    }
+
     /// Resolves when the version moves past `seen`.
     pub fn changed(&self, seen: u64) -> Changed {
         self.inner.bell.changed(seen)
@@ -528,8 +583,9 @@ impl<T: DownloadTransport + 'static> Inner<T> {
         self.translator.t(reason)
     }
 
-    fn item_row(&self, item: &DownloadItem) -> ItemRow {
+    fn item_row(&self, item: &DownloadItem, manager: &DownloadManagerState) -> ItemRow {
         let state = item.state;
+        let subtitles_loading = manager.subtitles_loading(&item.id);
         let progress_text = (matches!(state, DownloadState::Loads | DownloadState::Halted)
             && item.bytes > 0
             && item.loaded > 0)
@@ -544,7 +600,7 @@ impl<T: DownloadTransport + 'static> Inner<T> {
             title: item.title.clone(),
             season: item.season,
             episode: item.episode,
-            state: if item.subtitles_pending && state == DownloadState::Done {
+            state: if subtitles_loading && state == DownloadState::Done {
                 RowState::Loading
             } else {
                 state.into()
@@ -563,16 +619,16 @@ impl<T: DownloadTransport + 'static> Inner<T> {
             can_pause: matches!(state, DownloadState::Waits | DownloadState::Loads),
             can_resume: matches!(state, DownloadState::Halted | DownloadState::Error),
             can_cancel: state != DownloadState::Done,
-            can_delete: state == DownloadState::Done && !item.subtitles_pending,
+            can_delete: state == DownloadState::Done && !subtitles_loading,
         }
     }
 
-    fn rows(&self, entries: &[DownloadItem]) -> Vec<DownloadRow> {
+    fn rows(&self, entries: &[DownloadItem], manager: &DownloadManagerState) -> Vec<DownloadRow> {
         DownloadRules::grouped(entries)
             .into_iter()
             .map(|group| match &group {
                 DownloadGroup::Single(item) => {
-                    let row = self.item_row(item);
+                    let row = self.item_row(item, manager);
                     DownloadRow {
                         id: group.id(),
                         title: group.title().to_owned(),
@@ -584,7 +640,8 @@ impl<T: DownloadTransport + 'static> Inner<T> {
                     }
                 }
                 DownloadGroup::Series { episodes, .. } => {
-                    let items: Vec<ItemRow> = episodes.iter().map(|e| self.item_row(e)).collect();
+                    let items: Vec<ItemRow> =
+                        episodes.iter().map(|e| self.item_row(e, manager)).collect();
                     let bytes: i64 = episodes.iter().map(|e| e.bytes).sum();
                     let loaded: i64 = episodes
                         .iter()
@@ -619,7 +676,7 @@ impl<T: DownloadTransport + 'static> Inner<T> {
     /// Recomputes both parts; replaces the ones whose content changed and rings the bell once.
     fn publish(&self, live: &mut Live) {
         let entries = live.manager.entries();
-        let rows = self.rows(&entries);
+        let rows = self.rows(&entries, &live.manager);
         let (count, bytes) = DownloadRules::allocation(&entries);
         let free = live.manager.free();
         let active = entries
@@ -724,6 +781,23 @@ mod tests {
         assert_eq!(rating_text(7.44, "ru"), "7,4");
         assert_eq!(rating_text(8.1, "de"), "8,1");
         assert_eq!(rating_text(8.0, "en"), "8.0");
+    }
+
+    #[test]
+    fn count_sets_its_thousands_apart_like_apple() {
+        // Read from `NSNumberFormatter` (decimal style) on the Mac.
+        for (language, small, thousand, million) in [
+            ("de", "999", "1.234", "1.234.567"),
+            ("en", "999", "1,234", "1,234,567"),
+            ("ru", "999", "1\u{a0}234", "1\u{a0}234\u{a0}567"),
+        ] {
+            assert_eq!(count_text(999, language), small);
+            assert_eq!(count_text(1_234, language), thousand);
+            assert_eq!(count_text(1_234_567, language), million);
+        }
+        assert_eq!(count_text(0, "de"), "0");
+        assert_eq!(count_text(100_000, "de"), "100.000");
+        assert_eq!(count_text(-1_234, "de"), "-1.234");
     }
 
     struct NoRules;
@@ -863,6 +937,27 @@ mod tests {
         assert_eq!(storage.size, "1,85 GB");
         assert_eq!(storage.summary, "2 Titel auf diesem Gerät");
         assert!(storage.only_over_wlan);
+    }
+
+    /// The app was closed before the subtitle files arrived and starts again without its server:
+    /// the video is on the device, so the title is finished and can be played and deleted.
+    #[test]
+    fn a_cut_off_subtitle_fetch_leaves_a_playable_title() {
+        let (vm, _) = vm("de");
+        let mut film = done("a", 850_000_000, 1.0);
+        film.subtitles_pending = true;
+        let mut part = episode("e1", 1, DownloadState::Done, 1_000_000_000, 1_000_000_000);
+        part.subtitles_pending = true;
+        sign_in(&vm, vec![film, part]);
+        let list = vm.list();
+        assert_eq!(list.rows.len(), 2);
+        for row in &list.rows {
+            assert_eq!(row.items[0].state, RowState::Done, "{}", row.id);
+            assert!(row.items[0].can_delete);
+        }
+        // Still open for the next pass with a server.
+        assert!(vm.item("a").unwrap().subtitles_pending);
+        assert!(vm.item("e1").unwrap().subtitles_pending);
     }
 
     #[test]

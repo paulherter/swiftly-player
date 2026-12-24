@@ -12,6 +12,7 @@ mod interact;
 mod pixel_snap;
 mod round_clip;
 mod scrollbar;
+mod text_fit;
 mod transitions;
 mod ui;
 mod wheel_sideways;

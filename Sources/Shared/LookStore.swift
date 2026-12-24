@@ -423,14 +423,12 @@ private struct LookGlowScroll: ViewModifier {
 /// nothing for it, but shows a short notice); the Mac changes the Dock icon while the app
 /// runs, since it has no alternate icons. Apple TV keeps its icon.
 enum LookIcon {
-    /// Only the looks' own icons are switched here: a supporter icon picked in Settings
-    /// stays when a look without an icon of its own is chosen.
+    /// The icon always follows the look; without one of its own the regular icon comes back,
+    /// also from an alternate icon an older version had set and this one no longer has.
     @MainActor static func apply(_ name: String?) async {
         #if os(iOS)
         let app = UIApplication.shared
         guard app.supportsAlternateIcons else { return }
-        let lookIcons = Set(Look.all.compactMap(\.iconName))
-        if name == nil, !lookIcons.contains(app.alternateIconName ?? "") { return }
         guard app.alternateIconName != name else { return }
         do {
             try await app.setAlternateIconName(name)
@@ -438,8 +436,7 @@ enum LookIcon {
             AppLog.writeOut("[Looks] Icon nicht gewechselt: \(error)")
         }
         #elseif os(macOS) && !SWIFTLY_MUSIC   // the Dock icon looks at the Player's supporter state; Music has none
-        // `nil` brings back the bundle's icon, or the supporter icon picked in Settings
-        // (like on iPhone, where a look without an icon leaves that one alone).
+        // `nil` brings back the bundle's icon.
         //
         // **After the look's motion.** Setting the Dock icon decodes an image and talks to
         // the Dock on the main thread; called right from "Use" it landed in the middle of
@@ -449,9 +446,6 @@ enum LookIcon {
         try? await Task.sleep(for: .seconds(0.45))
         guard turn == dockTurn else { return }
         NSApp.applicationIconImage = name.flatMap { NSImage(named: $0.replacingOccurrences(of: "AppIcon-", with: "DockIcon-")) }
-        if name == nil {
-            SupporterIcon.restoreOnLaunch(isSupporter: SupportModel.shared.isSupporter)
-        }
         #endif
     }
 
@@ -475,6 +469,15 @@ enum LookIcon {
 ///
 /// xcrun simctl launch <device> de.paulherter.swiftly -lookDate 2026-10-26 -lookReset
 enum LookClock {
+    static func giftNote(for look: Look, permanent: Text) -> Text {
+        guard let season = look.availability else { return permanent }
+        return seasonNote(for: season)
+    }
+
+    static func seasonNote(for season: LookSeason) -> Text {
+        Text("Gilt bis \(season.lastDay(now: now)).")
+    }
+
     static var now: Date {
         #if DEBUG
         if let stand = standIn { return stand }

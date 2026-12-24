@@ -8,6 +8,7 @@ request without knowing the code. The full rules are in
 
 - `<lang>/app.json`: texts of all apps
 - `<lang>/direct.json`: texts only used in the direct-download builds
+- `<lang>/share.json`, `<lang>/share-receive.json`: texts for connecting devices to one's support
 - `<lang>/system.json`: texts the system shows (permission prompts, app name)
 - `notes.json`: hints for translators (key -> note)
 
@@ -22,7 +23,7 @@ Edit the value in `<lang>/app.json` and open a pull request.
 
 ## Add a language
 
-Copy `en/` to `<code>/`, translate the values in all three files, open a pull
+Copy `en/` to `<code>/`, translate the values in all files, open a pull
 request. The checks reject missing keys, placeholder mismatches, missing plural
 forms and untranslated text.
 
@@ -31,8 +32,8 @@ Do not edit generated files (`Sources/Shared/*.xcstrings`, `.lproj`, Android
 
 ## Languages
 
-| Language | app | direct | system |
-|---|---|---|---|
-| `de` | 1691 | 28 | 3 |
-| `en` | 1691 | 28 | 3 |
-| `ru` | 1691 | 28 | 3 |
+| Language | app | direct | share | share-receive | system |
+|---|---|---|---|---|---|
+| `de` | 2073 | 27 | 32 | 5 | 3 |
+| `en` | 2073 | 27 | 32 | 5 | 3 |
+| `ru` | 2073 | 27 | 32 | 5 | 3 |

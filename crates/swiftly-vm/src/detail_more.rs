@@ -83,6 +83,8 @@ pub struct WatcherTile {
     pub watched_count: Option<i64>,
     /// See `watched_count`.
     pub total_count: Option<i64>,
+    /// "3 von 10 Folgen" or "55 %", finished; `None` when there is nothing to say.
+    pub progress_text: Option<String>,
     /// Profile picture, if the user has one.
     pub image: Option<crate::parts::ImageRef>,
 }

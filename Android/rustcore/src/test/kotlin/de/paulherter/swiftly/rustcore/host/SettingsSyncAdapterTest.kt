@@ -64,6 +64,17 @@ class SettingsSyncAdapterTest {
         assertEquals("nothing", a.getString("seerr")); assertTrue(posts.isEmpty())
     }
 
+    /** Red: `seerrChanged.takeIf { it > 0 }` in the adapter; the older connection of another device is then taken instead. */
+    @Test fun aSeerrSessionTheAppGaveUpIsNeitherWrittenNorReplacedByAnOlderOne() = runBlocking {
+        doc = """{"CustomPrefs":{"swiftly.seerr":"{\"adresse\":\"https://seerr.example\",\"keks\":\"\"}","swiftly.seerrChanged":"1000000"}}"""
+        assertEquals("nothing", JSONObject(adapter().run("{}", 0.0, 0.0, false, "", -2_000_000.0)).getString("seerr"))
+        assertTrue(posts.none { it.contains("\"swiftly.seerr\":\"\"") })
+        // Moved to https by itself: the other devices are not told either.
+        assertEquals("nothing", JSONObject(adapter().run("{}", 0.0, 0.0, false, access, -2_000_000.0)).getString("seerr"))
+        // By hand it is a disconnect, and that is written.
+        assertEquals("push", JSONObject(adapter().run("{}", 0.0, 0.0, false, "", 2_000_000.0)).getString("seerr"))
+    }
+
     @Test fun unreachableServerIsAnError() = runBlocking {
         server.shutdown()
         assertEquals("error", JSONObject(adapter().run(local, 0.0, 0.0, false, "", 0.0)).getString("decision"))

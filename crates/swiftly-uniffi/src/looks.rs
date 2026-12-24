@@ -11,7 +11,7 @@ use swiftly_support::gift::{
 use swiftly_support::look::{Look, LookAccent, LookColor, LookSelection};
 use swiftly_support::look_store::{IconStep, LookStore, dock_icon_name, look_icon_step};
 use swiftly_support::subtitle::{
-    BoxOpacity, Colour, Engine, Outline, Position, Size, SubtitleLook,
+    BoxOpacity, Colour, Engine, Outline, Position, Size, Style, SubtitleLook,
 };
 use swiftly_support::support::{
     PromptContext, Source, SupportPlatform, SupportPrompt, SupportStatus, SupportStore,
@@ -644,6 +644,15 @@ pub enum SubtitlePosition {
     Raised,
 }
 
+/// Whose look text subtitles get.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SubtitleStyleChoice {
+    /// The look chosen on the subtitle page.
+    Own,
+    /// The system's caption look.
+    System,
+}
+
 /// The subtitle look (`utAussehen`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct SubtitleLookInfo {
@@ -663,6 +672,8 @@ pub struct SubtitleLookInfo {
     pub shadow: bool,
     /// Size step.
     pub size: SubtitleSize,
+    /// Own look or the system's.
+    pub style: SubtitleStyleChoice,
 }
 
 /// One named player option.
@@ -704,6 +715,10 @@ pub(crate) fn subtitle_of(l: &SubtitleLookInfo) -> SubtitleLook {
             SubtitleSize::Large => Size::Large,
             SubtitleSize::Huge => Size::Huge,
         },
+        style: match l.style {
+            SubtitleStyleChoice::Own => Style::Own,
+            SubtitleStyleChoice::System => Style::System,
+        },
     }
 }
 
@@ -736,6 +751,10 @@ pub(crate) fn subtitle_info(l: &SubtitleLook) -> SubtitleLookInfo {
             Size::Normal => SubtitleSize::Normal,
             Size::Large => SubtitleSize::Large,
             Size::Huge => SubtitleSize::Huge,
+        },
+        style: match l.style {
+            Style::Own => SubtitleStyleChoice::Own,
+            Style::System => SubtitleStyleChoice::System,
         },
     }
 }

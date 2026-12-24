@@ -116,7 +116,7 @@ fn age_text(t: &Translator, now: Seconds, at: Seconds) -> String {
     } else if days < 1 {
         t.t_args("vor %lld Std.", &[Arg::Int(hours)])
     } else {
-        t.t_args("vor %lld Tagen", &[Arg::Int(days)])
+        t.plural("vor %lld Tagen", days, &[])
     }
 }
 

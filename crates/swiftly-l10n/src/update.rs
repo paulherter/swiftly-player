@@ -16,8 +16,19 @@ use crate::version_number::{build_number_from_text, newer};
 pub const LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/paulherter/swiftly-player/releases/latest";
 
+/// The newest releases, newest first, for a platform that asks for its own package ([`parse_releases`]): a hotfix of one
+/// platform (1.1.1.1 carried only the Android package) is GitHub's "latest" for all of them.
+pub const RELEASES_URL: &str =
+    "https://api.github.com/repos/paulherter/swiftly-player/releases?per_page=20";
+
 /// The release page a person can read ("What changes").
 pub const RELEASES_PAGE_URL: &str = "https://github.com/paulherter/swiftly-player/releases/latest";
+
+/// The page of one release, for the version [`parse_releases`] found.
+#[must_use]
+pub fn release_page_url(version: &str) -> String {
+    format!("https://github.com/paulherter/swiftly-player/releases/tag/v{version}")
+}
 
 /// Seconds the release query may take (`petition.timeoutInterval`).
 pub const CHECK_TIMEOUT_SECS: u64 = 20;
@@ -59,6 +70,30 @@ pub struct Release {
     /// The installer; `None` on a platform whose updates come from elsewhere (the Linux package
     /// repository).
     pub installer: Option<Installer>,
+}
+
+/// The desktop whose package a release must carry to be one for this app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopPackage {
+    /// The installer, `…-setup.exe`.
+    Windows,
+    /// A `.deb`, a `.rpm` or the Linux tarball.
+    Linux,
+}
+
+impl DesktopPackage {
+    /// Whether the attachment `name` is this desktop's package.
+    fn is(self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        match self {
+            DesktopPackage::Windows => name.ends_with("-setup.exe"),
+            DesktopPackage::Linux => {
+                name.ends_with(".deb")
+                    || name.ends_with(".rpm")
+                    || (name.contains("linux") && name.ends_with(".tar.gz"))
+            }
+        }
+    }
 }
 
 /// Why a check or a download did not give a usable answer (`Update.Failure`).
@@ -114,6 +149,51 @@ pub fn parse_latest(
         notes,
         installer,
     }))
+}
+
+/// What the list of releases ([`RELEASES_URL`]) holds for one desktop: the highest version that carries its package, if
+/// that is newer than the running build. Drafts, betas and releases of other platforms do not count.
+pub fn parse_releases(
+    status: u16,
+    body: &[u8],
+    here_version: &str,
+    here_build: i64,
+    package: DesktopPackage,
+) -> Result<Option<Release>, UpdateFailure> {
+    if status != 200 {
+        return Err(UpdateFailure::NoResponse);
+    }
+    let Ok(Value::Array(list)) = serde_json::from_slice::<Value>(body) else {
+        return Err(UpdateFailure::NoResponse);
+    };
+    let text = |r: &Value, key: &str| r.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
+    let set = |r: &Value, key: &str| r.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let mut best: Option<Release> = None;
+    for raw in &list {
+        let carries = raw
+            .get("assets")
+            .and_then(Value::as_array)
+            .is_some_and(|all| all.iter().any(|a| package.is(&text(a, "name"))));
+        if set(raw, "draft") || set(raw, "prerelease") || !carries {
+            continue;
+        }
+        let tag = text(raw, "tag_name");
+        let version = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
+        let notes = text(raw, "body");
+        let build = build_number_from_text(&notes);
+        let (over, over_build) = best.as_ref().map_or((here_version, here_build), |b| {
+            (b.version.as_str(), b.build.unwrap_or(0))
+        });
+        if newer(&version, over, build, over_build) {
+            best = Some(Release {
+                installer: installer_of(raw.get("assets"), &version),
+                version,
+                build,
+                notes,
+            });
+        }
+    }
+    Ok(best)
 }
 
 fn installer_of(assets: Option<&Value>, version: &str) -> Option<Installer> {
@@ -249,6 +329,57 @@ mod tests {
             parse_latest(200, &release("v2.0.0", "", "null"), "1.0.0", 1, true),
             Err(UpdateFailure::NoInstaller)
         );
+    }
+
+    /// The releases as they stood on 22 December 2026: the Android hotfix 1.1.1.1 on top, 1.1.1 for every platform under it.
+    const HOTFIX_ON_TOP: &str = r#"[
+        {"tag_name":"v1.1.1.1","body":"A hotfix for Android","draft":false,"prerelease":false,"assets":[
+            {"name":"swiftly-player-1.1.1.1-android.apk","browser_download_url":"https://x/apk","size":1}]},
+        {"tag_name":"v1.1.1","body":"The player remembers","draft":false,"prerelease":false,"assets":[
+            {"name":"swiftly-jellyfin_1.1.1_amd64.deb","browser_download_url":"https://x/deb","size":2},
+            {"name":"swiftly-player-1.1.1-win-x64-Setup.exe","browser_download_url":"https://x/exe","size":3}]}
+    ]"#;
+
+    #[test]
+    fn a_release_without_this_desktops_package_is_not_its_update() {
+        for package in [DesktopPackage::Windows, DesktopPackage::Linux] {
+            let ask = |here: &str| {
+                parse_releases(200, HOTFIX_ON_TOP.as_bytes(), here, 0, package)
+                    .unwrap()
+                    .map(|r| r.version)
+            };
+            assert_eq!(ask("1.1.1"), None, "{package:?}: the hotfix is not for it");
+            // ... and it does not hide the release that is.
+            assert_eq!(ask("1.1.0").as_deref(), Some("1.1.1"), "{package:?}");
+        }
+        assert_eq!(
+            release_page_url("1.1.1"),
+            "https://github.com/paulherter/swiftly-player/releases/tag/v1.1.1"
+        );
+    }
+
+    #[test]
+    fn drafts_and_betas_are_no_update_and_the_highest_version_wins_in_any_order() {
+        let one = |tag: &str, flags: &str| {
+            format!(
+                r#"{{"tag_name":"{tag}",{flags}"assets":[{{"name":"player-linux-x64.tar.gz"}}]}}"#
+            )
+        };
+        let list = format!(
+            "[{},{},{},{}]",
+            one("v3.0.0", r#""draft":true,"#),
+            one("v2.5.0", r#""prerelease":true,"#),
+            one("v1.0.9", ""),
+            one("v1.0.10", "")
+        );
+        let ask = |b: &[u8], s| parse_releases(s, b, "1.0.0", 0, DesktopPackage::Linux);
+        assert_eq!(
+            ask(list.as_bytes(), 200).unwrap().map(|r| r.version),
+            Some("1.0.10".into())
+        );
+        assert_eq!(ask(b"[]", 200), Ok(None));
+        assert_eq!(ask(b"{}", 200), Err(UpdateFailure::NoResponse));
+        assert_eq!(ask(b"[]", 403), Err(UpdateFailure::NoResponse));
     }
 
     #[test]

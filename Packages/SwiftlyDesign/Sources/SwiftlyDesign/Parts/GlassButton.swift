@@ -15,7 +15,7 @@ public struct SwiftlyGlassTextButton: View {
             title
                 .partFont(SwiftlyTokens.TypeScale.labelRowTitle)
                 .lineLimit(1)
-                .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
+                .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
                 .padding(.horizontal, SwiftlyTokens.Spacing.lg)
                 .frame(height: SwiftlyTokens.Size.playerGlass)
                 .contentShape(Capsule())

@@ -37,7 +37,7 @@ class LegacyPlexParityTest {
         suspend fun same(name: String, yieldsTo: String? = null, call: suspend () -> String) {
             val new = runCatching { call() }.getOrElse { "ERROR: ${it.message}" }
             File("/tmp/andscr-new-$name.json").writeText(new)
-            val old = File(golden!!, "$name.json").readText()
+            val old = GoldenSince.old(name, File(golden!!, "$name.json").readText(), url!!)
             val diff = if (old.trimStart().startsWith("{") || old.trimStart().startsWith("[")) {
                 if (new.trimStart().startsWith("{") || new.trimStart().startsWith("[")) (if (yieldsTo != null) JsonParity.diffContinueYieldsToNextUp(old, new, yieldsTo) else JsonParity.diff(old, new)) else "new is not JSON: ${new.take(120)}"
             } else if (old == new) null else "text old '${old.take(80)}' new '${new.take(80)}'"
@@ -66,7 +66,7 @@ class LegacyPlexParityTest {
         suspend fun same(name: String, yieldsTo: String? = null, call: suspend () -> String) {
             val new = runCatching { call() }.getOrElse { "ERROR: ${it.message}" }
             File("/tmp/andscr-new-$name.json").writeText(new)
-            val old = File(golden!!, "$name.json").readText()
+            val old = GoldenSince.old(name, File(golden!!, "$name.json").readText(), url!!)
             val diff = if (old.trimStart().startsWith("{") || old.trimStart().startsWith("[")) {
                 if (new.trimStart().startsWith("{") || new.trimStart().startsWith("[")) (if (yieldsTo != null) JsonParity.diffContinueYieldsToNextUp(old, new, yieldsTo) else JsonParity.diff(old, new)) else "new is not JSON: ${new.take(120)}"
             } else if (old == new) null else "text old '${old.take(80)}' new '${new.take(80)}'"

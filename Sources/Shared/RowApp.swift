@@ -66,8 +66,8 @@ extension SwiftlyRow where Custom == EmptyView {
 
 extension SwiftlyRow where Custom == EmptyView {
     /// The app's row that starts with a brand's logo file.
-    init<Mark: View>(_ mode: SwiftlyRowMode, mark: Mark, title: Text, under: Text? = nil, action: (() -> Void)? = nil) {
-        self.init(mode, mark: mark, title: title, under: under, size: AppRow.size, look: AppRow.look, action: action)
+    init<Mark: View>(_ mode: SwiftlyRowMode, mark: Mark, title: Text, under: Text? = nil, value: String? = nil, action: (() -> Void)? = nil) {
+        self.init(mode, mark: mark, title: title, under: under, value: value.flatMap { $0.isEmpty ? nil : Text(verbatim: $0) }, size: AppRow.size, look: AppRow.look, action: action)
     }
 }
 

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::Serialize;
-use swiftly_images::{ImageAddress, ImageSelection};
+use swiftly_images::ImageSelection;
 use swiftly_jellyfin::ItemsQuery;
 use swiftly_library::LibraryShare;
 use swiftly_library::client_ext::{language_index, title_filter_narrowed, year_options};
@@ -32,6 +32,7 @@ use crate::account::AccountRef;
 use crate::home::{Source, build_source};
 use crate::host::{Host, age};
 use crate::legacy_library::{LegacyGridTile, grid_tile_sorted, keyed, unique_keys};
+use crate::plex::ImageAddresses;
 use crate::tile::Words;
 
 #[derive(Serialize)]
@@ -155,7 +156,7 @@ struct State {
 /// The library section state of one account.
 pub struct LegacySection<T: HttpTransport + 'static> {
     source: Source<T>,
-    addresses: ImageAddress,
+    addresses: ImageAddresses,
     words: Words,
     collator: Option<NaturalCollator>,
     /// The host the account's short-term memory ([`crate::offered`]) belongs to.
@@ -172,7 +173,9 @@ fn json<V: Serialize>(v: &V) -> Result<String, ErrorKind> {
 impl<T: HttpTransport + 'static> LegacySection<T> {
     pub fn new(transport: &Arc<T>, host: &Host, account: &AccountRef) -> Result<Self, ErrorKind> {
         let source = build_source(transport, host, account)?;
-        let addresses = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;
+        let addresses = source
+            .image_addresses()
+            .ok_or(ErrorKind::NotAuthenticated)?;
         Ok(Self {
             source,
             addresses,
@@ -430,7 +433,7 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
     }
 
     fn tile(&self, item: &Item, sorting: Sorting) -> LegacyGridTile {
-        grid_tile_sorted(item, &self.addresses, &self.words, sorting)
+        grid_tile_sorted(item, &self.addresses.now(), &self.words, sorting)
     }
 
     fn letters(list: &[Item], sorting: Sorting) -> Vec<Letter> {
@@ -903,10 +906,11 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
                 id: item.id.clone(),
                 row_key,
                 name: item.name.clone(),
-                poster: ImageSelection::portrait(item, &self.addresses, 480).map(|u| u.to_string()),
+                poster: ImageSelection::portrait(item, &self.addresses.now(), 480)
+                    .map(|u| u.to_string()),
                 wide: (swiftly_model::switches::landscape_collections()
                     && item.type_.as_deref() == Some("BoxSet"))
-                .then(|| ImageSelection::collection_landscape(item, &self.addresses, 640))
+                .then(|| ImageSelection::collection_landscape(item, &self.addresses.now(), 640))
                 .flatten()
                 .map(|u| u.to_string()),
                 count,
@@ -995,7 +999,9 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
         let posters: Vec<Option<String>> = list
             .iter()
             .take(4)
-            .map(|i| ImageSelection::portrait(i, &self.addresses, height).map(|u| u.to_string()))
+            .map(|i| {
+                ImageSelection::portrait(i, &self.addresses.now(), height).map(|u| u.to_string())
+            })
             .collect();
         serde_json::to_string(&posters).unwrap_or_else(|_| "[]".into())
     }

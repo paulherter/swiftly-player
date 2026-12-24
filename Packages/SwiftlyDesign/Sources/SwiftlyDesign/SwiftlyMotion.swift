@@ -4,8 +4,12 @@ import SwiftUI
 /// value on screen and its velocity), transform and opacity only, and every movement has a
 /// reduced-motion fallback (short opacity change, no travel).
 ///
-/// **One table.** Every named role maps to its token in `token(for:)`; the shortcuts below (`quick`, `standard`, …) and the
-/// app's aliases (`Theme.reveal`, `Motion.sheet`, …) are read from it, so a role has exactly one spring.
+/// **One table, one version per device.** Every named role maps to its typed token in `look(for:)`
+/// (`SwiftlyLook.Motion`, generated from `design/tokens/tokens-final.json`). `token(for:)` applies the override of the
+/// token set this device reads (`tokens-final.json` `sets`): iPhone and iPad read `touch`, the Mac test app `desktop`,
+/// Apple TV `tv`. The shortcuts below (`quick`, `standard`, …) and the app's aliases (`Theme.reveal`, `Motion.sheet`, …)
+/// are read from it, so a role has exactly one spring per device. No call site outside this file builds an `Animation`
+/// from numbers (`Werkzeuge/lint-motion.py`).
 public enum SwiftlyMotion {
     /// The named motion roles. A call site names the role, never a duration or a curve.
     public enum Role: CaseIterable, Sendable {
@@ -17,27 +21,83 @@ public enum SwiftlyMotion {
         case emphasized, emphasizedLand, sheet
         /// Springs with a slight overshoot or a scale entrance.
         case pop, menu, pressPop
+        /// Apple TV: focus moving (lift, scale, focus white). Seen tens of times a minute, so short and without overshoot.
+        case focus
+        /// Apple TV: the page under the top bar when the tab changes.
+        case tabs
+        /// A picture behind a page arriving (Apple TV backdrop, a cover's colour).
+        case backdrop
+        /// Player controls fading in and out.
+        case controlsFade
+        /// A top veil or edge blur fading in when the page scrolls (opacity, never the blur radius).
+        case blurIn
+        /// A slow colour wash between two pictures' tones.
+        case glow
     }
 
-    /// The one role table.
-    public static func token(for role: Role) -> MotionToken {
-        typealias M = SwiftlyTokens.Motion
+    /// The token set a device reads (`tokens-final.json` `sets`).
+    public enum TokenSet: Sendable {
+        /// iPhone and iPad.
+        case touch
+        /// The Mac test app (and every desktop window).
+        case desktop
+        /// Apple TV.
+        case tv
+
+        public static let current: TokenSet = {
+            #if os(tvOS)
+            return .tv
+            #elseif os(macOS)
+            return .desktop
+            #else
+            return ProcessInfo.processInfo.isMacCatalystApp || ProcessInfo.processInfo.isiOSAppOnMac ? .desktop : .touch
+            #endif
+        }()
+    }
+
+    /// The typed token of a role (all devices' values).
+    public static func look(for role: Role) -> SwiftlyLook.MotionRole {
+        typealias L = SwiftlyLook.Motion
         switch role {
-        case .instant: return M.instant
-        case .quick: return M.quick
-        case .toggle: return M.toggle
-        case .press: return M.press
-        case .select: return M.select
-        case .leap: return M.leap
-        case .standard: return M.standard
-        case .section: return M.section
-        case .emphasized: return M.emphasized
-        case .emphasizedLand: return M.emphasizedLand
-        case .sheet: return M.sheet
-        case .pop: return M.spring
-        case .menu: return M.menu
-        case .pressPop: return SwiftlyTokens.Motion.pressPop
+        case .instant: return L.instant
+        case .quick: return L.quick
+        case .toggle: return L.toggle
+        case .press: return L.press
+        case .select: return L.select
+        case .leap: return L.leap
+        case .standard: return L.standard
+        case .section: return L.section
+        case .emphasized: return L.emphasized
+        case .emphasizedLand: return L.emphasizedLand
+        case .sheet: return L.sheet
+        case .pop: return L.spring
+        case .menu: return L.menu
+        case .pressPop: return L.pressPop
+        case .focus: return L.tvFocus
+        case .tabs: return L.tabs
+        case .backdrop: return L.backdrop
+        case .controlsFade: return L.controlsFade
+        case .blurIn: return L.blurIn
+        case .glow: return L.glowFade
         }
+    }
+
+    /// The one role table: a role's token in this device's version.
+    public static func token(for role: Role) -> MotionToken {
+        token(for: role, in: TokenSet.current)
+    }
+
+    /// A role's token in one token set (the device override replaces only what it names).
+    public static func token(for role: Role, in set: TokenSet) -> MotionToken {
+        let r = look(for: role)
+        let o: SwiftlyLook.MotionOverride?
+        switch set {
+        case .touch: o = nil
+        case .desktop: o = r.desktop
+        case .tv: o = r.tv
+        }
+        return MotionToken(response: o?.response ?? r.response, damping: r.damping, exitResponse: r.exit,
+                           scale: o?.scale ?? r.scale)
     }
 
     /// A role as its spring; `exit` takes the role's leaving response where it has one.
@@ -45,9 +105,17 @@ public enum SwiftlyMotion {
         spring(token(for: role), exit: exit)
     }
 
-    /// A role with the app's Reduce Motion fallback: the short ease-out fade (`reducedFade`), never a spring.
-    public static func animation(_ role: Role, reduceMotion: Bool) -> Animation {
-        reduceMotion ? reducedFade : animation(role)
+    /// A role with the app's Reduce Motion fallback: a short ease-out fade (the role's own `reduced` length, else
+    /// `reducedFade`), never a spring.
+    public static func animation(_ role: Role, reduceMotion: Bool, exit: Bool = false) -> Animation {
+        reduceMotion ? reduced(for: role) : animation(role, exit: exit)
+    }
+
+    /// The Reduce Motion fade of one role: its own `reduced` length where the token names one (`motion.tv-focus` 0.1 s),
+    /// else the general `reducedFade`.
+    public static func reduced(for role: Role) -> Animation {
+        guard let seconds = look(for: role).reduced?.response else { return reducedFade }
+        return easeOut(seconds)
     }
 
     /// Spring for a token. Damping 1 settles without overshoot.
@@ -71,22 +139,56 @@ public enum SwiftlyMotion {
     public static let sheet = animation(.sheet)
     public static let sheetExit = animation(.sheet, exit: true)
     public static let press = animation(.press)
+    /// Something that lands in place (a card, a picture that arrives).
+    public static let land = animation(.emphasizedLand)
+    /// A panel or sheet from below (the drawer role).
+    public static let emphasized = animation(.emphasized)
+    /// Apple TV focus moving.
+    public static let focus = animation(.focus)
+    /// Apple TV: the page under the top bar changing with the tab.
+    public static let tabs = animation(.tabs)
+    /// A backdrop picture arriving.
+    public static let backdrop = animation(.backdrop)
+    /// Player controls fading in and out.
+    public static let controlsFade = animation(.controlsFade)
+    /// A top veil fading in when the page scrolls.
+    public static let blurIn = animation(.blurIn)
+    /// Pointer hover on the Mac and iPad: the wash or lift under the pointer (the `quick` role).
+    public static let hover = animation(.quick)
     /// Replaces every movement of the package parts when Reduce Motion is on.
     public static let reduced = spring(SwiftlyTokens.Motion.reduced)
     /// Replaces every movement of the app's role aliases when Reduce Motion is on: an ease-out fade of the `reduced`
     /// token's 0.14 s, never a spring (Apple swaps motion for a short cross-fade, not for stillness).
-    public static let reducedFade: Animation = {
-        let c = SwiftlyPending.curveEaseOut
-        return .timingCurve(c.x1, c.y1, c.x2, c.y2, duration: SwiftlyTokens.Motion.reduced.response)
-    }()
+    public static let reducedFade: Animation = easeOut(SwiftlyTokens.Motion.reduced.response)
 
     // Movements that are not springs, each named once.
     /// A bar that follows a value: a linear glide of the standard role's length, so it never brakes on an update.
     public static let glide: Animation = .linear(duration: SwiftlyTokens.Motion.standard.response)
+    /// A bar that follows playing time until `seconds` from now: linear, because the time it shows runs linearly.
+    public static func follow(seconds: Double) -> Animation { .linear(duration: max(seconds, 0.01)) }
     /// The breathing of a loading placeholder (one `skeleton` length each way, endless).
     public static let breath: Animation = .easeInOut(duration: SwiftlyTokens.Motion.skeleton.response).repeatForever(autoreverses: true)
+    /// An endless, rare loop of a tween token (`kind: tween`, `repeat: pulse`): its ease-in-out each way.
+    public static func loop(_ token: SwiftlyLook.MotionRole) -> Animation {
+        .easeInOut(duration: token.duration).repeatForever(autoreverses: true)
+    }
     /// A slow colour wash between an image's tones (`glowFade`).
     public static let crossfade: Animation = .smooth(duration: SwiftlyTokens.Motion.glowFade.response)
+    /// Wrong code or PIN: one shake of the `shake` length (the cells' offset follows a sine, so the curve only paces it).
+    public static let shake: Animation = easeOut(SwiftlyTokens.Motion.shake.response)
+
+    /// The design's ease-out bezier (`curve.ease-out`) over `seconds`: fades that a token names as a curve. `seconds` is a
+    /// token (`SwiftlyPending.playerSlotIn`, …), never a number at the call site (`lint-motion` checks).
+    public static func easeOut(_ seconds: Double) -> Animation {
+        let c = SwiftlyPending.curveEaseOut
+        return .timingCurve(c.x1, c.y1, c.x2, c.y2, duration: seconds)
+    }
+
+    /// The design's ease-in-out bezier (`curve.ease-in-out`) over `seconds`: a cross-fade between two whole pages.
+    public static func easeInOut(_ seconds: Double) -> Animation {
+        let c = SwiftlyPending.curveEaseInOut
+        return .timingCurve(c.x1, c.y1, c.x2, c.y2, duration: seconds)
+    }
 
     /// Picks the animation for the current Reduce Motion setting.
     public static func resolve(_ animation: Animation, reduceMotion: Bool) -> Animation {
@@ -101,7 +203,7 @@ public enum SwiftlyMotion {
     /// Opacity + scale-from-0.95 entrance for popovers and menus (never from 0); plain fade when reduced.
     public static func appear(reduceMotion: Bool, anchor: UnitPoint = .center) -> AnyTransition {
         if reduceMotion { return .opacity }
-        return .scale(scale: (SwiftlyTokens.Motion.menu.scale ?? 1), anchor: anchor).combined(with: .opacity)
+        return .scale(scale: token(for: .menu).scale ?? 1, anchor: anchor).combined(with: .opacity)
     }
 
     /// Bottom edge slide for sheets; plain fade when reduced.
@@ -192,8 +294,8 @@ extension View {
     }
 
     /// **The one pointer effect of a tile or card on iPad and Mac**: the whole view (picture and caption together) grows
-    /// once, a little, evenly from its middle (Mac: „als würden die Sachen nach unten hin größer werden und nicht
-    /// insgesamt größer“; it grew from its top edge). A rail gives it the room (`swiftlyRailHoverRoom`).
+    /// once, a little, evenly from its middle (Mac: it grew from its top edge, so it looked taller
+    /// instead of larger). A rail gives it the room (`swiftlyRailHoverRoom`).
     /// No system highlight on top (that was the grey wash). Touch never hovers, other platforms are untouched.
     @ViewBuilder
     public func swiftlyHoverGrow() -> some View {
@@ -251,8 +353,7 @@ private struct PointerEffect: ViewModifier {
 
 extension View {
     /// **A rail leaves room for the tile growing under the pointer.** A horizontal scroll view cuts at its own top and
-    /// bottom edge, so the grown tile lost the bottom of its caption (Mac: „unten ist dann die Zahl, zum
-    /// Beispiel 2026 … abgeschnitten, wenn man drüber hovert“). The rail cuts a little above and below itself instead;
+    /// bottom edge, so the grown tile lost the bottom of its caption (Mac: the year under the poster was cut off on hover). The rail cuts a little above and below itself instead;
     /// left and right it cuts where it did.
     @ViewBuilder
     public func swiftlyRailHoverRoom() -> some View {
@@ -336,7 +437,7 @@ private struct MacHoverWash: ViewModifier {
             .background(Color.white.opacity(over ? 0.07 : 0), in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small, style: .continuous))
             .onHover { over = $0 }
             .swiftlyProofHover($over)
-            .animation(.easeOut(duration: 0.12), value: over)
+            .animation(SwiftlyMotion.hover, value: over)
     }
 }
 #endif

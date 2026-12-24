@@ -16,7 +16,7 @@ use swiftly_playback::takeover::DevicesKind;
 use swiftly_rules::delay::Delay;
 use swiftly_rules::playback_levels::{SLEEP_TIMES, SPEED_VALUES, speed_label};
 use swiftly_rules::playback_selection::BITRATE_LEVELS;
-use swiftly_support::subtitle::{Colour, Size, SubtitleLook};
+use swiftly_support::subtitle::{Colour, Size, Style, SubtitleLook};
 
 /// Key of the per-title subtitle offset in the track memory (title id to milliseconds).
 pub const OFFSET_KEY: &str = "subtitleOffsetMs";
@@ -71,10 +71,18 @@ pub struct PlayerMenu {
     pub can_reset: bool,
 }
 
-/// Seconds with a sign and the host's decimal separator: "+0,5 s", "−1 s", "0 s".
-pub fn offset_label(milliseconds: i64, decimal_separator: &str) -> String {
+/// Seconds with a sign, in the writing of `language` (the UI language): "+0,5 s", "−1 s", "0 s", in Russian "+0,5 с". The
+/// unit comes from the catalogue, the separator from the one rule for all numbers.
+pub fn offset_label(milliseconds: i64, language: &str) -> String {
+    let locale = swiftly_l10n::Locale::parse(language);
+    let figure = offset_figure(milliseconds, crate::decimal_separator(locale.language()));
+    swiftly_l10n::Translator::new(locale).t_args("%@ s", &[figure.into()])
+}
+
+/// The number of [`offset_label`] without its unit.
+fn offset_figure(milliseconds: i64, decimal_separator: &str) -> String {
     if milliseconds == 0 {
-        return "0 s".to_owned();
+        return "0".to_owned();
     }
     let sign = if milliseconds < 0 { '\u{2212}' } else { '+' };
     let tenths = milliseconds.abs() / 100;
@@ -87,11 +95,13 @@ pub fn offset_label(milliseconds: i64, decimal_separator: &str) -> String {
             number.push_str(&hundredths.to_string());
         }
     }
-    format!("{sign}{number} s")
+    format!("{sign}{number}")
 }
 
-/// Builds the menu rows for the running speed and the current offset.
-pub fn build(tempo: f32, offset_ms: i64, decimal_separator: &str) -> PlayerMenu {
+/// Builds the menu rows for the running speed and the current offset; `language` is the UI language.
+pub fn build(tempo: f32, offset_ms: i64, language: &str) -> PlayerMenu {
+    let decimal_separator =
+        crate::decimal_separator(swiftly_l10n::Locale::parse(language).language());
     PlayerMenu {
         speed_title: "Geschwindigkeit", // l10n:keep (catalogue key the host translates)
         speeds: SPEED_VALUES
@@ -108,12 +118,12 @@ pub fn build(tempo: f32, offset_ms: i64, decimal_separator: &str) -> PlayerMenu 
             .collect(),
         offset_title: "Untertitel-Versatz", // l10n:keep (catalogue key the host translates)
         offset_ms,
-        offset_text: offset_label(offset_ms, decimal_separator),
+        offset_text: offset_label(offset_ms, language),
         offset_steps: OFFSET_STEPS_MS
             .iter()
             .map(|&step_ms| OffsetStepRow {
                 step_ms,
-                label: offset_label(i64::from(step_ms), decimal_separator),
+                label: offset_label(i64::from(step_ms), language),
             })
             .collect(),
         reset_label: "Zurücksetzen", // l10n:keep (catalogue key the host translates)
@@ -288,6 +298,55 @@ pub enum MenuAction {
     AirPlay,
 }
 
+/// The system the player runs on: the menus offer only what it can do ([`MenuSystem::can`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MenuSystem {
+    /// iPhone, iPad and Mac.
+    Apple,
+    /// Apple TV.
+    AppleTv,
+    /// Android phones and tablets.
+    Android,
+    /// Android TV.
+    AndroidTv,
+    /// Windows and Linux.
+    Desktop,
+}
+
+impl MenuSystem {
+    /// Every system.
+    pub const ALL: [Self; 5] = [
+        Self::Apple,
+        Self::AppleTv,
+        Self::Android,
+        Self::AndroidTv,
+        Self::Desktop,
+    ];
+
+    /// The player of this system carries the action out. [`build_menus`] leaves out what it cannot, so no surface has to
+    /// swallow a press. No wildcard: a new action has to be decided here for every system.
+    #[must_use]
+    pub const fn can(self, action: &MenuAction) -> bool {
+        match action {
+            MenuAction::Player(_)
+            | MenuAction::Open(_)
+            | MenuAction::Look(_)
+            | MenuAction::TechBadge(_)
+            | MenuAction::LeaveGroup
+            | MenuAction::StartTogether
+            | MenuAction::SelectSeason(_) => true,
+            MenuAction::SearchSubtitles => !matches!(self, Self::AppleTv),
+            // Touch screens only; the Mac shares the phone's player and asks at run time.
+            MenuAction::LockScreen => matches!(self, Self::Apple | Self::Android),
+            // A television hands nothing over (it is what the others hand over to) and has no report form in the player.
+            MenuAction::ReportProblem | MenuAction::Handoff(_) => {
+                !matches!(self, Self::AppleTv | Self::AndroidTv)
+            }
+            MenuAction::AirPlay => matches!(self, Self::Apple),
+        }
+    }
+}
+
 /// One choice: a row, a capsule or a segment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MenuChoice {
@@ -358,7 +417,7 @@ pub struct QualityPage {
     /// Level title.
     pub title: Words,
     /// The title can switch quality (a download, a server that may not convert and a group cannot): when `false`
-    /// the host draws `original` selected and no capsules.
+    /// the options list has no row for this page, and the page itself no capsules.
     pub offered: bool,
     /// "Original" with the detail "Direct Play".
     pub original: MenuChoice,
@@ -578,6 +637,27 @@ pub struct PlayerMenus {
     pub handoff: HandoffPage,
 }
 
+impl PlayerMenus {
+    /// The page behind [`MenuLevel::Quality`] for a host whose player carries the switch of the technical overlay there:
+    /// without a quality to choose (a channel, an account that may not convert) the page stays with the switch alone,
+    /// under the switch's own name. A film with a choice keeps its quality row. Hosts that keep the switch in the settings
+    /// only never call this, and list no row there.
+    #[must_use]
+    pub fn with_badge_page(mut self) -> Self {
+        let open = MenuAction::Open(MenuLevel::Quality);
+        if self.options.rows.iter().any(|r| r.action == open) {
+            return self;
+        }
+        self.quality.title = self.quality.badge_title.clone();
+        self.options.rows.push(ValueRow {
+            title: self.quality.badge_title.clone(),
+            value: Words::Key(if self.quality.badge_on { "An" } else { "Aus" }),
+            action: open,
+        });
+        self
+    }
+}
+
 /// How far a person of the group is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemberStatus {
@@ -641,8 +721,8 @@ pub struct HandoffDevice {
 /// What only the host knows; everything else the model reads from the player.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MenuInputs {
-    /// "," or "." of the host's locale.
-    pub decimal_separator: String,
+    /// The UI language ("de", "en", "ru"): numbers and units follow it.
+    pub language: String,
     /// The technical overlay is on (a host setting).
     pub tech_badge: bool,
     /// The SyncPlay group, `None` outside.
@@ -655,8 +735,8 @@ pub struct MenuInputs {
     pub shown_season: Option<String>,
     /// The device list.
     pub handoff: HandoffInput,
-    /// An AirPlay row is offered (Apple hosts).
-    pub airplay: bool,
+    /// The system the menus are for: an action it cannot do is not offered.
+    pub system: MenuSystem,
 }
 
 /// The sleep timer as the player holds it.
@@ -719,7 +799,7 @@ fn meaning(tab: TrackTab, ms: i64) -> Words {
     })
 }
 
-fn time_tab(tab: TrackTab, ms: i64, sep: &str) -> TimeTab {
+fn time_tab(tab: TrackTab, ms: i64, language: &str) -> TimeTab {
     let (step_earlier, step_later) = (-OFFSET_STEP_FINE_MS, OFFSET_STEP_FINE_MS);
     let intent = |step: i32| match tab {
         TrackTab::Subtitles => crate::PlayerIntent::SubtitleOffsetStep(step),
@@ -732,7 +812,7 @@ fn time_tab(tab: TrackTab, ms: i64, sep: &str) -> TimeTab {
             TrackTab::Audio => "Ton",
         }),
         value_ms: ms,
-        value: offset_label(ms, sep),
+        value: offset_label(ms, language),
         meaning: meaning(tab, ms),
         earlier: ActionRow {
             title: key("Früher"),
@@ -755,7 +835,8 @@ fn time_tab(tab: TrackTab, ms: i64, sep: &str) -> TimeTab {
 /// Builds every menu from the player's state and the host's inputs.
 pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
     use crate::PlayerIntent as I;
-    let sep = inputs.decimal_separator.as_str();
+    let language = inputs.language.as_str();
+    let sep = crate::decimal_separator(swiftly_l10n::Locale::parse(language).language());
     let choice = |label: Words, selected: bool, action: MenuAction| MenuChoice {
         label,
         detail: None,
@@ -764,7 +845,7 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
     };
 
     // Speed.
-    let speed_rows = build(state.tempo, 0, sep).speeds;
+    let speed_rows = build(state.tempo, 0, language).speeds;
     let speed_value = speed_rows
         .iter()
         .find(|r| r.selected)
@@ -797,7 +878,8 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
                 state.sleep == SleepState::Off,
                 MenuAction::Player(I::Sleep(None)),
             )];
-            if !state.live {
+            // A film has no episode to end, a channel no end.
+            if state.series && !state.live {
                 c.push(choice(
                     key("Ende dieser Folge"),
                     state.sleep == SleepState::EndOfEpisode,
@@ -951,7 +1033,9 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
         subtitles: TrackTabPage {
             title: key("Untertitel"),
             rows: subtitle_rows,
-            search: (!state.live).then_some(MenuAction::SearchSubtitles),
+            search: (!state.live)
+                .then_some(MenuAction::SearchSubtitles)
+                .filter(|a| inputs.system.can(a)),
         },
         audio: TrackTabPage {
             title: key("Ton"),
@@ -965,17 +1049,21 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
         },
         look: ValueRow {
             title: key("Aussehen"),
-            value: Words::Pair(inputs.look.size.name_key(), background_name(&inputs.look)),
+            value: if inputs.look.style == Style::System {
+                key(Style::System.name_key())
+            } else {
+                Words::Pair(inputs.look.size.name_key(), background_name(&inputs.look))
+            },
             action: MenuAction::Open(MenuLevel::SubtitleLook),
         },
         subtitle_time: ValueRow {
             title: key("Zeit anpassen"),
-            value: lit(offset_label(subtitle_ms, sep)),
+            value: lit(offset_label(subtitle_ms, language)),
             action: MenuAction::Open(MenuLevel::TimeAdjust(TrackTab::Subtitles)),
         },
         audio_time: ValueRow {
             title: key("Zeit anpassen"),
-            value: lit(offset_label(audio_ms, sep)),
+            value: lit(offset_label(audio_ms, language)),
             action: MenuAction::Open(MenuLevel::TimeAdjust(TrackTab::Audio)),
         },
     };
@@ -989,67 +1077,92 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
     };
     let look_page = LookPage {
         title: key("Untertitel-Aussehen"),
-        groups: vec![
-            LookGroup {
-                title: key("Größe"),
+        groups: {
+            // Stil first, as on the settings page; "Wie im System" has nothing else to set here (the system's caption
+            // settings decide), so it is the only group then.
+            let style_group = LookGroup {
+                title: key("Stil"),
                 choices: look_choices(&|| {
-                    Size::ALL
+                    [Style::Own, Style::System]
                         .iter()
-                        .map(|&size| {
+                        .map(|&style| {
                             (
-                                key(size.name_key()),
-                                look.size == size,
-                                SubtitleLook { size, ..look },
+                                key(style.name_key()),
+                                look.style == style,
+                                SubtitleLook { style, ..look },
                             )
                         })
                         .collect()
                 }),
-            },
-            LookGroup {
-                title: key("Hintergrund"),
-                choices: look_choices(&|| {
-                    [
-                        ("Ohne", false, false),    // l10n:keep (key() translates it)
-                        ("Schatten", true, false), // l10n:keep (key() translates it)
-                        ("Fläche", false, true),   // l10n:keep (key() translates it)
-                    ]
-                    .iter()
-                    .map(|&(name, shadow, background)| {
-                        (
-                            key(name),
-                            background_name(&look) == name,
-                            SubtitleLook {
-                                shadow,
-                                background,
-                                ..look
-                            },
-                        )
-                    })
-                    .collect()
-                }),
-            },
-            LookGroup {
-                title: key("Farbe"),
-                choices: look_choices(&|| {
-                    Colour::ALL
-                        .iter()
-                        .map(|&colour| {
-                            (
-                                key(colour.name_key()),
-                                look.colour == colour,
-                                SubtitleLook { colour, ..look },
-                            )
-                        })
-                        .collect()
-                }),
-            },
-        ],
+            };
+            if look.style == Style::System {
+                vec![style_group]
+            } else {
+                let mut groups = vec![style_group];
+                groups.extend([
+                    LookGroup {
+                        title: key("Größe"),
+                        choices: look_choices(&|| {
+                            Size::ALL
+                                .iter()
+                                .map(|&size| {
+                                    (
+                                        key(size.name_key()),
+                                        look.size == size,
+                                        SubtitleLook { size, ..look },
+                                    )
+                                })
+                                .collect()
+                        }),
+                    },
+                    LookGroup {
+                        title: key("Hintergrund"),
+                        choices: look_choices(&|| {
+                            [
+                                ("Ohne", false, false),    // l10n:keep (key() translates it)
+                                ("Schatten", true, false), // l10n:keep (key() translates it)
+                                ("Fläche", false, true),   // l10n:keep (key() translates it)
+                            ]
+                            .iter()
+                            .map(|&(name, shadow, background)| {
+                                (
+                                    key(name),
+                                    background_name(&look) == name,
+                                    SubtitleLook {
+                                        shadow,
+                                        background,
+                                        ..look
+                                    },
+                                )
+                            })
+                            .collect()
+                        }),
+                    },
+                    LookGroup {
+                        title: key("Farbe"),
+                        choices: look_choices(&|| {
+                            Colour::ALL
+                                .iter()
+                                .map(|&colour| {
+                                    (
+                                        key(colour.name_key()),
+                                        look.colour == colour,
+                                        SubtitleLook { colour, ..look },
+                                    )
+                                })
+                                .collect()
+                        }),
+                    },
+                ]);
+                groups
+            }
+        },
     };
     let time = TimePage {
         title: key("Zeit anpassen"),
         tabs: vec![
-            time_tab(TrackTab::Subtitles, subtitle_ms, sep),
-            time_tab(TrackTab::Audio, audio_ms, sep),
+            time_tab(TrackTab::Subtitles, subtitle_ms, language),
+            time_tab(TrackTab::Audio, audio_ms, language),
         ],
     };
 
@@ -1108,6 +1221,7 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
                     busy: busy == Some(d.id.as_str()),
                     enabled: busy.is_none() || busy == Some(d.id.as_str()),
                 })
+                .filter(|r| inputs.system.can(&r.action))
                 .collect(),
         ),
     };
@@ -1126,7 +1240,7 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
         },
         state: hstate,
         rows,
-        airplay: inputs.airplay.then(|| DeviceRow {
+        airplay: inputs.system.can(&MenuAction::AirPlay).then(|| DeviceRow {
             name: "AirPlay".to_owned(), // l10n:keep (brand name)
             kind: DevicesKind::Tv,
             detail: None,
@@ -1144,19 +1258,22 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
         action: MenuAction::Open(level),
     };
     let mut rows = if state.live {
-        // A channel has no speed and no group to start; the rest is the same menu.
+        // A channel has no speed, no group to start and no quality: the choice belongs to films and episodes.
         vec![
             row("Schlafzeit", sleep_value, MenuLevel::Sleep),
             row("Bild", picture_value, MenuLevel::Picture),
-            row("Qualität", quality_value, MenuLevel::Quality),
         ]
     } else {
-        vec![
+        let mut rows = vec![
             row("Geschwindigkeit", speed_value, MenuLevel::Speed),
             row("Schlafzeit", sleep_value, MenuLevel::Sleep),
             row("Bild", picture_value, MenuLevel::Picture),
-            row("Qualität", quality_value, MenuLevel::Quality),
-        ]
+        ];
+        // Nothing to choose, no row: the server may not convert for this account (never on Plex), a download, a group.
+        if offered {
+            rows.push(row("Qualität", quality_value, MenuLevel::Quality));
+        }
+        rows
     };
     match &together {
         _ if state.live => {}
@@ -1166,24 +1283,27 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
             MenuLevel::Together,
         )),
         // Outside a group the row is still there, without a value; a press starts a group.
+        None if !inputs.system.can(&MenuAction::StartTogether) => {}
         None => rows.push(ValueRow {
             title: key("Gemeinsam schauen"),
             value: lit(String::new()),
             action: MenuAction::StartTogether,
         }),
     }
+    let footer = [
+        ("Bildschirm sperren", MenuAction::LockScreen),
+        ("Problem melden", MenuAction::ReportProblem),
+    ];
     let options = OptionsPage {
         rows,
-        footer: vec![
-            ActionRow {
-                title: key("Bildschirm sperren"),
-                action: MenuAction::LockScreen,
-            },
-            ActionRow {
-                title: key("Problem melden"),
-                action: MenuAction::ReportProblem,
-            },
-        ],
+        footer: footer
+            .into_iter()
+            .filter(|(_, action)| inputs.system.can(action))
+            .map(|(title, action)| ActionRow {
+                title: key(title),
+                action,
+            })
+            .collect(),
     };
 
     PlayerMenus {
@@ -1217,42 +1337,72 @@ mod tests {
 
     #[test]
     fn the_speeds_are_the_shared_steps_and_one_is_marked() {
-        let m = build(1.5, 0, ",");
+        let m = build(1.5, 0, "de");
         let values: Vec<f32> = m.speeds.iter().map(|r| r.value).collect();
         assert_eq!(values, SPEED_VALUES.to_vec());
         assert_eq!(m.speeds.iter().filter(|r| r.selected).count(), 1);
         assert!(m.speeds.iter().find(|r| r.value == 1.5).unwrap().selected);
         assert_eq!(m.speeds[1].label, "Normal");
         assert_eq!(m.speeds[0].label, "0,75×");
-        assert_eq!(build(1.0, 0, ".").speeds[2].label, "1.25×");
+        assert_eq!(build(1.0, 0, "en").speeds[2].label, "1.25×");
     }
 
     #[test]
     fn the_offset_reads_in_seconds_with_a_sign() {
-        assert_eq!(offset_label(0, ","), "0 s");
-        assert_eq!(offset_label(500, ","), "+0,5 s");
-        assert_eq!(offset_label(-100, "."), "\u{2212}0.1 s");
-        assert_eq!(offset_label(1000, ","), "+1 s");
-        assert_eq!(offset_label(-1500, ","), "\u{2212}1,5 s");
-        assert_eq!(offset_label(50, ","), "+0,05 s");
-        assert_eq!(offset_label(10_000, ","), "+10 s");
+        assert_eq!(offset_label(0, "de"), "0 s");
+        assert_eq!(offset_label(500, "de"), "+0,5 s");
+        assert_eq!(offset_label(-100, "en"), "\u{2212}0.1 s");
+        assert_eq!(offset_label(1000, "de"), "+1 s");
+        assert_eq!(offset_label(-1500, "de"), "\u{2212}1,5 s");
+        assert_eq!(offset_label(50, "de"), "+0,05 s");
+        assert_eq!(offset_label(10_000, "de"), "+10 s");
+    }
+
+    #[test]
+    fn russian_writes_the_seconds_with_its_own_letter_everywhere() {
+        // "с" below is the Cyrillic letter; the menus wrote the Latin "s" in every language.
+        assert_eq!(offset_label(0, "ru"), "0 с");
+        assert_eq!(offset_label(-1500, "ru"), "\u{2212}1,5 с");
+        let rows = build(1.0, 300, "ru");
+        assert_eq!(rows.offset_text, "+0,3 с");
+        assert!(rows.offset_steps.iter().all(|s| s.label.ends_with(" с")));
+        let mut s = state(true);
+        s.tracks.subtitle_delay_ms = 300;
+        s.tracks.audio_delay_ms = -200;
+        let m = build_menus(
+            &s,
+            &MenuInputs {
+                language: "ru".to_owned(),
+                ..inputs()
+            },
+        );
+        assert_eq!(m.time.tabs[0].value, "+0,3 с");
+        assert_eq!(m.time.tabs[1].value, "\u{2212}0,2 с");
+        assert_eq!(
+            m.tracks.subtitle_time.value,
+            Words::Literal("+0,3 с".into())
+        );
+        assert_eq!(
+            m.tracks.audio_time.value,
+            Words::Literal("\u{2212}0,2 с".into())
+        );
     }
 
     #[test]
     fn the_four_steps_and_the_reset_state() {
-        let m = build(1.0, 0, ",");
+        let m = build(1.0, 0, "de");
         let steps: Vec<i32> = m.offset_steps.iter().map(|s| s.step_ms).collect();
         assert_eq!(steps, vec![-500, -100, 100, 500]);
         assert_eq!(m.offset_steps[0].label, "\u{2212}0,5 s");
         assert!(!m.can_reset);
-        assert!(build(1.0, 300, ",").can_reset);
+        assert!(build(1.0, 300, "de").can_reset);
     }
 
     #[test]
     fn every_text_of_the_menu_is_in_the_catalogue_for_each_language() {
         // The texts are German catalogue keys the host translates; a key missing from the catalogue would show German.
         use swiftly_l10n::{Locale, Translator};
-        let m = build(1.0, 0, ",");
+        let m = build(1.0, 0, "de");
         let keys = [m.speed_title, m.offset_title, m.reset_label, "Normal"];
         for language in ["en", "ru"] {
             let tr = Translator::new(Locale::parse(language));
@@ -1342,14 +1492,14 @@ mod tests {
             number: Some(n),
         };
         MenuInputs {
-            decimal_separator: ",".to_owned(),
+            language: "de".to_owned(),
             tech_badge: false,
             group: None,
             look: SubtitleLook::STANDARD,
             seasons: vec![season(1), season(2), season(3)],
             shown_season: Some("s1".to_owned()),
             handoff: HandoffInput::Loading,
-            airplay: false,
+            system: MenuSystem::Android,
         }
     }
 
@@ -1404,7 +1554,7 @@ mod tests {
         assert_eq!(m.options.footer.len(), 2);
         // A different separator reaches the speed.
         let dot = MenuInputs {
-            decimal_separator: ".".into(),
+            language: "en".into(),
             ..inputs()
         };
         assert_eq!(
@@ -1443,6 +1593,25 @@ mod tests {
         assert!(m.sleep.minutes[2].selected && !m.sleep.choices[1].selected);
     }
 
+    /// F-255: a film offered "Ende dieser Folge".
+    #[test]
+    fn only_an_episode_offers_the_sleep_timer_at_its_end() {
+        let offered = |series: bool, live: bool| {
+            let s = MenuState {
+                live,
+                ..state(series)
+            };
+            build_menus(&s, &inputs())
+                .sleep
+                .choices
+                .iter()
+                .any(|c| c.label == Words::Key("Ende dieser Folge"))
+        };
+        assert!(offered(true, false), "an episode");
+        assert!(!offered(false, false), "a film");
+        assert!(!offered(false, true), "a channel");
+    }
+
     #[test]
     fn quality_shows_original_bitrates_and_the_overlay_switch() {
         let m = build_menus(&state(true), &inputs());
@@ -1479,6 +1648,22 @@ mod tests {
         s.quality = None;
         let m = build_menus(&s, &inputs());
         assert!(!m.quality.offered && m.quality.bitrates.is_empty() && m.quality.original.selected);
+    }
+
+    #[test]
+    fn without_a_quality_to_choose_the_row_is_gone_on_every_system() {
+        for system in MenuSystem::ALL {
+            let inputs = MenuInputs { system, ..inputs() };
+            let with = build_menus(&state(true), &inputs);
+            let mut s = state(true);
+            s.quality = None;
+            let without = build_menus(&s, &inputs);
+            // The one row is missing, every other stays in its place.
+            let mut rows = with.options.rows.clone();
+            rows.retain(|r| r.action != MenuAction::Open(MenuLevel::Quality));
+            assert_eq!(rows.len() + 1, with.options.rows.len(), "{system:?}");
+            assert_eq!(without.options.rows, rows, "{system:?}");
+        }
     }
 
     #[test]
@@ -1548,7 +1733,7 @@ mod tests {
         let mut s = state(true);
         s.tracks.subtitles_off = true;
         assert!(build_menus(&s, &inputs()).tracks.subtitles.rows[0].selected);
-        assert_eq!(m.tracks.look.value, Words::Pair("Normal", "Ohne"));
+        assert_eq!(m.tracks.look.value, Words::Pair("Normal", "Fläche"));
     }
 
     #[test]
@@ -1607,13 +1792,19 @@ mod tests {
     #[test]
     fn the_subtitle_look_choices_carry_the_whole_resulting_look() {
         let m = build_menus(&state(true), &inputs());
-        let [size, background, colour] = &m.look.groups[..] else {
-            panic!("three groups")
+        let [style, size, background, colour] = &m.look.groups[..] else {
+            panic!("four groups")
         };
+        assert_eq!(style.choices.len(), 2);
+        assert!(style.choices[0].selected && !style.choices[1].selected);
+        let MenuAction::Look(look) = &style.choices[1].action else {
+            panic!()
+        };
+        assert_eq!(look.style, Style::System);
         assert_eq!(size.choices.len(), 4);
         assert!(size.choices[1].selected);
         assert_eq!(background.choices.len(), 3);
-        assert!(background.choices[0].selected);
+        assert!(background.choices[2].selected);
         let MenuAction::Look(look) = &background.choices[2].action else {
             panic!()
         };
@@ -1635,7 +1826,25 @@ mod tests {
             },
         );
         assert_eq!(m.tracks.look.value, Words::Pair("Groß", "Fläche"));
-        assert!(m.look.groups[1].choices[2].selected);
+        assert!(m.look.groups[2].choices[2].selected);
+    }
+
+    #[test]
+    fn the_system_style_leaves_only_the_style_choice() {
+        let system = SubtitleLook {
+            style: Style::System,
+            ..SubtitleLook::STANDARD
+        };
+        let m = build_menus(
+            &state(true),
+            &MenuInputs {
+                look: system,
+                ..inputs()
+            },
+        );
+        assert_eq!(m.look.groups.len(), 1);
+        assert!(m.look.groups[0].choices[1].selected);
+        assert_eq!(m.tracks.look.value, Words::Key("Wie im System"));
     }
 
     #[test]
@@ -1699,6 +1908,77 @@ mod tests {
         );
     }
 
+    /// The actions a player carries out only on some systems, as the menus offer them.
+    fn offered(system: MenuSystem) -> Vec<MenuAction> {
+        let device = HandoffDevice {
+            id: "d1".into(),
+            name: "Wohnzimmer".into(),
+            kind: DevicesKind::Tv,
+            detail: None,
+        };
+        let m = build_menus(
+            &state(true),
+            &MenuInputs {
+                handoff: HandoffInput::Devices(vec![device]),
+                system,
+                ..inputs()
+            },
+        );
+        let mut all: Vec<MenuAction> = m.tracks.subtitles.search.into_iter().collect();
+        all.extend(m.options.footer.into_iter().map(|r| r.action));
+        all.extend(m.handoff.rows.into_iter().map(|r| r.action));
+        all.extend(m.handoff.airplay.map(|r| r.action));
+        all.extend(
+            m.options
+                .rows
+                .into_iter()
+                .map(|r| r.action)
+                .filter(|a| *a == MenuAction::StartTogether),
+        );
+        all
+    }
+
+    #[test]
+    fn every_system_is_offered_exactly_what_its_player_can_do() {
+        use MenuAction as A;
+        let handoff = || A::Handoff("d1".to_owned());
+        assert_eq!(
+            offered(MenuSystem::Apple),
+            [
+                A::SearchSubtitles,
+                A::LockScreen,
+                A::ReportProblem,
+                handoff(),
+                A::AirPlay,
+                A::StartTogether
+            ]
+        );
+        assert_eq!(offered(MenuSystem::AppleTv), [A::StartTogether]);
+        assert_eq!(
+            offered(MenuSystem::Android),
+            [
+                A::SearchSubtitles,
+                A::LockScreen,
+                A::ReportProblem,
+                handoff(),
+                A::StartTogether
+            ]
+        );
+        assert_eq!(
+            offered(MenuSystem::AndroidTv),
+            [A::SearchSubtitles, A::StartTogether]
+        );
+        assert_eq!(
+            offered(MenuSystem::Desktop),
+            [
+                A::SearchSubtitles,
+                A::ReportProblem,
+                handoff(),
+                A::StartTogether
+            ]
+        );
+    }
+
     #[test]
     fn the_handoff_level_has_loading_empty_and_list_states() {
         let loading = build_menus(&state(true), &inputs()).handoff;
@@ -1713,7 +1993,7 @@ mod tests {
             &state(true),
             &MenuInputs {
                 handoff: HandoffInput::Devices(vec![]),
-                airplay: true,
+                system: MenuSystem::Apple,
                 ..inputs()
             },
         )
@@ -1759,7 +2039,7 @@ mod tests {
                     ],
                     busy: "d1".into(),
                 },
-                airplay: true,
+                system: MenuSystem::Apple,
                 ..inputs()
             },
         )

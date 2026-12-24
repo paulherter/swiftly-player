@@ -45,6 +45,32 @@ pub struct LegacyTechCounters {
     pub running: bool,
 }
 
+/// What the player reads from its engine at a tick (`playback_tick`). Only numbers and switches: one small buffer per tick.
+#[derive(uniffi::Record, Clone, Copy, Debug)]
+pub struct LegacyTickReading {
+    pub duration: f64,
+    pub position: f64,
+    pub shows_image: bool,
+    pub running: bool,
+    pub has_audio_tracks: bool,
+    pub at_push: bool,
+    pub auto_skip: bool,
+}
+
+/// The real tracks of a stored file as its engine reads them (`file_tracks_set`). Codecs in the server's spelling (`h264`, `aac`); a
+/// number that is not known is 0 or less, a text that is not known is empty.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct LegacyFileTracks {
+    pub video_codec: String,
+    pub width: i64,
+    pub height: i64,
+    pub frame_rate: f64,
+    pub audio_codec: String,
+    pub channels: i64,
+    pub language: String,
+    pub size: i64,
+}
+
 /// A stop of the playback, for the download's watch state (`StopRemember`).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct LegacyStopped {
@@ -279,25 +305,15 @@ impl LegacyPlayback {
         Ok(())
     }
     /// `Kern.playbackTick`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn playback_tick(
-        &self,
-        duration: f64,
-        position: f64,
-        shows_image: bool,
-        running: bool,
-        has_audio_tracks: bool,
-        at_push: bool,
-        auto_skip: bool,
-    ) -> String {
+    pub fn playback_tick(&self, reading: LegacyTickReading) -> String {
         self.inner.playback_tick(
-            duration,
-            position,
-            shows_image,
-            running,
-            has_audio_tracks,
-            at_push,
-            auto_skip,
+            reading.duration,
+            reading.position,
+            reading.shows_image,
+            reading.running,
+            reading.has_audio_tracks,
+            reading.at_push,
+            reading.auto_skip,
         )
     }
     /// The sleep timer in minutes (`None` off): the shell only forwards the choice.
@@ -397,6 +413,20 @@ impl LegacyPlayback {
     /// `Kern.techFixed`.
     pub fn tech_fixed(&self, measure: bool) -> String {
         self.inner.tech_fixed(measure)
+    }
+    /// `Kern.fileTracksSet`: the real tracks of the stored file that plays (the engine's own formats), so `tech_fixed` describes
+    /// the file and not the original it came from. Ignored for a title that streams from a server.
+    pub fn file_tracks_set(&self, tracks: LegacyFileTracks) {
+        self.inner.file_tracks_set(
+            &tracks.video_codec,
+            tracks.width,
+            tracks.height,
+            tracks.frame_rate,
+            &tracks.audio_codec,
+            tracks.channels,
+            &tracks.language,
+            tracks.size,
+        );
     }
     /// `Kern.techTick` (the eleven VLC counters in the old order, then position and whether it runs).
     pub fn tech_tick(&self, counters: LegacyTechCounters) -> String {

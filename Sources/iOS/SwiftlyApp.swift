@@ -62,10 +62,14 @@ struct SwiftlyApp: App {
         ScrollMeter.apply()
         #if targetEnvironment(macCatalyst)
         ShotProbe.apply()
+        MainActor.assumeIsolated { WindowFrames.apply() }
         #endif
         FrameProbe.apply()
         MainActor.assumeIsolated {
             LiveRun.snapAfterLaunch()
+            #if targetEnvironment(macCatalyst)
+            MacSteps.start()
+            #endif
             // Proof of a kept sign-in: a few seconds after launch the run notes whether a session came back from the keychain;
             // `-SwiftlyProofSignOut` then signs it out again, so a test account never stays in an app someone else opens.
             if ProcessInfo.processInfo.arguments.contains("-SwiftlyProofSession") {
@@ -114,7 +118,7 @@ struct SwiftlyApp: App {
                     goButton("Filme", 1, "2")      // Region.movies
                     goButton("Serien", 2, "3")     // Region.seriesList
                     goButton("Live TV", 6, "4")    // Region.liveTv
-                    goButton("Anfragen", 7, "5")   // Region.requests
+                    goButton("Anfragen (Bereich)", 7, "5")   // Region.requests
                     goButton("Merkliste", 5, "6")  // Region.watchlist
                     goButton("Downloads", 4, "7")  // Region.downloads
                     Divider()
@@ -165,7 +169,7 @@ enum CatalystTitleBar {
                     // The strip macOS slides in when the pointer reaches the top (full screen) takes the window's look:
                     // dark like the app, never the light system bar.
                     scene.titlebar?.separatorStyle = .none
-                    for window in scene.windows { window.overrideUserInterfaceStyle = .dark }
+                    for window in scene.windows { window.overrideUserInterfaceStyle = .dark; TitleBarDoubleClick.install(on: window) }
                     // Never narrower than the iPad layout: a narrow window turned compact and drew the iPhone tab bar.
                     scene.sizeRestrictions?.minimumSize = Self.smallest
                     // Start size: wide enough for three or four tiles in a row (Optimize for Mac draws at 100 %; `MacScale` shrinks the drawing to 88 %). Once per launch,
@@ -182,6 +186,75 @@ enum CatalystTitleBar {
                 }
             }
         }
+    }
+}
+
+/// **Double-click in the titlebar strip does what the system setting says** (#102). The app draws under the titlebar, so the
+/// click reached the page and the window never zoomed. A double tap on the window in the top strip asks the AppKit window
+/// for what System Settings > Desktop & Dock > "Double-click a window's title bar to" holds: Fill (zoom), Minimise, or nothing.
+@MainActor final class TitleBarDoubleClick: NSObject, UIGestureRecognizerDelegate {
+    private static let shared = TitleBarDoubleClick()
+    private static let installed = NSHashTable<UIWindow>.weakObjects()
+    /// The strip the traffic lights sit in.
+    private static let strip: CGFloat = 28
+
+    static func install(on window: UIWindow) {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-SwiftlyNoTitleDouble") { return }
+        #endif
+        guard !installed.contains(window) else { return }
+        installed.add(window)
+        let tap = UITapGestureRecognizer(target: shared, action: #selector(doubleClicked))
+        tap.numberOfTapsRequired = 2
+        tap.cancelsTouchesInView = false
+        tap.delegate = shared
+        window.addGestureRecognizer(tap)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let window = touch.window else { return false }
+        return touch.location(in: window).y < Self.strip
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+    @objc private func doubleClicked() {
+        guard let type = NSClassFromString("NSApplication") as? NSObject.Type,
+              let app = type.value(forKey: "sharedApplication") as? NSObject,
+              let window = (app.value(forKey: "keyWindow") as? NSObject) ?? (app.value(forKey: "windows") as? [NSObject])?.first
+        else { return }
+        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+        case "None": return
+        case "Minimize": window.perform(NSSelectorFromString("performMiniaturize:"), with: nil)
+        default: Self.toggleFill(window)
+        }
+    }
+
+    /// The frame the window had before "Fill" took the screen; the next double-click gives it back.
+    private static var beforeFill: CGRect?
+
+    /// **Fill and back, decided by the window's size**, not by AppKit's own zoom state. `performZoom:` asked the Catalyst window
+    /// "are you zoomed?" and got yes at any size (measured: 1300 × 800 and the full screen both said yes), so a double-click
+    /// went big, then did nothing, then big again (15.12.).
+    private static func toggleFill(_ window: NSObject) {
+        func rect(_ object: NSObject, _ key: String) -> CGRect? { (object.value(forKey: key) as? NSValue)?.cgRectValue }
+        guard let frame = rect(window, "frame"), let screen = window.value(forKey: "screen") as? NSObject,
+              let visible = rect(screen, "visibleFrame"),
+              let method = class_getInstanceMethod(type(of: window), NSSelectorFromString("setFrame:display:animate:"))
+        else { window.perform(NSSelectorFromString("performZoom:"), with: nil); return }
+        typealias SetFrame = @convention(c) (AnyObject, Selector, CGRect, Bool, Bool) -> Void
+        let set = unsafeBitCast(method_getImplementation(method), to: SetFrame.self)
+        let filled = abs(frame.width - visible.width) < 12 && abs(frame.height - visible.height) < 12
+        let target: CGRect
+        if filled {
+            target = beforeFill ?? CGRect(x: visible.midX - 640, y: visible.midY - 400, width: 1280, height: 800)
+            beforeFill = nil
+        } else {
+            beforeFill = frame
+            target = visible
+        }
+        set(window, NSSelectorFromString("setFrame:display:animate:"), target, true, true)
     }
 }
 #endif

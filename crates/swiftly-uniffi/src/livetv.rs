@@ -13,7 +13,7 @@
 //! reach the shells through the existing settings view model.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use swiftly_cache::{CacheConfig, EntityCache, EpgCache, Scope};
 use swiftly_jellyfin::JellyfinClient;
@@ -30,7 +30,7 @@ use swiftly_vm::livetv_source::{LiveCommon, LiveSource};
 use swiftly_vm::livetv_vm as lvm;
 use swiftly_vm::{AccountRef, Change, Host, PlayerPrefs, Shared, Spawner};
 
-mod page;
+pub(crate) mod page;
 
 use crate::error::CoreError;
 use crate::player::{AnyReporter, EngineAdapter, PlayerEngine, PlayerVm};
@@ -196,7 +196,7 @@ pub struct LiveTv {
     /// Where the remembered "Live TV offered" answer lives: the right is the user's, not the server's (`live_offer_scope`).
     offer_scope: String,
     /// Resolves the images the server names (channel logos) into complete addresses.
-    images: Option<swiftly_images::ImageAddress>,
+    images: Option<swiftly_vm::ImageAddresses>,
     /// The queue the live player reports through (`Start`/`Progress` with the stream id).
     reporter: Arc<swiftly_vm::ReportDesk>,
 }
@@ -278,6 +278,7 @@ impl LiveTv {
                 let profile = live_device_profile(max_streaming_bitrate);
                 LiveSource::jellyfin(Arc::new(client), profile, max_streaming_bitrate, common)
             };
+        let images = swiftly_vm::image_addresses_for(&transport, &host, account);
         let reporter = Arc::new(crate::player::report_desk(
             transport.foreign(),
             &host,
@@ -296,15 +297,7 @@ impl LiveTv {
             kv,
             server: account.base_url.clone(),
             offer_scope: tabs::live_offer_scope(&account.base_url, &account.user_id),
-            images: swiftly_images::Url::parse(&account.base_url)
-                .ok()
-                .map(|base| {
-                    swiftly_images::ImageAddress::new(
-                        base,
-                        Some(account.token.clone()),
-                        account.server_kind,
-                    )
-                }),
+            images,
         }))
     }
 }
@@ -448,18 +441,25 @@ impl LiveTv {
         let now = (self.host.clock.now() * 1000.0) as lt::UtcMs;
         let store = LocalFavourites::from_ids(local_favourites.into_iter().map(lt::ChannelId), now);
         let hidden = hidden.into_iter().map(lt::ChannelId).collect();
-        let vm = Arc::new(
-            ChannelsVm::with_hidden(store, mode, hidden)
-                .with_locale(self.locale.clone())
-                .with_provider(
-                    Arc::clone(&self.source),
-                    Arc::clone(&self.host.spawner),
-                    Arc::clone(&self.host.clock),
+        // The core runs the fetches of this list (`drive`), so the refresh timer hands them to it.
+        let core = Arc::new_cyclic(|weak: &Weak<ChannelsCore>| {
+            let weak = Weak::clone(weak);
+            let renew: cvm::TimerHost = Arc::new(move |effects| {
+                if let Some(core) = weak.upgrade() {
+                    core.hand_over(core.drive(core.route(effects)));
+                }
+            });
+            ChannelsCore {
+                vm: Arc::new(
+                    ChannelsVm::with_hidden(store, mode, hidden)
+                        .with_locale(self.locale.clone())
+                        .with_provider(
+                            Arc::clone(&self.source),
+                            Arc::clone(&self.host.spawner),
+                            Arc::clone(&self.host.clock),
+                        )
+                        .with_refresh_timer(Arc::new(TokioSleeper), renew),
                 ),
-        );
-        let object = Arc::new(LiveChannelsVm {
-            core: Arc::new(ChannelsCore {
-                vm: Arc::clone(&vm),
                 source: Arc::clone(&self.source),
                 epg: self.epg.clone(),
                 scope: self.scope.clone(),
@@ -469,8 +469,10 @@ impl LiveTv {
                 images: self.images.clone(),
                 pending: Mutex::new(Vec::new()),
                 router: OnceLock::new(),
-            }),
+            }
         });
+        let vm = Arc::clone(&core.vm);
+        let object = Arc::new(LiveChannelsVm { core });
         (vm, object)
     }
 }
@@ -537,6 +539,10 @@ pub struct LiveGuideCell {
     pub label: String,
     /// Local start time `HH:mm` in the host zone; shells draw it as it is.
     pub start_text: String,
+    /// "Noch 12 Min." of the program that is on, from the guide itself: also for a channel whose now/next has not
+    /// been loaded. `None` when nothing is on.
+    #[uniffi(default = None)]
+    pub remaining_text: Option<String>,
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
@@ -548,8 +554,21 @@ pub struct LiveGuideRow {
     pub loaded: bool,
 }
 
-impl From<lt::GuideRow> for LiveGuideRow {
-    fn from(r: lt::GuideRow) -> Self {
+impl LiveGuideRow {
+    /// `remaining` answers the time left of a cell whose program is on.
+    fn new(
+        r: lt::GuideRow,
+        remaining: impl Fn(&lt::ChannelId, &lt::GuideCell) -> Option<String>,
+    ) -> Self {
+        let left: Vec<Option<String>> = r
+            .cells
+            .iter()
+            .map(|c| {
+                (c.airing && matches!(c.kind, lt::CellKind::Program(_)))
+                    .then(|| remaining(&r.channel, c))
+                    .flatten()
+            })
+            .collect();
         let zone = swiftly_vm::system_zone();
         Self {
             channel_id: r.channel.0,
@@ -558,7 +577,9 @@ impl From<lt::GuideRow> for LiveGuideRow {
             cells: r
                 .cells
                 .into_iter()
-                .map(|c| LiveGuideCell {
+                .zip(left)
+                .map(|(c, remaining_text)| LiveGuideCell {
+                    remaining_text,
                     start: c.start,
                     end: c.end,
                     start_min: c.start_min,
@@ -861,10 +882,16 @@ impl LiveGuideVm {
 
     /// `count` rows from row `start`, read from the cache.
     pub fn rows(&self, start: u32, count: u32) -> Vec<LiveGuideRow> {
+        let now = self.vm.window().window.now;
         self.vm
             .rows(start, count)
             .into_iter()
-            .map(Into::into)
+            .map(|r| {
+                LiveGuideRow::new(r, |channel, cell| {
+                    let end = self.vm.program_end(channel, cell);
+                    swiftly_vm::live_texts::remaining_text(&self.translator, now, end)
+                })
+            })
             .collect()
     }
 
@@ -899,6 +926,16 @@ impl LiveGuideVm {
     /// Where the focus starts when the guide opens.
     pub fn initial_focus(&self) -> LiveFocus {
         self.vm.initial_focus().into()
+    }
+
+    /// The focus after the rows changed: follows what airs now until the person moves, then keeps its time.
+    pub fn refocus(&self, row: u32, cell: u32) -> LiveFocus {
+        self.vm.refocus(gvm::Focus { row, cell }).into()
+    }
+
+    /// The person's focus goes to what a row shows at an instant (UTC ms); `None` for a row without cells.
+    pub fn focus_at(&self, row: u32, at: i64) -> Option<LiveFocus> {
+        self.vm.focus_at(row, at).map(Into::into)
     }
 
     /// Where a step on the grid lands.
@@ -1080,6 +1117,12 @@ pub enum LiveChannelsIntent {
     Visible {
         on: bool,
     },
+    /// A place that shows channels ("home", "search", "page") is in sight or gone; the list loads again every five
+    /// minutes while any of them is. `Visible` is one more place.
+    InUse {
+        place: String,
+        on: bool,
+    },
     Refresh,
     /// A group id (`all`, `favourites`, `movies`, `sports`, `news`, `kids`, `tag:<name>`).
     Group {
@@ -1128,6 +1171,7 @@ impl From<LiveChannelsIntent> for cvm::ChannelsIntent {
         match i {
             I::Open => Self::Open,
             I::Visible { on } => Self::Visible(on),
+            I::InUse { place, on } => Self::InUse { place, on },
             I::Refresh => Self::Refresh,
             I::Group { id } => Self::Group(id),
             I::ToggleFavourite { channel_id } => Self::ToggleFavourite(lt::ChannelId(channel_id)),
@@ -1153,8 +1197,8 @@ pub enum LiveChannelsEffect {
     SaveLocalFavourites { channel_ids: Vec<String> },
     /// Write the setting `liveVersteckt`.
     SaveHidden { channel_ids: Vec<String> },
-    /// A refused favourite change was rolled back; tell the user.
-    FavouriteRolledBack { channel_id: String },
+    /// A refused favourite change was rolled back; show `message` in the strip every refused action uses.
+    FavouriteRolledBack { channel_id: String, message: String },
     /// Write the setting `liveSortierung`.
     SaveSort { key: String },
     /// The typed number matches no visible channel.
@@ -1171,8 +1215,8 @@ struct ChannelsCore {
     clock: Arc<dyn swiftly_vm::Clock>,
     translator: Translator,
     /// Resolves channel logos into complete addresses.
-    images: Option<swiftly_images::ImageAddress>,
-    /// Effects that came out of background answers, for `take_effects`.
+    images: Option<swiftly_vm::ImageAddresses>,
+    /// What the shell has to do or store, for `take_effects`.
     pending: Mutex<Vec<LiveChannelsEffect>>,
     /// Set when the list belongs to a [`LiveTvVm`]: a tune goes to its session, not to the shell.
     router: OnceLock<Router>,
@@ -1186,7 +1230,8 @@ const NOW_NEXT_AHEAD_MS: i64 = 6 * 3_600_000;
 
 impl ChannelsCore {
     fn card(&self, c: cvm::ChannelCard) -> LiveChannelCard {
-        LiveChannelCard::new(c, self.images.as_ref())
+        let addresses = self.images.as_ref().map(swiftly_vm::ImageAddresses::now);
+        LiveChannelCard::new(c, addresses.as_ref())
     }
 
     fn route(&self, effects: Vec<cvm::Effect>) -> Vec<cvm::Effect> {
@@ -1205,6 +1250,7 @@ impl ChannelsCore {
     fn drive(self: &Arc<Self>, effects: Vec<cvm::Effect>) -> Vec<LiveChannelsEffect> {
         let mut shell = Vec::new();
         for e in effects {
+            let hint = e.hint();
             match e {
                 cvm::Effect::LoadCached => {
                     let this = Arc::clone(self);
@@ -1253,18 +1299,18 @@ impl ChannelsCore {
                         let now = this.now_ms();
                         let limit = u32::try_from(cvm::SHELF_LIMIT).unwrap_or(20);
                         let input = match this.source.on_now(limit).await {
-                            Ok(programs) => ChannelsInput::OnNow(
-                                programs
-                                    .into_iter()
-                                    .map(|p| lt::NowNext {
-                                        channel: p.channel.clone(),
-                                        progress: Some(progress(p.start, p.end, now)),
-                                        now: Some(p),
-                                        next: None,
-                                        at: now,
-                                    })
-                                    .collect(),
-                            ),
+                            // One answer per channel, by the same rule as the rows: two programs may overlap.
+                            Ok(programs) => {
+                                let mut ids: Vec<lt::ChannelId> =
+                                    programs.iter().map(|p| p.channel.clone()).collect();
+                                ids.sort();
+                                ids.dedup();
+                                ChannelsInput::OnNow(
+                                    ids.iter()
+                                        .map(|id| lt::now_next::now_next(id, &programs, now))
+                                        .collect(),
+                                )
+                            }
                             Err(_) => ChannelsInput::NowNextFailed,
                         };
                         this.feed(input);
@@ -1294,7 +1340,10 @@ impl ChannelsCore {
                     key: sort.key().to_owned(),
                 }),
                 cvm::Effect::FavouriteRolledBack(id) => {
-                    shell.push(LiveChannelsEffect::FavouriteRolledBack { channel_id: id.0 });
+                    shell.push(LiveChannelsEffect::FavouriteRolledBack {
+                        channel_id: id.0,
+                        message: self.translator.t(hint.unwrap_or_default()),
+                    });
                 }
                 cvm::Effect::NoSuchChannel(number) => {
                     shell.push(LiveChannelsEffect::NoSuchChannel { number });
@@ -1307,26 +1356,24 @@ impl ChannelsCore {
     /// An answer of a background task: applied, and what it leaves for the shell is queued.
     fn feed(self: &Arc<Self>, input: ChannelsInput) {
         let effects = self.route(self.vm.apply(input));
-        let shell = self.drive(effects);
+        self.hand_over(self.drive(effects));
+    }
+
+    /// Queues what the shell has to do for `take_effects`, the one way out: a return value could be dropped unseen.
+    fn hand_over(&self, shell: Vec<LiveChannelsEffect>) {
         if !shell.is_empty() {
             self.pending
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .extend(shell);
+            // The bell rang before the effects were queued: ring again, or a shell that reads at once misses them.
+            self.vm.announce();
         }
     }
 
     fn spawn(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
         self.spawner.spawn(Box::pin(task));
     }
-}
-
-#[allow(clippy::cast_possible_truncation)]
-fn progress(start: i64, end: i64, now: i64) -> f32 {
-    if end <= start {
-        return 0.0;
-    }
-    (((now - start) as f64) / ((end - start) as f64)).clamp(0.0, 1.0) as f32
 }
 
 /// The channel list view model.
@@ -1356,10 +1403,10 @@ impl LiveChannelsVm {
         Ok(self.core.vm.changed(seen).await)
     }
 
-    /// Applies an intent; the effects returned are the ones the shell acts on.
-    pub fn send(&self, intent: LiveChannelsIntent) -> Vec<LiveChannelsEffect> {
+    /// Applies an intent. What the shell has to do or store for it waits in [`Self::take_effects`].
+    pub fn send(&self, intent: LiveChannelsIntent) {
         let effects = self.core.route(self.core.vm.send(intent.into()));
-        self.core.drive(effects)
+        self.core.hand_over(self.core.drive(effects));
     }
 
     /// The host clock tick (every 60 s while the screen is on): moves progress bars and the typing pause.
@@ -1367,8 +1414,8 @@ impl LiveChannelsVm {
         self.core.feed(ChannelsInput::Clock(self.core.now_ms()));
     }
 
-    /// Effects that came out of background answers (a refused favourite, a number typed that has no channel); each is
-    /// returned once. Call it after `changed`.
+    /// What the shell has to do or store: lists to save, a refused favourite, a number typed that has no channel. Each is
+    /// returned once. Call it after `changed`, and right after `send` where the answer must not wait.
     pub fn take_effects(&self) -> Vec<LiveChannelsEffect> {
         let mut out = std::mem::take(
             &mut *self
@@ -1438,6 +1485,12 @@ impl LiveChannelsVm {
             .collect()
     }
 
+    /// The row of one channel, whatever group is chosen: what the player shows about the channel it plays.
+    pub fn row_of(&self, channel_id: String) -> Option<LiveChannelRow> {
+        let row = self.core.vm.state().row_of(&lt::ChannelId(channel_id))?;
+        Some(self.core.row_of(row, self.core.now_ms()))
+    }
+
     pub fn entry(&self) -> LiveEntryPart {
         let e = self.core.vm.state().entry();
         LiveEntryPart {
@@ -1449,6 +1502,18 @@ impl LiveChannelsVm {
     /// Row indexes of the search hits.
     pub fn search_hits(&self) -> Vec<u32> {
         self.core.vm.state().search_hits().channels
+    }
+
+    /// The channels the search finds in the whole list, whatever group is chosen, best match first.
+    pub fn search_rows(&self) -> Vec<LiveChannelRow> {
+        let now = self.core.now_ms();
+        self.core
+            .vm
+            .state()
+            .search_rows()
+            .into_iter()
+            .map(|r| self.core.row_of(r, now))
+            .collect()
     }
 
     /// The search result of the list: channel rows, programs on air now, programs that start later.
@@ -1494,6 +1559,7 @@ impl LiveChannelsVm {
             channels: h.channels,
             airing: h.airing.into_iter().map(|x| make(x, true)).collect(),
             later: h.later.into_iter().map(|x| make(x, false)).collect(),
+            waiting: h.waiting,
         }
     }
 
@@ -1952,6 +2018,9 @@ pub struct LiveSearchHits {
     pub airing: Vec<LiveProgramHit>,
     /// Programs that start later.
     pub later: Vec<LiveProgramHit>,
+    /// Nothing is found so far, but the channels are still loading: do not say "Nichts gefunden" yet.
+    #[uniffi(default = false)]
+    pub waiting: bool,
 }
 
 // ---- the facade ------------------------------------------------------------------------------------------
@@ -2562,10 +2631,10 @@ impl LiveTvVm {
 
     /// The busy tuner and the tabs.
     pub fn tune_failure_text(&self, failure: LiveTuneFailure) -> LiveTuneFailureText {
-        let t = swiftly_vm::live_failure_text::tune_failure_text(
-            &self.translator,
-            &lt::TuneFailure::from(&failure),
-        );
+        // After a refused `end_session` the second line says so; `LiveTvPart::busy` changes with it.
+        let t = self
+            .facade
+            .tune_failure_text(&self.translator, &lt::TuneFailure::from(&failure));
         LiveTuneFailureText {
             text: t.text,
             detail: t.detail,
@@ -2674,6 +2743,45 @@ impl LiveTvVm {
 mod tests {
     use super::*;
     use swiftly_vm::live_texts::remaining_text;
+
+    /// F-250: the running program says its time left from the guide alone, without a loaded now/next of the channel.
+    #[test]
+    fn a_running_guide_cell_carries_its_own_time_left() {
+        let min = 60_000;
+        let cell = |start: i64, end: i64, airing: bool| lt::GuideCell {
+            start: start * min,
+            end: end * min,
+            start_min: 0,
+            end_min: 30,
+            kind: lt::CellKind::Program(lt::ProgramId("p".into())),
+            title: "Feature".into(),
+            clipped_start: false,
+            clipped_end: false,
+            airing,
+            label: String::new(),
+        };
+        let row = lt::GuideRow {
+            channel: lt::ChannelId("c107".into()),
+            index: 106,
+            cells: vec![
+                cell(0, 30, true),
+                cell(30, 60, false),
+                lt::GuideCell {
+                    kind: lt::CellKind::Gap,
+                    ..cell(0, 30, true)
+                },
+            ],
+            loaded: true,
+        };
+        let words = Translator::new(swiftly_l10n::Locale::parse("de"));
+        let shown = LiveGuideRow::new(row, |_, c| remaining_text(&words, 18 * min, c.end));
+        let texts: Vec<_> = shown
+            .cells
+            .iter()
+            .map(|c| c.remaining_text.as_deref())
+            .collect();
+        assert_eq!(texts, [Some("Noch 12 Min."), None, None]);
+    }
 
     #[test]
     fn a_failed_first_load_is_never_updated_not_epoch_zero() {

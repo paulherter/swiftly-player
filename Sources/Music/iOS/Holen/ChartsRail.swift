@@ -27,7 +27,7 @@ struct ChartsRail: View {
             LazyHStack(alignment: .top, spacing: 0) {
                 ForEach(Array(pages.enumerated()), id: \.offset) { page, rows in
                     VStack(spacing: 0) {
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, tile in
+                        ForEach(Array(rows.enumerated()), id: \.element.rowKey) { index, tile in
                             ChartRow(rank: page * Self.perPage + index + 1, tile: tile) { open(tile) }
                         }
                     }

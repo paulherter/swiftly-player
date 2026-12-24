@@ -325,7 +325,7 @@ final class PlaybackHub {
         guard let url else { return }
 
         Task { [weak self] in
-            guard let data = try? await URLSession.shared.data(for: .withOwnHeaders(url)).0,
+            guard let data = try? await URLSession.shared.data(for: .settled(url)).0,
                   let image = SystemImage(data: data) else { return }
             let mediaWork = Self.itemPiece(from: image)
             guard let self, self.titleImageFor == id else { return }

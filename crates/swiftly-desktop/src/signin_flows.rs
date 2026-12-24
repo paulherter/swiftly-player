@@ -14,8 +14,8 @@ use swiftly_jellyfin::{
 };
 use swiftly_net::{ErrorKind, HttpTransport};
 use swiftly_plex::{
-    PlexAccountService, PlexAccountSession, PlexConnector, PlexError, PlexHomeUser, PlexIdentity,
-    PlexServerResource, Sleep,
+    PlexAccountService, PlexAccountSession, PlexChosenConnection, PlexConnector, PlexError,
+    PlexHomeUser, PlexIdentity, PlexServerResource, PlexSessionDetails, Sleep,
 };
 use swiftly_seerr::Seerr;
 use swiftly_vm::Shared;
@@ -67,7 +67,7 @@ pub async fn emby_connect<T: HttpTransport + 'static>(
     typed: &str,
 ) -> Result<EmbyFound, String> {
     let mut last = None;
-    for address in Seerr::addresses(typed) {
+    for address in Seerr::both_schemes(typed) {
         let client = JellyfinClient::new(
             Shared(Arc::clone(&net)),
             &address,
@@ -201,9 +201,53 @@ pub struct PlexState {
     users: Vec<PlexHomeUser>,
     token: String,
     profile: usize,
+    /// The profile the token belongs to (`None`: still the account's own).
+    switched: Option<usize>,
     servers: Vec<PlexServerResource>,
     /// The plex.tv account behind the token: its id and name stand in for a profile when the Home has none.
     account: Option<swiftly_plex::PlexAccount>,
+}
+
+impl PlexState {
+    /// plex.tv confirmed the code: the account's token, its Plex Home profiles and the account itself.
+    pub(crate) fn signed_in(
+        &mut self,
+        token: String,
+        users: Vec<PlexHomeUser>,
+        account: Option<swiftly_plex::PlexAccount>,
+    ) {
+        *self = PlexState {
+            token: token.clone(),
+            account_token: token,
+            users,
+            account,
+            ..PlexState::default()
+        };
+    }
+
+    /// The profile `id` with its place and the token to switch with; `None` when it is the one in use already.
+    pub(crate) fn profile_to_switch(&self, id: &str) -> Option<(usize, PlexHomeUser, String)> {
+        let at = self.users.iter().position(|u| u.uuid == id)?;
+        (self.switched != Some(at))
+            .then(|| (at, self.users[at].clone(), self.account_token.clone()))
+    }
+
+    /// The token of profile `at` arrived.
+    pub(crate) fn switched(&mut self, at: usize, token: String) {
+        self.token = token;
+        self.profile = at;
+        self.switched = Some(at);
+    }
+
+    /// The token the servers are asked with.
+    pub(crate) fn server_token(&self) -> String {
+        self.token.clone()
+    }
+
+    /// The servers plex.tv listed for the profile.
+    pub(crate) fn set_servers(&mut self, servers: Vec<PlexServerResource>) {
+        self.servers = servers;
+    }
 }
 
 /// The state shared by the steps.
@@ -295,7 +339,7 @@ pub fn plex_server_line(s: &PlexServerResource) -> String {
         swiftly_l10n::tr("Dein Server").to_owned()
     } else {
         match s.source_title.as_deref() {
-            Some(x) => format!("Von {x} freigegeben"),
+            Some(x) => swiftly_l10n::t_args("Von %@ freigegeben", &[x.into()]),
             None => swiftly_l10n::tr("Dein Server").to_owned(),
         }
     };
@@ -373,7 +417,6 @@ pub async fn plex_finish<T: HttpTransport + 'static>(
     let connector = PlexConnector::with_transport(
         net,
         identity.clone(),
-        token.clone(),
         server.machine_identifier.clone(),
         Duration::from_secs(3),
         Arc::clone(sleep),
@@ -410,6 +453,36 @@ pub async fn plex_finish<T: HttpTransport + 'static>(
         thumb.as_deref(),
     );
     Ok((session, name))
+}
+
+/// The best address of the server a stored account uses, with the token for it: plex.tv's list, then the same choice as at
+/// sign-in. `None` when plex.tv or the server does not answer.
+pub(crate) async fn plex_address<T: HttpTransport + 'static>(
+    net: Arc<T>,
+    identity: PlexIdentity,
+    sleep: &Sleep,
+    plex: &PlexSessionDetails,
+) -> Option<(PlexChosenConnection, String)> {
+    let servers = plex_service(identity.clone(), Arc::clone(&net))
+        .servers(&plex.account_token)
+        .await
+        .ok()?;
+    let server = servers
+        .into_iter()
+        .find(|s| s.machine_identifier == plex.machine_identifier)?;
+    let token = server
+        .access_token
+        .clone()
+        .unwrap_or_else(|| plex.account_token.clone());
+    let connector = PlexConnector::with_transport(
+        net,
+        identity,
+        server.machine_identifier.clone(),
+        Duration::from_secs(3),
+        Arc::clone(sleep),
+    );
+    let chosen = connector.choose(&server, None).await.ok()?;
+    Some((chosen, token))
 }
 
 // ---- Discovery -----------------------------------------------------------------------------------------------------
@@ -522,8 +595,17 @@ pub fn open_url_with(url: &str, token: Option<&str>) -> bool {
     }
 }
 
-/// The text on the system clipboard (`pbpaste`, PowerShell `Get-Clipboard`, `wl-paste` or `xclip`).
+/// The text on the system clipboard. Linux uses native clipboard access before trying helper tools.
 pub fn paste_text() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    if let Some(text) = arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.get_text())
+        .ok()
+        .and_then(clipboard_text)
+    {
+        return Some(text);
+    }
+
     let tools: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
         &[("pbpaste", &[])]
     } else if cfg!(windows) {
@@ -547,13 +629,15 @@ pub fn paste_text() -> Option<String> {
             continue;
         };
         if out.status.success() {
-            return String::from_utf8(out.stdout)
-                .ok()
-                .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
-                .filter(|s| !s.is_empty());
+            return String::from_utf8(out.stdout).ok().and_then(clipboard_text);
         }
     }
     None
+}
+
+fn clipboard_text(text: String) -> Option<String> {
+    let text = text.trim_end_matches(['\r', '\n']);
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// Puts `text` on the system clipboard (`pbcopy`, `clip`, `wl-copy` or `xclip`).

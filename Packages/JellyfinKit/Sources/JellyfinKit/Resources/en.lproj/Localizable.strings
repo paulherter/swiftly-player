@@ -31,12 +31,15 @@
 "Das kann ein Plex-Server nicht." = "This is not something a Plex server can do.";
 "Datei" = "File";
 "Dein Server verlangt eine Zwei-Faktor-Bestätigung." = "Your server asks for two-factor confirmation.";
+"Deine Seerr-Anmeldung gilt nicht mehr." = "Your Seerr sign-in is no longer valid.";
 "Dem Zertifikat des Servers wird nicht vertraut." = "The server's certificate is not trusted.";
 "Der Code ist abgelaufen oder falsch." = "The code has expired or is wrong.";
 "Der Code ist abgelaufen." = "The code has expired.";
+"Der Code ist zu kurz." = "The code is too short.";
 "Der Plex-Server antwortet unter keiner seiner Adressen." = "The Plex server does not answer at any of its addresses.";
 "Der Server findet keine Fassung für dieses Gerät." = "The server has no version for this device.";
 "Der Server hat Quick Connect abgeschaltet." = "Quick Connect is turned off on this server.";
+"Der Server hat die Anfrage abgelehnt" = "The server refused the request";
 "Der Server hat einen Fehler gemeldet." = "The server reported an error.";
 "Der Server hat mit %lld geantwortet." = "The server answered with %lld.";
 "Der Server hat nicht geantwortet." = "The server did not answer.";
@@ -76,6 +79,7 @@
 "Folge" = "Episode";
 "Folge %lld" = "Episode %lld";
 "Fortsetzen %@" = "Resume %@";
+"Fähigkeiten konnten nicht gemeldet werden." = "Capabilities could not be reported.";
 "Geht weiter" = "Playing again";
 "Gemeinsam schauen ist für dein Konto auf dem Server nicht freigegeben." = "Watching together isn't enabled for your account on this server.";
 "Gesprungen" = "Skipped";
@@ -94,10 +98,11 @@
 "Merkliste" = "Watchlist";
 "Mono" = "Mono";
 "Nach Name" = "By name";
+"Name oder Passwort stimmen nicht." = "Name or password is wrong.";
 "Nicht angemeldet." = "Not signed in.";
 "Noch %lld Min." = "%lld min left";
-"Noch %lld Std." = "%lld hr left";
-"Noch %lld Std. %lld Min." = "%lld hr %lld min left";
+"Noch %lld Std." = "%lld h left";
+"Noch %lld Std. %lld Min." = "%lld h %lld min left";
 "Normal" = "Normal";
 "Nächste Folge" = "Next episode";
 "Original" = "Original";
@@ -105,6 +110,8 @@
 "S%lld · F%lld" = "S%lld · E%lld";
 "S%lld • F%lld" = "S%lld • E%lld";
 "Schlechte Verbindung" = "Poor connection";
+"Seerr antwortet gerade nicht." = "Seerr is not answering right now.";
+"Seerr hat keine Sitzung mitgegeben." = "Seerr didn’t hand out a session.";
 "Sehr schlechte Verbindung" = "Very poor connection";
 "Serie" = "Series";
 "Serien" = "Series";
@@ -115,6 +122,7 @@
 "Transkodiert" = "Transcoded";
 "Unbegrenzt" = "Unlimited";
 "Ungesehen" = "Unwatched";
+"Unter dieser Adresse antwortet kein Seerr." = "No Seerr answers at this address.";
 "Unter dieser Adresse ist kein Server erreichbar." = "No server is reachable at this address.";
 "Unter dieser Adresse meldet sich ein anderer Server." = "A different server answers at this address.";
 "Untertitel" = "Subtitles";
@@ -129,9 +137,9 @@
 "Zuletzt" = "Recent";
 "nicht im Profil deklariert" = "not declared in the profile";
 "noch %lld Min." = "%lld min left";
-"noch %lld Std." = "%lld hr left";
-"noch %lld Std. %lld Min." = "%lld hr %lld min left";
+"noch %lld Std." = "%lld h left";
+"noch %lld Std. %lld Min." = "%lld h %lld min left";
 "unbekannt" = "unknown";
 "würde eingebrannt" = "would be burned in";
-"Über Bildschirmsynchronisierung im Kontrollzentrum läuft der Film trotzdem auf dem Fernseher." = "Screen Mirroring from Control Centre will still get the film onto your TV.";
+"Über Bildschirmsynchronisierung im Kontrollzentrum läuft der Film trotzdem auf dem Fernseher." = "Screen Mirroring from Control Centre will still get the movie onto your TV.";
 "Überspringen" = "Skip";

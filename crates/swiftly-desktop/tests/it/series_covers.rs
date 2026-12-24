@@ -102,6 +102,7 @@ fn a_series_download_saves_poster_header_and_episode_stills() {
     });
     d.press("sel.all");
     d.press("sel.go");
+    d.press("load.go");
     let want: Vec<String> = ["a1", "a2", "a3", "a4", "s9", "s9-kopf"]
         .iter()
         .map(|id| DownloadItem::image_name("u1", id))

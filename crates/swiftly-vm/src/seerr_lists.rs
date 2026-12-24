@@ -11,8 +11,8 @@ use swiftly_seerr::types::{
     SearchResult, SliderKind, TitleCard, TitleInfo,
 };
 use swiftly_seerr::{
-    AskError, Perms, SeasonDays, SeerrStatus, StatusInput, combine_seasons, season_request_status,
-    status_of,
+    AskError, Perms, SeasonDays, SeerrHit, SeerrStatus, StatusInput, combine_seasons,
+    season_request_status, status_of,
 };
 
 use crate::seerr_title::{
@@ -63,6 +63,7 @@ pub fn season_tag(numbers: &[i64]) -> String {
         parts.push(if j > i {
             format!("S{}\u{2013}{}", sorted[i], sorted[j])
         } else {
+            // l10n:keep (season sign, the same in every language)
             format!("S{}", sorted[i])
         });
         i = j + 1;
@@ -175,6 +176,52 @@ pub fn request_status(row: &RequestRow, title: Option<&TitleLite>, today: &str) 
                 },
             }
         }
+    }
+}
+
+/// "Zuletzt angefragt" as title cards. The request list names a title's requests beside the title, not inside it as a
+/// search or a title page does, so each card gets them put back: without them a declined request reads "+" and a failed
+/// one "wird gesucht".
+pub fn recent_cards(rows: Vec<RequestRow>, cache: &TitleCache) -> Page<TitleCard> {
+    let results: Vec<TitleCard> = rows
+        .iter()
+        .filter_map(|r| {
+            let (art, tmdb) = key_of(r)?;
+            let mut media = r.media.as_deref()?.clone();
+            for other in rows
+                .iter()
+                .filter(|o| key_of(o).as_ref() == Some(&(art.clone(), tmdb)))
+            {
+                if !media.requests.iter().any(|known| known.id == other.id) {
+                    media.requests.push(RequestRow {
+                        media: None,
+                        ..other.clone()
+                    });
+                }
+            }
+            let lite = cache.get(&art, tmdb)?;
+            Some(TitleCard {
+                hit: SeerrHit {
+                    id: tmdb,
+                    art,
+                    title: lite.title.clone(),
+                    year: lite.year,
+                    poster_path: lite.poster.clone(),
+                    backdrop_path: None,
+                    state: media.status,
+                },
+                release_date: lite.release_date.clone(),
+                overview: None,
+                rating: None,
+                media: Some(media),
+            })
+        })
+        .collect();
+    Page {
+        page: 1,
+        total_pages: 1,
+        total_results: i64::try_from(results.len()).unwrap_or(0),
+        results,
     }
 }
 
@@ -388,6 +435,11 @@ impl SeerrHubVm {
         self.version += 1;
     }
 
+    /// The counts as last read.
+    pub fn counts(&self) -> HubCounts {
+        self.counts
+    }
+
     /// A round of counts where each read may have gone unanswered (`None`): an unanswered count keeps the value it had,
     /// so a server that stops answering never turns "3 Anfragen · 1 Problem" into nothing.
     pub fn counts_answered(
@@ -523,10 +575,7 @@ impl SeerrHubVm {
             .left()
             .filter(|_| self.quota.movie.has_limit())
         {
-            parts.push(t.t_args(
-                if n == 1 { "%lld Film" } else { "%lld Filme" },
-                &[Arg::Int(n)],
-            ));
+            parts.push(t.plural("%lld Filme", n, &[]));
         }
         if let Some(n) = self.quota.tv.left().filter(|_| self.quota.tv.has_limit()) {
             parts.push(t.plural("%lld Staffeln", n, &[]));
@@ -1378,12 +1427,127 @@ impl SeerrRequestsVm {
 // ---------------------------------------------------------------- home block
 
 /// A title the library has: its item id and the address of the item's own cover (`None`: it has no picture).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LibraryHit {
     /// The library item id.
     pub id: String,
     /// The address of the item's own cover.
     pub cover: Option<String>,
+    /// The item's own production year (the Mac's own tile prints this one, not Seerr's).
+    pub year: Option<i64>,
+    /// The item's own name (a collection's tile in the search prints this one, not Seerr's).
+    pub name: Option<String>,
+    /// How far the item is watched, 0 to 1, only when started (the progress line of `SwiftlyTile(item:)`).
+    pub progress: Option<f32>,
+    /// The tile's one mark (`DisplayRules.tileMark`): the check, a series' open episodes ("4 offen") or its seasons.
+    pub mark: Option<crate::parts::Badge>,
+}
+
+/// The library kind (`IncludeItemTypes`) a Seerr card's `art` stands for when the server is asked for it by TMDB id
+/// (`AppModel.ownTarget`): a person is a `Person`, a collection a `BoxSet`, a series a `Series`, anything else a `Movie`.
+pub fn own_kind(art: &str) -> &'static str {
+    match art {
+        "person" => "Person", // l10n:keep (Jellyfin query value)
+        "collection" => "BoxSet",
+        "tv" => "Series",
+        _ => "Movie",
+    }
+}
+
+/// A person of Seerr's search answer the own library has (`SeerrModel.ownPeople`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnPerson {
+    /// The library item id (the person page opens with it).
+    pub library_id: String,
+    /// Seerr's name for the person (the tile prints it).
+    pub name: String,
+    /// The TMDB portrait (the tile shows it, as in the cast).
+    pub portrait: Option<String>,
+    /// The TMDB id the card carried.
+    pub tmdb: i64,
+}
+
+/// A collection of Seerr's search answer the own library has (`SeerrModel.ownCollections`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnCollection {
+    /// The library item id (the collection page opens with it).
+    pub library_id: String,
+    /// The library's own name for the collection.
+    pub name: String,
+    /// The address of the collection's own cover.
+    pub cover: Option<String>,
+    /// The TMDB id the card carried.
+    pub tmdb: i64,
+}
+
+/// What Seerr's search answer adds to the "Auf deinem Server" block: the people and collections the own library has
+/// (`SearchView.ownPeople`, `ownCollections`). They stand with the library's own hits, not in the Seerr block.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OwnSearch {
+    /// "Personen": round portraits.
+    pub people: Vec<OwnPerson>,
+    /// "Sammlungen": poster tiles.
+    pub collections: Vec<OwnCollection>,
+}
+
+impl OwnSearch {
+    /// The entries of both groups.
+    pub fn count(&self) -> usize {
+        self.people.len() + self.collections.len()
+    }
+
+    /// The number beside "Auf deinem Server" (`SearchView.ownHeading`): the library's own hits, the people and the
+    /// collections.
+    pub fn heading_count(&self, library_hits: usize) -> usize {
+        library_hits + self.count()
+    }
+}
+
+/// The people and collections of `info` (the Seerr search answer) that the library `own` found by TMDB id has, in the
+/// answer's order. A card the library does not have (or has not answered for yet) stays out.
+pub fn own_search(
+    info: &SeerrSearchInfo,
+    own: &std::collections::BTreeMap<(String, i64), LibraryHit>,
+) -> OwnSearch {
+    let mut out = OwnSearch::default();
+    for g in &info.groups {
+        for card in &g.tiles {
+            let Some(hit) = own.get(&(card.art.clone(), card.tmdb)) else {
+                continue;
+            };
+            match g.kind {
+                SearchGroupKind::People => out.people.push(OwnPerson {
+                    library_id: hit.id.clone(),
+                    name: card.title.clone(),
+                    portrait: card.poster.clone(),
+                    tmdb: card.tmdb,
+                }),
+                SearchGroupKind::Collections => out.collections.push(OwnCollection {
+                    library_id: hit.id.clone(),
+                    name: hit.name.clone().unwrap_or_else(|| card.title.clone()),
+                    cover: hit.cover.clone(),
+                    tmdb: card.tmdb,
+                }),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// The cards of `info` the host has to look up in the library: the people and the collections (the films and series
+/// carry `on_server` from the core's own check).
+pub fn own_lookups(info: &SeerrSearchInfo) -> Vec<(String, i64)> {
+    info.groups
+        .iter()
+        .filter(|g| {
+            matches!(
+                g.kind,
+                SearchGroupKind::People | SearchGroupKind::Collections
+            )
+        })
+        .flat_map(|g| g.tiles.iter().map(|t| (t.art.clone(), t.tmdb)))
+        .collect()
 }
 
 /// The cover of an arrival banner: the library item's own picture, else the TMDB poster, else none.
@@ -2084,6 +2248,118 @@ impl SeerrHomeVm {
 
 #[cfg(test)]
 mod tests {
+    fn card(art: &str, tmdb: i64, title: &str) -> SeerrTileCard {
+        SeerrTileCard {
+            art: art.into(),
+            tmdb,
+            title: title.into(),
+            year: None,
+            poster: Some(format!("https://tmdb/{tmdb}.jpg")),
+            badge: None,
+            media_id: None,
+            on_server: false,
+            announcement: title.into(),
+        }
+    }
+
+    fn search_info(groups: Vec<(SearchGroupKind, Vec<SeerrTileCard>)>) -> SeerrSearchInfo {
+        SeerrSearchInfo {
+            version: 1,
+            load: ListLoad::Content,
+            term: "nord".into(),
+            block_title: String::new(),
+            count: 0,
+            groups: groups
+                .into_iter()
+                .map(|(kind, tiles)| SeerrSearchGroup {
+                    kind,
+                    title: String::new(),
+                    tiles,
+                })
+                .collect(),
+            error: None,
+            nothing_line: None,
+        }
+    }
+
+    fn hit(id: &str, name: Option<&str>) -> LibraryHit {
+        LibraryHit {
+            id: id.into(),
+            cover: Some(format!("https://lib/{id}.jpg")),
+            year: None,
+            name: name.map(str::to_owned),
+            progress: None,
+            mark: None,
+        }
+    }
+
+    /// Catalyst `SearchView.ownHeading` (`hit + ownPeople + ownCollections`): a Seerr collection the library has by TMDB id
+    /// counts beside the library's own hit ("nord": Nordlicht and the collection "Zwei Filme" make 2).
+    #[test]
+    fn own_people_and_collections_count_beside_the_library_hits() {
+        let info = search_info(vec![
+            (SearchGroupKind::Movies, vec![card("movie", 1, "Nordlicht")]),
+            (
+                SearchGroupKind::People,
+                vec![card("person", 7, "Nora Nord")],
+            ),
+            (
+                SearchGroupKind::Collections,
+                vec![card("collection", 55, "Nordstern-Reihe")],
+            ),
+        ]);
+        let mut own = std::collections::BTreeMap::new();
+        // Only the collection is in the library, under its own name.
+        own.insert(("collection".to_owned(), 55), hit("c2", Some("Zwei Filme")));
+        let found = own_search(&info, &own);
+        assert!(found.people.is_empty());
+        assert_eq!(found.collections.len(), 1);
+        assert_eq!(
+            found.collections[0].name, "Zwei Filme",
+            "the library's name, not Seerr's"
+        );
+        assert_eq!(found.collections[0].library_id, "c2");
+        assert_eq!(found.heading_count(1), 2);
+        // A person the library has stands with Seerr's name and portrait.
+        own.insert(("person".to_owned(), 7), hit("p9", Some("Nora")));
+        let found = own_search(&info, &own);
+        assert_eq!(found.people.len(), 1);
+        assert_eq!(found.people[0].name, "Nora Nord");
+        assert_eq!(
+            found.people[0].portrait.as_deref(),
+            Some("https://tmdb/7.jpg")
+        );
+        assert_eq!(found.heading_count(1), 3);
+        // Nothing resolved yet: nothing counts.
+        assert_eq!(own_search(&info, &Default::default()).heading_count(1), 1);
+    }
+
+    /// The lookups the host makes: people and collections (films and series know `on_server` already), by the library's
+    /// kind for each art.
+    #[test]
+    fn people_and_collections_are_looked_up_by_their_library_kind() {
+        let info = search_info(vec![
+            (SearchGroupKind::Movies, vec![card("movie", 1, "Nordlicht")]),
+            (
+                SearchGroupKind::People,
+                vec![card("person", 7, "Nora Nord")],
+            ),
+            (
+                SearchGroupKind::Collections,
+                vec![card("collection", 55, "Nordstern-Reihe")],
+            ),
+        ]);
+        let looks = own_lookups(&info);
+        assert_eq!(
+            looks,
+            vec![("person".to_owned(), 7), ("collection".to_owned(), 55)]
+        );
+        assert_eq!(own_kind("person"), "Person");
+        assert_eq!(own_kind("collection"), "BoxSet");
+        assert_eq!(own_kind("tv"), "Series");
+        assert_eq!(own_kind("movie"), "Movie");
+    }
+
     #[test]
     fn genres_merge_by_name_and_sort() {
         let g = |name: Option<&str>, back: &[&str]| GenreCard {

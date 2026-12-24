@@ -23,60 +23,66 @@ private struct HostLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: SwiftlyTokens.Spacing.md) {
             configuration.icon
-                .frame(width: 20)
+                .frame(width: SwiftlyTokens.Size.menuIconWidth)
                 .foregroundStyle((destructive ? SwiftlyTokens.Colors.stateError : SwiftlyTokens.Colors.textSecondary).color)
             configuration.title
         }
     }
 }
 
-private struct HostRowStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { HostRow(configuration: configuration) }
+/// The row is a button of its own that runs the entry's action and then closes, so it closes only after a real tap: a press that
+/// was cancelled (finger dragged off, scroll took over) runs neither. A tap gesture inside the label did that before; on
+/// the card from below, which has its own drag, it took the tap from the button, and the row did nothing.
+private struct HostRowStyle: PrimitiveButtonStyle {
+    /// The side margin of the host: a menu's box is narrow, a sheet's rows stand under its title.
+    var inset: CGFloat = SwiftlyTokens.Spacing.md
+    func makeBody(configuration: Configuration) -> some View { HostRowButton(configuration: configuration, inset: inset) }
+}
+
+private struct HostRowButton: View {
+    @Environment(\.swiftlyMenuHostClose) private var close
+    let configuration: PrimitiveButtonStyleConfiguration
+    let inset: CGFloat
+
+    var body: some View {
+        Button(role: configuration.role) {
+            configuration.trigger()
+            DispatchQueue.main.async { close() }
+        } label: {
+            configuration.label
+        }
+        .buttonStyle(HostRowLook(inset: inset))
+    }
+}
+
+private struct HostRowLook: ButtonStyle {
+    let inset: CGFloat
+    func makeBody(configuration: Configuration) -> some View { HostRow(configuration: configuration, inset: inset) }
 }
 
 private struct HostRow: View {
-    @Environment(\.swiftlyMenuHostClose) private var close
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let configuration: ButtonStyleConfiguration
-    /// A tap really ended on the row; a press that was cancelled (finger dragged off, scroll took over) never sets it.
-    @State private var tapped = false
-    /// The press ended and no tap was reported (yet): a cancelled press, or the tap is still on its way.
-    @State private var released = false
+    let inset: CGFloat
 
     var body: some View {
         let destructive = configuration.role == .destructive
-        let ink = destructive ? SwiftlyTokens.Colors.stateError : SwiftlyTokens.Colors.textPrimary
+        let ink = destructive ? SwiftlyTokens.Colors.stateError : SwiftlyTokens.Colors.textOnGlass
         configuration.label
             .labelStyle(HostLabelStyle(destructive: destructive))
             .partText(SwiftlyTokens.TypeScale.labelButton)
             .foregroundStyle(ink.color)
             .lineLimit(2)
             .frame(maxWidth: .infinity, minHeight: SwiftlyMenuMetric.row, alignment: .leading)
-            .padding(.horizontal, SwiftlyTokens.Spacing.md)
+            .padding(.horizontal, inset)
             .background(SwiftlyTokens.Colors.surfacePressed.color.opacity(configuration.isPressed ? 1 : 0),
                         in: RoundedRectangle(cornerRadius: SwiftlyMenuMetric.rowRadius, style: .continuous))
             .animation(configuration.isPressed ? nil : SwiftlyMotion.resolve(SwiftlyMotion.press, reduceMotion: reduceMotion),
                        value: configuration.isPressed)
             .opacity(enabled ? 1 : SwiftlyTokens.State.disabledOpacity)
             .contentShape(Rectangle())
-            .simultaneousGesture(TapGesture().onEnded {
-                // The tap can be reported after the release: then the release was waiting for it.
-                if released { released = false; DispatchQueue.main.async { close() } } else { tapped = true }
-            })
-            .onChange(of: configuration.isPressed) { _, pressed in
-                if pressed {
-                    tapped = false
-                    released = false
-                    SwiftlyHaptics.select()
-                } else if tapped {
-                    // The action ran on release; the menu closes right after it, but only after a real tap.
-                    tapped = false
-                    DispatchQueue.main.async { close() }
-                } else {
-                    released = true
-                }
-            }
+            .onChange(of: configuration.isPressed) { _, pressed in if pressed { SwiftlyHaptics.select() } }
     }
 }
 
@@ -99,7 +105,7 @@ private struct HostBox<Entries: View>: View {
         ScrollView {
             VStack(spacing: 0) { entries }
                 .buttonStyle(HostRowStyle())
-                .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
+                .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
                 .environment(\.swiftlyTypeface, look.typeface ?? .onest)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
@@ -130,11 +136,11 @@ private struct HostAppear: ViewModifier {
     let anchor: UnitPoint
     func body(content: Content) -> some View {
         if reduceMotion {
-            content.opacity(shown ? 1 : 0)
+            content.swiftlyFade(shown)
         } else {
             content
                 .scaleEffect(shown ? 1 : (SwiftlyTokens.Motion.menu.scale ?? 1), anchor: anchor)
-                .opacity(shown ? 1 : 0)
+                .swiftlyFade(shown)
         }
     }
 }
@@ -528,7 +534,7 @@ private struct ActionSheetCover<Entries: View>: View {
     var body: some View {
         Color.clear
             .swiftlySheet(opened: $opened, onGone: { finished() }) {
-                if showsTitle { SwiftlySheetTitle(text: title) }
+                if showsTitle { SwiftlySheetTitle(text: title, lines: 4) }
                 if let message {
                     message
                         .partText(SwiftlyPartsTheme.sheetNote)
@@ -538,7 +544,7 @@ private struct ActionSheetCover<Entries: View>: View {
                         .padding(.bottom, SwiftlyPartsTheme.sheetTitleBottom)
                 }
                 lines
-                    .buttonStyle(HostRowStyle())
+                    .buttonStyle(HostRowStyle(inset: SwiftlyTokens.Spacing.page))
                     .environment(\.swiftlyMenuHostClose) { opened = false }
                 SwiftlySheetEnd { opened = false }
             }

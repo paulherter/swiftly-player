@@ -536,6 +536,7 @@ mod flow {
         let effects = f.reduce(Event::FoundShown);
         assert!(matches!(f.step(), Step::Who { .. }));
         assert!(f.code_part().is_none());
+        assert!(!f.offers_code(), "no button for what the server has off");
         assert!(
             !effects
                 .iter()
@@ -544,7 +545,23 @@ mod flow {
         f.reduce(Event::PickUser("anna".into()));
         assert!(matches!(f.step(), Step::Password { .. }));
         assert!(f.code_part().is_none());
+        assert!(!f.offers_code());
         assert!(f.reduce(Event::UseQuickConnect).is_empty());
+    }
+
+    /// F-263: the button stands where the server offers a code and none is on screen yet.
+    #[test]
+    fn the_button_is_offered_at_who_and_password_unless_the_panel_shows_the_code() {
+        let (mut f, _) = who(false);
+        assert!(f.offers_code());
+        f.reduce(Event::PickUser("anna".into()));
+        assert!(matches!(f.step(), Step::Password { .. }));
+        assert!(f.offers_code());
+        f.reduce(Event::UseQuickConnect);
+        assert!(matches!(f.step(), Step::Code { .. }));
+        assert!(!f.offers_code());
+
+        assert!(!side_with_code().offers_code(), "the panel is the offer");
     }
 
     #[test]
@@ -815,8 +832,15 @@ mod flow {
                 ..
             }
         ));
+        // A digit while the cells still shake is not taken and takes the sentence away from nobody.
+        f.reduce(Event::PlexPinDigit('9'));
+        assert!(matches!(f.step(), Step::PlexPin { wrong: true, .. }));
         f.reduce(Event::PlexPinSettled);
         assert_eq!(f.pin_part().unwrap().filled, 0);
+        assert!(matches!(f.step(), Step::PlexPin { wrong: true, .. }));
+        f.reduce(Event::PlexPinDigit('1'));
+        assert_eq!(f.pin_part().unwrap().filled, 1);
+        assert!(matches!(f.step(), Step::PlexPin { wrong: false, .. }));
     }
 
     #[test]
@@ -842,7 +866,10 @@ mod flow {
         f.reduce(Event::PlexPinAnswered(PinAnswer::Wrong));
         assert_eq!(f.pin_hint(&de), "Die PIN passt nicht. Versuchs noch mal.");
         assert_eq!(f.pin_hint(&en), "That PIN doesn't match. Try again.");
+        // It stays when the cells are empty again, until the next digit.
         f.reduce(Event::PlexPinSettled);
+        assert_eq!(f.pin_hint(&de), "Die PIN passt nicht. Versuchs noch mal.");
+        f.reduce(Event::PlexPinDigit('1'));
         assert_eq!(
             f.pin_hint(&de),
             "Ziffern mit der Fernbedienung oder der Tastatur."

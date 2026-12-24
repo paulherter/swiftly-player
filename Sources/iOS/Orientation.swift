@@ -46,7 +46,7 @@ final class Orientierung {
         }
         guard let side, let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene }).first else { return }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: side))
+        scene.requestTurn(side)
     }
 
     /// Nothing is restricted on iPad, so the full mask is set from the start.
@@ -82,7 +82,7 @@ final class Orientierung {
         guard demand else { return }
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene }).first else { return }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
+        scene.requestTurn(mask) { error in
             AppLog.writeOut("[Drehen] Anfrage \(mask.rawValue) abgelehnt: \(error.localizedDescription)")
         }
         scene.keyWindow?.rootViewController?
@@ -153,15 +153,23 @@ final class Orientierung {
     /// The player opens beneath the card; rotation is allowed only once the card
     /// has zoomed onto the picture and is gone (``handoffShare(landscapeFixed:)``).
     /// Otherwise the page underneath rotated along with it.
-    private(set) var handoffHolds = false
+    ///
+    /// **The hold belongs to the card that set it** and counts only while that card is on screen, so no later player can
+    /// inherit one whose end was never reported.
+    private var holdingCard: Int?
+    var handoffHolds: Bool { holdingCard != nil && holdingCard == HandoffStage.shared.cardOnScreen }
 
-    func holdHandoff() { handoffHolds = true }
+    func holdHandoff(card: Int) {
+        holdingCard = card
+        note("Übergabe gesetzt · Karte \(card)")
+    }
 
     /// The card is gone: the player now rotates as its setting says.
-    func handoffShare(landscapeFixed: Bool) {
-        guard handoffHolds else { return }
-        handoffHolds = false
-        guard let frameRect = PlayerFrame.active else { return }
+    func handoffShare(card: Int, landscapeFixed: Bool) {
+        guard holdingCard == card else { return }
+        holdingCard = nil
+        note("Übergabe gelöst · Karte \(card) weg")
+        guard let frameRect = PlayerFrame.active, frameRect.isOpen else { return }
         playerOpened(landscapeFixed: landscapeFixed)
         frameRect.setNeedsUpdateOfSupportedInterfaceOrientations()
     }
@@ -169,26 +177,58 @@ final class Orientierung {
     /// **The player fades in over the upright app first and turns only once it covers the screen.** Presenting and turning
     /// in one transition rotated the whole app behind the fading player - glow, header and bar shrank with hard edges
     /// `PlayerFrame.showItem` holds portrait for its fade and releases it in the present's completion.
-    private(set) var openHolds = false
+    /// The hold belongs to that one frame.
+    private weak var holdingFrame: PlayerFrame?
+    var openHolds: Bool { holdingFrame != nil && holdingFrame === PlayerFrame.active }
 
     /// The player holds portrait right now (a handover card, or its own fade-in).
     var portraitHeld: Bool { handoffHolds || openHolds }
 
-    func holdOpen() { openHolds = true }
+    func holdOpen(_ frame: PlayerFrame) {
+        holdingFrame = frame
+        note("Öffnen gesetzt · \(frame.name)")
+    }
+
+    /// A player that does not come from a handover takes no hold over from one.
+    func dropHandoff(for frame: PlayerFrame) {
+        guard let card = holdingCard else { return }
+        AppLog.writeOut("[Drehen] alter Übergabe-Halt beim Öffnen gelöst")
+        holdingCard = nil
+        note("Übergabe gelöst · Karte \(card) · durch \(frame.name)")
+    }
 
     /// The fade-in is done: the player now turns as its setting says. A no-op once the player closed meanwhile.
     /// `demand: false` when the caller turns the window itself (`PlayerFrame.turnIn`: one step behind the black cover).
-    func releaseOpen(landscapeFixed: Bool, demand: Bool = true) {
-        guard openHolds else { return }
-        openHolds = false
-        guard playerOpen, let frameRect = PlayerFrame.active else { return }
-        // A handover hold without a handover card (the card never reported its end) must not keep the player portrait.
-        if handoffHolds {
-            AppLog.writeOut("[Drehen] alter Übergabe-Halt beim Öffnen gelöst")
-            handoffHolds = false
-        }
+    func releaseOpen(_ frame: PlayerFrame, landscapeFixed: Bool, demand: Bool = true) {
+        guard holdingFrame === frame else { return }
+        holdingFrame = nil
+        note("Öffnen gelöst · \(frame.name)")
+        guard playerOpen, PlayerFrame.active === frame else { return }
         playerOpened(landscapeFixed: landscapeFixed, demand: demand)
-        frameRect.setNeedsUpdateOfSupportedInterfaceOrientations()
+        frame.setNeedsUpdateOfSupportedInterfaceOrientations()
+    }
+
+    /// **The player's mask set again from nothing**, for a player that stands upright without a reason (`PlayerFrame.watchTurn`).
+    /// Only while no handover card is on screen: every hold still standing then has lost its owner.
+    func retake(for frame: PlayerFrame) {
+        guard PlayerFrame.active === frame, frame.isOpen, HandoffStage.shared.cardOnScreen == nil else { return }
+        holdingCard = nil
+        holdingFrame = nil
+        note("Halte gelöst, Maske neu · Wächter · \(frame.name)")
+        playerOpened(landscapeFixed: true, demand: false)
+    }
+
+    /// Every hold and mask in one line, for the log.
+    var holdsText: String {
+        "Übergabe \(handoffHolds) (Karte \(holdingCard.map { "\($0)" } ?? "keine")) · Öffnen \(openHolds) · Player offen \(playerOpen) · gesetzt \(held.rawValue) · erlaubt \(allowed.rawValue)"
+            + " · Seitenmaske \(pageMask.rawValue) · Seiten \(holders.count) · roomy \(Theme.roomy)"
+    }
+
+    /// Test builds: who set or released a hold or the mask.
+    private func note(_ text: @autoclosure () -> String) {
+        #if DEBUG || DEVLOG
+        AppLog.writeOut("[Halt] " + text())
+        #endif
     }
 
     /// Whether opening the player now would turn the window (a phone, held upright): then it fades in upright first.
@@ -199,8 +239,11 @@ final class Orientierung {
     }
 
     func playerOpened(landscapeFixed: Bool, demand: Bool = true) {
+        // A page that reports late, while its frame already closes, does not open the mask again.
+        if let frame = PlayerFrame.active, !frame.isOpen { return }
         playerOpen = true
         audioExclusive(true)
+        note("Maske für den Player · quer fest \(landscapeFixed) · hochkant gehalten \(portraitHeld) · \(PlayerFrame.active?.name ?? "kein Rahmen")")
         if portraitHeld {
             setDown(.portrait, demand: false)
             return
@@ -208,10 +251,22 @@ final class Orientierung {
         setDown(Self.playerMask(landscapeFixed: landscapeFixed), demand: demand)
     }
 
-    /// Back to the app: portrait again.
+    /// **A player's page is gone from the screen; true when that player is over.** UIKit reports the page of a closed player
+    /// late, in the middle of the next player's open. The mask belongs to the frame on screen: only the page of that frame may
+    /// give it back, and only once the frame is really gone.
+    func playerPageGone(of frame: PlayerFrame?) -> Bool {
+        if let active = PlayerFrame.active, active !== frame || (active.isOpen && active.onScreen) {
+            note("Seite von \(frame?.name ?? "altem Rahmen") weg · \(active.name) behält die Maske")
+            return false
+        }
+        playerClosed(demand: PlayerFrame.active == nil)
+        return true
+    }
+
+    /// Back to the app: portrait again. A handover card keeps its hold, it ends with the card.
     func playerClosed(demand: Bool = true) {
-        handoffHolds = false
-        openHolds = false
+        note("Maske zurück an die App · \(PlayerFrame.active?.name ?? "kein Rahmen") · fragt \(demand)")
+        holdingFrame = nil
         playerOpen = false
         audioExclusive(false)
         pageMask = holders.isEmpty ? Self.pageBase : [.portrait, .landscape]
@@ -240,6 +295,43 @@ final class Orientierung {
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene }).first else { return false }
         return scene.interfaceOrientation.isPortrait
+    }
+}
+
+/// What the system said to one ask, until its log line is written.
+@MainActor
+private final class TurnAnswer {
+    var text = "nicht abgelehnt"
+    var logged = false
+}
+
+extension UIWindowScene {
+    /// Asks for `mask`; `refused` always runs on the main actor. **UIKit's error handler does not:** a request the system never
+    /// answers runs into a timeout, and that error arrives on a background queue. A closure written in main-actor code checks
+    /// its queue there and stops the app (crash 21.12., overloaded machine).
+    ///
+    /// Every ask leaves one line in the log: what was asked, what the system answered, what the app and the topmost page allow,
+    /// and how the scene stood before and shortly after. Reading only; the turn does not wait for it.
+    func requestTurn(_ mask: UIInterfaceOrientationMask, refused: @escaping @MainActor (any Error) -> Void = { _ in }) {
+        let before = effectiveGeometry.interfaceOrientation.rawValue
+        let answer = TurnAnswer()
+        let answered: @MainActor (any Error) -> Void = { error in
+            let text = "abgelehnt (\((error as NSError).code)) \(error.localizedDescription)"
+            if answer.logged { AppLog.writeOut("[Drehen] Wunsch \(mask.rawValue) · späte Antwort: \(text)") } else { answer.text = text }
+            refused(error)
+        }
+        requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { @Sendable error in
+            if Thread.isMainThread { MainActor.assumeIsolated { answered(error) } } else { DispatchQueue.main.async { answered(error) } }
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(600))
+            answer.logged = true
+            var top = keyWindow?.rootViewController
+            while let next = top?.presentedViewController { top = next }
+            AppLog.writeOut("[Drehen] Wunsch \(mask.rawValue) · \(answer.text) · App \(Orientierung.shared.allowed.rawValue) · "
+                            + "Seite \(top.map { "\($0.supportedInterfaceOrientations.rawValue)" } ?? "-") · "
+                            + "Szene \(before) → \(effectiveGeometry.interfaceOrientation.rawValue) · Zustand \(activationState.rawValue) · Fenster \(windows.count)")
+        }
     }
 }
 
@@ -278,6 +370,52 @@ struct RotationListener: UIViewControllerRepresentable {
     }
 }
 
+#if targetEnvironment(macCatalyst)
+/// **Esc in the Mac player: one press, one layer.** The first Esc leaves full screen, the window changes under the pressed key and
+/// UIKit misses its release. It then took the key for held: the menu command repeated by itself and closed the player and the page
+/// behind it, and with `repeatBehavior = .nonRepeatable` (macOS 26) the next real press was swallowed instead.
+/// So while the player is open the press is taken where AppKit hands it to the app: it closes one layer, and its
+/// repeats and its release stay here. UIKit never sees that press, so it has nothing to miss. Everywhere else the command works as before.
+@MainActor enum PlayerEscape {
+    private static var monitor: AnyObject?
+    /// The press now down was used here; what follows of it (repeats, the release) belongs to it.
+    private static var taken = false
+
+    static func watch() {
+        typealias Handler = @convention(block) (NSObject) -> NSObject?
+        typealias Add = @convention(c) (AnyClass, Selector, UInt64, Handler) -> AnyObject?
+        let add = NSSelectorFromString("addLocalMonitorForEventsMatchingMask:handler:")
+        guard monitor == nil, let type = NSClassFromString("NSEvent"), let method = class_getClassMethod(type, add) else { return }
+        let handler: Handler = { event in MainActor.assumeIsolated { keep(event) } ? nil : event }
+        // Key down (10) and key up (11).
+        monitor = unsafeBitCast(method_getImplementation(method), to: Add.self)(type, add, 1 << 10 | 1 << 11, handler)
+    }
+
+    /// Whether the event stays here.
+    private static func keep(_ event: NSObject) -> Bool {
+        func number(_ key: String) -> UInt { (event.value(forKey: key) as? NSNumber)?.uintValue ?? 0 }
+        guard number("keyCode") == 53 else { return false }
+        if number("type") == 11 { defer { taken = false }; return taken }
+        if number("ARepeat") != 0 { return taken }
+        // A new press, even if the last release never came (the app lost the keyboard meanwhile).
+        taken = false
+        let modifiers: UInt = 1 << 17 | 1 << 18 | 1 << 19 | 1 << 20
+        guard AppModel.only.playerOpen, number("modifierFlags") & modifiers == 0, inAppWindow(event) else { return false }
+        taken = EscapeLayers.shared.closeTop()
+        if taken { AppLog.writeOut("[Esc] Player: eine Ebene") }
+        return taken
+    }
+
+    /// The app's own window has the keyboard: not a system panel or a dialog on top of it, those keep their Esc.
+    private static func inAppWindow(_ event: NSObject) -> Bool {
+        guard let window = event.value(forKey: "window") as? NSObject,
+              let app = (NSClassFromString("NSApplication") as? NSObject.Type)?.value(forKey: "sharedApplication") as? NSObject
+        else { return false }
+        return window === app.value(forKey: "mainWindow") as? NSObject && window.value(forKey: "attachedSheet") == nil
+    }
+}
+#endif
+
 /// Without a delegate iOS has nowhere to ask for the allowed orientations;
 /// SwiftUI alone does not provide one.
 final class SwiftlyAppDelegate: UIResponder, UIApplicationDelegate {
@@ -315,6 +453,9 @@ final class SwiftlyAppDelegate: UIResponder, UIApplicationDelegate {
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil)
         -> Bool {
         growImageCache()
+        #if targetEnvironment(macCatalyst)
+        PlayerEscape.watch()
+        #endif
         // The subtitle font (Inter SemiBold) must be known to the process before the preview or the overlay asks for it; it was
         // registered by the VLC code, which is gone, so both fell back to a thin system font.
         SubtitleStyle.fontSignIn()

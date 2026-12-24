@@ -35,9 +35,11 @@ fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
     }
 }
 
-fn client(dir: &std::path::Path, addr: &str) -> Arc<Core> {
+fn client(dir: &std::path::Path, addr: &str, name: &str) -> Arc<Core> {
     let _ = std::fs::remove_dir_all(dir);
-    let core = Arc::new(swiftly_desktop::store::open_in_config_dir(dir, Core::open).expect("core"));
+    // Both devices of the rig run on one machine: each gets its own name, or the second one is the first one's old session.
+    let core = swiftly_desktop::store::open_in_config_dir(dir, Core::open).expect("core");
+    let core = Arc::new(core.named_as(name));
     let backend = core.sign_in_backend();
     let wait = Duration::from_secs(30);
     backend
@@ -63,7 +65,7 @@ struct Device {
 
 impl Device {
     fn new(dir: &std::path::Path, addr: &str, name: &str) -> Device {
-        let core = client(dir, addr);
+        let core = client(dir, addr, name);
         let account = core.account().expect("account");
         let hub = Hub::new(&core, &account, Some(name)).expect("hub");
         hub.start();
@@ -113,6 +115,30 @@ fn plan() -> ReportPlan {
     }
 }
 
+/// The fixture server with `more` arguments and its address; `None` without `target/debug/xtask`.
+fn serve(more: &[&str]) -> Option<(Fixture, String)> {
+    let xtask = common::xtask_binary();
+    if !xtask.exists() {
+        swiftly_test_support::skip!(None; "build xtask first (cargo build -p xtask)");
+    }
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let fx = Fixture(
+        Command::new(&xtask)
+            .args(["fixture-server", "--port", &port.to_string()])
+            .args(more)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("fixture"),
+    );
+    std::thread::sleep(Duration::from_millis(800));
+    Some((fx, format!("http://127.0.0.1:{port}")))
+}
+
 struct Rig {
     _fx: Fixture,
     tmp: PathBuf,
@@ -129,25 +155,7 @@ impl Drop for Rig {
 }
 
 fn rig() -> Option<Rig> {
-    let xtask = common::manifest_dir().join("../../target/debug/xtask");
-    if !xtask.exists() {
-        swiftly_test_support::skip!(None; "build xtask first (cargo build -p xtask)");
-    }
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let fx = Fixture(
-        Command::new(&xtask)
-            .args(["fixture-server", "--port", &port.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("fixture"),
-    );
-    std::thread::sleep(Duration::from_millis(800));
-    let addr = format!("http://127.0.0.1:{port}");
+    let (fx, addr) = serve(&[])?;
     // One folder per rig: the two tests of this file run in parallel in one process.
     static RIGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = RIGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -161,6 +169,31 @@ fn rig() -> Option<Rig> {
         linux,
         mac,
     })
+}
+
+/// The TV of mode `sessions` is a place to hand a title to, for the player and for a tile's menu, also when the server
+/// has its administrator side on (the setup of the picture runs).
+#[test]
+fn the_tv_of_the_test_server_is_a_place_to_hand_over_to() {
+    let Some((_fx, addr)) = serve(&["--admin", "--mode", "sessions"]) else {
+        swiftly_test_support::skip!("the machine lacks what this test needs");
+    };
+    let tmp = std::env::temp_dir().join(format!("swiftly-handoff-tv-{}", std::process::id()));
+    let d = Device::new(&tmp, &addr, "Linux");
+    wait_for("the TV is offered", 15, || {
+        d.ask();
+        !d.hub.play_targets().is_empty()
+    });
+    let tv = ("fx-tv-device".to_owned(), "Fixture TV".to_owned());
+    assert_eq!(d.hub.play_targets(), [tv]);
+    let kinds: Vec<_> = d.hub.view().targets.iter().map(|t| t.kind).collect();
+    assert_eq!(kinds, [swiftly_playback::takeover::DevicesKind::Tv]);
+    // A player that is open keeps the list.
+    d.hub.player_open(true);
+    d.ask();
+    assert_eq!(d.hub.play_targets().len(), 1);
+    d.hub.stop();
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Something plays on the Linux desktop: the other device is offered it, and the offering ends with the playback.

@@ -83,7 +83,7 @@ extension View {
     /// The same two signals the tiles give, lift (the soft shadow) and growth, and instead of an outline the picture
     /// brightens: it rests under a dark veil of `dim` strength that opens when focus arrives. One place for the profile
     /// picker, the header picture and the account strip; `TVSpec.pictureDimIdle` is the quiet rest level of the small
-    /// ones, the picker passes its stronger one. `Werkzeuge/check.sh` fails on a focus-conditioned outline in `Sources/tvOS`.
+    /// ones, the picker passes its stronger one. The maintainers' Apple check fails on a focus-conditioned outline in `Sources/tvOS`.
     func pictureFocus<S: Shape>(_ on: Bool, shape: S, dim: Double, grow: CGFloat = Theme.focusMagnifierSmall) -> some View {
         self.overlay { shape.fill(Theme.reason.opacity(on ? 0 : dim)).allowsHitTesting(false) }
             .lift(on)
@@ -150,6 +150,15 @@ extension SwiftlyTile where Content == ItemImage {
 enum Region: Int, CaseIterable, Identifiable {
     case start, movies, seriesList, live, watchlist, search
     var id: Int { rawValue }
+
+    /// The section's page scrolls under the tabs, so the soft shade belongs under them once it has moved. Start clips its rows
+    /// below the bar and the guide fills exactly the room under it. A new section has to answer here.
+    var scrollsUnderTabs: Bool {
+        switch self {
+        case .movies, .seriesList, .watchlist, .search: true
+        case .start, .live: false
+        }
+    }
 
     var name: LocalizedStringKey {
         switch self {
@@ -448,6 +457,25 @@ struct SymbolStyle: ButtonStyle {  // lint-components: allow tv focus style, pac
 
 // MARK: - Action panel
 
+/// The card of a panel under its trigger, the same for every one: the rows stand `ActionPanel.inset` in from the edge, so the
+/// focused first or last row keeps its own round corners instead of being cut by the card's (SP-030).
+struct PanelCard: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(ActionPanel.inset)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+            // **Hairline, no shadow.** Depth comes from surface brightness: `erhoeht` is
+            // already one step above the background. With radius 40 the shadow was the largest
+            // in the app, contradicts the brand rule "no shadows, anywhere", and turns to mud
+            // at three meters anyway.
+            .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+            // Like the iPhone sheets: a 1 pt hairline (`margin`) instead of a shadow.
+            .overlay(RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous)
+                .strokeBorder(Theme.margin, lineWidth: 1).allowsHitTesting(false))
+            .focusSection()
+    }
+}
+
 /// The entries behind the More button.
 ///
 /// **It opens at the trigger, not from the bottom.** On iPhone this is a sheet taking half
@@ -504,17 +532,7 @@ struct ActionPanel: View {
             }
         }
         .frame(width: panelWidth)
-        .padding(Self.inset)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
-        // **Hairline, no shadow.** Depth comes from surface brightness: `erhoeht` is
-        // already one step above the background. With radius 40 the shadow was the largest
-        // in the app, contradicts the brand rule "no shadows, anywhere", and turns to mud
-        // at three meters anyway.
-        .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
-        // Like the iPhone sheets: a 1 pt hairline (`margin`) instead of a shadow.
-        .overlay(RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous)
-            .strokeBorder(Theme.margin, lineWidth: 1).allowsHitTesting(false))
-        .focusSection()
+        .modifier(PanelCard())
         .task { focus = start }
         .onExitCommand { opened = false }
     }
@@ -763,8 +781,10 @@ struct HeaderInfo<End: View>: View {
     /// (the series). If it is missing, the line stays empty until it arrives instead of
     /// briefly showing the episode's values.
     var series: Item?
-    /// Only set on detail pages: only then can "title as logo" apply.
+    /// Resolves image tags using the signed-in server's image rules.
     var logoModel: AppModel?
+    /// Home's batched metadata can know the series logo before the series cache does.
+    var prefetchedSeriesLogo: URL?
     /// Detail pages only: opens the whole description. Set, the description becomes a focus target
     /// **only while it is cut off**; a short one stays unfocusable. Home leaves it `nil`.
     var onMore: (() -> Void)? = nil
@@ -821,14 +841,22 @@ struct HeaderInfo<End: View>: View {
     private var factsWords: String? {
         if let facts, !facts.isEmpty { return facts }
         if item.type == "Episode" {
-            let code = [item.parentIndexNumber.map { "S\($0)" }, item.indexNumber.map { "F\($0)" }].compactMap { $0 }.joined(separator: " · ")
-            return [code, item.name].filter { !$0.isEmpty }.joined(separator: " · ")
+            // The catalog's code, so it reads "S2 · E2" in English like the tile below (F-392).
+            return [item.episodeCode, item.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         }
         return nil
     }
 
     private var detailsFrom: Item? {
         item.type == "Episode" ? series : item
+    }
+
+    private var titleLogo: URL? {
+        if item.type == "Episode",
+           let seriesLogo = series.flatMap({ logoModel?.logoURL(for: $0) }) ?? prefetchedSeriesLogo {
+            return seriesLogo
+        }
+        return logoModel?.logoURL(for: item)
     }
 
     var body: some View {
@@ -843,7 +871,7 @@ struct HeaderInfo<End: View>: View {
     private var head: some View {
         VStack(alignment: .leading, spacing: 0) {
             TitleMark(title: item.type == "Episode" ? (item.seriesName ?? item.name) : item.name,
-                       logo: logoModel.flatMap { $0.logoURL(for: detailsFrom ?? item) },
+                       logo: titleLogo,
                        row: 56, slot: .wrapping(height: Theme.titleSlot))
             // Facts and badges on one line, exactly as on Start, so nothing moves when a title opens.
             DetailsRail(title: detailsFrom, facts: factsWords, keepsSlot: false, closing: closing, inline: true)
@@ -857,7 +885,7 @@ struct HeaderInfo<End: View>: View {
             // instead of shifting the page; a logo stays in its 68 pt slot. For an episode
             // the series logo is shown.
             TitleMark(title: item.type == "Episode" ? (item.seriesName ?? item.name) : item.name,
-                       logo: logoModel.flatMap { $0.logoURL(for: detailsFrom ?? item) },
+                       logo: titleLogo,
                        row: 56, slot: .compartment(height: Theme.titleSlot))
 
             // Fixed slots for every kind of title: facts and badges on one line in the same place.
@@ -887,9 +915,9 @@ struct ArrivalFade: ViewModifier {
     }
     func body(content: Content) -> some View {
         content
-            .opacity(shown ? 1 : 0)
-            // lint-components: allow lint debt after beta 3, replace with token/component (Design-Arbeit NACH-REDESIGN.md)
-            .animation(Theme.motion(.easeOut(duration: 0.3)), value: shown)
+            // The neutral badges are glass.
+            .swiftlyFadeAsOne(shown ? 1 : 0)
+            .animation(Theme.motion(SwiftlyMotion.land), value: shown)
             .onChange(of: present) { _, now in shown = now }
     }
 }
@@ -934,7 +962,7 @@ struct DescriptionFullView: View {
             // Our full-screen glass (its light blur) under the darkening, so the page behind goes soft and the text reads
             // easier.
             Color.clear.swiftlyGlass(.vollbild, in: Rectangle()).ignoresSafeArea()
-            Color.black.opacity(0.72).ignoresSafeArea()
+            Color.black.opacity(0.72).ignoresSafeArea().swiftlyFollowsFade()
             // Title to text 40: the iPad's page step (20) at the TV factor.
             VStack(alignment: .leading, spacing: SwiftlyPartsTheme.tvSpaced(SwiftlyTokens.Spacing.page)) {
                 // The place to read everything: the whole title, never cut.
@@ -962,9 +990,10 @@ struct DescriptionFullView: View {
             }
             .frame(maxWidth: Theme.detailWidth, maxHeight: .infinity, alignment: .topLeading)
             .padding(.top, Theme.contentTop)
+            .swiftlyFollowsFade()
         }
-        .opacity(shown ? 1 : 0)
-        .transition(.opacity)
+        .swiftlyFade(shown)
+        .transition(.swiftlyFade)
         .onAppear { withAnimation(Theme.reveal) { shown = true } }
     }
 }
@@ -1011,6 +1040,9 @@ struct DetailsRail<End: View>: View {
                 .modifier(ArrivalFade(present: Self.hasBadges(title)))
             closing()
         }
+        // **The facts give way, the badges never do** (Android TV `HeaderInfo`): the line used to be shared in halves, which cut
+        // "Nicht auf deinem Server" while the other half stood empty.
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     var body: some View {
@@ -1132,7 +1164,7 @@ struct Backdrop: View {
         // `ImageCache` can also send custom headers (front-end proxy, #4). The result is
         // additionally kept by `BackdropImage` so the home page backdrop is still there
         // after several detail pages.
-        .task(id: url) {
+        .pictureTask(url) {
             guard let url else { return }
             if let present = BackdropImage.shared.image(url) { image = present; return }
             guard let loaded = await ImageCache.shared.load(url, preRank: true) else { return }
@@ -1140,7 +1172,7 @@ struct Backdrop: View {
             BackdropImage.shared.remember(loaded, for: url)
             // A stand-in is replaced by a short ease-out dissolve; an empty backdrop fades in slowly.
             let hasStandIn = standIn != nil || blur != nil
-            withAnimation(Theme.motion(hasStandIn ? SwiftlyMotion.toggle : SwiftlyMotion.spring(SwiftlyTokens.Motion.glowFade))) {
+            withAnimation(Theme.motion(hasStandIn ? SwiftlyMotion.toggle : SwiftlyMotion.animation(.glow))) {
                 image = loaded
             }
         }
@@ -1303,7 +1335,7 @@ extension View {
 ///   title, and the page draws them at the same place (same layers, measured equal). They stay put; only what is new
 ///   below the header fades in.
 /// - Opened from anywhere else (Movies, Series, Search, a rail on a page): the whole page fades in.
-/// - Going back never fades: the page underneath was there all along.
+/// - Going back never fades in: the page underneath was there all along. Back to Home's root, the closed page fades away over it.
 @MainActor enum PageEntry {
     /// Set by the stack's path binding the moment a page is pushed on Home's root; read once by the page being created.
     static var fromHomeRoot = false
@@ -1316,12 +1348,15 @@ extension View {
 extension View {
     /// The header and the page tint fade in with the rest when the page does not continue a hero on Home.
     func entersWhole(_ whole: Bool, revealed: Bool) -> some View {
-        opacity(whole && !revealed ? 0 : 1)
+        swiftlyFadeAsOne(whole && !revealed ? 0 : 1)
     }
 
     /// What is new on the page: always fades in, softly, in one piece (one entrance for the container, no stagger).
-    func entersAfterHeader(revealed: Bool) -> some View {
-        opacity(revealed ? 1 : 0)
+    /// `rises`: the page continues Home's hero, so the rows come up from below it while Home's fade away (`PageHandover`);
+    /// with Reduce Motion they only fade.
+    func entersAfterHeader(revealed: Bool, rises: Bool) -> some View {
+        swiftlyFadeAsOne(revealed ? 1 : 0)
+            .offset(y: rises && !revealed && !Theme.motionReduced ? SwiftlyTokens.TV.Spacing.xl : 0)
     }
 
     /// **One entrance when the page's content is there**, at most `PageEntry.waitLimit` after it appeared: the header,

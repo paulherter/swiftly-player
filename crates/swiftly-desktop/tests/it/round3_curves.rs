@@ -1,6 +1,6 @@
-//! Round 3 curves: headless frames at two time points of the rail stagger after an account switch and of the controls
-//! settling on entering fullscreen, with and without Reduce Motion. Both run on catalogue curves (`AccountRows`,
-//! `AccountRailsFade`, `Fullscreen`); strict mode panics on any curve outside the table.
+//! Round 3 curves: headless frames at two time points of the rail stagger after an account switch (`AccountRows`,
+//! `AccountRailsFade`), and the controls that stand through the change to fullscreen, with and without Reduce Motion.
+//! Strict mode panics on any curve outside the table.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use swiftly_desktop::home::HomeScreen;
@@ -61,16 +61,16 @@ fn rails_stagger_in_and_settle_on_the_plain_page() {
 
 #[test]
 fn rails_only_fade_with_reduce_motion() {
-    // linear 0.14 s: nothing is left to move after 600 ms, the page is the plain page.
+    // `motion.reduced`, 0.14 s: nothing is left to move after 600 ms, the page is the plain page.
     let (before, f) = home_frames(true, &[40.0, 700.0]);
     assert!(f[0].diff(&f[1]).0 > 8, "a fade is under way at 40 ms");
     assert!(f[1].diff(&before).0 <= 2);
 }
 
-/// The rows leave on the tap (`AccountRowsOut`, easeOut 0.12) and the new ones come in at the change: frames at three
+/// The rows leave on the tap (`AccountRowsOut`, `motion.quick`) and the new ones come in at the change: frames at three
 /// time points of each half.
 #[test]
-fn old_rows_leave_on_ease_out_and_new_rows_come_in_at_scale_and_offset() {
+fn old_rows_leave_on_quick_and_new_rows_come_in_at_scale_and_offset() {
     swiftly_motion::catalogue::set_strict(true);
     let mut h = HomeScreen::new(env(false), Cx::deterministic(), Scenario::Ready);
     let mut now = 0.0;
@@ -102,7 +102,7 @@ fn old_rows_leave_on_ease_out_and_new_rows_come_in_at_scale_and_offset() {
         "the rows are on their way out at 30 ms"
     );
     assert!(a.diff(&b).0 > 8, "and still going at 70 ms");
-    assert!(b.diff(&c).0 > 8, "and gone at 400 ms (easeOut 0.12 s)");
+    assert!(b.diff(&c).0 > 8, "and gone at 400 ms (motion.quick)");
     let empty = shot(&mut h, &mut now, 900.0, t0);
     assert!(c.diff(&empty).0 <= 2, "nothing moves after the rows left");
     h.begin_rail_stagger();
@@ -120,7 +120,22 @@ fn old_rows_leave_on_ease_out_and_new_rows_come_in_at_scale_and_offset() {
     assert!(f.diff(&before).0 <= 2, "the new rows end on the plain page");
 }
 
-fn player_frames(reduce: bool, at: &[f64]) -> Vec<RgbaImage> {
+/// Every pixel of the button row's Folgen pill in `now` stands as it did in `before`.
+fn pill_differs(before: &RgbaImage, now: &RgbaImage, [x, y, w, h]: [f32; 4]) -> u8 {
+    let mut most = 0;
+    for py in y as usize..(y + h) as usize {
+        for px in x as usize..(x + w) as usize {
+            let (a, b) = (before.pixel(px, py), now.pixel(px, py));
+            for (a, b) in a.iter().zip(b.iter()) {
+                most = most.max(a.abs_diff(*b));
+            }
+        }
+    }
+    most
+}
+
+/// Only the system moves the window into fullscreen (`MacFullScreen` asks for it and animates nothing): the controls stand where they were, at full strength, through the whole change.
+fn controls_stand_through_fullscreen(reduce: bool) {
     swiftly_motion::catalogue::set_strict(true);
     let mut s = PlayerScreen::new(
         env(reduce),
@@ -130,43 +145,46 @@ fn player_frames(reduce: bool, at: &[f64]) -> Vec<RgbaImage> {
     );
     let mut now = 0.0;
     let _ = s.frame(now);
-    while now < 800.0 {
+    while now < 1500.0 {
         now += FRAME_MS;
         let _ = s.frame(now);
-    }
-    s.pointer_move(640.0, 400.0, now);
-    s.set_fullscreen(true);
-    let t0 = now;
-    let mut out = Vec::new();
-    for &t in at {
-        while now + FRAME_MS < t0 + t {
-            now += FRAME_MS;
-            let _ = s.frame(now);
+        if (700.0..700.0 + FRAME_MS).contains(&now) {
+            s.pointer_move(640.0, 400.0, now);
         }
-        now = t0 + t;
-        let _ = s.frame(now);
-        let (list, _) = s.frame(now);
-        out.push(s.render_software(&list));
     }
-    out
+    let pill = s.frame_of("folgen").expect("the controls show");
+    let (list, _) = s.frame(now);
+    let before = s.render_software(&list);
+    let bright = |img: &RgbaImage| {
+        let mut most = 0;
+        for y in pill[1] as usize..(pill[1] + pill[3]) as usize {
+            for x in pill[0] as usize..(pill[0] + pill[2]) as usize {
+                most = most.max(img.pixel(x, y)[1]);
+            }
+        }
+        most
+    };
+    assert!(bright(&before) > 200, "the pill's white words are drawn");
+    for on in [true, false] {
+        s.set_fullscreen(on);
+        for i in 0..36 {
+            now += FRAME_MS;
+            let (list, _) = s.frame(now);
+            assert_eq!(s.frame_of("folgen"), Some(pill), "frame {i}, on {on}");
+            if i % 6 == 0 {
+                let most = pill_differs(&before, &s.render_software(&list), pill);
+                assert!(most <= 2, "frame {i}, on {on}: the pill moved by {most}");
+            }
+        }
+    }
 }
 
 #[test]
-fn controls_settle_into_fullscreen_with_ease_in_out_half_a_second() {
-    let f = player_frames(false, &[60.0, 250.0, 900.0]);
-    assert!(
-        f[0].diff(&f[1]).0 > 8 && f[1].diff(&f[2]).0 > 8,
-        "still settling at 250 ms, done by 900 ms"
-    );
+fn controls_stand_still_when_the_window_goes_fullscreen() {
+    controls_stand_through_fullscreen(false);
 }
 
 #[test]
-fn controls_settle_quickly_with_reduce_motion() {
-    // Compared up to 600 ms only: the film keeps playing, and the elapsed-time label ticks once a second (at ~0.9 s here).
-    let f = player_frames(true, &[40.0, 300.0, 600.0]);
-    assert!(
-        f[0].diff(&f[1]).0 > 8,
-        "the short fade is under way at 40 ms"
-    );
-    assert!(f[1].diff(&f[2]).0 <= 2, "and over after 0.14 s");
+fn controls_stand_still_when_the_window_goes_fullscreen_with_reduce_motion() {
+    controls_stand_through_fullscreen(true);
 }

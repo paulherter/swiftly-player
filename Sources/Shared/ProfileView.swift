@@ -51,8 +51,9 @@ struct ProfileView: View {
         // The first-visit pop-up hangs on the whole page, so on the iPad it is centred over the window and not
         // stuck inside the list column.
         Group {
-            if wide { PadProfile(model: model) { page } } else { page }
+            if wide { PadProfile(model: model, prewarm: prewarm, server: $serverTarget) { page } } else { page }
         }
+        .environment(\.seasonSnowAllowed, false)
         .supportProfileIntro(asks: !prewarm)
     }
 
@@ -91,11 +92,14 @@ struct ProfileView: View {
         // **If the page opens in the middle of an account switch** (experiment
         // `experiment-glas`), it finishes immediately: new account active, profile
         // picture in place. See `AccountSwitchTransition.complete`.
+        // Reads which saved accounts need a new sign-in; the section itself is nothing while it has no rows.
+        .task { if !prewarm { UnreadableAccounts.shared.refresh() } }
         .task {
             guard !prewarm else { return }
             // After the first frame: the page opens first, then the accounts load.
             await Task.yield()
             await management.load(model)
+            await management.follow(model)
         }
         .onChange(of: feed.facts(model), initial: true) { _, new in if !prewarm { feed.apply(new, model) } }
         #if DEBUG
@@ -146,17 +150,17 @@ struct ProfileView: View {
         }
         // flush-ok: the system's own share sheet, not ours to make flush.
         // On the Mac the share list is a popover at the click, not a bare modal (Funde-2 row 17).
+        // lint-components: allow the system's share sheet, not one of ours
         .sheet(item: Binding(get: { ProcessInfo.processInfo.isMacCatalystApp ? nil : log }, set: { log = $0 })) { file in
             ShareSheet(file: file.url)
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.medium, .large])   // flush-ok: the system's own share sheet, see above
         }
         .onChange(of: log?.url) { _, new in
             if let new, ProcessInfo.processInfo.isMacCatalystApp { MacShare.present(new); log = nil }
         }
-        // **Pushed, like every other subpage.** The reasoning is at `ServerRoute`.
-        .navigationDestination(item: $serverTarget) { target in
-            AddServerFlow(model: model, route: target)
-        }
+        // **Pushed, like every other subpage.** The reasoning is at `ServerRoute`. On the iPad and the Mac this list stands in no
+        // stack: there the column beside it opens the page (`PadProfile.showServer`).
+        .modifier(ServerPush(model: model, target: $serverTarget, pushes: !wide))
     }
 
     // MARK: The page
@@ -169,6 +173,9 @@ struct ProfileView: View {
         AccountPane(model: model, compact: true, insert: {}, picking: $accountPick)
         downloadsRow
         newLook
+        #if SWIFTLY_SHARE
+        connectedDevicesRow
+        #endif
         // Funktionen, Einstellungen, Verwaltung, Hilfe: the one list the iPad and the Mac share (`ProfileGroups`).
         ProfileGroups(model: model) { managementBlock }
         versionFooter
@@ -178,14 +185,15 @@ struct ProfileView: View {
     /// was only reachable with Live TV off). The value is what the badge counts while something loads, else what is stored. It opens
     /// the same page as the tab (`DownloadsView`), pushed like every settings page.
     @ViewBuilder private var downloadsRow: some View {
-        // Only with Live TV: then the narrow bar has no Downloads tab (`Region.visibleOnes`); without it the tab is there.
-        if model.downloadsAn, model.liveTvOn {
+        // On the phone only with Live TV: then the narrow bar has no Downloads tab (`Region.visibleOnes`); without it the tab is
+        // there. The iPad's and the Mac's sidebar never has one, so there this row is the only way to the list.
+        if model.downloadsAn, model.liveTvOn || wide {
             let entries = model.downloads.entries
             let running = entries.filter { $0.state == .loads || $0.state == .waits }.count
             SettingGroup {
                 ProfileLink(value: DownloadsListRoute()) {
                     SwiftlyRow(.navigation, symbol: "arrow.down.circle", title: Text("Downloads"),
-                               value: running > 0 ? String(localized: "\(running) lädt")
+                               value: running > 0 ? String(localized: "\(running) laden gerade")
                                    : entries.isEmpty ? nil : DownloadRules.size(DownloadRules.allocation(entries).bytes))
                 }
                 .buttonStyle(Theme.PressRow())
@@ -193,11 +201,26 @@ struct ProfileView: View {
         }
     }
 
+    #if SWIFTLY_SHARE
+    /// The devices that have the support from here. Only for someone who bought a plan: tips connect nothing, family sharing
+    /// neither.
+    @ViewBuilder private var connectedDevicesRow: some View {
+        if SupportModel.shared.connectsDevices {
+            SettingGroup {
+                ProfileLink(value: ConnectedDevicesRoute()) {
+                    SwiftlyRow(.navigation, symbol: "laptopcomputer", title: Text(verbatim: ShareWords.devices))
+                }
+                .buttonStyle(Theme.PressRow())
+            }
+        }
+    }
+    #endif
+
     @ViewBuilder private func lookMark(_ supporter: Bool, _ card: AnyView) -> some View {
         if supporter {
             card
         } else {
-            SwiftlyLookStack(icons: ["LookFan-Sunset", "LookIcon-Original", "LookIcon-NeonNight"].map { Image($0) })
+            SwiftlyLookStack.support
         }
     }
 
@@ -222,7 +245,7 @@ struct ProfileView: View {
         let supporter = SupportModel.shared.isSupporter
         let look = LookStore.shared.palette.look
         return CardView {
-            Button { if supporter { openLooks() } else { SupportFlow.shared.openLooks() } } label: {
+            PlaceButton { if supporter { openLooks() } else { SupportFlow.shared.openLooks() } } label: {
                 HStack(spacing: SwiftlyTokens.Spacing.md) {
                     // At accessibility text sizes the look stands above the words, so they get the card's full width
                     // instead of breaking inside a word.
@@ -341,6 +364,7 @@ struct QuickConnectView: View {
                     .growing(15)
                     .lineSpacing(3)
                     .foregroundStyle(Theme.fontQuiet)
+                    // lint-components: allow gap under the lead text; the general scale has no 10
                     .padding(.top, SwiftlyTokens.Spacing.railTitle)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -352,6 +376,7 @@ struct QuickConnectView: View {
                 // **28, not 34.** 34 existed in no scale. 28 is the largest there is, and a
                 // six-digit code is the main thing on this page, so it may carry it. No
                 // tracking, because the digits should line up tabularly.
+                // lint-components: allow code entry field, not a search field
                 TextField("", text: $code, prompt: Text("000000")
                     .foregroundColor(Theme.fontVeryQuiet))
                     .font(Theme.titleLarge.monospacedDigit())
@@ -539,7 +564,11 @@ private struct AccountPane: View {
                         // The button is as wide as its word; the name and server on the left give way, not the word.
                         .fixedSize()
                         .layoutPriority(1)
-                        .padding(.horizontal, Theme.margin(wide: wide))
+                        // On the iPad the card stands in a column narrower than a phone (`PadProfile`): the line on the left
+                        // brings its own space, and the phone's margin is enough at the edge. With the wide one on both sides
+                        // name and server stood letter under letter (F-412).
+                        .padding(.leading, wide ? 0 : Theme.margin(wide: false))
+                        .padding(.trailing, Theme.margin(wide: false))
                 }
             }
         }
@@ -550,6 +579,7 @@ private struct AccountPane: View {
         if server.count <= 1 {
             card(model.sessionServer)
         } else {
+            // lint-components: allow gap above the page dots; the general scale has no 10
             VStack(spacing: SwiftlyTokens.Spacing.railTitle) {
                 TabView(selection: $page) {
                     ForEach(server, id: \.absoluteString) { url in
@@ -630,6 +660,7 @@ private struct AccountPane: View {
     private func headerLine(_ account: Session?, active: Bool, server: URL?) -> some View {
         let key = account?.accountKey ?? ""
         let flying = AccountSwitchTransition.shared.transition?.account == key
+        // lint-components: allow gap of the account row; the general scale has no 14
         let content = HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
             ProfileCharacter(name: account?.userName ?? "?",
                           image: account.flatMap { model.userImageURL(for: $0) },
@@ -651,6 +682,9 @@ private struct AccountPane: View {
                     .growing(17, .semibold)
                     .tracking(Theme.lockCategory)
                     .foregroundStyle(Theme.font)
+                    // Beside "Wechseln" in the iPad's narrow column a long name shrinks and ends in "…", never inside a word.
+                    .lineLimit(compact && wide ? 1 : nil)
+                    .minimumScaleFactor(compact && wide ? 0.8 : 1)
                 // Name and version are only known from the server we are connected to; for the
                 // others the address is shown. The server name is a detail: 12 in
                 // `schriftSehrLeise`, as on the library page. 13 Regular does not exist.
@@ -693,7 +727,7 @@ private struct AccountPane: View {
         .contentShape(Rectangle())
         .animation(AccountSwitchTransition.lift, value: switches)
         if !active, let account {
-            Button { switchTo(toward: account) } label: { content }
+            PlaceButton { switchTo(toward: account) } label: { content }
                 .buttonStyle(Theme.PressRow())
         } else {
             content
@@ -702,9 +736,10 @@ private struct AccountPane: View {
 
     /// Alone on its server: the plus says what it does, as a row like the ones below.
     private func addRow(active: Bool, server: URL?) -> some View {
-        Button {
+        PlaceButton {
             if active { insert() } else if let server { insertOn(server) }
         } label: {
+            // lint-components: allow same gap as the settings rows; the general scale has no 14
             HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
                 Image(icon: "plus", size: Theme.rowSymbolSize)
                     .font(.app(size: Theme.rowSymbolSize))
@@ -728,6 +763,7 @@ private struct AccountPane: View {
 
     private func rail(_ other: [Session], active: Bool, server: URL?) -> some View {
         ScrollView(.horizontal) {
+            // lint-components: allow same gap as the settings rows; the general scale has no 14
             HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
                 // The row keeps its height even when empty, otherwise the card of a server with
                 // only one account is shorter than the others.
@@ -738,7 +774,7 @@ private struct AccountPane: View {
                     }
                 ForEach(other, id: \.accountKey) { account in
                     let flying = AccountSwitchTransition.shared.transition?.account == account.accountKey
-                    Button { switchTo(toward: account) } label: {
+                    PlaceButton { switchTo(toward: account) } label: {
                         ProfileCharacter(name: account.userName,
                                       image: model.userImageURL(for: account),
                                       size: 40)
@@ -758,7 +794,7 @@ private struct AccountPane: View {
                 // connected one the usual sign-in with "Who is watching?", on another the same as
                 // when adding a server, only with the address already filled in.
                 do {
-                    Button {
+                    PlaceButton {
                         if active { insert() } else if let server { insertOn(server) }
                     } label: {
                         // **A field on `area`, not a dashed circle**, as on the Mac (a
@@ -841,7 +877,7 @@ struct KontoView: View {
                 SwiftlyRow(.navigation, symbol: "externaldrive.connected.to.line.below", title: Text("Server hinzufügen"),
                          action: { serverTarget = ServerRoute() })
                 if model.can(.quickConnect) {
-                    NavigationLink(value: QuickConnectRoute()) {
+                    PlacePushLink(value: QuickConnectRoute()) {
                         SwiftlyRow(.navigation, symbol: "rectangle.and.text.magnifyingglass", title: Text("Quick Connect"))
                     }
                     .buttonStyle(Theme.PressRow())
@@ -880,7 +916,7 @@ struct HilfeView: View {
     var body: some View {
         ProfileSubpage(model: model, title: String(localized: "Hilfe")) {
             SettingGroup(title: "Problem") {
-                NavigationLink(value: FehlerRoute()) {
+                PlacePushLink(value: FehlerRoute()) {
                     SwiftlyRow(.navigation, symbol: "ladybug", title: Text("Fehler melden"))
                 }
                 .buttonStyle(Theme.PressRow())
@@ -890,7 +926,7 @@ struct HilfeView: View {
                 SwiftlyRow(.navigation, symbol: "sparkles", title: Text("Was ist neu"), value: version,
                          action: { if let entry = WhatsNewPage.bundled(for: version) { GiftFlow.shared.show(.whatsNew(entry)) } })
                 SwiftlyRow(.navigation, symbol: "star", title: Text("Swiftly bewerten")) { open(Community.appStoreRating) }
-                NavigationLink(value: LicensesRoute()) {
+                PlacePushLink(value: LicensesRoute()) {
                     SwiftlyRow(.navigation, symbol: "text.book.closed", title: Text("Open-Source-Lizenzen"))
                 }
                 .buttonStyle(Theme.PressRow())
@@ -916,6 +952,7 @@ struct ReportView: View {
             }
         }
         // flush-ok: the system's own share sheet.
+        // lint-components: allow the system's share sheet, not one of ours
         .sheet(item: $log) { ShareSheet(file: $0.url).presentationDetents([.medium, .large]) }
     }
 }
@@ -925,16 +962,78 @@ struct ReportView: View {
 // MARK: - iPad: the profile in two columns
 
 
+/// **Which page the profile's right column shows for a row's route.** Every route a profile row opens needs its own case
+/// here: a route without one is `nil`, and the column then shows "Konto" (the "Downloads" row did, on iPad and Mac).
+/// `ProfileColumnTests` reads the rows from the source and asks for each of them.
+enum ProfileColumnPage: Equatable {
+    case account, start, tiles, playback, downloads, downloadSettings, server, help
+    case hub(ManagementHubRoute)
+    #if SWIFTLY_SHARE
+    case devices
+    #endif
+
+    init?(_ route: Any) {
+        switch route {
+        case is KontoRoute: self = .account
+        case is PresentationRoute: self = .start
+        case is TilesRoute: self = .tiles
+        case is PlaybackRoute: self = .playback
+        case is DownloadsListRoute: self = .downloads
+        case is DownloadSettingsRoute: self = .downloadSettings
+        case is ServerSyncRoute: self = .server
+        case is HilfeRoute: self = .help
+        #if SWIFTLY_SHARE
+        case is ConnectedDevicesRoute: self = .devices
+        #endif
+        case let hub as ManagementHubRoute: self = .hub(hub)
+        default: return nil
+        }
+    }
+
+    /// Its row is gone while downloads are off, so the column must leave it.
+    var needsDownloads: Bool { self == .downloads || self == .downloadSettings }
+}
+
+/// The phone's push of the sign-in from the profile list; `pushes` is false where the list stands in no stack.
+private struct ServerPush: ViewModifier {
+    let model: AppModel
+    @Binding var target: ServerRoute?
+    let pushes: Bool
+
+    func body(content: Content) -> some View {
+        if pushes {
+            content.navigationDestination(item: $target) { AddServerFlow(model: model, route: $0) }
+        } else {
+            content
+        }
+    }
+}
+
 /// **The iPad's profile (element-18):** the list at 340 pt, a hairline, and the chosen page at its right, "Konto" at first.
 ///
-/// **No NavigationStack of its own.** The profile is itself pushed onto the area's stack; a stack inside a pushed page
-/// is a nested NavigationStack, and SwiftUI then did not show the profile at all (iPad 10.12.: the sidebar marked
-/// "Profil", the Start page stayed). The right column swaps its page in place; what a page there opens deeper
-/// (Untertitel-Look, Quick Connect, ...) is pushed onto the area's stack, over the profile, with the usual way back.
+/// **The column's stack is the only one** (F-344): `PlaceStack` puts none around this page. SwiftUI ignores a stack inside a
+/// stack and pushes everything onto the outer one, so a page opened in the column covered the whole window, the list gone.
+/// Everything opens in the column therefore, also what the list itself opens (a sign-in, a scanned link).
 struct PadProfile<List: View>: View {
     let model: AppModel
-    @ViewBuilder var list: () -> List
+    /// Built ahead and never on screen (``FirstOpenPrewarm``): it takes no scanned link.
+    let prewarm: Bool
+    /// A sign-in the list asked for; taken over by the column at once.
+    @Binding var server: ServerRoute?
+    private let list: () -> List
+
+    init(model: AppModel, prewarm: Bool = false, server: Binding<ServerRoute?>, @ViewBuilder list: @escaping () -> List) {
+        self.model = model
+        self.prewarm = prewarm
+        _server = server
+        self.list = list
+    }
+
     @State private var shown: AnyHashable = Self.firstShown
+    /// The pages the column starts with over the one of the chosen row: none, but for a scanned link or a sign-in.
+    @State private var columnStart = Self.firstStart
+    /// Builds the column anew, whatever was open there.
+    @State private var columnVisit = 0
     @Environment(\.placeClose) private var placeClose
 
     /// "Konto"; the proof hook `-SwiftlyOpenSettings playback` starts on "Wiedergabe".
@@ -945,6 +1044,7 @@ struct PadProfile<List: View>: View {
         case "presentation": return AnyHashable(PresentationRoute())
         case "tiles": return AnyHashable(TilesRoute())
         case "downloads": return AnyHashable(DownloadSettingsRoute())
+        case "profiledownloads": return AnyHashable(DownloadsListRoute())
         case "server": return AnyHashable(ServerSyncRoute())
         default: break
         }
@@ -952,7 +1052,40 @@ struct PadProfile<List: View>: View {
         return AnyHashable(KontoRoute())
     }
 
-    private func show<R: Hashable>(_ route: R) { shown = AnyHashable(route) }
+    /// The proof hook `-SwiftlyOpenSettings subtitles` opens "Untertitel-Aussehen" over "Wiedergabe".
+    private static var firstStart: NavigationPath {
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "SwiftlyOpenSettings") == "subtitles" { return NavigationPath([SubtitleLookRoute()]) }
+        #endif
+        return NavigationPath()
+    }
+
+    private func show<R: Hashable>(_ route: R) {
+        columnStart = NavigationPath()
+        // The marked row again: back from a deeper page to the row's own, as the second tap on a tab.
+        if shown == AnyHashable(route) { columnVisit += 1 }
+        shown = AnyHashable(route)
+    }
+
+    /// The sign-in the list opened, over "Konto".
+    private func showServer() {
+        guard !prewarm, let route = server else { return }
+        server = nil
+        columnVisit += 1
+        shown = AnyHashable(KontoRoute())
+        columnStart = NavigationPath([route])
+    }
+
+    #if SWIFTLY_SHARE && os(iOS)
+    /// "Gerät verbinden" with the scanned code over "Verbundene Geräte", both in the column.
+    private func showScannedCode() {
+        guard !prewarm, let route = ScannedCode.shared.inColumn else { return }
+        ScannedCode.shared.inColumn = nil
+        columnVisit += 1
+        shown = AnyHashable(ConnectedDevicesRoute())
+        columnStart = NavigationPath([route])
+    }
+    #endif
 
     var body: some View {
         // The profile is a place beside the sidebar, not a page with a way back (element-18 „Profil“): the sidebar is
@@ -976,17 +1109,28 @@ struct PadProfile<List: View>: View {
                 .frame(width: listWidth)
             Rectangle().fill(SwiftlyTokens.Colors.borderHairline.color).frame(width: SwiftlyPartsTheme.tabHairline).ignoresSafeArea()
             column
-                .environment(\.padColumnRoot, true)
                 .environment(\.placeClose, nil)
+                .environment(\.closeOverColumn, placeClose != nil)
                 .id(shown)
+                .id(columnVisit)
                 .frame(maxWidth: .infinity)
         }
-        // The Downloads page has no row in the list while the feature is off. Switching it off beside the open page (or
+        // The two Downloads pages have no row in the list while the feature is off. Switching it off beside the open page (or
         // opening the page by a hook while it is off) left the right column empty but for the version line (iPad
         // prüfer, 14.12.): the column falls back to "Konto", the page the profile opens on.
         .onChange(of: model.downloadsAn, initial: true) { _, on in
-            if !on, shown.base is DownloadSettingsRoute { shown = AnyHashable(KontoRoute()) }
+            if !on, ProfileColumnPage(shown.base)?.needsDownloads == true { shown = AnyHashable(KontoRoute()) }
         }
+        #if SWIFTLY_SHARE
+        // The same for the connected devices: the support ended, or the purchase turned out to be the family's.
+        .onChange(of: SupportModel.shared.connectsDevices) { _, on in
+            if !on, ProfileColumnPage(shown.base) == .devices { shown = AnyHashable(KontoRoute()) }
+        }
+        #endif
+        #if SWIFTLY_SHARE && os(iOS)
+        .onChange(of: ScannedCode.shared.inColumn, initial: true) { showScannedCode() }
+        #endif
+        .onChange(of: server, initial: true) { showServer() }
         // Risen from below over the whole screen: one X at the top right closes it, on the line of the column titles.
         .overlay(alignment: .topTrailing) {
             if let placeClose {
@@ -998,22 +1142,61 @@ struct PadProfile<List: View>: View {
     }
 
     /// The page of the chosen row: the same views the phone pushes for these routes (`targetPlace`).
-    @ViewBuilder private var column: some View {
-        switch shown.base {
-        case is PresentationRoute: PresentationView(model: model, page: .start)
-        case is TilesRoute: PresentationView(model: model, page: .tiles)
-        case is PlaybackRoute: PlaybackSettingsView(model: model)
-        case is DownloadSettingsRoute: SettingsView(model: model, page: .downloads)
-        case is ServerSyncRoute: SettingsView(model: model, page: .server)
-        case let hub as ManagementHubRoute: ManagementHubView(model: model, route: hub)
-        #if os(iOS)
-        case is HilfeRoute: HilfeView(model: model)
+    ///
+    /// A deeper page (Aussehen > Bibliotheken, Wiedergabe > Untertitel-Aussehen) opens in the column's stack, beside the list, with
+    /// the normal back arrow; only the root page of the column is the "no way back" page (`padColumnRoot`).
+    private var column: some View {
+        ProfileColumnStack(start: columnStart) {
+            columnRoot
+                .environment(\.padColumnRoot, true)
+                .targetPlace(model: model)
+                .navigationDestination(for: ServerRoute.self) { AddServerFlow(model: model, route: $0) }
+        }
+    }
+
+    @ViewBuilder private var columnRoot: some View {
+        switch ProfileColumnPage(shown.base) ?? .account {
+        case .start: PresentationView(model: model, page: .start)
+        case .tiles: PresentationView(model: model, page: .tiles)
+        case .playback: PlaybackSettingsView(model: model)
+        case .downloads: DownloadsView(model: model, subpage: true)
+        case .downloadSettings: SettingsView(model: model, page: .downloads)
+        case .server: SettingsView(model: model, page: .server)
+        #if SWIFTLY_SHARE
+        case .devices: ConnectedDevicesView()
         #endif
-        default: KontoView(model: model)
+        case .hub(let hub): ManagementHubView(model: model, route: hub)
+        case .help:
+            #if os(iOS)
+            HilfeView(model: model)
+            #else
+            KontoView(model: model)
+            #endif
+        case .account: KontoView(model: model)
         }
     }
 }
 
+/// The column's navigation stack. `start` counts when the column is built; after that the stack goes its own way.
+private struct ProfileColumnStack<Root: View>: View {
+    @State private var path: NavigationPath
+    private let root: Root
+
+    init(start: NavigationPath, @ViewBuilder root: () -> Root) {
+        _path = State(initialValue: start)
+        self.root = root()
+    }
+
+    var body: some View {
+        // The lift after a long press is not a tap (`SwiftlyPressGate`), as in the tab stacks.
+        NavigationStack(path: Binding(get: { path }, set: { new in
+            #if os(iOS)
+            if new.count > path.count && SwiftlyPressGate.swallowsTap { return }
+            #endif
+            path = new
+        })) { root }
+    }
+}
 
 private struct MountOnOpen<Sheet: View>: ViewModifier {
     let opened: Bool

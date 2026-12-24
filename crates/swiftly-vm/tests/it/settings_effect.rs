@@ -56,8 +56,8 @@ const EFFECTS: &[(&str, Effect)] = &[
     // Apple and desktop pass it in `HomePrefs.one_row`; Android passes it to `legacy_home` (`LegacyHomeOptions.one_row`).
     ("weiterschauenEineReihe", Host(&[Ap, An, De])),
     ("endzeitImPlayer", Host(&[Ap, An, De])),
-    ("bildfuellend", Host(&[Ap, An])),
-    ("bildformat", Host(&[Ap, An])),
+    ("bildfuellend", Host(&[Ap, An, De])),
+    ("bildformat", Host(&[Ap, An, De])),
     ("querformatFest", Host(&[Ap, An])),
     ("zurueckSek", Host(&[Ap, An, De])),
     ("vorSek", Host(&[Ap, An, De])),
@@ -77,7 +77,7 @@ const EFFECTS: &[(&str, Effect)] = &[
     ("utJeTitel", Host(&[Ap, An])),
     ("tonJeTitel", Host(&[Ap, An])),
     ("pufferstufe", Host(&[Ap, An, De])),
-    ("titelAlsLogo", Host(&[Ap, An])),
+    ("titelAlsLogo", Host(&[Ap, An, De])),
     ("fortschritt", Host(&[Ap, An, De])),
     ("merklisteAn", Host(&[Ap, An, De])),
     ("alphabetAn", Host(&[Ap, An, De])),
@@ -102,6 +102,13 @@ const EFFECTS: &[(&str, Effect)] = &[
         ),
     ),
     ("seerrServer", Host(&[Ap])),
+    ("seerrModus", Host(&[Ap])),
+    (
+        "anfragenAn",
+        Bookkeeping(
+            "the \"Anfragen\" switch of the profile's Funktionen group is drawn by each shell's own profile page, not by a core tree row; off hides the Seerr entry of \"Server und Abgleich\" (desktop: `requests_on` and the test `feat:anfragen` in settings_screen.rs, Apple: `showsSeerrSettings`)",
+        ),
+    ),
     (
         "appearance.cover_tint",
         Bookkeeping(
@@ -260,9 +267,9 @@ const EFFECTS: &[(&str, Effect)] = &[
     ("folgenbildInListen", Asserted),
     ("sammlungenQuer", Asserted),
     ("einstellungenSync", Asserted),
-    ("einstellungenSyncZeit", Host(&[An])),
+    ("einstellungenSyncZeit", Asserted),
     ("einstellungenSyncKonto", Host(&[An])),
-    ("einstellungenSyncServer", Host(&[An])),
+    ("einstellungenSyncServer", Asserted),
     (
         "einstellungenSyncAbgeglichen",
         Bookkeeping(
@@ -289,7 +296,6 @@ const EFFECTS: &[(&str, Effect)] = &[
     ("support.plan", Host(&[Ap, An])),
     ("support.key", Host(&[Ap, An])),
     ("support.keyChecked", Host(&[Ap, An])),
-    ("support.appIcon", Host(&[Ap])),
     ("support.preview.profileIntroShown", Host(&[Ap])),
     ("support.debug.simulatePurchases", Host(&[Ap])),
 ];
@@ -327,6 +333,16 @@ fn root() -> PathBuf {
 }
 
 fn files(dir: &Path, ext: &str, skip: &[&str]) -> Vec<(String, String)> {
+    files_by_path(dir, ext, skip)
+        .into_iter()
+        .map(|(p, t)| {
+            let name = p.file_name().and_then(|n| n.to_str());
+            (name.unwrap_or_default().to_owned(), t)
+        })
+        .collect()
+}
+
+fn files_by_path(dir: &Path, ext: &str, skip: &[&str]) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
     let Ok(read) = std::fs::read_dir(dir) else {
         return out;
@@ -350,14 +366,14 @@ fn files(dir: &Path, ext: &str, skip: &[&str]) -> Vec<(String, String)> {
                     | "uniffi"
                     | "target"
             ) {
-                out.extend(files(&p, ext, skip));
+                out.extend(files_by_path(&p, ext, skip));
             }
         } else if p.extension().and_then(|x| x.to_str()) == Some(ext)
             && !name.starts_with("Generated")
             && !skip.contains(&name.as_str())
             && let Ok(t) = std::fs::read_to_string(&p)
         {
-            out.push((name, t));
+            out.push((p, t));
         }
     }
     out
@@ -494,9 +510,9 @@ fn context(shell: Shell, platform: Platform) -> SettingsContext {
         seerr_connected: true,
         stored_downloads: 3,
         stored_bytes: 4_000_000,
-        // The flags the shells really send: Apple and Android honour both, the Rust desktop neither.
+        // The flags the shells really send: Apple and Android honour both, the Rust desktop the title logo only.
         buffer_level_honoured: !desktop,
-        title_logo_honoured: !desktop,
+        title_logo_honoured: true,
         discord_presence: !desktop && shell == Shell::Apple,
         ..SettingsContext::default()
     }
@@ -615,6 +631,9 @@ fn every_key_has_exactly_one_effect_row() {
 
 #[test]
 fn every_shown_row_has_an_effect_on_its_shell() {
+    if swiftly_test_support::alone(module_path!(), "every_shown_row_has_an_effect_on_its_shell") {
+        return;
+    }
     let _g = serial();
     let mut bad = Vec::new();
     for (name, effect) in EFFECTS {
@@ -734,11 +753,17 @@ fn apple_sources_carry_no_settings_titles() {
         "the core rows gave only {} long titles",
         titles.len()
     );
-    let apple = files(&root().join("Sources"), "swift", &[]);
+    let sources = root().join("Sources");
+    let apple = files_by_path(&sources, "swift", &[]);
     let mut found = Vec::new();
-    for (file, text) in &apple {
+    for (path, text) in &apple {
+        // An entry with a folder in it means that one file; an entry with a bare name means every file of that name.
+        let relative = path.strip_prefix(&sources).unwrap().to_string_lossy();
+        let name = path.file_name().unwrap().to_string_lossy();
         for t in &titles {
             if text.contains(&format!("\"{t}\"")) {
+                let by_path = KNOWN_APPLE_WORDING.contains(&(&*relative, *t));
+                let file = if by_path { &relative } else { &name };
                 found.push(format!("{file}: \"{t}\""));
             }
         }
@@ -793,6 +818,14 @@ const KNOWN_APPLE_WORDING: &[(&str, &str)] = &[
     ("MusicMacPanes.swift", "Läuft gerade"),
     ("ProfileView.swift", "Beim Start fragen, wer schaut"),
     ("StylePlayer.swift", "Beim Start fragen, wer schaut"),
+    // Typed there before the core built this row for iPhone and iPad. Music has a settings core of its own, the third file is
+    // the old Mac app. By path: the page of today, `Shared/SettingsView.swift`, has the same file name and stays checked.
+    (
+        "Music/iOS/Settings/MusicSettingsScreen.swift",
+        "Verbindung prüfen",
+    ),
+    ("Music/macOS/MusicMacSettings.swift", "Verbindung prüfen"),
+    ("macOS/SettingsView.swift", "Verbindung prüfen"),
 ];
 
 // ---- real effect assertions for the keys no page probe can see ------------------------------------------------------
@@ -800,6 +833,7 @@ const KNOWN_APPLE_WORDING: &[(&str, &str)] = &[
 /// A server that answers every read and counts the writes.
 struct Counting {
     posts: std::sync::Mutex<u32>,
+    doc: &'static str,
 }
 impl swiftly_net::HttpTransport for Counting {
     async fn send(
@@ -809,7 +843,7 @@ impl swiftly_net::HttpTransport for Counting {
         if r.body.is_none() {
             return Ok(swiftly_net::HttpResponse::new(
                 200,
-                br#"{"CustomPrefs":{}}"#.to_vec(),
+                self.doc.as_bytes().to_vec(),
             ));
         }
         *self.posts.lock().unwrap() += 1;
@@ -819,6 +853,9 @@ impl swiftly_net::HttpTransport for Counting {
 
 #[test]
 fn effect_assertions() {
+    if swiftly_test_support::alone(module_path!(), "effect_assertions") {
+        return;
+    }
     use swiftly_model::ItemsResponse;
     let _g = serial();
     const LIST: &str = r#"{"Items":[{"Id":"a","Name":"x","Type":"Series","ChildCount":0},{"Id":"c","Name":"y","Type":"Series","ChildCount":2,"RecursiveItemCount":9}],"TotalRecordCount":2}"#;
@@ -881,21 +918,24 @@ fn effect_assertions() {
     // Leave the cells as a fresh process has them.
     swiftly_vm::apply_stored_settings(&swiftly_settings::Settings::new(Shared::default()));
 
+    let account = || swiftly_vm::AccountRef {
+        base_url: "https://jf.test".into(),
+        user_id: "user-a".into(),
+        token: "t".into(),
+        server_kind: swiftly_jellyfin::ServerKind::Jellyfin,
+        device_id: "device-1".into(),
+        plex_machine_id: None,
+        plex_account_token: None,
+        plex_is_local: None,
+    };
     // "einstellungenSync" off: a run touches neither the store nor the server; on, the same change is pushed.
     let run_with = |on: bool| {
         let server = Arc::new(Counting {
             posts: std::sync::Mutex::new(0),
+            doc: r#"{"CustomPrefs":{}}"#,
         });
         let device = Arc::new(MemoryStore::new());
-        let account = swiftly_vm::AccountRef {
-            base_url: "https://jf.test".into(),
-            user_id: "user-a".into(),
-            token: "t".into(),
-            server_kind: swiftly_jellyfin::ServerKind::Jellyfin,
-            device_id: "device-1".into(),
-            plex_machine_id: None,
-            plex_account_token: None,
-        };
+        let account = account();
         let core =
             swiftly_vm::SettingsSyncCore::new(&server, &common::script::host(), &account).unwrap();
         let store: Arc<dyn KeyValueStore> = Arc::clone(&device) as Arc<dyn KeyValueStore>;
@@ -916,5 +956,47 @@ fn effect_assertions() {
         run_with(true),
         (swiftly_vm::SyncRan::Pushed, 1),
         "\"einstellungenSync\" on must push the change"
+    );
+
+    // The two times decide a run: the phones' and TVs' hosts no longer read them, the core does (F-405).
+    let run_at = |changed_here: f64, server_seen: Option<f64>| {
+        let server = Arc::new(Counting {
+            posts: std::sync::Mutex::new(0),
+            doc: r#"{"CustomPrefs":{"swiftly.changed":"2000000","swiftly.utSprache":"de"}}"#,
+        });
+        let device = Arc::new(MemoryStore::new());
+        let account = account();
+        let core =
+            swiftly_vm::SettingsSyncCore::new(&server, &common::script::host(), &account).unwrap();
+        let store: Arc<dyn KeyValueStore> = Arc::clone(&device) as Arc<dyn KeyValueStore>;
+        let run = swiftly_vm::StoreSync::new(core, store, "|https://jf.test", &account.key());
+        for owner in ["einstellungenSyncKonto", "einstellungenSyncStandVon"] {
+            device.set(owner, Value::Str(account.key())).unwrap();
+        }
+        device.set("utSprache", Value::Str("fr".into())).unwrap();
+        device
+            .set("einstellungenSyncZeit", Value::Double(changed_here))
+            .unwrap();
+        if let Some(ms) = server_seen {
+            device
+                .set("einstellungenSyncServer", Value::Double(ms))
+                .unwrap();
+        }
+        futures_executor::block_on(run.run(4000.0))
+    };
+    let met = Some(2_000_000.0);
+    assert_eq!(
+        [1_000_000.0, 2_000_000.0, 3_000_000.0].map(|here| run_at(here, met)),
+        [
+            swiftly_vm::SyncRan::Applied,
+            swiftly_vm::SyncRan::Nothing,
+            swiftly_vm::SyncRan::Pushed
+        ],
+        "\"einstellungenSyncZeit\" older, equal and newer than the server's copy"
+    );
+    assert_eq!(
+        run_at(3_000_000.0, None),
+        swiftly_vm::SyncRan::Applied,
+        "without \"einstellungenSyncServer\" the device never met the profile: the server's copy wins"
     );
 }

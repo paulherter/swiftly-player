@@ -13,7 +13,15 @@ struct RustTileLook: Sendable, Equatable {
     let subtitle: String?
     /// The line of a "Continue watching" tile with the time left ("S2 · E5 · 12 min left"); `nil` elsewhere.
     var remaining: String? = nil
-    let image: URL?
+    var image: URL?
+
+    /// The row "Geladen": the picture saved beside the download, where there is one. Its tiles carry the server's address
+    /// only, and the row stands exactly while no server answers.
+    static func saved(_ looks: [String: RustTileLook], cover: (String) -> URL?) -> [String: RustTileLook] {
+        looks.reduce(into: looks) { all, one in
+            if let file = cover(one.key) { all[one.key]?.image = file }
+        }
+    }
 }
 
 #if canImport(SwiftlyCore)
@@ -313,7 +321,10 @@ extension SwiftlyCore.AccountRef {
         }
         self.init(
             baseUrl: session.serverURL.absoluteString, userId: session.userID,
-            token: session.accessToken, serverKind: kind, deviceId: AppModel.deviceID)
+            token: session.accessToken, serverKind: kind, deviceId: AppModel.deviceID,
+            // What the core needs to ask plex.tv for the server's addresses again.
+            plexMachineId: session.plex?.machineIdentifier, plexAccountToken: session.plex?.accountToken,
+            plexIsLocal: session.plex?.isLocal)
     }
 }
 
@@ -353,19 +364,23 @@ extension Item {
 
 extension Item {
     /// The stand-in with the single facts of the TV header from the core's tile details: description, year,
-    /// runtime, stars, age rating and where playback resumes (the remaining time reads from that). Nothing else changes.
+    /// runtime, stars, age rating, where playback resumes and the provider's logo tags.
     func withHeaderFacts(_ d: SwiftlyCore.TileDetails?) -> Item {
         guard let d else { return self }
         let data = UserItemData(
             playbackPositionTicks: d.resumeSeconds.map { Int64($0 * 10_000_000) },
             played: userData?.played, isFavorite: userData?.isFavorite,
             playedPercentage: userData?.playedPercentage, unplayedItemCount: userData?.unplayedItemCount)
+        var imageTags = self.imageTags ?? [:]
+        imageTags["Logo"] = d.logoImageTag
         return Item(
             id: id, name: name, type: type, productionYear: d.year.map(Int.init) ?? productionYear,
             overview: d.overview, runTimeTicks: d.runtimeSeconds.map { Int64($0 * 10_000_000) },
             seriesName: seriesName, indexNumber: indexNumber, parentIndexNumber: parentIndexNumber,
             seriesId: seriesId, seasonId: seasonId, officialRating: d.officialRating,
-            communityRating: d.communityRating, childCount: childCount, userData: data)
+            communityRating: d.communityRating, childCount: childCount,
+            imageTags: imageTags.isEmpty ? nil : imageTags, userData: data,
+            parentLogoImageTag: d.parentLogoImageTag)
     }
 }
 

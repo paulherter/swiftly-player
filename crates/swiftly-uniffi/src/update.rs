@@ -100,6 +100,7 @@ pub fn update_request(version: String) -> NetRequest {
         body: None,
         timeout_ms: Some(logic::CHECK_TIMEOUT_SECS * 1000),
         keep_method: false,
+        no_redirects: false,
     }
 }
 

@@ -218,6 +218,33 @@ impl PersonVm {
     /// Both requests are back (`load`): the details and the first page of the filmography
     /// (`None` = the server did not answer; the page keeps what it had and says so).
     pub fn loaded(&mut self, detail: Option<PersonDetail>, page: Option<(Vec<Item>, i64)>) {
+        self.put(PAGE_SIZE, detail, page);
+    }
+
+    /// How many entries a load from the start asks for: one page, or on a page that is open as many as it has retrieved.
+    /// A shorter answer would take away the titles somebody has scrolled to.
+    pub fn load_size(&self) -> i64 {
+        self.retrieved.max(PAGE_SIZE)
+    }
+
+    /// [`loaded`](Self::loaded) for a filmography asked for with `size` entries ([`load_size`](Self::load_size)).
+    /// When another page came in while the answer was on its way, the answer is shorter than what is shown: then
+    /// nothing changes, and `Some` says how many entries to ask for instead. A next page still on its way stays.
+    pub fn loaded_up_to(
+        &mut self,
+        size: i64,
+        detail: Option<PersonDetail>,
+        page: Option<(Vec<Item>, i64)>,
+    ) -> Option<i64> {
+        let shown = self.load_size();
+        if page.is_some() && shown > size {
+            return Some(shown);
+        }
+        self.put(size, detail, page);
+        None
+    }
+
+    fn put(&mut self, size: i64, detail: Option<PersonDetail>, page: Option<(Vec<Item>, i64)>) {
         if let Some(d) = &detail {
             self.part.born_line = d
                 .born
@@ -231,7 +258,7 @@ impl PersonVm {
         if let Some((items, total)) = page {
             self.part.titles = items;
             self.part.total = total;
-            self.retrieved = PAGE_SIZE;
+            self.retrieved = size;
         }
         self.part.loaded = true;
         self.bump();
@@ -492,6 +519,59 @@ mod tests {
         );
         vm.page_loaded(120, Some((vec![item("t10", "T10")], 130)));
         assert_eq!(vm.title_visible("t10"), None, "everything is retrieved");
+    }
+
+    /// A title opened from the second page was watched: the page loads again and the rail stays as long as it was.
+    #[test]
+    fn a_reload_keeps_the_later_pages() {
+        let titles = |ids: std::ops::Range<i64>| -> Vec<Item> {
+            ids.map(|i| item(&format!("t{i}"), &format!("T{i}")))
+                .collect()
+        };
+        let mut vm = vm();
+        assert_eq!(vm.load_size(), 60);
+        vm.loaded(None, Some((titles(0..60), 150)));
+        assert_eq!(vm.load_size(), 60);
+        assert_eq!(vm.title_visible("t59"), Some(60));
+        vm.page_loaded(60, Some((titles(60..120), 150)));
+        assert_eq!(vm.load_size(), 120);
+        assert_eq!(
+            vm.loaded_up_to(120, None, Some((titles(0..120), 150))),
+            None
+        );
+        assert_eq!(vm.part().titles.len(), 120);
+        assert_eq!(
+            vm.title_visible("t119"),
+            Some(120),
+            "and goes on from there"
+        );
+    }
+
+    /// The next page came in while the page loaded again: the answer ends before what is shown.
+    #[test]
+    fn a_reload_shorter_than_what_is_shown_is_asked_again() {
+        let titles = |ids: std::ops::Range<i64>| -> Vec<Item> {
+            ids.map(|i| item(&format!("t{i}"), &format!("T{i}")))
+                .collect()
+        };
+        let mut vm = vm();
+        vm.loaded(None, Some((titles(0..60), 200)));
+        let asked = vm.load_size();
+        assert_eq!(vm.title_visible("t59"), Some(60));
+        vm.page_loaded(60, Some((titles(60..120), 200)));
+        let short = Some((titles(0..60), 200));
+        assert_eq!(vm.loaded_up_to(asked, None, short), Some(120));
+        assert_eq!(vm.part().titles.len(), 120, "nothing went away");
+        // The page after it is on its way now, and comes after the reload: it still counts, and so does the next.
+        assert_eq!(vm.title_visible("t119"), Some(120));
+        let whole = Some((titles(0..120), 200));
+        assert_eq!(vm.loaded_up_to(120, None, whole), None);
+        vm.page_loaded(120, Some((titles(120..180), 200)));
+        assert_eq!(vm.part().titles.len(), 180);
+        assert_eq!(vm.title_visible("t179"), Some(180));
+        // A server that does not answer is asked no further, and what is shown stays.
+        assert_eq!(vm.loaded_up_to(60, None, None), None);
+        assert_eq!(vm.part().titles.len(), 180);
     }
 
     #[test]

@@ -1,6 +1,9 @@
 package de.paulherter.swiftly.shared
 
 import android.content.Context
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
@@ -10,11 +13,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -22,6 +26,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.SwiftlyTokens
 
 /**
  * **The phone's look, copied, not invented.**
@@ -37,39 +43,38 @@ import androidx.compose.ui.unit.sp
  * scales them (Dynamic Type on Android, at no cost).
  */
 /**
- * **The phone's motion**, mirroring the curves in `Sources/Shared/Style.swift` (`einblenden`,
- * `sectionSwitch`, `sprung`, `toggle`, `sheetMotion`) and the `NavigationStack` push.
- * `.smooth` and `.snappy` do not spring back: quick in, soft out.
+ * **The app's motion names**, as `Theme.*` in `Sources/Shared/Style.swift` and `Motion.*` in `Sources/Shared/Motion.swift`: each
+ * name points at a role of [SwiftlyMotion] and holds no number of its own, so a page moves exactly like the parts beside it.
+ * Only the page push and the release of a gesture keep their own curves (UIKit's `NavigationStack`, which is no role).
  */
 object Motion {
     val soft = CubicBezierEasing(0.2f, 0f, 0f, 1f)
-    /** `easeOut`: Apple's curve, same numbers as `UIView.AnimationCurve.easeOut`. */
-    val outro = CubicBezierEasing(0f, 0f, 0.58f, 1f)
     /**
      * **UIKit's navigation curve, measured**, the one compose-cupertino uses for
      * `UINavigationController`. Several own attempts looked wrong at pixel level.
      */
     val cupertino = CubicBezierEasing(0.2833f, 0.99f, 0.31833f, 0.99f)
-    /** `Theme.einblenden`: `.smooth(duration: 0.28)`. Tiles, images, placeholder to content. */
-    fun <T> reveal(): FiniteAnimationSpec<T> = tween(280, easing = soft)
-    /** `Theme.sectionSwitch`: `.snappy(duration: 0.20)`. */
-    fun <T> sectionSwitch(): FiniteAnimationSpec<T> = tween(200, easing = soft)
-    /** `Theme.sprung`: `.snappy(duration: 0.22)`. Expanding, chevrons. */
-    fun <T> leap(): FiniteAnimationSpec<T> = tween(220, easing = soft)
-    /** `Theme.toggle`: `.easeOut(duration: 0.1)`. */
-    fun <T> toggle(): FiniteAnimationSpec<T> = tween(100, easing = outro)
-    /** `Theme.sheetMotion`: `.spring(response: 0.35, dampingFraction: 0.86)`; stiffness (2π / 0.35)² ≈ 322. */
-    fun <T> sheet(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.86f, stiffness = 322f)
-    /** `Motion.change`: `.smooth(duration: 0.28)`. A look's colors and glow, a step of a sheet. */
-    fun <T> change(): FiniteAnimationSpec<T> = tween(280, easing = soft)
-    /** `Motion.select`: `.smooth(duration: 0.25)`. The segments' surface, the ring around a dot. */
-    fun <T> select(): FiniteAnimationSpec<T> = tween(250, easing = soft)
-    /** `Motion.land`: `.spring(response: 0.45, dampingFraction: 0.86)`; stiffness (2π / 0.45)² ≈ 195. */
-    fun <T> land(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.86f, stiffness = 195f)
+    /** `Theme.reveal`: tiles, images, placeholder to content. */
+    fun <T> reveal(): FiniteAnimationSpec<T> = SwiftlyMotion.spec(SwiftlyMotion.Role.Standard)
+    /**
+     * `Theme.sectionSwitch`. The travel is half a percent of the scale ([SectionMetric]), less than the distance at which a
+     * Compose spring counts as arrived, so it carries its own threshold; without it the page would jump.
+     */
+    fun sectionSwitch(): FiniteAnimationSpec<Float> = SwiftlyMotion.spec(SwiftlyMotion.Role.Section, visibilityThreshold = SwiftlyMotion.ScaleThreshold)
+    /** `Theme.leap`: expanding, chevrons. */
+    fun <T> leap(): FiniteAnimationSpec<T> = SwiftlyMotion.spec(SwiftlyMotion.Role.Leap)
+    /** `Theme.toggle`: switching between two states. */
+    fun <T> toggle(): FiniteAnimationSpec<T> = SwiftlyMotion.spec(SwiftlyMotion.Role.Toggle)
+    /** `Theme.sheetMotion` / `Motion.sheet`: a surface from below, a part of a sheet opening. No overshoot. */
+    fun <T> sheet(): FiniteAnimationSpec<T> = SwiftlyMotion.spec(SwiftlyMotion.Role.Emphasized)
+    /** `Motion.change`: content that changes in place, a look's colors and glow, a step of a sheet. */
+    fun <T> change(): FiniteAnimationSpec<T> = SwiftlyMotion.spec(SwiftlyMotion.Role.Standard)
+    /** `Motion.select`: the segments' surface, the ring around a dot. */
+    fun <T> select(): FiniteAnimationSpec<T> = SwiftlyMotion.spec(SwiftlyMotion.Role.Select)
     /** `Motion.pageBeforeSheet`: the page goes first, the sheet follows 0.18 s later. */
     const val PageBeforeSheetMs = 180L
-    /** `Theme.fadeReduced`: 0.14 s linear, when reduced motion is on. */
-    fun <T> fadeReduced(): FiniteAnimationSpec<T> = tween(140, easing = LinearEasing)
+    /** `Theme.fadeReduced`: the short ease-out fade that replaces every movement when reduced motion is on. */
+    fun <T> fadeReduced(): FiniteAnimationSpec<T> = SwiftlyMotion.reducedFade()
     /**
      * The `NavigationStack` push: about 350 ms, quick start, long tail. **Not the UIKit curve**: for
      * opening it was too fast at pixel level; for going back it is right.
@@ -83,17 +88,10 @@ object Motion {
      */
     // As compose-cupertino on release: a fast spring without overshoot (StiffnessMedium).
     fun <T> toss(): FiniteAnimationSpec<T> = spring(dampingRatio = 1f, stiffness = 1500f)
-    /**
-     * `pressCurve` on release: 0.12 s **`easeOut`**, not linear. The press itself has **no**
-     * duration: feedback that fades in comes too late.
-     */
-    fun <T> release(): FiniteAnimationSpec<T> = tween(120, easing = outro)
+    /** `Theme.pressRelease`: the release of a press. The press itself has **no** duration: feedback that fades in comes too late. */
+    fun <T> release(): FiniteAnimationSpec<T> = SwiftlyMotion.spec(SwiftlyMotion.Role.Press)
     /** `Theme.sectionMetric`: corrected downward three times; 0.97 and 0.99 were visible at the top edge. */
     const val SectionMetric = 0.995f
-    /** `Theme` press scale: 0.97 on **every** button. */
-    const val PressMetric = 0.97f
-    /** `PressButton`: opacity 0.85 while pressed, together with the 0.97 scale. */
-    const val PressOpacity = 0.85f
 
     /**
      * **"Remove animations" / "Reduce motion".**
@@ -117,23 +115,57 @@ object Motion {
 }
 
 /**
- * The root of every activity hands the system's Reduce Motion to the design parts (`LocalReduceMotion`), so their menus, sheets
- * and buttons follow the same rule as the app's own transitions.
+ * The activity roots give the design parts the system motion preference and the app's translated accessibility labels.
  */
 @Composable
-fun ProvideReduceMotion(content: @Composable () -> Unit) =
-    CompositionLocalProvider(de.paulherter.swiftly.design.LocalReduceMotion provides motionReduced(), content = content)
+fun ProvideSwiftlyDesignEnvironment(content: @Composable () -> Unit) {
+    // Haptics only on a phone and a tablet (a finger on glass): none on Android TV (nothing vibrates) and none on a desktop session.
+    de.paulherter.swiftly.design.ProvideSwiftlyHaptics(enabled = de.paulherter.swiftly.design.parts.SwiftlyDevice.current.isTouch) {
+        CompositionLocalProvider(
+            de.paulherter.swiftly.design.LocalReduceMotion provides motionReduced(),
+            // A list gives way at its edge under a finger, as on iOS, instead of Android's stretch.
+            androidx.compose.foundation.LocalOverscrollFactory provides
+                if (de.paulherter.swiftly.design.parts.SwiftlyDevice.current.isTouch) de.paulherter.swiftly.design.parts.SwiftlyRubberBandFactory
+                else androidx.compose.foundation.LocalOverscrollFactory.current,
+            de.paulherter.swiftly.design.parts.LocalSwiftlyPartLabels provides
+                de.paulherter.swiftly.design.parts.SwiftlyPartLabels(
+                    close = translated("Schließen"),
+                    loading = translated("Lädt"),
+                    actions = translated("Aktionen"),
+                ),
+            content = content,
+        )
+    }
+}
 
 /**
- * The same, **read once per view instead of once per frame.**
+ * The same, **read from the system once and then only when it changes.**
  *
- * `Motion.reduziert` queries system storage; in `FocusArea` the call sits behind every tile
- * of a row and would rerun on each recomposition. The setting does not change during a view.
+ * `Motion.reduced` queries system storage; in `FocusArea` the call sits behind every tile of a row and would rerun on each
+ * recomposition. Turning the setting on or off reaches an open app at once, as on Apple.
  */
 @Composable
 fun motionReduced(): Boolean {
     val context = LocalContext.current
-    return remember(context) { Motion.reduced(context) }
+    return remember(context) { ReducedSetting.of(context.applicationContext ?: context) }.value
+}
+
+/** The one listener on the system setting, held by the app for as long as it runs. */
+private object ReducedSetting {
+    private var held: Pair<Context, State<Boolean>>? = null
+
+    fun of(app: Context): State<Boolean> {
+        held?.let { (owner, state) -> if (owner === app) return state }
+        val state = mutableStateOf(Motion.reduced(app))
+        app.contentResolver.registerContentObserver(
+            Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false,
+            object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) { state.value = Motion.reduced(app) }
+            },
+        )
+        held = app to state
+        return state
+    }
 }
 
 /** The typeface: Onest, the same variable file the Apple apps load (`SwiftlyType.onest` in :design). */
@@ -142,7 +174,7 @@ val AppFont: androidx.compose.ui.text.font.FontFamily get() = de.paulherter.swif
 object Theme {
     /**
      * Android TV keeps its own look for now (separate pass); the phone reads every colour, radius and spacing below
-     * from `DesignTokens` (touch layout, generated). Set once in `TvActivity.onCreate`.
+     * from `SwiftlyTokens` (generated, the same names as on Apple); the type levels keep the touch ladder of `DesignTokens`, as on iOS. Set once in `TvActivity.onCreate`.
      */
     @JvmStatic var tvMode: Boolean = false
 
@@ -155,37 +187,39 @@ object Theme {
     // Ground and surfaces are counted out pixel by pixel from a reference app: measured, not chosen.
     // Pure black exists in exactly one place: behind the picture in the player.
 
-    // Ground and the four surface steps read the palette tokens on phone and TV alike (TV had its own greys).
+    // Every neutral tone reads the palette tokens on phone and TV alike (TV had its own greys); only `font` differs.
     /** The ground of **every** page. */
-    val reason get() = Color(DesignTokens.Palette.SURFACE_BASE)
+    val reason get() = SwiftlyTokens.Colors.surfaceBase.color
     /** The card on a settings page: one large, calm block. */
-    val groupsArea get() = Color(DesignTokens.Palette.SURFACE_GROUP)
+    val groupsArea get() = SwiftlyTokens.Colors.surfaceGroup.color
     /** **Everything you can touch:** buttons, fields, pills, sheets. One tone, not two. */
-    val area get() = Color(DesignTokens.Palette.SURFACE_CONTROL)
+    val area get() = SwiftlyTokens.Colors.surfaceControl.color
     /** What lies on a `area`: selected chip, selected row. */
-    val raised get() = Color(DesignTokens.Palette.SURFACE_RAISED)
+    val raised get() = SwiftlyTokens.Colors.surfaceRaised.color
     /**
      * The surface of a **pressed** secondary button. Own value, not `erhoeht.copy(alpha = 1.6f)`:
      * alpha above 1 clamps to 1.0 and the press was invisible. **Only full-strength text on it**
      * (`schriftSehrLeise` has 3.94:1 here).
      */
-    val pressedArea get() = Color(DesignTokens.Palette.SURFACE_PRESSED)
+    val pressedArea get() = SwiftlyTokens.Colors.surfacePressed.color
 
     /**
      * **Solid values, no alpha.** Alpha changes its effect as soon as something lies beneath: over a
      * poster "quiet" became "unreadable". Contrast on `reason`: 19.03 / 11.85 / 6.60; on `area`
      * 15.13 / 9.42 / 5.25; on `erhoeht` 13.20 / 8.22 / 4.58.
      */
-    val font get() = if (tvMode) Color(0xFFFFFFFF) else Color(DesignTokens.Palette.TEXT_PRIMARY)
-    val fontQuiet get() = if (tvMode) Color(0xFFCCCCCC) else Color(DesignTokens.Palette.TEXT_SECONDARY)
-    val fontVeryQuiet get() = if (tvMode) Color(0xFF989898) else Color(DesignTokens.Palette.TEXT_TERTIARY)
+    val font get() = if (tvMode) Color.White else SwiftlyTokens.Colors.textPrimary.color   // Android TV also paints pure white surfaces and glass ink with it
+    /** Primary text off the glass, on every device (`text.primary`); on Android TV `font` stays the pure white of surfaces and glass ink. */
+    val fontText get() = SwiftlyTokens.Colors.textPrimary.color
+    val fontQuiet get() = SwiftlyTokens.Colors.textSecondary.color
+    val fontVeryQuiet get() = SwiftlyTokens.Colors.textTertiary.color
 
     /** Hairline between rows. Alpha, because it also lies over posters. */
-    val line get() = if (tvMode) Color.White.copy(alpha = 0.07f) else Color(DesignTokens.Palette.BORDER_HAIRLINE)
+    val line get() = SwiftlyTokens.Colors.borderHairline.color
     /** The few places that need an edge. **Not buttons, fields or pills.** */
-    val margin get() = if (tvMode) Color.White.copy(alpha = 0.12f) else Color(DesignTokens.Palette.BORDER_EDGE)
+    val margin get() = SwiftlyTokens.Colors.borderEdge.color
     /** The surface of a selected or playing row. */
-    val selected get() = if (tvMode) Color.White.copy(alpha = 0.08f) else Color(DesignTokens.Palette.SURFACE_SELECTED)
+    val selected get() = SwiftlyTokens.Colors.surfaceSelected.color
 
     /**
      * **Carries state: never rank, never a surface, never a mere label.**
@@ -214,7 +248,7 @@ object Theme {
     fun applyTones(value: Tones) { tones.value = value }
 
     /** Something went wrong: **not the same as "waiting".** Carries no text on `erhoeht` (4.23). */
-    val error get() = Color(DesignTokens.Palette.STATE_ERROR)
+    val error get() = SwiftlyTokens.Colors.stateError.color
 
     /**
      * **The eight tones of the profile glyphs**: eight hues 45 degrees apart, the first is the
@@ -255,69 +289,69 @@ object Theme {
     // a custom `Shape` (own Bezier math in every component). Deliberately not done.
 
     /** Button, poster, tile: under 48 dp height. */
-    val corner get() = if (tvMode) 10.dp else DesignTokens.Touch.RADIUS_CONTROL.dp
-    val cornerTile get() = if (tvMode) 10.dp else DesignTokens.Touch.RADIUS_TILE.dp
+    val corner get() = if (tvMode) 10.dp else SwiftlyTokens.Radius.control.dp
+    val cornerTile get() = if (tvMode) 10.dp else SwiftlyTokens.Radius.tile.dp
     /** Search and input field. */
-    val cornerField get() = if (tvMode) 10.dp else DesignTokens.Touch.RADIUS_FIELD.dp
+    val cornerField get() = if (tvMode) 10.dp else SwiftlyTokens.Radius.field.dp   // token radius.field (22)
     /** Under 34 dp height: season field, badges. */
-    val cornerSmall get() = if (tvMode) 8.dp else DesignTokens.Touch.RADIUS_SMALL.dp
+    val cornerSmall get() = if (tvMode) 8.dp else SwiftlyTokens.Radius.small.dp
     /** Settings card, group. */
-    val cornerCard get() = if (tvMode) 16.dp else DesignTokens.Touch.RADIUS_CARD.dp
+    val cornerCard get() = if (tvMode) 16.dp else SwiftlyTokens.Radius.card.dp
     /** Own surface, panel, info box. */
-    val cornerArea get() = if (tvMode) 16.dp else DesignTokens.Touch.RADIUS_AREA.dp
+    val cornerArea get() = if (tvMode) 16.dp else SwiftlyTokens.Radius.area.dp
     /** Sheet from below: top corners only. */
-    val cornerSheet get() = if (tvMode) 28.dp else DesignTokens.Touch.RADIUS_SHEET.dp
+    val cornerSheet get() = if (tvMode) 28.dp else SwiftlyTokens.Radius.sheet.dp
     /** The primary button on a detail page (the continue / play button). */
-    val cornerButton get() = if (tvMode) 10.dp else DesignTokens.Touch.RADIUS_BUTTON.dp
+    val cornerButton get() = if (tvMode) 10.dp else SwiftlyTokens.Radius.button.dp
     /** Height of the thin progress line inside the primary button. */
-    val buttonProgressHeight get() = DesignTokens.Touch.SIZE_BUTTON_PROGRESS.dp
+    val buttonProgressHeight get() = SwiftlyTokens.Size.buttonProgress.dp
     /** Height of the primary button. */
-    val primaryHeight get() = if (tvMode) 48.dp else DesignTokens.Touch.SIZE_PRIMARY_HEIGHT.dp
+    val primaryHeight get() = if (tvMode) 48.dp else SwiftlyTokens.Size.primaryHeight.dp
 
     // MARK: Space (Style.swift, "Maße — iPhone")
 
     /** The page margin, and thus the most common spacing in the app. */
-    val edgeSpacing get() = if (tvMode) 18.dp else if (windowWide.value) edgePageWide else DesignTokens.Touch.SPACE_PAGE.dp
+    val edgeSpacing get() = if (tvMode) 18.dp else if (windowWide.value) edgePageWide else SwiftlyTokens.Spacing.page.dp
     /** The phone's own page margin, whatever the window's width. */
-    val edgeNarrow get() = if (tvMode) 18.dp else DesignTokens.Touch.SPACE_PAGE.dp
+    val edgeNarrow get() = if (tvMode) 18.dp else SwiftlyTokens.Spacing.page.dp
     /** Whether the window is in the wide layout; set once by the root (the same switch as `LocalWide`). */
     val windowWide = androidx.compose.runtime.mutableStateOf(false)
     /** The page margin in the wide layout (tablet, unfolded foldable). */
-    val edgePageWide = 28.dp
+    val edgePageWide = SwiftlyTokens.Spacing.pageWide.dp
     val tileSpacing = 12.dp
     /** Row to row on the home page: the iPhone's `railsSpacing` is the token `space.rail-gap` (36); Android TV keeps its own 40. */
-    val railsSpacing get() = if (tvMode) 40.dp else de.paulherter.swiftly.design.SwiftlyTokens.Spacing.railGap.dp
+    val railsSpacing get() = if (tvMode) 40.dp else SwiftlyTokens.Spacing.railGap.dp
     /** Row spacing in the grid: library, watchlist, genre, search. */
     val gridRow = 32.dp
-    val headerTop get() = if (tvMode) 28.dp else DesignTokens.Touch.SPACE_HEADER_TOP.dp
+    val headerTop get() = if (tvMode) 28.dp else SwiftlyTokens.Spacing.headerTop.dp
     val tileWidth = 116.dp
     val tileHeight = 174.dp
     val heroHeightValue = 350.dp
     val heroHeightWide = 420.dp
-    val stripHeight = 54.dp
-    val sidebarWidth = 88.dp
+    /** The tab bar without the system inset below it (iOS `Theme.stripHeight`). */
+    val stripHeight = de.paulherter.swiftly.design.parts.SwiftlyTabBarStripHeight
     /** 30 pill height + 14 spacing: how far the value row collapses when scrolling. */
     val valueRailsDistance = 44.dp
-    val readWidth = 700.dp
+    val readWidth = SwiftlyTokens.Size.readWidth.dp
     val formWidth = 420.dp
 
     /** Height of every button and every input field: token `size.control-height` (Android TV keeps 56). */
-    val buttonHeight get() = if (tvMode) 56.dp else DesignTokens.Touch.SIZE_CONTROL_HEIGHT.dp
+    val buttonHeight get() = if (tvMode) 56.dp else SwiftlyTokens.Size.controlHeight.dp
     /** A list row (`rowHeight`). */
-    val rowHeight = 60.dp
+    val rowHeight = SwiftlyTokens.Size.rowHeight.dp
     /** One side margin per sheet (`sheetInset`). */
-    val sheetInset = 24.dp
+    val sheetInset = SwiftlyTokens.Spacing.sheetInset.dp
     /** Space above a settings group (`groupTop`) and between cards (`cardGap`). */
-    val groupTop get() = if (tvMode) 48.dp else 28.dp   // iOS phone: token `space.group-top` (28); the other devices 48
-    val cardGap = 32.dp
+    val groupTop get() = if (tvMode) 48.dp else SwiftlyTokens.Spacing.groupTop.dp
+    val cardGap = SwiftlyTokens.Spacing.cardGap.dp
     // Round 2 system sizes (`Theme` in Sources/Shared/Style.swift).
     /** Icon column, title size, symbol size and vertical padding of a list row. */
     val rowIconWidth = 26.dp
     val rowTitleSize = 17.sp
     val rowSymbolSize = 20.dp
-    val rowPadV get() = if (tvMode) 10.dp else DesignTokens.Touch.SPACE_ROW_PAD_V.dp
+    val rowPadV get() = if (tvMode) 10.dp else SwiftlyTokens.Spacing.rowPadV.dp
     /** Left and right padding of a settings row. */
-    val rowPadH get() = DesignTokens.Touch.SPACE_ROW_PAD_H.dp
+    val rowPadH get() = SwiftlyTokens.Spacing.rowPadH.dp
     /** Pulls the first settings group up under the subpage title (`firstGroupTrim`). */
     val firstGroupTrim = 20.dp
     /**
@@ -325,14 +359,14 @@ object Theme {
      * circle sits on the margin, as on the film and series pages. Trailing buttons of a pushed header (the place sheet's X) mirror it.
      */
     val backInset get() = if (tvMode) 2.dp else edgeSpacing -
-        ((de.paulherter.swiftly.design.SwiftlyTokens.Size.controlHeight - de.paulherter.swiftly.design.SwiftlyTokens.Size.playerGlass) / 2).dp
+        ((SwiftlyTokens.Size.controlHeight - SwiftlyTokens.Size.playerGlass) / 2).dp
     /** Action symbol (heart, bookmark, profile mark) and the gaps in the detail header. */
     val actionSymbol = 22.dp
     val actionGap = 16.dp
     val blockGap = 20.dp
     /** Landscape row tile on Start. */
-    val heroRowWidth = 280.dp
-    val heroRowHeight = 158.dp
+    val heroRowWidth = SwiftlyTokens.Size.landscapeWidth.dp
+    val heroRowHeight = SwiftlyTokens.Size.landscapeHeight.dp
     /** Cast circle. */
     val castSize = 88.dp
     val castWidth = 88.dp
@@ -340,16 +374,11 @@ object Theme {
     val episodeWidth = 148.dp
     val episodeWidthOngoing = 168.dp
     val episodeHeight = 83.dp
-    /** Empty state: disc, symbol and text width. */
-    val emptyDisc = 120.dp
-    val emptySymbol = 52.dp
-    val emptyTextWidth = 300.dp
     /** Highest a sheet's list grows before it scrolls. */
     val sheetListMax = 420.dp
-    val tabIconHeight = 26.dp
 
     /** Height of value pill and choice chip (as minimum height). */
-    val pillsHeight get() = if (tvMode) 30.dp else DesignTokens.Touch.SIZE_CHIP_HEIGHT.dp
+    val pillsHeight get() = if (tvMode) 30.dp else SwiftlyTokens.Size.chipHeight.dp
     /** Hit area of a quiet button. */
     val stillHeight = 44.dp
 
@@ -427,8 +456,11 @@ object Theme {
         DesignTokens.Touch.TEXT_CAPTION_DEFAULT_WEIGHT, DesignTokens.Touch.TEXT_CAPTION_DEFAULT_TRACKING)
     /** 13 Semibold: the chevron at the right of a row (no token of its own). */
     val angle = TextStyle(fontFamily = AppFont, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-    /** Token `caption.small`: detail line: year, role, runtime, subtitle. */
-    val small get() = role(tv(12, FontWeight.Normal), DesignTokens.Touch.TEXT_CAPTION_SMALL_SIZE,
+    /** Token `caption.default`: the quiet second line (a role under a name, a date, a count). Android TV keeps its 12. */
+    val small get() = role(tv(12, FontWeight.Normal), DesignTokens.Touch.TEXT_CAPTION_DEFAULT_SIZE,
+        DesignTokens.Touch.TEXT_CAPTION_DEFAULT_WEIGHT, DesignTokens.Touch.TEXT_CAPTION_DEFAULT_TRACKING)
+    /** Token `caption.small` (iOS `.growing(12)`): the note under a card and the second line of a management or server row. */
+    val footnote get() = role(tv(12, FontWeight.Normal), DesignTokens.Touch.TEXT_CAPTION_SMALL_SIZE,
         DesignTokens.Touch.TEXT_CAPTION_SMALL_WEIGHT, DesignTokens.Touch.TEXT_CAPTION_SMALL_TRACKING)
     /** Token `overline.group`: group title in uppercase. */
     val group get() = role(tv(11, FontWeight.SemiBold, 1.54f), DesignTokens.Touch.TEXT_OVERLINE_GROUP_SIZE,
@@ -441,10 +473,5 @@ object Theme {
     //
     // Control glyphs are as large as the text next to them: 17 in a 20-wide column in a row, 17 in
     // a field, 20 in the nav bar.
-    val symbolText = 17.dp
     val characterColumn = 20.dp
-    val characterBar = 20.dp
-    /** The glyph in an empty state, in a circle of 78. */
-    val characterEmpty = 44.dp
-    val circleEmpty = 78.dp
 }

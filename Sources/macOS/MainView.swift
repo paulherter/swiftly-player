@@ -74,7 +74,7 @@ enum Region: String, Hashable, CaseIterable {
         case .search:     "Suche"
         case .downloads: "Downloads"
         case .watchlist: "Merkliste"
-        case .requests:  "Anfragen"
+        case .requests:  "Anfragen (Bereich)"
         }
     }
 }
@@ -176,7 +176,9 @@ struct MainView: View {
 
             ZStack(alignment: .topLeading) {
                 Theme.reason
-                content
+                // Winter's snow: behind the page's content, a few crystals in front. Only on the root page of a
+                // snowing section, never in the profile or settings (they open as pages of the section).
+                content.snowFall(active: section.snows && navigator.pages(section).isEmpty)
                 // **‹ › stand still.** They used to be part of every page's bar and so slid in
                 // and faded with each page. One pair here, above all pages and outside their
                 // transitions, is one control in one place. Not in the player.

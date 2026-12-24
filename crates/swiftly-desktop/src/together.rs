@@ -9,12 +9,14 @@
 //! [`Hub::view`] and drains [`Hub::take_events`] once per frame. Nothing here blocks the UI thread but short locks.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use swiftly_images::{ImageAddress, ImageKind, ImageMetric, ImageSelection};
 use swiftly_jellyfin::{ForeignCommand, OwnHeaders, RemoteSession};
+use swiftly_model::Item;
 use swiftly_net::{ErrorKind, Url};
 use swiftly_playback::handoff_flow::{SETTLE_STEP_MS, SETTLE_TRIES, TICK_SECONDS};
 use swiftly_playback::takeover::{self, TakeoverEvent};
@@ -27,6 +29,7 @@ use swiftly_vm::{AccountRef, GroupHook, Shared, SharedIntent, SharedPart, Shared
 
 use crate::live::Core;
 use crate::net::AppTransport;
+use crate::player_card::StillSource;
 use crate::together_socket::Link;
 
 /// What the UI thread has to act on.
@@ -72,6 +75,96 @@ pub enum HubEvent {
         /// What to tell the user.
         message: String,
     },
+    /// Another device did not take a pause or a resume.
+    SteerRefused {
+        /// Its session.
+        session: String,
+    },
+}
+
+/// What another device of the account plays (the first of `TakeoverModel.offerings`, with its play state).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Elsewhere {
+    /// The session, for [`Hub::steer`] and [`Hub::picture`].
+    pub session: String,
+    /// The title's id: another one means other pictures.
+    pub item_id: String,
+    /// The series, or the title of a film.
+    pub title: String,
+    /// The device's name.
+    pub device: String,
+    /// Which kind of device it is.
+    pub kind: takeover::DevicesKind,
+    /// It stands.
+    pub paused: bool,
+    /// The position it last reported, in seconds.
+    pub spot: f64,
+    /// The title's length in seconds, 0 when unknown.
+    pub length: f64,
+}
+
+/// A step for the playback of another device.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Steer {
+    /// Pause (`true`) or go on.
+    Pause(bool),
+    /// Go to this second.
+    Seek(f64),
+}
+
+/// A picture of the title another device plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picture {
+    /// The title's own one, small (`imageURL(for:maxHeight: 120)`).
+    Small,
+    /// The upright cover, for an episode the series' (`imageURL(for:maxHeight: 900, portrait: true)`).
+    Cover,
+    /// The wide one for the blurred ground (`playerBackdropURL`).
+    Ground,
+}
+
+/// How often the sessions are asked for while one is on offer (`TakeoverModel.shownTickSeconds`): its pause shows soon.
+const SHOWN_TICK_SECONDS: f64 = 2.0;
+
+fn elsewhere_of(s: &RemoteSession) -> Option<Elsewhere> {
+    let item = s.running.as_ref().filter(|i| !i.id.is_empty())?;
+    let title = item
+        .series_name
+        .clone()
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| item.name.clone());
+    Some(Elsewhere {
+        session: s.id.clone(),
+        item_id: item.id.clone(),
+        title,
+        device: s.device_name.clone().unwrap_or_default(),
+        kind: takeover::RemoteSessionExt::devices_kind(s),
+        paused: s.state.as_ref().and_then(|p| p.halted).unwrap_or(false),
+        spot: s.state.as_ref().map_or(0.0, |p| p.spot()),
+        length: item
+            .runtime_seconds()
+            .filter(|r| r.is_finite() && *r > 0.0)
+            .unwrap_or(0.0),
+    })
+}
+
+fn picture_address(item: &Item, a: &ImageAddress, which: Picture) -> Option<Url> {
+    let cover = |high| ImageSelection::portrait_with_episode_image(item, a, high, false);
+    match which {
+        Picture::Small => {
+            let mark = item.image_tags.as_ref()?.get("Primary")?;
+            a.construct(
+                &item.id,
+                ImageKind::Poster,
+                Some(mark),
+                ImageMetric::AtMostHigh(120),
+            )
+        }
+        Picture::Cover => cover(900),
+        Picture::Ground => ImageSelection::landscape(item, a, 1000)
+            .map(|l| l.url)
+            .or_else(|| cover(600)),
+    }
 }
 
 /// One device a title can be sent to.
@@ -81,6 +174,8 @@ pub struct Target {
     pub device_id: String,
     /// What the menu calls it.
     pub name: String,
+    /// Which kind of device it is (the hand-over menu's icon).
+    pub kind: takeover::DevicesKind,
 }
 
 /// The line at the top of the player ("A ist dabei").
@@ -155,6 +250,8 @@ enum Job {
         device_id: String,
         position: Option<f64>,
     },
+    /// Pause, go on or seek on the session with this id.
+    Steer(String, Steer),
     /// Ask for the sessions once now.
     Poll,
     Stop,
@@ -185,6 +282,8 @@ struct Inner {
     jobs: Sender<Job>,
     events: Mutex<VecDeque<HubEvent>>,
     targets: Mutex<Vec<RemoteSession>>,
+    /// How many session lists the server has answered.
+    answers: AtomicU64,
     report_gate: Arc<Mutex<takeover::ReportGate>>,
     error: Mutex<Option<(u64, String)>>,
     seen_errors: Mutex<u64>,
@@ -244,6 +343,7 @@ impl Hub {
             jobs,
             events: Mutex::new(VecDeque::new()),
             targets: Mutex::new(Vec::new()),
+            answers: AtomicU64::new(0),
             report_gate: takeover::shared_gate(&format!(
                 "{}|{}",
                 account.user_id, account.device_id
@@ -316,6 +416,45 @@ impl Hub {
         lock(&self.inner.vm).takeover()
     }
 
+    /// What plays on the other devices and can be taken over, the most recent first.
+    pub fn elsewhere(&self) -> Vec<Elsewhere> {
+        let vm = lock(&self.inner.vm);
+        let (TakeoverPart::Badge { rows } | TakeoverPart::Choosing { rows }) = vm.takeover().1
+        else {
+            return Vec::new();
+        };
+        rows.iter()
+            .filter_map(|r| elsewhere_of(&vm.takeover_session(&r.id)?))
+            .collect()
+    }
+
+    /// Grows with every session list the server answered. A question without an answer empties [`Hub::elsewhere`] too, but
+    /// only a new answer says that a playback has ended.
+    pub fn answers(&self) -> u64 {
+        self.inner.answers.load(Ordering::SeqCst)
+    }
+
+    /// Pauses, resumes or moves the playback of another device. A refused pause arrives as [`HubEvent::SteerRefused`].
+    pub fn steer(&self, session: &str, step: Steer) {
+        let _ = self.inner.jobs.send(Job::Steer(session.to_owned(), step));
+    }
+
+    /// Where a picture of the title of `session` comes from; `None` when it has none.
+    pub fn picture(&self, session: &str, which: Picture) -> Option<StillSource> {
+        let item = lock(&self.inner.vm).takeover_session(session)?.running?;
+        let client = self.inner.core.client_for(&self.inner.account).ok()?;
+        let addresses = ImageAddress::new(
+            client.base_url().clone(),
+            Some(self.inner.account.token.clone()),
+            client.server_kind(),
+        );
+        let url = picture_address(&item, &addresses, which)?;
+        let handle = self.inner.core.handle();
+        Some(Arc::new(move || {
+            handle.block_on(client.get_bytes(url.clone()))
+        }))
+    }
+
     /// The devices a title can go to as (device id, name), and nothing else of the view: a menu asks for them every frame.
     pub fn play_targets(&self) -> Vec<(String, String)> {
         lock(&self.inner.targets)
@@ -366,6 +505,7 @@ impl Hub {
                 Some(Target {
                     device_id,
                     name: takeover::target_name(s),
+                    kind: takeover::RemoteSessionExt::devices_kind(s),
                 })
             })
             .collect();
@@ -530,6 +670,16 @@ impl Hub {
         }
     }
 
+    /// Continues the playback of this session here, with one or several on offer (`TakeoverModel.continueHere`).
+    pub fn takeover_here(&self, session_id: &str) {
+        if !self.elsewhere().iter().any(|e| e.session == session_id) {
+            return;
+        }
+        // The only session is taken by the tap alone; of several the second step picks this one.
+        self.takeover_event(TakeoverEvent::Tapped);
+        self.takeover_pick(session_id);
+    }
+
     /// Scrim, "Abbrechen" or the failure message was dismissed.
     pub fn takeover_cancel(&self) {
         self.takeover_event(TakeoverEvent::Cancelled);
@@ -673,9 +823,10 @@ impl Inner {
                     device_id,
                     position,
                 }) => self.play_on(&item_id, &device_id, position),
+                Ok(Job::Steer(session, step)) => self.steer(session, step),
                 Ok(Job::Poll) => {
                     self.poll_sessions();
-                    next_poll = Instant::now() + Duration::from_secs_f64(TICK_SECONDS);
+                    next_poll = Instant::now() + self.poll_pause();
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -683,10 +834,10 @@ impl Inner {
                 return;
             }
             if Instant::now() >= next_poll {
-                if !self.player_open.load(Ordering::SeqCst) {
-                    self.poll_sessions();
-                }
-                next_poll = Instant::now() + Duration::from_secs_f64(TICK_SECONDS);
+                // Also while a player is open: the devices of "Übergeben an …" must follow a TV that appears
+                // during the film (what is offered for a takeover stays quiet, see `poll_sessions`).
+                self.poll_sessions();
+                next_poll = Instant::now() + self.poll_pause();
             }
         }
     }
@@ -918,13 +1069,48 @@ impl Inner {
         }
     }
 
+    /// The wait until the sessions are asked for again: short while the mini player shows one of them.
+    fn poll_pause(&self) -> Duration {
+        let shown = !self.player_open.load(Ordering::SeqCst)
+            && matches!(lock(&self.vm).takeover().1, TakeoverPart::Badge { .. });
+        Duration::from_secs_f64(if shown {
+            SHOWN_TICK_SECONDS
+        } else {
+            TICK_SECONDS
+        })
+    }
+
+    fn steer(&self, session: String, step: Steer) {
+        let sent = self.core.client_for(&self.account).and_then(|c| {
+            futures_executor::block_on(async {
+                match step {
+                    Steer::Pause(true) => c.foreign_command(ForeignCommand::Halt, &session).await,
+                    Steer::Pause(false) => {
+                        c.foreign_command(ForeignCommand::Proceed, &session).await
+                    }
+                    Steer::Seek(to) => c.foreign_seek(&session, to).await,
+                }
+            })
+        });
+        if let Err(e) = sent {
+            self.note(format!("steer: {e:?}"));
+            if matches!(step, Steer::Pause(_)) {
+                self.push(HubEvent::SteerRefused { session });
+            }
+        }
+    }
+
     fn poll_sessions(&self) {
         let Ok(c) = self.core.client_for(&self.account) else {
             return;
         };
+        // A takeover is not offered while a player is open here; the device list below still follows the server.
+        let offers = !self.player_open.load(Ordering::SeqCst);
         let Ok(all) = futures_executor::block_on(c.remote_sessions()) else {
             // An unanswered question offers nothing (the Mac clears its offering on a failed ask as well).
-            lock(&self.vm).sessions_polled(&[], now());
+            if offers {
+                lock(&self.vm).sessions_polled(&[], now());
+            }
             return;
         };
         let missing = takeover::must_report(&all, &self.account.device_id);
@@ -934,7 +1120,10 @@ impl Inner {
         let t = now();
         *lock(&self.targets) =
             takeover::play_targets(&all, &self.account.device_id, &self.account.user_id, t);
-        lock(&self.vm).sessions_polled(&all, t);
+        if offers {
+            lock(&self.vm).sessions_polled(&all, t);
+            self.answers.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     fn text(&self, e: &ErrorKind) -> String {
@@ -976,7 +1165,7 @@ impl Inner {
         match planned.0.recv_timeout(Duration::from_secs(30)) {
             Ok(Ok(_)) => {}
             Ok(Err(e)) => {
-                return failed(if e.starts_with(swiftly_l10n::tr("Der Server")) {
+                return failed(if about_the_server(&e) {
                     e
                 } else {
                     swiftly_l10n::tr("Der Titel lässt sich hier gerade nicht abspielen.").to_owned()
@@ -1120,6 +1309,96 @@ impl Inner {
             });
         if let Err(message) = result {
             *lock(&self.error) = Some((now() as u64, message));
+        }
+    }
+}
+
+/// Whether a failed start's sentence (already in the app's language) is about the server: those are shown as they are, any
+/// other gets the general line. Asked by the catalogue key: a translation need not begin with the word for "the server".
+fn about_the_server(sentence: &str) -> bool {
+    swiftly_l10n::Catalog::builtin()
+        .entries()
+        .iter()
+        .filter(|e| e.key.starts_with("Der Server ")) // l10n:keep (catalogue keys)
+        .any(|e| {
+            let said = swiftly_l10n::t(e.key);
+            match said.split_once('%') {
+                Some((head, _)) => !head.is_empty() && sentence.starts_with(head),
+                None => said == sentence,
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(v: serde_json::Value) -> RemoteSession {
+        serde_json::from_value(v).expect("session")
+    }
+
+    #[test]
+    fn a_session_tells_its_title_its_state_and_its_place() {
+        let e = elsewhere_of(&session(serde_json::json!({
+            "Id": "s1", "DeviceName": "Wohnzimmer",
+            "NowPlayingItem": {"Id": "e1", "Name": "Hello", "Type": "Episode", "SeriesName": "Severance",
+                "RunTimeTicks": 30_000_000_000_i64},
+            "PlayState": {"IsPaused": true, "PositionTicks": 905_000_000}
+        })))
+        .expect("plays");
+        assert_eq!(
+            (e.title.as_str(), e.device.as_str()),
+            ("Severance", "Wohnzimmer")
+        );
+        assert_eq!((e.paused, e.spot, e.length), (true, 90.5, 3000.0));
+        assert!(elsewhere_of(&session(serde_json::json!({"Id": "s2"}))).is_none());
+    }
+
+    #[test]
+    fn the_small_picture_is_the_episodes_and_the_cover_the_series() {
+        let s = session(serde_json::json!({
+            "Id": "s1",
+            "NowPlayingItem": {"Id": "e1", "Name": "Hello", "Type": "Episode", "SeriesId": "show",
+                "SeriesPrimaryImageTag": "b", "ImageTags": {"Primary": "a"}}
+        }));
+        let item = s.running.expect("item");
+        let a = ImageAddress::new(
+            Url::parse("http://127.0.0.1:8096").expect("url"),
+            None,
+            swiftly_jellyfin::ServerKind::Jellyfin,
+        );
+        let path = |which| picture_address(&item, &a, which).map(|u| u.path().to_owned());
+        assert_eq!(
+            path(Picture::Small).as_deref(),
+            Some("/Items/e1/Images/Primary")
+        );
+        assert_eq!(
+            path(Picture::Cover).as_deref(),
+            Some("/Items/show/Images/Primary")
+        );
+    }
+
+    #[test]
+    fn a_reason_about_the_server_is_kept_in_every_language() {
+        for language in ["de", "en", "ru"] {
+            swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse(language)));
+            let kept = [
+                "Der Server hat keine Datei zu diesem Titel.",
+                "Der Server antwortet nicht. Läuft er noch, oder hängt das WLAN?",
+                "Der Server hat Quick Connect abgeschaltet.",
+            ]
+            .map(|key| about_the_server(&swiftly_l10n::t(key)));
+            let counted = about_the_server(&swiftly_l10n::t_args(
+                "Der Server hat mit %lld geantwortet.",
+                &[500_i64.into()],
+            ));
+            let other = about_the_server(&swiftly_l10n::t("Das hat nicht geklappt."));
+            swiftly_l10n::set_thread_locale(None);
+            assert_eq!(
+                (kept, counted, other),
+                ([true; 3], true, false),
+                "{language}"
+            );
         }
     }
 }

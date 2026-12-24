@@ -22,17 +22,19 @@
 //!   are the list's ordered, hidden-free, group-filtered channels, never the server's page order.
 //!   The group, favourites-first and the search live in the list; the guide only forwards them.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use crate::bell::{Bell, Changed};
 use crate::channels_vm::{ChannelList, ChannelsIntent, ListView};
 use crate::host::{Host, Sleeper};
+use futures_util::future::{Either, select};
 use swiftly_cache::{EpgCache, EpgTicket, PutOutcome, Scope};
 use swiftly_l10n::{Arg, Translator};
 use swiftly_livetv::CellKind;
 use swiftly_livetv::guide_state::{GuideEffect, GuideEvent, GuideState, STALE_AFTER_MS, reduce};
-use swiftly_livetv::provider::{PAGE_SIZE, Page};
+use swiftly_livetv::provider::PAGE_SIZE;
 use swiftly_livetv::time::{DAY_MS, MINUTE_MS, day_start_in, next_day_start_in};
 use swiftly_livetv::window::RulerTick;
 use swiftly_livetv::{
@@ -44,12 +46,17 @@ use swiftly_livetv::{
 pub const PAGE_ROWS: u32 = PAGE_SIZE;
 /// Rows fetched beyond the shown rows on each side.
 pub const PAGE_OVERLAP: u32 = 37;
-/// Seconds between two ticks of the now line.
-const TICK_SECONDS: f64 = 60.0;
+/// How far the shown rows may move before the guide looks for pages again. Less than
+/// [`PAGE_OVERLAP`], so the rows in view are always inside what was asked for.
+const SCROLL_SLACK: u32 = 18;
+/// Seconds until the clock shows its next minute: what the live clock sleeps between two ticks. A fixed minute
+/// counted from the opening left the shown time up to a minute behind. The margin puts the wake inside the new minute.
+pub(crate) fn seconds_to_next_minute(now: UtcMs) -> f64 {
+    const MARGIN_MS: i64 = 20;
+    (60_000 - now.rem_euclid(60_000) + MARGIN_MS) as f64 / 1000.0
+}
 /// Channels per cache write of a fetched answer.
 const WRITE_STEP_CHANNELS: usize = 4;
-/// Most channel pages a refresh walks (a guard against a server that never says it is done).
-const MAX_CHANNEL_PAGES: u32 = 200;
 /// Most days the day picker lists.
 const MAX_DAYS: usize = 31;
 
@@ -108,7 +115,7 @@ pub fn pages_for(first_row: u32, count: u32, total: u32) -> Vec<u32> {
 pub enum GuideIntent {
     /// The guide screen opens: paint from the cache, fetch what is missing or old.
     Open,
-    /// The screen is on (or off) the screen; the 60 s tick only runs while it is.
+    /// The screen is on (or off) the screen; the minute tick only runs while it is.
     Visible(bool),
     /// Fetch again (also the retry after a failure or the way back from offline).
     Refresh,
@@ -125,7 +132,8 @@ pub enum GuideIntent {
     JumpToNow,
     /// The shortest program the shell can draw as a cell, in minutes (G-3).
     SetMinCellMinutes(u32),
-    /// The row the focus rests on now (the shell sends it when the focus moves).
+    /// The row the focus rests on now (the shell sends it when the focus moves). Counts as a shown
+    /// row: its programs are fetched like after [`Self::ScrollTo`].
     Focused(u32),
     /// The channel that is playing, if any; the reopened guide starts on its row.
     Playing(Option<ChannelId>),
@@ -318,10 +326,14 @@ struct Live {
     focused_row: u32,
     /// Empty channel lists in a row while the cache held channels.
     empty_channel_answers: u32,
+    /// The newest full load got its channel list: only programs can still be missing.
+    list_answered: bool,
     /// The channel that is playing.
     playing: Option<ChannelId>,
     /// The instant the focus keeps while it moves up and down.
     focus_time: Option<UtcMs>,
+    /// The person moved the focus since the guide opened: it keeps its time instead of following the clock.
+    focus_moved: bool,
     /// Hand-offs for the live session, each taken once.
     out: Vec<GuideOut>,
     /// The ids the shown rows had when the paging record was last reset.
@@ -374,7 +386,7 @@ fn pending(state: &GuideState) -> bool {
 
 impl<P: LiveTvProvider + 'static> GuideVm<P> {
     /// A guide for one account (`scope`) over `provider`, stored in `cache`. The time zone comes
-    /// from `host.zone`, the time from `host.clock`; `sleeper` drives the 60 s tick.
+    /// from `host.zone`, the time from `host.clock`; `sleeper` drives the minute tick.
     pub fn new(
         provider: Arc<P>,
         host: Host,
@@ -398,9 +410,11 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
             first_row: 0,
             focused_row: 0,
             empty_channel_answers: 0,
+            list_answered: false,
             playing: None,
             order: Vec::new(),
             focus_time: None,
+            focus_moved: false,
             out: Vec::new(),
             count: 1,
             min_cell_minutes: 0,
@@ -484,14 +498,14 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
     }
 
     /// The text of the now tag on the ruler: the local clock as `14:32` (host zone, 24 hours, the
-    /// same on every locale like the ruler labels). Moves with the 60 s tick.
+    /// same on every locale like the ruler labels). Moves with the minute tick.
     #[must_use]
     pub fn now_label(&self) -> String {
         local_clock(&self.inner.host, self.inner.now())
     }
 
     /// "Aktualisiert vor 2 Min." while the guide is stale (or offline with a stored copy) and its fetch time is known,
-    /// else `None`. Reads the host clock, so it moves with the 60 s tick like [`Self::now_label`].
+    /// else `None`. Reads the host clock, so it moves with the minute tick like [`Self::now_label`].
     #[must_use]
     pub fn updated_text(&self) -> Option<String> {
         let tr = Translator::new(self.inner.host.locale.clone());
@@ -538,11 +552,47 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
     pub fn initial_focus(&self) -> Focus {
         let row = self.initial_focus_row();
         let now = self.inner.now();
-        self.inner.live().focus_time = Some(now);
+        {
+            let mut live = self.inner.live();
+            live.focus_time = Some(now);
+            live.focus_moved = false;
+        }
         Focus {
             row,
             cell: self.cell_at(row, now).unwrap_or(0),
         }
+    }
+
+    /// The focus after the rows changed. A cell index only holds for the cells it was taken from: a row has one
+    /// placeholder cell until its programs arrive, and index 0 is then a program that ended long ago. Until the person
+    /// moves, the focus follows what airs now; after that it keeps the time it stands on. A time outside the window
+    /// (another day was chosen) leaves `shown` as it is.
+    #[must_use]
+    pub fn refocus(&self, shown: Focus) -> Focus {
+        let now = self.inner.now();
+        let time = {
+            let mut live = self.inner.live();
+            if !live.focus_moved {
+                live.focus_time = Some(now);
+            }
+            live.focus_time
+                .filter(|t| live.window.origin <= *t && *t < live.window.end)
+        };
+        time.and_then(|t| self.cell_at(shown.row, t))
+            .map_or(shown, |cell| Focus {
+                row: shown.row,
+                cell,
+            })
+    }
+
+    /// The person's focus goes to what `row` shows at `t` (the page turned, a search hit, "now" on a channel).
+    /// `None` when the row has no cells.
+    pub fn focus_at(&self, row: u32, t: UtcMs) -> Option<Focus> {
+        let cell = self.cell_at(row, t)?;
+        let mut live = self.inner.live();
+        live.focus_time = Some(t);
+        live.focus_moved = true;
+        Some(Focus { row, cell })
     }
 
     /// The cell a step from (`row`, `cell`) lands on. Up and down keep the time position (the
@@ -575,6 +625,7 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
                         .or_else(|| current.map(|c| c.start.max(live.window.origin)))
                         .unwrap_or(live.window.now);
                     live.focus_time = Some(t);
+                    live.focus_moved = true;
                     t
                 };
                 Neighbour::Cell(Focus {
@@ -594,6 +645,7 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
                         .cells
                         .get(next as usize)
                         .map(|c| c.start.max(live.window.origin));
+                    live.focus_moved = true;
                     return Neighbour::Cell(Focus { row, cell: next });
                 }
                 self.page_window(row, dir == Dir::Right)
@@ -632,6 +684,30 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
             chip.label,
             local_days,
         )
+    }
+
+    /// When the program of `cell` really ends: a cell is cut at the end of the window, its program may run on.
+    #[must_use]
+    pub fn program_end(&self, channel: &ChannelId, cell: &swiftly_livetv::GuideCell) -> UtcMs {
+        let CellKind::Program(id) = &cell.kind else {
+            return cell.end;
+        };
+        if !cell.clipped_end {
+            return cell.end;
+        }
+        let held = self.inner.live().unstored.get(channel).cloned();
+        self.inner
+            .cache
+            .programs(
+                &self.inner.scope,
+                std::slice::from_ref(channel),
+                cell.start,
+                cell.end,
+            )
+            .into_iter()
+            .chain(held.unwrap_or_default())
+            .find(|p| p.id == *id)
+            .map_or(cell.end, |p| p.end)
     }
 
     /// The cell `row`/`cell` as text: title, episode, time left or start, genre. `None` for a gap
@@ -886,9 +962,7 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
                 GuideIntent::Visible(on) => Inner::visible(inner, &mut live, on),
                 GuideIntent::Refresh => inner.refresh(&mut live),
                 GuideIntent::ScrollTo { first_row, count } => {
-                    live.first_row = first_row;
-                    live.count = count;
-                    inner.pages_job(&mut live)
+                    inner.show_rows(&mut live, first_row, count)
                 }
                 GuideIntent::Day(day) => {
                     let w = GuideWindow::for_day(day, now_ms(&inner.host), &*inner.host.zone);
@@ -900,7 +974,8 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
                 }
                 GuideIntent::Focused(row) => {
                     live.focused_row = row;
-                    None
+                    // A grid that only reports its focus shows that row: its programs are needed.
+                    inner.show_rows(&mut live, row, 1)
                 }
                 GuideIntent::Playing(id) => {
                     live.playing = id;
@@ -977,8 +1052,17 @@ impl<P: LiveTvProvider + 'static> Inner<P> {
     /// Remembers the rows the paging record belongs to; when the rows changed (a group chip, a
     /// hidden channel) the record is void: a new generation starts and the shown pages are asked.
     fn sync_order(&self, live: &mut Live) -> Option<Job> {
-        if self.list().is_none() || !live.opened {
+        let list = self.list()?;
+        if !live.opened {
             return None;
+        }
+        // A guide that opened from a fresh cache asks for no channels of its own: when the list has got newer ones from the
+        // server they are the guide's too, or the grid keeps the few of the last start. A running load brings its own.
+        if !pending(&live.state) && !live.channels.is_empty() {
+            let known: HashSet<&ChannelId> = live.channels.iter().map(|c| &c.id).collect();
+            if list.zap_order().iter().any(|id| !known.contains(id)) {
+                live.channels = Arc::new(list.snapshot().lineup().to_vec());
+            }
         }
         let ids: Vec<ChannelId> = self
             .row_channels(live)
@@ -1064,7 +1148,16 @@ impl<P: LiveTvProvider + 'static> Inner<P> {
 
     fn open(&self, live: &mut Live) -> Option<Job> {
         if live.opened {
-            return None;
+            // Opened again after a failed load: ask again, as the channel list does. Without this a guide
+            // whose first load failed (server asleep, network not up yet) stayed empty until a restart.
+            return if matches!(
+                live.state,
+                GuideState::Stale { .. } | GuideState::Offline { .. }
+            ) {
+                self.refresh(live)
+            } else {
+                None
+            };
         }
         live.opened = true;
         let now = self.now();
@@ -1145,7 +1238,13 @@ impl<P: LiveTvProvider + 'static> Inner<P> {
         let sleeper = Arc::clone(&self.sleeper);
         self.host.spawner.spawn(Box::pin(async move {
             loop {
-                sleeper.sleep(TICK_SECONDS).await;
+                let Some(wait) = weak
+                    .upgrade()
+                    .map(|inner| seconds_to_next_minute(inner.now()))
+                else {
+                    return;
+                };
+                sleeper.sleep(wait).await;
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
@@ -1182,6 +1281,15 @@ impl<P: LiveTvProvider + 'static> Inner<P> {
             self.refresh_days(live, now);
         }
         self.publish(live, &[W, R]);
+        // Nothing was ever loaded: a failed first load is tried again while the guide is on screen.
+        if live.channels.is_empty()
+            && matches!(
+                live.state,
+                GuideState::Stale { .. } | GuideState::Offline { .. }
+            )
+        {
+            return self.refresh(live);
+        }
         let mut fetch = !self.apply(live, GuideEvent::Tick(now)).is_empty();
         if let GuideState::Cached {
             refreshing: false,
@@ -1286,6 +1394,22 @@ impl<P: LiveTvProvider + 'static> Inner<P> {
         need
     }
 
+    /// The shell shows `count` rows from `first_row`. A step that stays within [`SCROLL_SLACK`] of the
+    /// rows last looked at changes nothing: their pages were asked for with the overlap around them
+    /// (and after a failure the next tick asks again, not every step).
+    fn show_rows(&self, live: &mut Live, first_row: u32, count: u32) -> Option<Job> {
+        let end = first_row.saturating_add(count.max(1));
+        let known_end = live.first_row.saturating_add(live.count.max(1));
+        if first_row.saturating_add(SCROLL_SLACK) >= live.first_row
+            && end <= known_end.saturating_add(SCROLL_SLACK)
+        {
+            return None;
+        }
+        live.first_row = first_row;
+        live.count = count;
+        self.pages_job(live)
+    }
+
     /// Pages for the shown rows, while no refresh is in front and the network is reachable.
     fn pages_job(&self, live: &mut Live) -> Option<Job> {
         if !live.opened
@@ -1328,15 +1452,35 @@ impl<P: LiveTvProvider + 'static> Inner<P> {
                         ticket,
                         window,
                         pages,
-                    } => {
-                        if let Err(f) = task.fetch_pages(&ticket, window, &pages).await {
-                            task.fail(&ticket, f);
-                        }
-                    }
+                    } => match task.fetch_pages(&ticket, window, &pages).await {
+                        Ok(()) => task.caught_up(&ticket),
+                        Err(f) => task.fail(&ticket, f),
+                    },
                 }
             }),
             move || lost.fail(&ticket, GuideFailure::Server),
         );
+    }
+
+    /// The programs a failed load left out came with a later try (F-249): with the list of that load and every shown
+    /// page there, the guide is no longer stale.
+    fn caught_up(&self, ticket: &EpgTicket) {
+        if !self.current(ticket) {
+            return;
+        }
+        let mut live = self.live();
+        let total = u32::try_from(self.row_channels(&live).len()).unwrap_or(u32::MAX);
+        if !matches!(live.state, GuideState::Stale { .. })
+            || !live.list_answered
+            || total == 0
+            || !pages_for(live.first_row, live.count, total)
+                .iter()
+                .all(|p| live.loaded.contains(p))
+        {
+            return;
+        }
+        let at = self.now();
+        self.apply(&mut live, GuideEvent::CaughtUp { at });
     }
 
     async fn run_full(&self, ticket: &EpgTicket) {
@@ -1348,14 +1492,25 @@ impl<P: LiveTvProvider + 'static> Inner<P> {
 
     /// Availability, the whole channel list, then the pages of the shown rows.
     async fn full(&self, ticket: &EpgTicket) -> Result<(), GuideFailure> {
-        let availability = self.provider.availability().await?;
+        self.live().list_answered = false;
+        // Both at once: on a slow server the list would start seconds late, and miss the one the channel rows are
+        // already fetching. The answer of the availability still goes first.
+        let availability = pin!(self.provider.availability());
+        let list = pin!(self.provider.all_channels());
+        let (availability, list) = match select(availability, list).await {
+            Either::Left((availability, list)) => (availability?, Either::Left(list)),
+            Either::Right((list, availability)) => (availability.await?, Either::Right(list)),
+        };
         if !self.current(ticket) {
             return Ok(());
         }
         if !availability.enabled {
             return Err(GuideFailure::NoLiveTv);
         }
-        let list = self.all_channels().await?;
+        let list = match list {
+            Either::Left(coming) => coming.await?,
+            Either::Right(list) => list?,
+        };
         // The cache is written without the guide's lock: a getter must never wait for a write.
         let had_channels = {
             let live = self.live();
@@ -1418,6 +1573,7 @@ impl<P: LiveTvProvider + 'static> Inner<P> {
             let now = self.now();
             self.refresh_days(&mut live, now);
             live.channels = Arc::new(channels);
+            live.list_answered = true;
             live.order = self
                 .row_channels(&live)
                 .iter()
@@ -1443,26 +1599,6 @@ impl<P: LiveTvProvider + 'static> Inner<P> {
             (self.claim(&mut live, false), live.window)
         };
         self.fetch_pages(ticket, window, &pages).await
-    }
-
-    async fn all_channels(&self) -> Result<Vec<Channel>, GuideFailure> {
-        let mut out = Vec::new();
-        let mut start = 0u32;
-        for _ in 0..MAX_CHANNEL_PAGES {
-            let page = self.provider.channels(Page::from(start)).await?;
-            let got = u32::try_from(page.channels.len()).unwrap_or(u32::MAX);
-            out.extend(page.channels);
-            start = start.saturating_add(got);
-            let done = got == 0
-                || match page.total {
-                    Some(total) => start >= total,
-                    None => got < PAGE_SIZE,
-                };
-            if done {
-                break;
-            }
-        }
-        Ok(out)
     }
 
     /// Fetches `pages` (a lineup-wide server: everything in one call) and stores them. Stops

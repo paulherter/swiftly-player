@@ -30,7 +30,7 @@ struct SeerrSettingsView: View {
             VStack(alignment: .leading, spacing: 0) {
                 SubpageHeader(title: "Seerr", back: back)
 
-                Text("Jellyseerr oder Overseerr. Dann zeigt die Suche auch Titel, die noch nicht auf deinem Server sind, und du kannst sie anfragen.")
+                Text("Mit Seerr zeigt die Suche auch Titel, die noch nicht auf deinem Server sind, und du kannst sie anfragen.")
                     .font(Theme.body)
                     .foregroundStyle(Theme.fontQuiet)
                     .fixedSize(horizontal: false, vertical: true)

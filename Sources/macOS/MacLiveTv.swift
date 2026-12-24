@@ -545,8 +545,9 @@ struct MacLiveGuide: View {
         case .gap: return String(localized: "Keine Daten")
         case .block: return cell.startText
         case .program:
-            if cell.airing { return model.rows.indices.contains(row) ? model.row(of: model.rows[row].channelId)?.remainingText : nil }
-            return cell.startText
+            // The time left only from a row that shows this very programme (`LiveGuideCell.remainingText(from:)`).
+            let channel = model.rows.indices.contains(row) ? model.row(of: model.rows[row].channelId) : nil
+            return cell.remainingText(from: channel) ?? cell.startText
         }
     }
 

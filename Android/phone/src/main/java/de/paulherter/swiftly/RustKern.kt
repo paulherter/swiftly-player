@@ -5,9 +5,10 @@ import android.content.Context
 import de.paulherter.swiftly.shared.Texts
 import de.paulherter.swiftly.rustcore.AccountRef
 import de.paulherter.swiftly.rustcore.Core
-import de.paulherter.swiftly.rustcore.LegacyHomeOptions
 import de.paulherter.swiftly.rustcore.LegacyLibraryPageRequest
+import de.paulherter.swiftly.rustcore.LegacyFileTracks
 import de.paulherter.swiftly.rustcore.LegacyTechCounters
+import de.paulherter.swiftly.rustcore.LegacyTickReading
 import de.paulherter.swiftly.rustcore.LegacyTracksSelect
 import de.paulherter.swiftly.rustcore.CoreException
 import de.paulherter.swiftly.rustcore.FilterPick
@@ -25,7 +26,12 @@ import de.paulherter.swiftly.rustcore.legacyItemImage
 import de.paulherter.swiftly.rustcore.legacyUserImage
 import de.paulherter.swiftly.rustcore.LegacyPlexSignIn
 import de.paulherter.swiftly.rustcore.NetHeader
+import de.paulherter.swiftly.rustcore.ProfileSyncRan
+import de.paulherter.swiftly.rustcore.ProfileSyncRound
+import de.paulherter.swiftly.rustcore.ProfileSyncSeerr
 import de.paulherter.swiftly.rustcore.ServerKind
+import de.paulherter.swiftly.rustcore.SettingsStore
+import de.paulherter.swiftly.rustcore.SignedInServer
 import de.paulherter.swiftly.rustcore.host.AndroidDatagramHost
 import de.paulherter.swiftly.rustcore.host.AndroidHttpClient
 import de.paulherter.swiftly.rustcore.host.AndroidKeyValueStore
@@ -34,13 +40,14 @@ import de.paulherter.swiftly.rustcore.host.AndroidPlatform
 import de.paulherter.swiftly.rustcore.host.AndroidSecretStore
 import de.paulherter.swiftly.rustcore.host.DownloadIndexStore
 import de.paulherter.swiftly.rustcore.host.GcmSealer
-import de.paulherter.swiftly.rustcore.host.SettingsSyncAdapter
 import de.paulherter.swiftly.rustcore.host.SharedStringPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.future.future
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.CompletableFuture
@@ -60,7 +67,7 @@ class RustKern(private val app: SwiftlyApplication) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private class Rust(
-        val core: Core, val account: AccountRef, val library: LegacyLibrary, val detail: LegacyDetail, val sync: SettingsSyncAdapter,
+        val core: Core, val account: AccountRef, val library: LegacyLibrary, val detail: LegacyDetail,
         val playback: LegacyPlayback,
     ) {
         /** "Continue here" / "play on" server calls of this account. */
@@ -73,6 +80,8 @@ class RustKern(private val app: SwiftlyApplication) {
     @Volatile private var userName = ""
     @Volatile private var sessionJson: String? = null
     @Volatile private var plex = false
+    /** The Plex server's own name ("Wohnzimmer") as the sign-in stored it: a Plex server does not say it when it is asked for its version. */
+    @Volatile private var plexServerName = ""
     @Volatile private var rust: Rust? = null
     @Volatile private var core: Core? = null
     private val barrier = Any()
@@ -93,6 +102,17 @@ class RustKern(private val app: SwiftlyApplication) {
     @Volatile private var current: Plays? = null
     @Volatile private var plexPlay: Pair<AccountRef, LegacyPlayback>? = null
 
+    /** The account of a stored session, as the core's calls name it. */
+    private fun accountOf(o: JSONObject) = AccountRef(
+        o.optString("serverURL"), o.optString("userID"), o.optString("accessToken"),
+        when (o.optString("kind", "jellyfin")) { "emby" -> ServerKind.EMBY; "plex" -> ServerKind.PLEX; else -> ServerKind.JELLYFIN },
+        app.store.devicesIdentifier(),
+        // Plex only: what the core needs to ask plex.tv for the server's addresses again.
+        o.optJSONObject("plex")?.optString("machineIdentifier")?.takeIf { it.isNotEmpty() },
+        o.optJSONObject("plex")?.optString("accountToken")?.takeIf { it.isNotEmpty() },
+        o.optJSONObject("plex")?.optBoolean("isLocal"),
+    )
+
     /** Called whenever `Kern.sessionSet` is: the account the moved calls answer for. */
     fun sessionSet(json: String) {
         runCatching { login().sessionSet(json) }
@@ -107,14 +127,13 @@ class RustKern(private val app: SwiftlyApplication) {
             userName = o.optString("userName")
             val kind = o.optString("kind", "jellyfin")
             plex = kind == "plex"
-            session = AccountRef(
-                o.optString("serverURL"), o.optString("userID"), o.optString("accessToken"),
-                when (kind) { "emby" -> ServerKind.EMBY; "plex" -> ServerKind.PLEX; else -> ServerKind.JELLYFIN },
-                app.store.devicesIdentifier(),
-                // Plex only: what the core needs to ask plex.tv for the server's addresses again.
-                o.optJSONObject("plex")?.optString("machineIdentifier")?.takeIf { it.isNotEmpty() },
-                o.optJSONObject("plex")?.optString("accountToken")?.takeIf { it.isNotEmpty() },
-            )
+            plexServerName = o.optJSONObject("plex")?.optString("serverName").orEmpty()
+            session = accountOf(o)
+            // A stored Plex address on http outside the home network: the server may have https by now, so it is chosen anew at
+            // the start (as `PlexClient.leavePublicHTTP` on Apple). Nothing found, or no plex.tv: it stays.
+            val stored = session
+            if (plex && stored != null && stored.baseUrl.startsWith("http://", ignoreCase = true) && o.optJSONObject("plex")?.optBoolean("isLocal") != true)
+                scope.launch { plexHeal(stored) }
         }
     }
 
@@ -131,8 +150,11 @@ class RustKern(private val app: SwiftlyApplication) {
     /** `Kern.can`: whether the current server can do this (`ServerCapability` raw value). */
     fun can(capability: String): Boolean = core().legacyCan(session?.serverKind ?: ServerKind.JELLYFIN, capability)
 
+    /** Whether the "Anfragen" area exists for this account ([requestsOffered]). */
+    fun requestsOffered(): Boolean = requestsOffered(core(), session)
+
     /** `Kern.serverName`. */
-    fun serverName(): CompletableFuture<String> = scope.future { try { core().legacyServerName(session ?: noCore("serverName")) } catch (e: Throwable) { throw unwrap<Unit>(e) } }
+    fun serverName(): CompletableFuture<String> = scope.future { try { core().legacyServerName(session ?: noCore("serverName")).ifEmpty { if (plex) plexServerName else "" } } catch (e: Throwable) { throw unwrap<Unit>(e) } }
 
     /** `Kern.accountDefaults`: `nextAutomatic|downloadRight|convertAllowed|qualitySelectable`, `|||1` without an answer. */
     fun accountDefaults(): CompletableFuture<String> = scope.future {
@@ -179,6 +201,10 @@ class RustKern(private val app: SwiftlyApplication) {
             }),
         ).also {
             it.setLanguageNames(AndroidLanguageNames())
+            // On a TV the genres are always their own rows (the core ignores the chip setting there and hides its row).
+            if (app.isTv) it.setDeviceIsTv(true)
+            // The TV's tiles are larger than a phone's: the sizes the Apple TV asks for (`AppCore`).
+            if (app.isTv) it.setTileImageSizes(600u, 900u)
             // Once at start: the guide ruler, day cuts and programme times count in the device's zone (asked at every use, so DST follows).
             it.setTimeZone(object : de.paulherter.swiftly.rustcore.TimeZoneSource {
                 override fun offsetMinutes(utcMs: Long): Int =
@@ -197,7 +223,7 @@ class RustKern(private val app: SwiftlyApplication) {
             rust ?: runCatching {
                 val c = core()
                 val detail = c.legacyDetail(account, language).also { it.playbackSelection(always, megabit) }
-                Rust(c, account, c.legacyLibrary(account, language), detail, SettingsSyncAdapter(c.settingsSyncModel(account, language)),
+                Rust(c, account, c.legacyLibrary(account, language), detail,
                     c.legacyPlayback(account, language).also { it.playbackSelection(always, megabit); it.setServerExtractsText(serverExtractsText); it.setNoDolbyVisionDecoder(!PlayerEngine.dolbyVisionAnyDecoder()); PlayerEngine.videoDecoders?.let { d -> it.setVideoDecoders(d) }; PlayerEngine.audioDecoders?.let { d -> it.setAudioDecoders(d) }; it.setDownloads(downloadsList, withoutNetwork) })
             }.onFailure { AppLog.writeOut("[Kern] Rust-Kern startet nicht: ${it.message}") }.getOrNull()?.also { rust = it; AppLog.writeOut("[Kern] Rust-Kern aktiv (${account.serverKind})") }
         }
@@ -241,15 +267,15 @@ class RustKern(private val app: SwiftlyApplication) {
     }
     private inline fun libFut(crossinline body: suspend (LegacyLibrary) -> String, swift: () -> CompletableFuture<String>): CompletableFuture<String> {
         val l = libOrNull() ?: return swift()
-        return scope.future { try { body(l).also { lastFailure = null } } catch (e: Throwable) { if (e !is kotlinx.coroutines.CancellationException) AppLog.writeOut("[Kern] Rust-Aufruf fehlgeschlagen: ${e.message}"); throw unwrap<Unit>(e) } }
+        return scope.future { try { body(l) } catch (e: Throwable) { if (e !is kotlinx.coroutines.CancellationException) AppLog.writeOut("[Kern] Rust-Aufruf fehlgeschlagen: ${e.message}"); throw unwrap<Unit>(e) } }
     }
 
     /**
      * The core's grid for one remembered place: **the only owner of its sort, direction and filter** (`LibraryVm`). [name] is the
      * remember name (`movies`, `tvshows`, `merkliste`); the grid itself is only asked for what it remembers and for the picks.
-     * `null` without a session or when the core did not start. Call off the main thread.
+     * `null` without a session or when the core did not start. Call off the main thread. Without a [name] nothing is remembered (a collection).
      */
-    fun libraryVm(art: String?, name: String, source: de.paulherter.swiftly.rustcore.ShelfSource? = null): de.paulherter.swiftly.rustcore.LibraryVm? {
+    fun libraryVm(art: String?, name: String?, source: de.paulherter.swiftly.rustcore.ShelfSource? = null): de.paulherter.swiftly.rustcore.LibraryVm? {
         val account = session ?: return null
         return runCatching {
             core().libraryVm(account, language, de.paulherter.swiftly.rustcore.LibrarySpec(
@@ -263,20 +289,14 @@ class RustKern(private val app: SwiftlyApplication) {
     /** The title/series/download object of the current account, `null` when the Swift path answers (Plex, no session). */
     fun detail(): LegacyDetail? = rustOrNull()?.detail
 
-    /**
-     * Why the last page call failed, in the core's word (`offline`, `server`, `abgelehnt`, `unlesbar`; [pageFailureWord]), `null` after an
-     * answer. A page that has nothing to show reads it for its error text: a refused token is "Anmeldung abgelehnt", not "Server ist abgetaucht".
-     */
-    @Volatile var lastFailure: String? = null
-
     private fun <T> unwrap(e: Throwable): Throwable = when (e) {
-        is CoreException.Failed -> { lastFailure = pageFailureWord(e.detail); RuntimeException(e.detail) }
+        is CoreException.Failed -> RuntimeException(e.detail)
         else -> e
     }
 
     private inline fun fut(crossinline body: suspend (Rust) -> String, swift: () -> CompletableFuture<String>): CompletableFuture<String> {
         val r = rustOrNull() ?: return swift()
-        return scope.future { try { body(r).also { lastFailure = null } } catch (e: Throwable) { if (e !is kotlinx.coroutines.CancellationException) AppLog.writeOut("[Kern] Rust-Aufruf fehlgeschlagen: ${e.message}"); throw unwrap<Unit>(e) } }
+        return scope.future { try { body(r) } catch (e: Throwable) { if (e !is kotlinx.coroutines.CancellationException) AppLog.writeOut("[Kern] Rust-Aufruf fehlgeschlagen: ${e.message}"); throw unwrap<Unit>(e) } }
     }
 
     /**
@@ -301,8 +321,8 @@ class RustKern(private val app: SwiftlyApplication) {
     }
 
     /**
-     * Plex self-healing (`PlexSignIn.bestRoute`): the new account when plex.tv knows an address that differs from the one that failed,
-     * otherwise `null`. The session keeps the new address, so the next call goes there at once; the Swift path stores it for good
+     * Plex self-healing (`PlexSignIn.bestRoute`), after a failed call and at the start for a stored public http address: the new
+     * account when plex.tv knows an address that differs from the one that failed, otherwise `null`. The session keeps the new address, so the next call goes there at once; the Swift path stores it for good
      * (its own `sessionEvents`), the core's `AccountsModel.movePlexRoute` is for accounts the core itself holds.
      */
     private suspend fun plexHeal(failed: AccountRef): AccountRef? {
@@ -316,11 +336,11 @@ class RustKern(private val app: SwiftlyApplication) {
         if (route.uri == failed.baseUrl && route.token == failed.token) return null
         val healed = failed.copy(baseUrl = route.uri, token = route.token)
         synchronized(barrier) {
-            if (session?.baseUrl == failed.baseUrl) {
+            // The session as stored, with the new address and token: the app keeps the bundle's newest address.
+            sessionAt(route, failed, session, sessionJson)?.let {
                 session = healed
-                // The session as stored, with the new address and token: the app keeps the bundle's newest address.
-                plexMoved = runCatching { JSONObject(sessionJson ?: "").put("serverURL", route.uri).put("accessToken", route.token).toString() }.getOrDefault("")
-                sessionJson = plexMoved.ifEmpty { sessionJson }
+                plexMoved = it
+                sessionJson = it
             }
         }
         AppLog.writeOut("[Kern] Plex-Server hat die Adresse gewechselt, neue Route gesetzt")
@@ -328,13 +348,6 @@ class RustKern(private val app: SwiftlyApplication) {
     }
 
     // ---- Home ----------------------------------------------------------------------------------------------------
-
-    fun home(disconnected: Boolean, stored: Array<String>, from: Array<String>, filmLibrary: String, seriesLibrary: String,
-             genres: Array<String>, asChips: Boolean, libraries: String,
-             nextUpSkipRewatched: Boolean = false, nextUpMaxDays: Long? = null, oneRow: Boolean = false,
-             downloaded: Array<String> = emptyArray()): CompletableFuture<String> =
-        acct({ c, a -> c.legacyHome(a, language, LegacyHomeOptions(disconnected, stored.toList(), from.toList(), filmLibrary, seriesLibrary, genres.toList(), asChips, libraries, nextUpSkipRewatched, nextUpMaxDays, librariesOff(), oneRow, downloaded.toList())) },
-            { noCore("home") })
 
     /**
      * **The core's own reloads, for the pages that read it one-shot.** The core counts, per account, how often the account's
@@ -360,8 +373,8 @@ class RustKern(private val app: SwiftlyApplication) {
         acct({ c, a -> c.legacyLibraryPage(a, language, LegacyLibraryPageRequest(library, art, sorting, filter, since, count)) },
             { noCore("libraryPage") })
 
-    fun genre(name: String): CompletableFuture<String> =
-        acct({ c, a -> c.legacyGenre(a, language, name) }, { noCore("genre") })
+    fun genrePage(name: String, since: Long, count: Long): CompletableFuture<String> =
+        acct({ c, a -> c.legacyGenrePage(a, language, name, since, count) }, { noCore("genrePage") })
 
     fun genres(): CompletableFuture<String> = acct({ c, a -> c.legacyGenres(a, language) }, { noCore("genres") })
 
@@ -383,7 +396,8 @@ class RustKern(private val app: SwiftlyApplication) {
     /** Every library of the server with its type, switched off or not (the facts of the libraries settings page); throws when the server does not answer. */
     suspend fun libraryViews(): List<de.paulherter.swiftly.rustcore.SettingsLibrary> {
         val l = libOrNull() ?: throw IllegalStateException("no core")
-        return l.libraryViews()
+        // A mixed library comes without a type, and an empty kind is a type the core does not know: it had no switch (F-277).
+        return l.libraryViews().map { if (it.kind.isEmpty()) it.copy(kind = "mixed") else it }
     }
 
     fun offeringLoad(): CompletableFuture<Void?> {
@@ -473,6 +487,9 @@ class RustKern(private val app: SwiftlyApplication) {
         if (plex || id.isEmpty()) return null
         return legacyItemImage(sessionJson ?: return null, id, tag.orEmpty(), height.toLong()).takeIf { it.isNotEmpty() }
     }
+    /** The logo of a library item by its version mark (`TileDetails.logoImageTag`), the poster's address with the other picture kind; `null` on Plex or without a mark. */
+    fun logoImage(id: String, tag: String?, height: Int = 240): String? =
+        tag?.takeIf { it.isNotEmpty() }?.let { itemImage(id, it, height) }?.replaceFirst("/Images/Primary", "/Images/Logo")
     fun subtitleFileStyleAdjustable(): Boolean = legacySubtitleFileStyleAdjustable(if (plex) "plex" else "jellyfin")
 
     fun metadataRefresh(id: String): CompletableFuture<String> = dfut({ it.metadataRefresh(id) }, { it.metadataRefresh(id) }, { noCore("metadataRefresh") })
@@ -611,7 +628,7 @@ class RustKern(private val app: SwiftlyApplication) {
     fun playbackTick(duration: Double, position: Double, showsImage: Boolean, running: Boolean, hasAudioTracks: Boolean, atPush: Boolean, autoSkip: Boolean): String {
         supportWatch.progress(running && showsImage && !atPush, System.currentTimeMillis())
         val r = playing() ?: return noCore("playbackTick")
-        return r.playback.playbackTick(duration, position, showsImage, running, hasAudioTracks, atPush, autoSkip)
+        return r.playback.playbackTick(LegacyTickReading(duration, position, showsImage, running, hasAudioTracks, atPush, autoSkip))
     }
     fun runStateReported(running: Boolean, position: Double) { playing()?.playback?.runStateReported(running, position) }
     fun jumpReported(target: Double): String = playing()?.playback?.jumpReported(target) ?: noCore("jumpReported")
@@ -698,6 +715,12 @@ class RustKern(private val app: SwiftlyApplication) {
 
     fun techFixed(measure: Boolean): String = playing()?.playback?.techFixed(measure) ?: noCore("techFixed")
 
+    /** `Kern.fileTracksSet`: the real tracks of the stored file that plays, so the tech badge describes the file (ignored for a streamed title). */
+    fun fileTracksSet(t: PlayerEngine.FileTracks, size: Long) {
+        playing()?.playback?.fileTracksSet(LegacyFileTracks(t.videoCodec, t.width.toLong(), t.height.toLong(), t.frameRate, t.audioCodec,
+            t.channels.toLong(), t.language, size))
+    }
+
     /** What the stops since the last pickup mean for the downloads and the catch-up reports (the core's rules). */
     fun stoppsProcess(store: String, list: String, nextAuto: Boolean): String =
         legacyStopsProcess(store, list, nextAuto, anyPlayback()?.stopsTake().orEmpty())
@@ -771,10 +794,13 @@ class RustKern(private val app: SwiftlyApplication) {
 
     // ---- Settings sync -------------------------------------------------------------------------------------------
 
-    fun settingsSyncRun(local: String, localChanged: Double, remoteSeen: Double, otherAccount: Boolean, seerr: String, seerrChanged: Double): CompletableFuture<String> =
+    /** One run of the settings sync for the profile of [session] (the stored session JSON), which may not be the current one (any more). */
+    suspend fun profileSyncRun(session: String, store: SettingsStore, suffix: String, key: String, seerr: ProfileSyncSeerr, now: Double): ProfileSyncRound {
+        val account = accountOf(JSONObject(session))
         // Display preferences are Jellyfin's: nothing to compare on Plex.
-        if (plex) CompletableFuture.completedFuture("""{"decision":"nothing","remote":0.0,"stamp":0.0,"values":{},"seerr":"nothing","seerrAccess":"","seerrStamp":0.0}""") else fut({ it.sync.run(local, localChanged, remoteSeen, otherAccount, seerr, seerrChanged) },
-            { noCore("settingsSyncRun") })
+        if (account.serverKind == ServerKind.PLEX) return ProfileSyncRound(ProfileSyncRan.NOTHING, null)
+        return withContext(Dispatchers.IO) { core().profileSyncModel(account, language, store, suffix, key).run(seerr, now) }
+    }
 
     // ---- Downloads (the server calls; the queue is the core's `DownloadsVm`) -----------------------------------------
 
@@ -813,7 +839,10 @@ class RustKern(private val app: SwiftlyApplication) {
     private fun CompletableFuture<String>.remembering(user: String, password: String): CompletableFuture<String> = thenApply { session ->
         runCatching {
             val server = JSONObject(session).optString("serverURL")
-            if (server.isNotEmpty() && password.isNotEmpty()) de.paulherter.swiftly.VaultSeerrPassword(app.store, server, user).remember(password)
+            if (server.isNotEmpty() && password.isNotEmpty()) {
+                de.paulherter.swiftly.VaultSeerrPassword(app.store, server, user).remember(password)
+                core().seerrMoveRetry(server.lowercase().trimEnd('/'), user)
+            }
         }
         session
     }
@@ -840,18 +869,18 @@ class RustKern(private val app: SwiftlyApplication) {
 
     /**
      * u7-1b: the saved accounts the core could not read, from the core alone (no rule here): the sentence naming every
-     * server, the kinds as `raw` names (`ServerKind.from`) and the row label ("Neu anmelden nötig"). Empty `kinds` when all
-     * could be read. Blocking (reads the secret store): call it off the main thread.
+     * server, and one row per server with its own address and second line (F-52). Empty `rows` when all could be read. The
+     * accounts of this app live in its own list, so the core hears which servers those are. Blocking (reads the secret
+     * store): call it off the main thread.
      */
     fun unreadableAccounts(): UnreadableAccounts {
         val m = core().accountsModel(app.store.devicesIdentifier().lowercase(), language)
         m.reload()
-        val kinds = m.needsSignIn().map { when (it) { ServerKind.EMBY -> "emby"; ServerKind.PLEX -> "plex"; else -> "jellyfin" } }
         fun raw(k: ServerKind) = when (k) { ServerKind.EMBY -> "emby"; ServerKind.PLEX -> "plex"; else -> "jellyfin" }
-        val hints = m.needsSignIn().mapNotNull { k -> m.signInHint(k)?.let { raw(k) to it } }
-        val addresses = hints.mapNotNull { (k, h) -> h.serverUrl.takeIf { it.isNotEmpty() }?.let { k to it } }.toMap()
-        val userNames = hints.mapNotNull { (k, h) -> h.userName.takeIf { it.isNotEmpty() }?.let { k to it } }.toMap()
-        return UnreadableAccounts(m.unreadableNotice(), kinds, m.needsSignInLabel(), addresses, userNames)
+        val signedIn = org.json.JSONArray(app.store.accounts?.let { KernRules.bundleOverview(it) } ?: "[]")
+        val elsewhere = (0 until signedIn.length()).map { signedIn.getJSONObject(it) }.map { SignedInServer(coreKind(it.getString("art")), it.getString("adresse")) }
+        val rows = m.signInRows(elsewhere).map { SignInAgainRow(raw(it.kind), it.serverUrl.ifEmpty { null }, it.userName.ifEmpty { null }, it.under) }
+        return UnreadableAccounts(m.unreadableNotice(), rows)
     }
 
     /** The core's start state (u7-5 round 2): nobody can be used, but servers need a new sign-in. Blocking: off the main thread. */
@@ -861,11 +890,20 @@ class RustKern(private val app: SwiftlyApplication) {
         return m.startNeedsSignIn()
     }
 
-    /** The server refused the last token of this kind (`emby`, `plex`, `jellyfin`): the core lists it as needing a new sign-in, also after a restart. Blocking. */
+    private fun coreKind(raw: String): ServerKind = when (raw) { "emby" -> ServerKind.EMBY; "plex" -> ServerKind.PLEX; else -> ServerKind.JELLYFIN }
+
+    /** The server refused the token of an account of this kind (`emby`, `plex`, `jellyfin`): the core lists that server as needing a new sign-in, also after a restart. Blocking. */
     fun markRevoked(kind: String, serverUrl: String = "", userName: String = "") {
         val m = core().accountsModel(app.store.devicesIdentifier().lowercase(), language)
         m.reload()
-        m.markRevoked(when (kind) { "emby" -> ServerKind.EMBY; "plex" -> ServerKind.PLEX; else -> ServerKind.JELLYFIN }, serverUrl, userName)
+        m.noteRefused(coreKind(kind), serverUrl, userName)
+    }
+
+    /** Someone signed in: the rows of these addresses (the one signed in at, the one the tapped row named) are done. Blocking. */
+    fun forgetSignIn(kind: String, addresses: List<String>) {
+        val m = core().accountsModel(app.store.devicesIdentifier().lowercase(), language)
+        m.reload()
+        addresses.forEach { m.forgetSignIn(coreKind(kind), it) }
     }
 
     // ---- Plex sign-in: the core's steps in the old JSON; one flow object, built on first use (off the main thread) ----
@@ -886,7 +924,6 @@ class RustKern(private val app: SwiftlyApplication) {
     private fun <T> plexCall(body: suspend (LegacyPlexSignIn) -> T): CompletableFuture<T> = scope.future {
         try { body(plexFlow()) } catch (e: Throwable) { throw unwrap<Unit>(e) }
     }
-    fun plexStart(): CompletableFuture<String> = plexCall { it.start() }
     fun plexStartTv(): CompletableFuture<String> = plexCall { it.startTv() }
     fun plexPoll(): CompletableFuture<String> = plexCall { it.poll() }
     fun plexPickProfile(id: String, pin: String): CompletableFuture<String> = plexCall { it.pickProfile(id, pin) }
@@ -903,10 +940,14 @@ class RustKern(private val app: SwiftlyApplication) {
 }
 
 /** What the core says about accounts it could not read (u7-1b); `notice` is null when all could be read. */
-data class UnreadableAccounts(val notice: String?, val kinds: List<String>, val label: String, val addresses: Map<String, String> = emptyMap(),
-                              val userNames: Map<String, String> = emptyMap()) {
-    /** The address the refused account was signed in at (the sign-in form opens with it), or `null` when the core does not know it. */
-    fun addressFor(kind: String): String? = addresses[kind]
-    /** The user name of that account, from the core (the password is never kept); `null` when unknown. */
-    fun userNameFor(kind: String): String? = userNames[kind]
-}
+data class UnreadableAccounts(val notice: String?, val rows: List<SignInAgainRow>)
+
+/** One server that needs a new sign-in: its kind (`raw` name), the address and user name the core kept (`null` when unknown, never a password), the second line. */
+data class SignInAgainRow(val kind: String, val address: String?, val user: String?, val under: String)
+
+/**
+ * The profile's switch "Anfragen (Bereich)" stands when the server kind has Seerr and the server's admin has not switched requests off
+ * (iPhone `ProfileGroups`: `model.can(.seerr), model.seerr.requestsEnabled`). Whether anyone is signed in to Seerr does not matter.
+ */
+internal fun requestsOffered(core: de.paulherter.swiftly.rustcore.Core, account: AccountRef?): Boolean =
+    core.legacyCan(account?.serverKind ?: ServerKind.JELLYFIN, "seerr") && (account == null || core.serverFacts(account).requestsEnabled)

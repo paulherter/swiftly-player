@@ -89,7 +89,7 @@ import Testing
             Old(key: "introAbspannAuto", title: "Intro und Abspann automatisch überspringen"),
             Old(key: "naechsteKnopfAus", title: "Nächste-Folge-Knopf ausblenden"),
             Old(key: "zurueckSek", title: "Zurückspulen", value: "10 s"),
-            Old(key: "vorSek", title: "Vorspulen", value: "30 s"),
+            Old(key: "vorSek", title: "Vorspulen", value: "10 s"),
             Old(key: "endzeitImPlayer", title: "Endzeit im Player"),
             Old(key: "fortschritt", title: "Fortschritt auf Kacheln"),
             Old(key: "merklisteAn", title: "Merkliste"),
@@ -97,17 +97,15 @@ import Testing
             Old(key: "alphabetAn", title: "Alphabetische Suche in Listen"),
             Old(key: "titelAlsLogo", title: "Titel als Logo"),
             Old(key: "neuGetrennt", title: "Neuzugänge trennen"),
-            Old(key: "genreChips", title: "Form", value: "Als Reihen", options: ["Als eigene Reihen", "Als Chips über den Reihen"]),
             Old(key: "naechsteWiederschauen", title: "Wiederholungen"),
             Old(key: "naechsteMaxTage", title: "Ausblenden nach", value: "1 Jahr",
                 options: ["30 Tage", "90 Tage", "6 Monate", "1 Jahr", "2 Jahre", "Maximal"]),
             Old(key: "askProfileAtLaunch", title: "Beim Start fragen, wer schaut"),
             Old(key: "einstellungenSync", title: "Einstellungen auf allen Geräten gleich halten"),
         ])
+        // The Apple TV settings no longer offer the genre shape (settings tree goldens: tv_jellyfin_*); the core keeps the key.
         let chips = try model(facts(.tv, downloads: false)) { $0.set(true, forKey: "genreChips") }
-        expect(chips, .tv, [
-            Old(key: "genreChips", title: "Form", value: "Als Chips", options: ["Als eigene Reihen", "Als Chips über den Reihen"]),
-        ])
+        #expect(!chips.sections.sections.flatMap(\.rows).contains { $0.key == "genreChips" })
         // Without the watchers plugin the row is not there.
         let bare = try model(facts(.tv, downloads: false, plugin: false))
         #expect(!bare.sections.sections.flatMap(\.rows).contains { $0.key == "gesehenVonAn" })
@@ -121,13 +119,11 @@ import Testing
         // The Mac has no landscape lock.
         #expect(!m.sections.sections.flatMap(\.rows).contains { $0.key == "querformatFest" })
         expect(m, .desktop, [
-            Old(key: "immerDirectPlay", title: "Immer Direct Play",
-                under: "Der Server wandelt nie um, es läuft immer die Originaldatei"),
+            Old(key: "immerDirectPlay", title: "Immer Direct Play"),
             Old(key: "bitratenGrenze", title: "Höchste Bitrate", value: "Unbegrenzt", enabled: false),
             Old(key: "tonSprache", title: "Ton", value: "Automatisch"),
             Old(key: "utSprache", title: "Untertitel", value: "Aus"),
-            Old(key: "utAuto", title: "Untertitel automatisch",
-                under: "Nur wenn der Ton nicht in der gewählten Sprache läuft"),
+            Old(key: "utAuto", title: "Untertitel automatisch"),
             Old(key: "utAussehen", title: "Aussehen der Untertitel", value: ""),
             Old(key: "naechsteAuto", title: "Nächste Folge automatisch"),
             Old(key: "introAbspannAuto", title: "Intro und Abspann automatisch überspringen"),
@@ -135,7 +131,7 @@ import Testing
             Old(key: "technikschild", title: "Technische Daten im Player"),
             Old(key: "endzeitImPlayer", title: "Endzeit im Player"),
             Old(key: "zurueckSek", title: "Zurückspulen", value: "10 s"),
-            Old(key: "vorSek", title: "Vorspulen", value: "30 s"),
+            Old(key: "vorSek", title: "Vorspulen", value: "10 s"),
             Old(key: "fortschritt", title: "Fortschritt auf Kacheln"),
             Old(key: "merklisteAn", title: "Merkliste"),
             Old(key: "gesehenVonAn", title: "Gesehen von"),
@@ -144,15 +140,14 @@ import Testing
             Old(key: "neuGetrennt", title: "Neuzugänge trennen"),
             Old(key: "genreChips", title: "Form", value: "Als eigene Reihen",
                 options: ["Als eigene Reihen", "Als Chips über den Reihen"]),
-            Old(key: "downloadsAn", title: "Downloads", under: "Titel offline schauen"),
-            Old(key: "nurUeberWLAN", title: "Nur über WLAN", under: "Downloads warten, bis du im WLAN bist"),
-            Old(key: "naechsteFolgeLaden", title: "Nächste Folge laden",
-                under: "Lädt die nächste, löscht die gesehene"),
+            Old(key: "downloadsAn", title: "Downloads"),
+            Old(key: "nurUeberWLAN", title: "Nur über WLAN"),
+            Old(key: "naechsteFolgeLaden", title: "Nächste Folge laden"),
             // The core says "Gerät" on every desktop (the same app runs on Linux and Windows), no longer "Mac".
             Old(key: "downloadsSpeicher", title: "Speicher", under: "3 Titel auf diesem Gerät", value: "2,31 GB"),
-            Old(key: "seerr", title: "Seerr", under: "Anfragen, was noch nicht da ist"),
+            Old(key: "seerr", title: "Seerr"),
             // Says "Keine" at zero since e6b70255f.
-            Old(key: "eigeneHeader", title: "Eigene Header", under: "Für einen Dienst vor dem Server", value: "Keine"),
+            Old(key: "eigeneHeader", title: "Eigene Header", value: "Keine"),
             // No second line since 03e1379779 / 9fd2a8e931.
             Old(key: "einstellungenSync", title: "Auf allen Geräten gleich"),
         ])

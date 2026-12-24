@@ -1,5 +1,5 @@
 //! "Leere Serien ausblenden" and "Löschen vom Server sperren": the settings rows, and what the core does with them.
-//! One test body in this file: the two switches are process-wide, so nothing else may run beside it.
+//! The switches are process-wide, so nothing else may run beside this test: it runs in a process of its own.
 
 #![allow(clippy::unwrap_used)]
 
@@ -69,6 +69,12 @@ fn set(vm: &SettingsVm<Shared>, key: &str, on: bool) {
 
 #[test]
 fn the_two_switches_drive_the_core_for_every_list_and_every_delete_entry() {
+    if swiftly_test_support::alone(
+        module_path!(),
+        "the_two_switches_drive_the_core_for_every_list_and_every_delete_entry",
+    ) {
+        return;
+    }
     // Defaults: empty series hidden, deleting open.
     let v = vm(SettingsContext::default());
     assert_eq!(switch_on(&v, "leereSerienAusblenden"), Some(true));
@@ -179,4 +185,33 @@ fn the_two_switches_drive_the_core_for_every_list_and_every_delete_entry() {
     // Leave the process as found.
     switches::set_hide_empty_series(true);
     switches::set_server_delete_locked(false);
+}
+
+/// A switch the core keeps itself is loaded from the settings at one place, which every start and every change of the profile
+/// goes through (F-411). One that is added and forgotten there would stay the one of the profile before.
+#[test]
+fn every_switch_the_core_keeps_is_loaded_from_the_settings() {
+    let cells = include_str!("../../../swiftly-model/src/switches.rs");
+    let load = include_str!("../../src/start_settings.rs");
+    let body = load
+        .split_once("pub fn load_core_switches")
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .unwrap()
+        .0;
+    let setters: Vec<&str> = cells
+        .split("pub fn set_")
+        .skip(1)
+        .map(|rest| rest.split_once('(').unwrap().0)
+        .collect();
+    assert_eq!(
+        setters.len(),
+        cells.matches("\nstatic ").count(),
+        "one setter for each: {setters:?}"
+    );
+    for name in setters {
+        assert!(
+            body.contains(&format!("switches::set_{name}(")),
+            "load_core_switches forgets {name}"
+        );
+    }
 }

@@ -133,6 +133,28 @@ impl Default for Options {
     }
 }
 
+impl Options {
+    /// Whether this is a run of ours and not a person using the app: a script, a picture, a measurement, a demo or a smoke
+    /// run. Such a run needs a folder of its own ([`crate::own_dir`]).
+    pub fn is_check_run(&self) -> bool {
+        self.smoke.is_some()
+            || self.smoke_play.is_some()
+            || self.script.is_some()
+            || !self.touch_script.is_empty()
+            || self.dump_frame.is_some()
+            || self.frames.is_some()
+            || self.png.is_some()
+            || self.quit_after.is_some()
+            || self.gpu_bench
+            || self.latency
+            || self.autoplay
+            || self.offscreen
+            || self.player
+            || self.app
+            || self.home.is_some()
+    }
+}
+
 /// Parses the arguments after the program name. `Ok(None)` means `--help` was asked for.
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Option<Options>, String> {
     let mut o = Options::default();
@@ -297,6 +319,35 @@ mod tests {
 
     fn p(s: &str) -> Result<Option<Options>, String> {
         parse(s.split_whitespace().map(str::to_owned))
+    }
+
+    /// A script, a picture or a smoke run needs a folder of its own; a person who starts the app, opens a link with it or
+    /// asks for frame times does not.
+    #[test]
+    fn a_check_run_is_told_from_a_person_using_the_app() {
+        let check = |s: &str| p(s).ok().flatten().unwrap_or_default().is_check_run();
+        for person in [
+            "",
+            "--app",
+            "--app --single-instance",
+            "swiftly://item/1",
+            "--app --stats",
+        ] {
+            assert!(!check(person), "{person}");
+        }
+        for ours in [
+            "--app --script steps.txt",
+            "--app --quit-after 5",
+            "--app --dump-frame a.png",
+            "--app --offscreen",
+            "--smoke http://127.0.0.1:1 a b",
+            "--smoke-play http://127.0.0.1:1 a b",
+            "--demo app --frames 2 --png a.png",
+            "--demo home",
+            "--gpu-bench",
+        ] {
+            assert!(check(ours), "{ours}");
+        }
     }
 
     #[test]

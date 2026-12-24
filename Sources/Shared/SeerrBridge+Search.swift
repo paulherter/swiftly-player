@@ -110,6 +110,7 @@ final class SeerrSearchFlow {
     /// Asks the hub; false and nothing else without a connection.
     @discardableResult
     func prepare() async -> Bool {
+        await model.seerr.start.wait()
         renew()
         guard model.seerr.connected else {
             ready = false

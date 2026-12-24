@@ -18,7 +18,10 @@ fn live_settings_page_shows_no_puffer_row_while_the_player_ignores_it() {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "live_settings_page_shows_no_puffer_row_while_the_player_ignores_it",
+                &swiftly_test_support::test_name(
+                    module_path!(),
+                    "live_settings_page_shows_no_puffer_row_while_the_player_ignores_it",
+                ),
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -26,6 +29,7 @@ fn live_settings_page_shows_no_puffer_row_while_the_player_ignores_it() {
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),

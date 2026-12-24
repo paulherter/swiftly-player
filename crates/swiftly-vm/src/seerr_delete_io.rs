@@ -140,7 +140,7 @@ impl<T: HttpTransport, J: CookieJar> SeerrDeleteScreen<T, J> {
         self.run_from(first).await
     }
 
-    /// "Nochmal versuchen": resumes at the failed step.
+    /// "Erneut versuchen": resumes at the failed step.
     pub async fn retry(&self) -> SeerrDeleteInfo {
         if swiftly_model::switches::server_delete_locked() {
             return self.info();

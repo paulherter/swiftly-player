@@ -11,11 +11,22 @@ import SwiftlyDesign
 /// the others, so one menu turns into it (and back) with the same box motion.
 enum PlayerMenuKind: Hashable { case tracks, settings, seasons, handoff, folgen }
 
+extension PlayerMenuSystem {
+    /// The system this app runs on: the core offers only the player actions it can do.
+    static var here: PlayerMenuSystem {
+        #if os(tvOS)
+        .appleTv
+        #else
+        .apple
+        #endif
+    }
+}
+
 /// What the host does for the menus; set by `PlayerOptionsLayer` on every draw.
 struct PlayerMenuHost {
     var inputs: () -> PlayerMenusInputs = {
         PlayerMenusInputs(language: "de", techBadge: false, group: nil, look: SubtitleLook.standard.info, seasons: [],
-                          shownSeason: nil, handoff: .devices(devices: []), airplay: false)
+                          shownSeason: nil, handoff: .devices(devices: []), system: .here)
     }
     var perform: (PlayerMenuAction) -> Void = { _ in }
     /// A quality choice: the screen files it and reloads at the position.
@@ -294,10 +305,12 @@ struct PlayerMenuSpecs {
             }
         case .seasons, .episodes:
             let page = menus.episodes
+            out.spec.backTitle = back(page.seasonsTitle.text)
             out.spec.rows = page.seasons.map { check($0, key) }
         case .handoff:
             let page = menus.handoff
-            out.spec.rows = [.section(page.title.text)]
+            // The sheet's header already says "Übergeben an" (F-228); the box has no header of its own.
+            out.spec.rows = sheet && isRoot ? [] : [.section(page.title.text)]
             if smallWindow {
                 out.spec.rows.append(.device(id: Self.smallWindowID, name: String(localized: "Bild im Bild"), kind: "",
                                              loading: false, enabled: true, symbol: "pip.fill"))
@@ -374,10 +387,14 @@ struct PlayerMenuSpecs {
             quality += q.bitrates.enumerated().filter { Self.bitrateShown.contains(Self.minutes($0.element.label)) || $0.element.selected }
                 .map { ("b\($0.offset)", Self.number($0.element.label), $0.element) }
         }
-        let groups = [hidesSpeed ? nil : group("speed", menus.speed.title.text, speed),
-                      group("picture", menus.picture.title.text, picture, hint: pictureHint),
-                      group("sleep", page.title.text, sleep),
-                      group("quality", q.title.text, quality, hint: q.offered ? q.bitrateTitle.text : nil)].compactMap { $0 }
+        // Only the levels the core lists: a channel has no speed and no quality.
+        func listed(_ level: PlayerMenuLevel) -> Bool {
+            menus.options.rows.contains { if case .open(let open) = $0.action { open == level } else { false } }
+        }
+        let groups = [hidesSpeed || !listed(.speed) ? nil : group("speed", menus.speed.title.text, speed),
+                      listed(.picture) ? group("picture", menus.picture.title.text, picture, hint: pictureHint) : nil,
+                      listed(.sleep) ? group("sleep", page.title.text, sleep) : nil,
+                      listed(.quality) ? group("quality", q.title.text, quality, hint: q.offered ? q.bitrateTitle.text : nil) : nil].compactMap { $0 }
         let grouped: Set<PlayerMenuLevel> = [.speed, .sleep, .picture, .quality]
         // Gemeinsam schauen is a proper button, not a value row: outside a group it starts one, inside it opens the group.
         var buttons: [MenuFooterButton] = []
@@ -437,7 +454,8 @@ extension SubtitleLook {
             outline: { switch outline { case .off: .off; case .thin: .thin; case .normal: .normal } }(),
             position: position == .raised ? .raised : .bottom,
             shadow: shadow,
-            size: { switch size { case .small: .small; case .normal: .normal; case .large: .large; case .huge: .huge } }())
+            size: { switch size { case .small: .small; case .normal: .normal; case .large: .large; case .huge: .huge } }(),
+            style: style == .system ? .system : .own)
     }
 
     init(_ info: SubtitleLookInfo) {
@@ -446,7 +464,8 @@ extension SubtitleLook {
                   outline: { switch info.outline { case .off: .off; case .thin: .thin; case .normal: .normal } }(),
                   shadow: info.shadow, background: info.background,
                   boxOpacity: { switch info.boxOpacity { case .light: .light; case .medium: .medium; case .strong: .strong } }(),
-                  position: info.position == .raised ? .raised : .bottom, keepFileStyle: info.keepFileStyle)
+                  position: info.position == .raised ? .raised : .bottom, keepFileStyle: info.keepFileStyle,
+                  style: info.style == .system ? .system : .own)
     }
 }
 

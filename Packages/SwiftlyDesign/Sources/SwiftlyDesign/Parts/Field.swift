@@ -124,8 +124,8 @@ public struct SwiftlyField: View {
             }
         }
         .modifier(SwiftlyFieldChrome(minHeight: SwiftlyTokens.Size.field, focused: focus != nil, enabled: operable))
-        // The whole field takes the click, not only the text line inside it („Ich muss exakt da, wo Adresse
-        // steht, in der Linie drücken“). Simultaneous, so the text field keeps its own taps (cursor, selection, the eye).
+        // The whole field takes the click, not only the text line inside it (a click on the
+        // label or the line must focus it). Simultaneous, so the text field keeps its own taps (cursor, selection, the eye).
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded {
             guard operable, focus == nil else { return }
@@ -235,12 +235,13 @@ public struct SwiftlySearchField: View {
 
     private var floating: some View {
         HStack(spacing: SwiftlyTokens.Spacing.sm) {
+            // On the glass pill: symbol and typed word pure white (`text.on-glass`), the prompt one step down (text.secondary).
             icon.partFont(SwiftlyTokens.TypeScale.labelField)
-                .foregroundStyle(SwiftlyTokens.Colors.textTertiary.color)
+                .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
                 .accessibilityHidden(true)
-            TextField("", text: $text, prompt: placeholder.foregroundColor(SwiftlyTokens.Colors.textTertiary.color))
+            TextField("", text: $text, prompt: placeholder.foregroundColor(SwiftlyTokens.Colors.textSecondary.color))
                 .partText(SwiftlyTokens.TypeScale.labelField)
-                .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
+                .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
                 #endif
@@ -257,7 +258,7 @@ public struct SwiftlySearchField: View {
             if !text.isEmpty {
                 Button { text = "" } label: {
                     clearIcon.partFont(SwiftlyTokens.TypeScale.labelField)
-                        .foregroundStyle(SwiftlyTokens.Colors.textTertiary.color)
+                        .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
                         .frame(width: SwiftlyTokens.Size.controlHeight, height: SwiftlyTokens.Size.controlHeight)
                         .contentShape(Rectangle())
                 }
@@ -269,6 +270,10 @@ public struct SwiftlySearchField: View {
         .padding(.trailing, text.isEmpty ? SwiftlyTokens.Spacing.lg : SwiftlyTokens.Spacing.xs)
         .frame(height: SwiftlyTokens.Size.searchField)
         .swiftlyGlass(.chip, in: Capsule())
+        // The text field is only as tall as its line: a tap on the capsule above or below it, or on the symbol, was lost
+        // (F-406). The clear button and the text field itself still get their own taps first.
+        .contentShape(Capsule())
+        .onTapGesture { focused.wrappedValue = true }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isSearchField)
     }

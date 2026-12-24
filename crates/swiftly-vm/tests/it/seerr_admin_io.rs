@@ -193,3 +193,145 @@ fn the_admin_page_paints_from_the_stash_and_the_live_read_still_asks_seerr() {
     // A screen that already read is not painted over.
     assert!(!block_on(second.restore_all()));
 }
+
+/// How many stored request lists there are and how many of them still name the request `id`.
+fn lists_with(stash: &Memory, id: i64) -> (usize, usize) {
+    let stored = stash.0.lock().unwrap();
+    let lists: Vec<serde_json::Value> = stored
+        .iter()
+        .filter(|(key, _)| key.starts_with("request?"))
+        .map(|(_, body)| serde_json::from_slice(body).unwrap())
+        .collect();
+    let named = lists
+        .iter()
+        .filter(|l| {
+            l["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["id"] == id)
+        })
+        .count();
+    (lists.len(), named)
+}
+
+/// A world whose Seerr answers "Zurückziehen" with `status`, and a stash with the queue, "Meine Anfragen" and the home block.
+fn all_lists_stored(status: u16) -> (Arc<MockTransport>, Arc<Memory>) {
+    let world = Arc::new(
+        Arc::try_unwrap(world(ADMIN))
+            .unwrap_or_else(|_| panic!("the world is shared"))
+            .route_method(Method::Delete, "request/50", status, "{}"),
+    );
+    let stash = Arc::new(Memory::default());
+    block_on(stashed(&world, &stash).load_all());
+    let mine = my_list(&world, &stash);
+    block_on(mine.load());
+    block_on(mine.rows(swiftly_vm::HOME_REQUESTS_TAKE)).unwrap();
+    assert_eq!(lists_with(&stash, 50), (3, 3));
+    (world, stash)
+}
+
+fn my_list(
+    world: &Arc<MockTransport>,
+    stash: &Arc<Memory>,
+) -> swiftly_vm::MyRequests<Shared<MockTransport>, NoCookies> {
+    let client = SeerrClient::new(
+        SeerrAccess::new("https://seerr.test", "connect.sid=x", &[]),
+        Shared(Arc::clone(world)),
+    )
+    .with_stash(Arc::clone(stash) as Arc<dyn swiftly_seerr::BodyStash>);
+    swiftly_vm::MyRequests::new(SeerrHub::new(Some(client), "de".into()))
+}
+
+/// F-441: a request withdrawn on the admin page was back after a new start, painted from the stored answers.
+#[test]
+fn a_withdrawn_request_leaves_every_stored_list() {
+    let (world, stash) = all_lists_stored(204);
+    // At once after a new start: the page is only painted, the account is not read yet.
+    let admin = stashed(&world, &stash);
+    block_on(admin.withdraw(50));
+    assert_eq!(lists_with(&stash, 50), (3, 0));
+    assert_eq!(lists_with(&stash, 51), (3, 3), "the others stay");
+    let next = stashed(&world, &stash);
+    assert!(block_on(next.restore_all()));
+    let shown: Vec<i64> = next.requests().rows.iter().map(|r| r.id).collect();
+    assert_eq!(shown, [51]);
+
+    // Withdrawn in "Meine Anfragen", it leaves the queue's stored list too.
+    let (world, stash) = all_lists_stored(204);
+    let mine = my_list(&world, &stash);
+    block_on(mine.load());
+    block_on(mine.withdraw(50));
+    assert_eq!(lists_with(&stash, 50), (3, 0));
+}
+
+/// Seerr refuses: nothing is taken out. The other verbs leave the request in the lists as well.
+#[test]
+fn a_refused_withdrawal_keeps_the_stored_lists() {
+    let (world, stash) = all_lists_stored(500);
+    let admin = stashed(&world, &stash);
+    block_on(admin.load_all());
+    block_on(admin.withdraw(50));
+    assert_eq!(lists_with(&stash, 50), (3, 3));
+    block_on(admin.approve(50));
+    assert_eq!(lists_with(&stash, 50), (3, 3));
+}
+
+/// The request a card reads: waiting (`status` 1) or approved, asked by account `by`. The signed-in account is 2.
+fn card_world(perms: i64, status: i64, by: i64) -> Arc<MockTransport> {
+    Arc::new(
+        MockTransport::new()
+            .route(
+                "auth/me",
+                200,
+                &format!(r#"{{"id":2,"displayName":"demo","permissions":{perms}}}"#),
+            )
+            .route("settings/public", 200, "{}")
+            .route("request/count", 200, r#"{"pending":1,"total":1}"#)
+            .route(
+                "request",
+                200,
+                r#"{"pageInfo":{"pages":1,"pageSize":50,"results":0,"page":1},"results":[]}"#,
+            )
+            .route(
+                "request/60",
+                200,
+                &format!(
+                    r#"{{"id":60,"status":{status},"mediaType":"movie","is4k":false,
+                    "requestedBy":{{"id":{by},"displayName":"x"}},
+                    "media":{{"id":20,"tmdbId":2002,"mediaType":"movie","status":2}}}}"#
+                ),
+            )
+            .route(
+                "movie/2002",
+                200,
+                r#"{"id":2002,"title":"Nordlicht","releaseDate":"2024-03-01"}"#,
+            ),
+    )
+}
+
+/// The list offered "Zurückziehen" on an own waiting request, the opened card did not.
+#[test]
+fn the_card_of_an_own_waiting_request_can_withdraw_it() {
+    let card = |perms, status, by| {
+        let world = card_world(perms, status, by);
+        let admin = screen(&world);
+        block_on(admin.load_requests());
+        block_on(admin.request_detail(60)).expect("the card").row
+    };
+    let own = card(ADMIN, 1, 2);
+    assert!(own.can_withdraw, "a manager's own waiting request");
+    assert!(
+        own.can_approve && own.can_decline,
+        "the manager's verbs stay"
+    );
+    assert!(card(REQUEST, 1, 2).can_withdraw, "a plain account's own");
+    assert!(
+        !card(ADMIN, 1, 5).can_withdraw,
+        "someone else's is declined"
+    );
+    assert!(
+        !card(ADMIN, 2, 2).can_withdraw,
+        "an approved one waits no more"
+    );
+}

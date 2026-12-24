@@ -14,6 +14,8 @@ struct HomeView: View {
 
     /// Loading and ordering live in `HomeModel`, shared with the iPhone version.
     @State private var state = HomeModel()
+    /// Continue Watching and Next Up as one row: like the split of the new arrivals it changes which rows exist.
+    @AppStorage("weiterschauenEineReihe") private var oneRow = false
     /// Blocks double triggers while the plan is being fetched.
     @State private var prepares = false
     @FocusState private var atTitle: TileMark?
@@ -36,6 +38,7 @@ struct HomeView: View {
     @State private var shelfTask: Task<Void, Never>?
 
     @Environment(\.scenePhase) private var phase
+    @Environment(\.isEnabled) private var enabled
 
     /// An account switch is running: the rows are off and return once content has arrived
     /// and the transition has landed, staggered (``Reihenauftritt``). The old content is gone
@@ -85,7 +88,7 @@ struct HomeView: View {
                             text: "Sobald auf dem Server etwas liegt, taucht es hier auf.")
             } else {
                 content
-                    .transition(.opacity)
+                    .transition(.swiftlyFadeAsOne)
             }
         }
         .animation(Theme.reveal, value: state.loaded)
@@ -111,10 +114,14 @@ struct HomeView: View {
             // that no longer exists.
             AccountSwitchTransition.note("wechsel: startseite blendet aus")
             change = true
+            imageSwitch?.cancel()
             inImage = nil
             lastAtTitle = nil
             Task {
                 await load()
+                // Two accounts of one server often open on the same title: then `current?.id` does not change
+                // and nothing below would ever set the backdrop again.
+                firstShow()
                 if change, released { reveal() }
             }
         }
@@ -122,12 +129,13 @@ struct HomeView: View {
             if now, change { reveal() }
         }
         .onChange(of: model.pagesRefresh) { _, _ in Task { await load() } }
+        .asksWhenServerSilent(model, silent: state.silent) { await load() }
         // The setting applies immediately: toggling changes which rows exist, which is only
         // known after a new query.
         // One `task`, not two. It carries both the run on appear and the one due when rows are
         // rearranged (toggling changes which rows exist, known only after a new query). A second,
         // plain `task` next to it made everything run twice on open.
-        .task(id: "\(model.newAccessDisconnected)|\(model.genreChipsShown)|\(model.startGenres.joined(separator: "|"))|\(model.startLibraries.map(\.id).joined(separator: "|"))") {
+        .task(id: "\(model.newAccessDisconnected)|\(oneRow)|\(model.genreChipsShown)|\(model.startGenres.joined(separator: "|"))|\(model.startLibraries.map(\.id).joined(separator: "|"))|\(model.librariesOff.joined(separator: "|"))") {
             // While an account switch runs it does the loading, not the return to the page that
             // coincides with it.
             let counter = model.accountSwitch
@@ -356,7 +364,7 @@ struct HomeView: View {
         }
         .onAppear { firstShow() }
         // The gift and "What's new" wait for a home page that is up (see `GiftFlow`).
-        .onChange(of: state.loaded, initial: true) { _, loaded in GiftFlow.shared.homeVisible(loaded) }
+        .onChange(of: state.standsForSheets, initial: true) { _, stands in GiftFlow.shared.homeVisible(stands) }
         .onDisappear { GiftFlow.shared.homeVisible(false) }
         .onChange(of: state.continueWatching.first?.id) { _, _ in firstShow() }
         // Pull focus from the top bar into the first row.
@@ -392,10 +400,16 @@ struct HomeView: View {
         }
         // The first tile exists now; if tvOS's first pass ran without it, ask again.
         .tvFocusGuard("home", key: startMark)
-        .onChange(of: startMark, initial: true) { _, mark in
-            guard !startFocusSet, let mark else { return }
-            startFocusSet = true
-            atTitle = mark
+        // Asked until the tile has it, not once: the rows fade in, a tile at opacity 0 takes no focus, and by the time it can
+        // tvOS had put the focus on "Start" in the bar (F-400). While something lies over the page (the profile picker) nothing
+        // here can take it either, so the asking starts once the page is free.
+        .task(id: startMark != nil && enabled && showItem) {
+            guard !startFocusSet, startMark != nil, enabled, showItem else { return }
+            // Not before tvOS has made its first pass: a request from before it is kept but never carried out, and every later one
+            // for the same tile then counts as no change (measured: "Start" kept the focus in five of eight launches).
+            await TVFocusGuard.firstPass()
+            await swiftlyTakeFocus(free: { lastAtTitle == nil }) { atTitle = startMark }
+            if !Task.isCancelled { startFocusSet = true }
         }
         // Focus does not return from the player by itself.
         //
@@ -660,7 +674,7 @@ struct HomeView: View {
                     .transition(.opacity)
             }
         }
-        .animation(Theme.motion(SwiftlyMotion.spring(SwiftlyTokens.Motion.emphasizedLand)), value: inImage?.id)
+        .animation(Theme.motion(SwiftlyMotion.land), value: inImage?.id)
     }
 
     /// Title, details and description for the title under focus.
@@ -677,6 +691,7 @@ struct HomeView: View {
                              secondLine: t.type == "Episode" ? t.name : nil,
                              series: series(toward: t),
                              logoModel: model,
+                             prefetchedSeriesLogo: state.seriesFacts(for: t).flatMap { model.logoURL(for: $0) },
                              // The core's line of the title's own page ("2015 · Drama", "2020 · 2 Staffeln · Krimi"):
                              // the same words as the detail page, so nothing shifts when it opens.
                              // An episode keeps its own "S1 · F2 · name".
@@ -720,7 +735,13 @@ struct HomeView: View {
         AccountSwitchTransition.note("startseite: laden (konto \(model.accountSwitch))")
         let a = Date()
         // What the core raises by itself (a refused removal puts the title back) shows with the row's change motion.
-        state.rowMotion = { apply in withAnimation(Theme.reveal) { apply() } }
+        // **No motion.** A title that moves in "Weiterschauen" (watched elsewhere, ordered by the server) is simply there in its new
+        // place: with a motion the gap opened and the tile flew over the others.
+        state.rowMotion = { apply in
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { apply() }
+        }
         if model.coreServes {
             await state.loadRust(model)
         } else {
@@ -801,9 +822,28 @@ struct HomeView: View {
         let previous = shelfTask
         shelfTask = Task.detached(priority: .utility) {
             await previous?.value
-            Shelf.write(preview)
+            // The system fetches these pictures itself: it needs the real addresses. Nobody proved to be the server: the shelf
+            // keeps what it shows.
+            guard let ready = try? await preview.settled() else { return }
+            Shelf.write(ready)
             AppLog.writeOut("[Regal] \(numbers.count) Rubriken, \(numbers) Eintraege · \(Shelf.finding())")
         }
+    }
+}
+
+private extension ShelfPreview {
+    func settled() async throws -> ShelfPreview {
+        var done: [ShelfCategory] = []
+        for category in categories {
+            var entries: [ShelfEntry] = []
+            for e in category.entries {
+                var image = e.image
+                if let held = image { image = try await HeldPicture.real(held) }
+                entries.append(.init(id: e.id, title: e.title, subline: e.subline, image: image, progress: e.progress))
+            }
+            done.append(.init(title: category.title, landscape: category.landscape, entries: entries))
+        }
+        return ShelfPreview(categories: done)
     }
 }
 

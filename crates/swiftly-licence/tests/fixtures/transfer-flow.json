@@ -1,0 +1,365 @@
+{
+  "note": "Sharing, replayed in order by tests/TransferTest.php against a real App; the Rust core replays the same file against its client types. device = who signs the request (owner, new, other; see device-signature.json for how). {{name}} is a variable: owner_proof = an App Store lifetime receipt ({\"apple\": {\"transaction\": ...}}), new_device/other_device = device ids, others are captured from answers. shape = exact field set with types (string, int, bool, null, list, object). values = fixed or captured values.",
+  "steps": [
+    {
+      "name": "new device opens a code",
+      "device": "new",
+      "path": "/transfer/open",
+      "request": {
+        "device_id": "{{new_device}}",
+        "platform": "windows"
+      },
+      "status": 200,
+      "shape": {
+        "code": "string",
+        "expires": "int",
+        "now": "int"
+      },
+      "capture": {
+        "code": "code"
+      }
+    },
+    {
+      "name": "new device waits",
+      "device": "new",
+      "path": "/transfer/poll",
+      "request": {
+        "code": "{{code}}",
+        "device_id": "{{new_device}}"
+      },
+      "status": 200,
+      "shape": {
+        "state": "string"
+      },
+      "values": {
+        "state": "waiting"
+      }
+    },
+    {
+      "name": "wrong code",
+      "device": "owner",
+      "path": "/transfer/peek",
+      "request": {
+        "code": "ZZZZZZZZ",
+        "proof": "{{owner_proof}}"
+      },
+      "status": 404,
+      "shape": {
+        "error": "string"
+      },
+      "values": {
+        "error": "unknown_code"
+      }
+    },
+    {
+      "name": "owner looks first",
+      "device": "owner",
+      "path": "/transfer/peek",
+      "request": {
+        "code": "{{code}}",
+        "proof": "{{owner_proof}}"
+      },
+      "status": 200,
+      "shape": {
+        "platform": "string",
+        "expires": "int",
+        "now": "int",
+        "seat": "object"
+      },
+      "values": {
+        "platform": "windows",
+        "seat": {
+          "state": "free"
+        }
+      }
+    },
+    {
+      "name": "owner confirms",
+      "device": "owner",
+      "path": "/transfer/approve",
+      "request": {
+        "code": "{{code}}",
+        "proof": "{{owner_proof}}",
+        "move": false
+      },
+      "status": 200,
+      "shape": {
+        "ok": "bool",
+        "platform": "string"
+      },
+      "values": {
+        "ok": true,
+        "platform": "windows"
+      }
+    },
+    {
+      "name": "owner confirms again after a lost answer",
+      "device": "owner",
+      "path": "/transfer/approve",
+      "request": {
+        "code": "{{code}}",
+        "proof": "{{owner_proof}}",
+        "move": false
+      },
+      "status": 200,
+      "shape": {
+        "ok": "bool",
+        "platform": "string"
+      },
+      "values": {
+        "ok": true
+      }
+    },
+    {
+      "name": "new device collects its licence",
+      "device": "new",
+      "path": "/transfer/poll",
+      "request": {
+        "code": "{{code}}",
+        "device_id": "{{new_device}}"
+      },
+      "status": 200,
+      "shape": {
+        "state": "string",
+        "key": "string",
+        "plan": "string",
+        "expires": "null",
+        "period_end": "null",
+        "licence_id": "string"
+      },
+      "values": {
+        "state": "done",
+        "plan": "lifetime"
+      },
+      "capture": {
+        "key": "key",
+        "licence_id": "licence_id"
+      }
+    },
+    {
+      "name": "and may collect it again",
+      "device": "new",
+      "path": "/transfer/poll",
+      "request": {
+        "code": "{{code}}",
+        "device_id": "{{new_device}}"
+      },
+      "status": 200,
+      "shape": {
+        "state": "string",
+        "key": "string",
+        "plan": "string",
+        "expires": "null",
+        "period_end": "null",
+        "licence_id": "string"
+      },
+      "values": {
+        "state": "done",
+        "key": "{{key}}"
+      }
+    },
+    {
+      "name": "another device cannot collect it",
+      "device": "other",
+      "path": "/transfer/poll",
+      "request": {
+        "code": "{{code}}",
+        "device_id": "{{other_device}}"
+      },
+      "status": 404,
+      "shape": {
+        "error": "string"
+      },
+      "values": {
+        "error": "unknown_code"
+      }
+    },
+    {
+      "name": "new device asks for its state",
+      "device": "new",
+      "path": "/licence/status",
+      "request": {
+        "licence_id": "{{licence_id}}",
+        "device_id": "{{new_device}}"
+      },
+      "status": 200,
+      "shape": {
+        "state": "string",
+        "key": "string",
+        "plan": "string",
+        "expires": "null",
+        "period_end": "null"
+      },
+      "values": {
+        "state": "active",
+        "key": "{{key}}"
+      }
+    },
+    {
+      "name": "owner lists devices",
+      "device": "owner",
+      "path": "/devices",
+      "request": {
+        "proof": "{{owner_proof}}"
+      },
+      "status": 200,
+      "shape": {
+        "devices": "list"
+      }
+    },
+    {
+      "name": "connected device lists itself",
+      "device": "new",
+      "path": "/devices",
+      "request": {
+        "proof": {
+          "licence": "{{key}}"
+        }
+      },
+      "status": 200,
+      "shape": {
+        "devices": "list"
+      }
+    },
+    {
+      "name": "connected device cannot connect others",
+      "device": "new",
+      "path": "/transfer/peek",
+      "request": {
+        "code": "{{code}}",
+        "proof": {
+          "licence": "{{key}}"
+        }
+      },
+      "status": 403,
+      "shape": {
+        "error": "string"
+      },
+      "values": {
+        "error": "not_allowed"
+      }
+    },
+    {
+      "name": "second Windows device opens a code",
+      "device": "other",
+      "path": "/transfer/open",
+      "request": {
+        "device_id": "{{other_device}}",
+        "platform": "windows"
+      },
+      "status": 200,
+      "shape": {
+        "code": "string",
+        "expires": "int",
+        "now": "int"
+      },
+      "capture": {
+        "code2": "code"
+      }
+    },
+    {
+      "name": "seat is taken",
+      "device": "owner",
+      "path": "/transfer/approve",
+      "request": {
+        "code": "{{code2}}",
+        "proof": "{{owner_proof}}",
+        "move": false
+      },
+      "status": 403,
+      "shape": {
+        "error": "string",
+        "since": "int",
+        "move_after": "null"
+      },
+      "values": {
+        "error": "seat_taken"
+      }
+    },
+    {
+      "name": "owner moves the seat",
+      "device": "owner",
+      "path": "/transfer/approve",
+      "request": {
+        "code": "{{code2}}",
+        "proof": "{{owner_proof}}",
+        "move": true
+      },
+      "status": 200,
+      "shape": {
+        "ok": "bool",
+        "platform": "string"
+      },
+      "values": {
+        "ok": true
+      }
+    },
+    {
+      "name": "first device hears it was removed",
+      "device": "new",
+      "path": "/licence/status",
+      "request": {
+        "licence_id": "{{licence_id}}",
+        "device_id": "{{new_device}}"
+      },
+      "status": 200,
+      "shape": {
+        "state": "string"
+      },
+      "values": {
+        "state": "removed"
+      }
+    },
+    {
+      "name": "owner renews quietly",
+      "device": "owner",
+      "path": "/licence/renew",
+      "request": {
+        "proof": "{{owner_proof}}"
+      },
+      "status": 200,
+      "shape": {
+        "ok": "bool",
+        "plan": "string",
+        "period_end": "null",
+        "connected": "int"
+      },
+      "values": {
+        "plan": "lifetime",
+        "connected": 1
+      }
+    },
+    {
+      "name": "owner removes the second device",
+      "device": "owner",
+      "path": "/devices/remove",
+      "request": {
+        "proof": "{{owner_proof}}",
+        "device_id": "{{other_device}}"
+      },
+      "status": 200,
+      "shape": {
+        "ok": "bool"
+      },
+      "values": {
+        "ok": true
+      }
+    },
+    {
+      "name": "it is already gone",
+      "device": "owner",
+      "path": "/devices/remove",
+      "request": {
+        "proof": "{{owner_proof}}",
+        "device_id": "{{other_device}}"
+      },
+      "status": 404,
+      "shape": {
+        "error": "string"
+      },
+      "values": {
+        "error": "unknown_device"
+      }
+    }
+  ]
+}

@@ -1,7 +1,5 @@
 package de.paulherter.swiftly
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -35,7 +33,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.dp
+import de.paulherter.swiftly.design.SwiftlyPending
+import de.paulherter.swiftly.design.SwiftlyTokens
 import androidx.compose.ui.unit.sp
 import de.paulherter.swiftly.shared.PrimaryButton
 import de.paulherter.swiftly.shared.Texts
@@ -200,9 +201,9 @@ fun sharedCreateOpen(app: SwiftlyApplication, titleIdentifier: String, titleLine
                 if (withContext(Dispatchers.IO) { app.rk.syncPlayCreate(name, titleIdentifier).await() }) close()
             }
         }
-        Column(Modifier.padding(horizontal = Theme.edgeSpacing).padding(bottom = 12.dp)) {
+        Column(Modifier.underSheetTitle().padding(horizontal = Theme.edgeSpacing).padding(bottom = 12.dp)) {
             Text(titleLine, style = Theme.body, color = Theme.fontQuiet, modifier = Modifier.padding(bottom = 16.dp))
-            Text(translated("Name der Gruppe"), style = Theme.small, color = Theme.fontVeryQuiet, modifier = Modifier.padding(bottom = 6.dp))
+            Text(translated("Name der Gruppe"), style = Theme.small, color = Theme.fontVeryQuiet, modifier = Modifier.padding(bottom = SwiftlyTokens.Spacing.xs.dp))
             Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).background(Theme.raised, smoothRoundedShape(Theme.cornerField))
                     .padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
                 if (name.isEmpty()) Text(translated("Filmabend"), style = Theme.body.copy(fontSize = 17.sp), color = Theme.fontVeryQuiet)
@@ -222,6 +223,13 @@ fun sharedCreateOpen(app: SwiftlyApplication, titleIdentifier: String, titleLine
     }) { }
 }
 
+/** The first line of a sheet stands closer to its title than the title's own space below (iOS `.padding(.top, -sheetTitleLift)`). */
+private fun Modifier.underSheetTitle(): Modifier = layout { measurable, constraints ->
+    val content = measurable.measure(constraints)
+    val lift = SwiftlyPending.sheetTitleLift.dp.roundToPx()
+    layout(content.width, content.height - lift) { content.place(0, -lift) }
+}
+
 /** Mirrors the "Beitreten" sheet: group name as heading, who is watching, the state in accent. */
 fun sharedJoinOpen(app: SwiftlyApplication, g: SharedGroup) {
     app.sheet.value = SheetRequest(g.name, emptyList(), null, content = { close ->
@@ -229,9 +237,9 @@ fun sharedJoinOpen(app: SwiftlyApplication, g: SharedGroup) {
         val onOpen = remember { status.accepted }
         val run = androidx.compose.runtime.rememberCoroutineScope()
         LaunchedEffect(status.accepted) { if (status.accepted != onOpen) close() }
-        Column(Modifier.padding(horizontal = Theme.edgeSpacing).padding(bottom = 12.dp)) {
+        Column(Modifier.underSheetTitle().padding(horizontal = Theme.edgeSpacing).padding(bottom = 12.dp)) {
             Text(werWatch(g), style = Theme.body, color = Theme.fontQuiet)
-            stateTextOf(g.condition)?.let { Text(it, style = Theme.small, color = Theme.accent, modifier = Modifier.padding(top = 6.dp)) }
+            stateTextOf(g.condition)?.let { Text(it, style = Theme.small, color = Theme.accent, modifier = Modifier.padding(top = SwiftlyTokens.Spacing.xs.dp)) }
             Text(translated("Pause und Springen gelten für alle."), style = Theme.small, color = Theme.fontVeryQuiet,
                  modifier = Modifier.padding(top = 10.dp, bottom = 18.dp))
             PrimaryButton(translated("Beitreten"), released = !status.works, lockedArea = Theme.raised) {
@@ -272,7 +280,7 @@ private fun SelectionRow(symbol: Glyph, title: String, under: String, action: St
     Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).pressRow(perform).padding(horizontal = Theme.edgeSpacing),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) { Symbol(symbol, 17.dp, color = Theme.accent) }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Column(Modifier.weight(1f)) {
             Text(title, style = Theme.listTitle, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(under, style = Theme.small, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -292,7 +300,7 @@ fun ReturnPathStrip(app: SwiftlyApplication, bottom: androidx.compose.ui.unit.Dp
     if (name != null) remembered[0] = name
     val run = androidx.compose.runtime.rememberCoroutineScope()
     Box(Modifier.fillMaxSize().navigationBarsPadding(), contentAlignment = Alignment.BottomCenter) {
-        AnimatedVisibility(name != null, enter = fadeIn(tween(220)), exit = fadeOut(tween(220))) {
+        de.paulherter.swiftly.design.SwiftlyVisibility(name != null, enter = fadeIn(de.paulherter.swiftly.shared.Motion.reveal()), exit = fadeOut(de.paulherter.swiftly.shared.Motion.reveal())) {
             Row(Modifier.padding(bottom = bottom, start = 24.dp, end = 24.dp)
                     .background(Theme.area, RoundedCornerShape(50)).padding(start = 18.dp, end = 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -315,9 +323,10 @@ fun ReturnPathStrip(app: SwiftlyApplication, bottom: androidx.compose.ui.unit.Dp
  * normally are. The name uses the accent because being in a group is a state.
  */
 @Composable
-fun GroupsRow(name: String, withWhom: String, size: androidx.compose.ui.unit.TextUnit, color: androidx.compose.ui.graphics.Color = Theme.fontQuiet) {
+fun GroupsRow(name: String, withWhom: String, size: androidx.compose.ui.unit.TextUnit, color: androidx.compose.ui.graphics.Color = Theme.fontQuiet,
+              gap: androidx.compose.ui.unit.Dp = 6.dp) {
     Row(Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        horizontalArrangement = Arrangement.spacedBy(gap)) {
         Symbol(Glyph.ClusterFilled, (size.value + 1).dp, color = Theme.accent)
         Text(name, style = Theme.body.copy(fontSize = size, fontWeight = FontWeight.SemiBold), color = Theme.accent, maxLines = 1)
         Text("· $withWhom", style = Theme.body.copy(fontSize = size), color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)

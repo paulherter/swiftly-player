@@ -25,7 +25,7 @@ internal fun SwiftlyApplication.playTargetsTake() {
     }.getOrDefault(emptyList())
 }
 
-/** The poll rests while the player is open: one question for "Übergeben an …" when it opens. */
+/** The poll rests while the player is open: one question for "Übergeben an …"; the player repeats it every few seconds. */
 suspend fun SwiftlyApplication.playTargetsRefresh() {
     runCatching { withContext(Dispatchers.IO) { rk.takeoverOfferings().await() } }
     playTargetsTake()

@@ -11,7 +11,7 @@ use crate::net::AppTransport;
 use std::rc::Rc;
 use std::sync::Arc;
 use swiftly_design::tokens::{touch, tv};
-use swiftly_design::tokens_generated::{color, desktop as dtok};
+use swiftly_design::tokens_generated::color;
 use swiftly_layout::{Align, Alignment, Axis, EdgeInsets, Size};
 use swiftly_library::MemoryKeyValue;
 use swiftly_render::{Color, DrawList, RgbaImage};
@@ -23,11 +23,13 @@ use swiftly_ui::icons::Icons;
 use swiftly_ui::{Action, Cx, Env, FocusLook, Node, Paint, Ui, UiEvent, tuning};
 use swiftly_vm::{
     SearchGroup, SearchIntent, SearchKind, SearchResultsPart, SearchStatus, SearchStatusPart,
-    SearchVm,
+    SearchVm, Tile,
 };
 
 /// The placeholder of the field (`SearchField.placeholder`).
-pub const PLACEHOLDER: &str = "Filme, Serien, Folgen";
+pub const PLACEHOLDER: &str = "Filme, Serien und Folgen";
+/// The room over the spinner in place of Seerr's rails (`SearchView.spinnerTop`).
+const SPINNER_TOP: f32 = 96.0;
 
 #[derive(Clone, PartialEq)]
 struct Parts {
@@ -36,9 +38,16 @@ struct Parts {
     recents: Arc<Vec<String>>,
     text: String,
     field: FieldView,
+    field_accessibility: A11yNode,
     bar: Bar,
     pictures: u64,
     menu: crate::desk::TileMenu,
+    /// The channels of Live TV the word finds (`SearchView.channels`).
+    channels: Rc<Vec<crate::live_page::Row>>,
+    /// No channel is found so far, but they are still loading.
+    channels_wait: bool,
+    /// How far the spinner in place of Seerr's rails has turned (0 to 1).
+    turn: f32,
     /// What Seerr knows and the own server does not, and the discover rails (`None` when nothing is connected).
     seerr: Option<Box<SeerrView>>,
 }
@@ -48,6 +57,8 @@ struct Parts {
 struct SeerrView {
     search: swiftly_vm::SeerrSearchInfo,
     discover: swiftly_vm::SeerrDiscoverRails,
+    /// The rail titles the own library has (they draw and open as library tiles).
+    own: std::collections::BTreeMap<(String, i64), swiftly_vm::LibraryHit>,
 }
 
 impl SeerrView {
@@ -82,16 +93,13 @@ fn st(size: f32, weight: u16) -> swiftly_design::TextStyle {
     }
 }
 
-fn section_title(cx: &Cx, m: &Metrics, s: &str, tracking: f32) -> Node {
+fn section_title(cx: &Cx, m: &Metrics, s: &str) -> Node {
     // tv: `Theme.rail` 44 bold.
     let style = if m.form == Form::Tv {
         st(44.0, 700)
     } else if m.form == Form::Desktop {
-        // Mac `category` and `group`: `Theme.section` 22 bold; blocks track -0.484, group titles -0.2.
-        swiftly_design::TextStyle {
-            tracking,
-            ..st(22.0, 700)
-        }
+        // `SearchView.category`: `Theme.rail` + `Theme.lockRail`.
+        touch::text::RAIL
     } else {
         st(17.0, 600)
     };
@@ -122,18 +130,19 @@ fn seerr_block(
         lk: crate::detail_screen::look(env),
         art: &ctx.seerr_art,
         icons: &ctx.icons,
-        mood: (false, None),
+        hold_mood: false,
     };
     let per = browse::grid(m, env.size.w).columns;
     if typed {
         crate::pages_screen::seerr_views::search_block(&kit, &v.search, per, alone)
     } else {
-        crate::pages_screen::seerr_views::discover_rails(&kit, &v.discover)
+        crate::pages_screen::seerr_views::discover_rails(&kit, &v.discover, &v.own)
     }
 }
 
 fn recents_block(cx: &Cx, m: &Metrics, ctx: &Ctx, recents: &[String]) -> Node {
     let tv = m.form == Form::Tv;
+    let mac = m.form == Form::Desktop;
     let (word_size, icon, row_h) = if tv {
         (30.0, 30.0, 72.0)
     } else {
@@ -144,8 +153,8 @@ fn recents_block(cx: &Cx, m: &Metrics, ctx: &Ctx, recents: &[String]) -> Node {
             Align::Center,
             Some(8.0),
             vec![
-                section_title(cx, m, swiftly_l10n::tr("Zuletzt gesucht"), -0.484),
-                Node::spacer(),
+                section_title(cx, m, swiftly_l10n::tr("Zuletzt gesucht")),
+                Node::rest(),
                 text(
                     cx,
                     if tv {
@@ -186,7 +195,7 @@ fn recents_block(cx: &Cx, m: &Metrics, ctx: &Ctx, recents: &[String]) -> Node {
                     Some(1),
                     swiftly_text::Align::Start,
                 ),
-                Node::spacer(),
+                Node::rest(),
             ],
         )
         .padding(EdgeInsets::symmetric(m.edge, 0.0))
@@ -197,45 +206,48 @@ fn recents_block(cx: &Cx, m: &Metrics, ctx: &Ctx, recents: &[String]) -> Node {
                 .on_tap(Action::from(format!("recent:{i}").as_str())),
         );
         if i + 1 < recents.len() {
+            // `SeparatorLine` (its own `edgeSpacing` 20) behind `Theme.separatorInset` (margin + 34) on the wide page.
+            let inset = m.edge + if mac { 54.0 } else { 34.0 };
             rows.push(
                 Node::rect(color(color::BORDER_HAIRLINE), 0.0)
                     .frame(None, Some(1.0), Alignment::CENTER)
-                    .padding(ins(0.0, m.edge + 34.0, 0.0, 0.0)),
+                    .padding(ins(0.0, inset, 0.0, 0.0)),
             );
         }
     }
+    // The full width of the field above it ("Löschen" at the page's right edge).
     Node::vstack(Align::Start, Some(0.0), rows)
 }
 
-/// The Mac's result tiles (`SearchView.SearchPoster`): 120 x 180, 16 between tiles, 20 between rows, name 14/600.
-/// Touch and tv keep their own grids.
+/// The result tiles are the library's (`SearchView.group`: `LazyVGrid` of flexible columns, `Theme.columns`, `SwiftlyTile`): the
+/// Catalyst app has no search grid of its own, so every form takes the shared metrics.
 fn result_metrics(m: Metrics) -> Metrics {
-    if m.form != Form::Desktop {
-        return m;
-    }
-    Metrics {
-        tile_w: 120.0,
-        tile_h: 180.0,
-        row_gap: dtok::SPACE_GROUP_TOP,
-        gap: dtok::SPACE_TILE_GAP,
-        title: swiftly_design::TextStyle {
-            size: dtok::TEXT_LABEL_TILE_CAPTION.size,
-            weight: 600,
-            tracking: 0.0,
-            uppercase: false,
-        },
-        ..m
-    }
+    m
 }
 
-/// The adaptive grid of the Mac (`GridItem(.adaptive(minimum: 120), spacing: 16)`): tiles start at the left edge and
-/// are never spread apart. Touch and tv use the shared grid.
-fn result_grid(m: &Metrics, page_w: f32) -> browse::Grid {
-    let mut g = browse::grid(m, page_w);
-    if m.form == Form::Desktop {
-        g.gap = m.gap;
+/// The group "Sender" (`SearchView.channels`): the title of a group, 12 above and below, and a row per channel.
+fn channels_block(cx: &Cx, env: &Env, m: &Metrics, ctx: &Ctx, p: &Parts) -> Option<Node> {
+    if p.channels.is_empty() {
+        return None;
     }
-    g
+    let f = crate::forms::fm(env);
+    let hub = ctx.art.hub.borrow();
+    let mut rows = vec![
+        section_title(cx, m, swiftly_l10n::tr("Sender")).padding(ins(12.0, m.edge, 12.0, m.edge)),
+    ];
+    let lead = crate::live_search::lead(m.edge);
+    // The column beside the sidebar: with the window's whole width the row ran out of it on the right.
+    let row_w = env.size.w - m.side - lead;
+    rows.extend(p.channels.iter().map(|r| {
+        crate::live_search::row_node(cx, &f, hub.as_deref(), r, row_w)
+            .padding(ins(0.0, lead, 0.0, 0.0))
+    }));
+    Some(Node::vstack(Align::Start, Some(0.0), rows))
+}
+
+/// The flexible grid of the library pages (`Theme.columns(usableNow:wide:)`, 12 between tiles).
+fn result_grid(m: &Metrics, page_w: f32) -> browse::Grid {
+    browse::grid(m, page_w)
 }
 
 fn group_node(
@@ -252,12 +264,40 @@ fn group_node(
     } else {
         swiftly_l10n::tr("Filme")
     };
+    tiles_group(
+        cx,
+        m,
+        ctx,
+        title,
+        &g.tiles,
+        grid,
+        first_key,
+        "h",
+        title_shown,
+    )
+}
+
+/// A titled group of poster tiles in the grid's columns (`SearchView.group`), the tile `i` keyed `{key}:{first_key + i}`.
+#[allow(clippy::too_many_arguments)]
+fn tiles_group(
+    cx: &Cx,
+    m: &Metrics,
+    ctx: &Ctx,
+    title: &str,
+    tiles: &[Tile],
+    grid: browse::Grid,
+    first_key: usize,
+    key: &str,
+    title_shown: bool,
+) -> (Node, usize) {
     let row = Size::new(
         grid.columns as f32 * grid.w + (grid.columns - 1) as f32 * grid.gap,
         grid.h + 8.0 + browse::text_height(cx, m),
     );
     let (cx2, icons2, art2, m2, g2) = (cx.clone(), ctx.icons.clone(), ctx.art.clone(), *m, grid);
-    let tiles = Arc::new(g.tiles.clone());
+    let count = tiles.len();
+    let tiles = Arc::new(tiles.to_vec());
+    let key = key.to_owned();
     let (columns, gap) = (grid.columns, grid.gap);
     let rows = browse::lazy_rows(
         m.form != Form::Tv,
@@ -274,7 +314,7 @@ fn group_node(
                 &art2,
                 &tiles[i],
                 &g2,
-                &format!("h:{}", first_key + i),
+                &format!("{key}:{}", first_key + i),
             )
         },
     );
@@ -282,15 +322,213 @@ fn group_node(
         Align::Start,
         Some(0.0),
         vec![
-            // Mac group title: 30 above, 12 below (`SearchView.group`).
-            section_title(cx, m, title, -0.2).padding(ins(30.0, m.edge, 12.0, m.edge)),
+            // Catalyst `SearchView.group`: the title is a list-row title (17 semibold, `rowTitleSize`), `cardGap - 10` (22) above and
+            // 12 below, the capitals of `Theme.group` belong to the three blocks, not their parts.
+            if m.form == Form::Desktop {
+                text(
+                    cx,
+                    title,
+                    st(17.0, 600),
+                    color::TEXT_PRIMARY,
+                    Some(1),
+                    swiftly_text::Align::Start,
+                )
+                .padding(ins(22.0, m.edge, 12.5, m.edge))
+            } else {
+                section_title(cx, m, title).padding(ins(30.0, m.edge, 12.0, m.edge))
+            },
             rows.padding(ins(0.0, m.edge, 10.0, m.edge)),
         ]
         .into_iter()
         .skip(usize::from(!title_shown))
         .collect(),
     );
-    (node, g.tiles.len())
+    (node, count)
+}
+
+/// The tile of a collection the own library has (`SearchView.ownCollections`: the item itself, its own name and cover),
+/// keyed `own-c:{i}`. Its tap opens the collection's page like any collection tile.
+fn collection_tile(i: usize, c: &swiftly_vm::OwnCollection) -> Tile {
+    Tile {
+        id: c.library_id.clone(),
+        row_key: format!("own-c:{i}"),
+        title: c.name.clone(),
+        subtitle: None,
+        progress: None,
+        image: c.cover.as_deref().map(|a| swiftly_vm::ImageRef {
+            address: a.to_owned(),
+            kind: swiftly_vm::ImageKind::Poster,
+            wanted_width: 342,
+            wanted_height: 513,
+        }),
+        badges: Vec::new(),
+        remaining: None,
+        facts: swiftly_vm::TileFacts {
+            kind: Some("BoxSet".to_owned()),
+            name: c.name.clone(),
+            ..swiftly_vm::TileFacts::default()
+        },
+    }
+}
+
+/// What a tap on the own person `i` opens (`PersonRoute(person:)`): the library's person page, from Seerr's name and portrait.
+fn person_tap(p: &swiftly_vm::OwnPerson) -> crate::pages_screen::PersonTap {
+    crate::pages_screen::PersonTap {
+        id: p.library_id.clone(),
+        name: p.name.clone(),
+        role: None,
+        image: p.portrait.as_deref().map(|a| swiftly_vm::ImageRef {
+            address: a.to_owned(),
+            kind: swiftly_vm::ImageKind::Poster,
+            wanted_width: 185,
+            wanted_height: 185,
+        }),
+        origin: None,
+        tmdb: None,
+    }
+}
+
+/// "Auf deinem Server" with the number of everything the own server has for the word: the library's hits, the people and
+/// the collections (Catalyst `blockTitle`: `Theme.rail` + `lockRail`, `CountMark`, 16 above, 10 below).
+fn own_heading(cx: &Cx, m: &Metrics, count: usize) -> Node {
+    Node::hstack(
+        Align::Center,
+        Some(8.0),
+        vec![
+            text(
+                cx,
+                swiftly_l10n::tr("Auf deinem Server"),
+                touch::text::RAIL,
+                color::TEXT_PRIMARY,
+                Some(1),
+                swiftly_text::Align::Start,
+            ),
+            Node::rest(),
+            // `HStack(alignment: .firstTextBaseline)`: the 15 pt count stands on the 22 pt title's baseline (the centre alignment left
+            // it 2.25 high; reference is now Catalyst build 61: "2" at 119.5-129.5).
+            browse::count_mark(cx, count as i64, false).offset(
+                0.0,
+                2.25,
+                swiftly_ui::Motion::Instant,
+            ),
+        ],
+    )
+    // 11.5 under the title: Catalyst's 22 pt Onest line is 1.5 taller than the desktop's box (the groups below stood 1 to 2.5 high).
+    .padding(ins(31.5, m.edge, 11.5, m.edge))
+}
+
+/// The people and collections of the own library that Seerr's answer named, under the library's own groups
+/// (`SearchView.people`, `group(... ownCollections)`): "Personen" as round portraits, "Sammlungen" as poster tiles.
+fn own_extra(
+    cx: &Cx,
+    env: &Env,
+    m: &Metrics,
+    ctx: &Ctx,
+    own: &swiftly_vm::OwnSearch,
+    grid: browse::Grid,
+    page_w: f32,
+) -> Vec<Node> {
+    let mut out = Vec::new();
+    if !own.people.is_empty() {
+        let kit = crate::detail_screen::Kit {
+            cx,
+            env,
+            lk: crate::detail_screen::look(env),
+            art: &ctx.seerr_art,
+            icons: &ctx.icons,
+            hold_mood: false,
+        };
+        // `LazyVGrid(.adaptive(minimum: 84, maximum: 110), spacing: rowPadV)`: as many columns as 84 fit, each up to 110.
+        let (gap, room) = (14.0_f32, (page_w - 2.0 * m.edge).max(84.0));
+        let per = (((room + gap) / (84.0 + gap)).floor() as usize).max(1);
+        let size = ((room - gap * (per as f32 - 1.0)) / per as f32).clamp(84.0, 110.0);
+        // The disc of every person tile (`SwiftlyTile(person:)`), in the middle of its column.
+        let disc = crate::detail_screen::CAST_IMAGE;
+        let tiles: Vec<Node> = own
+            .people
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let image = person_tap(p).image;
+                let portrait =
+                    kit.art
+                        .node_for(image.as_ref(), false, &p.library_id, disc, disc, disc / 2.0);
+                Node::vstack(
+                    Align::Center,
+                    Some(8.0),
+                    vec![
+                        portrait,
+                        crate::detail_screen::txt_center(
+                            cx,
+                            &p.name,
+                            m.title,
+                            color::TEXT_PRIMARY,
+                            2,
+                        ),
+                    ],
+                )
+                .frame(Some(size), None, Alignment::TOP)
+                .key(format!("own-p:{i}").as_str())
+                .on_tap(Action::from(format!("own-p:{i}").as_str()))
+                .a11y_label(swiftly_ui::a11y::Role::Button, p.name.clone())
+                .hover_grow()
+            })
+            .collect();
+        let mut it = tiles.into_iter();
+        let mut grid_rows = Vec::new();
+        loop {
+            let row: Vec<Node> = it.by_ref().take(per).collect();
+            if row.is_empty() {
+                break;
+            }
+            grid_rows.push(Node::hstack(Align::Start, Some(gap), row));
+        }
+        out.push(Node::vstack(
+            Align::Start,
+            Some(0.0),
+            vec![
+                text(
+                    cx,
+                    swiftly_l10n::tr("Personen"),
+                    st(17.0, 600),
+                    color::TEXT_PRIMARY,
+                    Some(1),
+                    swiftly_text::Align::Start,
+                )
+                .padding(ins(22.0, m.edge, 12.0, m.edge)),
+                Node::vstack(Align::Start, Some(m.row_gap), grid_rows)
+                    .padding(ins(0.0, m.edge, 10.0, m.edge)),
+            ],
+        ));
+    }
+    if !own.collections.is_empty() {
+        let tiles: Vec<Tile> = own
+            .collections
+            .iter()
+            .enumerate()
+            .map(|(i, c)| collection_tile(i, c))
+            .collect();
+        out.push(
+            tiles_group(
+                cx,
+                m,
+                ctx,
+                swiftly_l10n::tr("Sammlungen"),
+                &tiles,
+                grid,
+                0,
+                "own-c",
+                true,
+            )
+            .0,
+        );
+    }
+    out
+}
+
+/// The desktop's status page within the search page: centred, `Spacing.xl` (24) under the page's top padding.
+fn mac_status(edge: f32, page: Node) -> Node {
+    fill_frame(page, Alignment::TOP).padding(ins(24.0, edge, 0.0, edge))
 }
 
 fn body(cx: &Cx, env: &Env, p: &Parts, ctx: &Ctx) -> Node {
@@ -301,42 +539,34 @@ fn body(cx: &Cx, env: &Env, p: &Parts, ctx: &Ctx) -> Node {
     }
     let mut col: Vec<Node> = Vec::new();
     let tv = m.form == Form::Tv;
-    if m.form == Form::Desktop {
-        col.push(browse::heading(cx, &m, swiftly_l10n::tr("Suche")));
+    // The Mac has no title and no field of its own here: the live field stands in the window's top row
+    // (`SearchView.swift`, `MacTopSearchField`); `view` draws it there.
+    if m.form != Form::Desktop {
+        let field = browse::search_field(cx, &ctx.icons, &p.field, tv);
+        let field = if m.form == Form::Touch {
+            field
+        } else {
+            field.frame(
+                Some(if tv { 760.0 } else { 700.0 }),
+                None,
+                Alignment::LEADING,
+            )
+        };
+        col.push(wide(field, Alignment::LEADING).padding(ins(
+            if m.form == Form::Touch { 4.0 } else { 0.0 },
+            m.edge,
+            16.0,
+            m.edge,
+        )));
     }
-    let field = if m.form == Form::Desktop {
-        browse::search_field_desktop(cx, &ctx.icons, &p.field)
-    } else {
-        browse::search_field(cx, &ctx.icons, &p.field, tv)
-    };
-    let field = if m.form == Form::Touch {
-        field
-    } else {
-        field.frame(
-            Some(if tv {
-                760.0
-            } else if m.form == Form::Desktop {
-                520.0
-            } else {
-                700.0
-            }),
-            None,
-            Alignment::LEADING,
-        )
-    };
-    col.push(wide(field, Alignment::LEADING).padding(ins(
-        match m.form {
-            Form::Touch => 4.0,
-            Form::Desktop => 14.0,
-            Form::Tv => 0.0,
-        },
-        m.edge,
-        // The Mac field has nothing under it: the blocks below bring their own gap (`SearchView.swift` group 30).
-        if m.form == Form::Desktop { 0.0 } else { 16.0 },
-        m.edge,
-    )));
     let term = p.results.query.clone();
     let typed = p.text.trim();
+    // The people and collections of the own library that Seerr's answer names stand with the library's own hits.
+    let own_more = p
+        .seerr
+        .as_ref()
+        .map(|v| swiftly_vm::own_search(&v.search, &v.own))
+        .unwrap_or_default();
     let hint = || {
         Node::vstack(
             Align::Center,
@@ -358,10 +588,37 @@ fn body(cx: &Cx, env: &Env, p: &Parts, ctx: &Ctx) -> Node {
                 ),
             ],
         )
-        .padding(ins(70.0, 0.0, 0.0, 0.0))
+        .padding(ins(
+            if m.form == Form::Desktop { 72.0 } else { 70.0 },
+            0.0,
+            0.0,
+            0.0,
+        ))
         .frame(None, None, Alignment::TOP)
     };
     let nothing = |recents: &[String]| {
+        if m.form == Form::Desktop {
+            // `SwiftlyStatusPage(symbol:title:text:quiet:)`: what Seerr says about the word stands as its text, "Suche leeren"
+            // under it.
+            let seerr_line = p
+                .seerr
+                .as_ref()
+                .and_then(|v| v.search.nothing_line.as_deref());
+            return mac_status(
+                m.edge,
+                crate::home::status_page_mac(
+                    cx,
+                    &ctx.icons,
+                    "magnifying-glass",
+                    swiftly_l10n::tr("Nichts gefunden"),
+                    seerr_line.unwrap_or_default(),
+                    swiftly_l10n::tr("Suche leeren"),
+                    true,
+                    false,
+                    "search.clear",
+                ),
+            );
+        }
         let mut v = vec![
             empty_state(
                 cx,
@@ -387,14 +644,33 @@ fn body(cx: &Cx, env: &Env, p: &Parts, ctx: &Ctx) -> Node {
     };
     match p.status.status {
         SearchStatus::Idle | SearchStatus::SignedOut => {
-            if !p.recents.is_empty() {
-                col.push(recents_block(cx, &m, ctx, &p.recents));
-            } else if m.form != Form::Desktop {
-                // The desktop field says what it is for; only touch and TV keep the hint.
-                col.push(wide(hint(), Alignment::TOP));
+            // With Seerr connected and in reach the empty page is its alone (`SearchView.body`): its rails, a spinner while
+            // they load, the hint when it has none; never the recent words.
+            match p.seerr.as_ref().filter(|_| m.form == Form::Desktop) {
+                Some(v) if !v.discover.rails.is_empty() => {}
+                Some(v) if v.discover.load == swiftly_vm::ListLoad::Loading => {
+                    col.push(
+                        wide(crate::server_admin_pages::spinner(p.turn), Alignment::TOP)
+                            .padding(ins(SPINNER_TOP, 0.0, 0.0, 0.0)),
+                    )
+                }
+                Some(v)
+                    if matches!(
+                        v.discover.load,
+                        swiftly_vm::ListLoad::Empty | swiftly_vm::ListLoad::Failed
+                    ) =>
+                {
+                    col.push(wide(hint(), Alignment::TOP));
+                }
+                _ => col.push(if p.recents.is_empty() {
+                    wide(hint(), Alignment::TOP)
+                } else {
+                    recents_block(cx, &m, ctx, &p.recents)
+                }),
             }
         }
         SearchStatus::Searching if p.results.groups.is_empty() => {
+            // `GridPlaceholder(columns: Theme.columns(...), rails: 2)`, 12 under the top.
             let g = result_grid(&m, w);
             col.push(
                 browse::grid_placeholder(&m, &g, 2)
@@ -406,7 +682,22 @@ fn body(cx: &Cx, env: &Env, p: &Parts, ctx: &Ctx) -> Node {
             let (title, text) = crate::net::page_trouble(swiftly_l10n::tr(
                 "%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?",
             ));
-            col.push(
+            col.push(if m.form == Form::Desktop {
+                // `SwiftlyStatusPage.serverDived`: the same page as an offline library.
+                mac_status(
+                    m.edge,
+                    crate::home::status_page_mac_switch(
+                        cx,
+                        &ctx.icons,
+                        "wifi-slash",
+                        &title,
+                        &text,
+                        swiftly_l10n::tr("Erneut versuchen"),
+                        true,
+                        "retry",
+                    ),
+                )
+            } else {
                 empty_state(
                     cx,
                     &ctx.icons,
@@ -415,22 +706,72 @@ fn body(cx: &Cx, env: &Env, p: &Parts, ctx: &Ctx) -> Node {
                     &text,
                     swiftly_l10n::tr("Erneut versuchen"),
                 )
-                .padding(ins(24.0, 0.0, 0.0, 0.0)),
-            )
+                .padding(ins(24.0, 0.0, 0.0, 0.0))
+            })
         }
         // With Seerr tiles to show the library's empty state stays away (the block below is what the search found).
-        SearchStatus::Empty if p.seerr.as_ref().is_some_and(|v| v.has_tiles()) => {}
+        SearchStatus::Empty
+            if !p.channels.is_empty() || p.seerr.as_ref().is_some_and(|v| v.has_tiles()) =>
+        {
+            // The own server has no hit of its own, but a channel, or a person or collection Seerr named (`outsideShows`).
+            if m.form != Form::Tv && own_more.count() > 0 {
+                col.push(own_heading(cx, &m, own_more.heading_count(0)));
+                col.extend(own_extra(
+                    cx,
+                    env,
+                    &m,
+                    ctx,
+                    &own_more,
+                    result_grid(&m, w),
+                    w,
+                ));
+            }
+            col.extend(channels_block(cx, env, &m, ctx, p));
+        }
+        // The channels are still loading: the placeholder of a running search, not "Nichts gefunden".
+        SearchStatus::Empty if p.channels_wait => {
+            let g = result_grid(&m, w);
+            col.push(
+                browse::grid_placeholder(&m, &g, 2)
+                    .padding(ins(12.0, m.edge, 0.0, m.edge))
+                    .reveal_as("search.loading"),
+            );
+        }
         SearchStatus::Empty => col.push(nothing(&p.recents)),
         _ => {
             let mut n = 0;
+            // Catalyst `SearchView`: "Auf deinem Server" with the count of the own hits stands over them while Seerr is connected
+            // ("no heading without Seerr"); `blockTitle`: `Theme.rail` + `lockRail`, `CountMark`, 16 above, 10 below.
+            let own: usize = p.results.groups.iter().map(|g| g.tiles.len()).sum();
+            // `SearchView.ownHeading`: the library's hits, the people and the collections.
+            if m.form == Form::Desktop && own_more.heading_count(own) > 0 && p.seerr.is_some() {
+                col.push(own_heading(cx, &m, own_more.heading_count(own)));
+            }
             for g in &p.results.groups {
                 let (node, used) = group_node(cx, &m, ctx, g, result_grid(&m, w), n, true);
                 n += used;
                 col.push(node);
             }
+            col.extend(own_extra(
+                cx,
+                env,
+                &m,
+                ctx,
+                &own_more,
+                result_grid(&m, w),
+                w,
+            ));
+            col.extend(channels_block(cx, env, &m, ctx, p));
         }
     }
+    // The desktop's "Nichts gefunden" already says Seerr's line and has the recent words under Seerr's own notice.
+    let nothing_found = m.form == Form::Desktop
+        && p.status.status == SearchStatus::Empty
+        && p.channels.is_empty()
+        && !p.channels_wait
+        && !p.seerr.as_ref().is_some_and(|v| v.has_tiles());
     if let (Some(v), false) = (&p.seerr, m.form == Form::Tv)
+        && !(nothing_found && v.search.nothing_line.is_some())
         && let Some(block) = seerr_block(
             cx,
             env,
@@ -443,12 +784,23 @@ fn body(cx: &Cx, env: &Env, p: &Parts, ctx: &Ctx) -> Node {
     {
         col.push(block);
     }
+    if nothing_found && !p.recents.is_empty() {
+        col.push(recents_block(cx, &m, ctx, &p.recents));
+    }
     let bottom = if m.form == Form::Touch {
         touch::STRIP_HEIGHT + env.safe.bottom + 12.0
+    } else if m.form == Form::Desktop {
+        // `xl + lg` under the last block (`SearchView.swift:292`).
+        40.0
     } else {
         24.0
     };
-    let top = m.top;
+    // The Mac page starts at `Theme.rootContentTop` (80): the strip and the air under the top row.
+    let top = if m.form == Form::Desktop {
+        m.root_top()
+    } else {
+        m.top
+    };
     let column = Node::vstack(Align::Start, Some(0.0), col).padding(ins(top, 0.0, bottom, 0.0));
     fill_frame(
         Node::scroll(Axis::Vertical, None, column).key("search-scroll"),
@@ -632,7 +984,7 @@ fn tv_field(cx: &Cx, ctx: &Ctx, term: &str) -> Node {
             ],
         ));
     }
-    row.push(Node::spacer());
+    row.push(Node::rest());
     Node::hstack(Align::Center, Some(16.0), row)
         .padding(EdgeInsets::symmetric(16.0, 0.0))
         .frame(
@@ -933,10 +1285,21 @@ fn view(p: &Parts, env: &Env, cx: &Cx, ctx: &Ctx) -> Node {
         body(cx, env, p, ctx),
         None,
     );
-    match p.menu.overlay(cx, env) {
-        Some(o) => page.overlay(o, Alignment::TOP_LEADING),
-        None => page,
-    }
+    // The live field of the top row (`MainView.swift:194`): a window-wide overlay holding the field at the row's place.
+    let page = if Form::of(env.idiom) == Form::Desktop {
+        let [x, y, w, _] = crate::desk::TopRow::field_rect_for(env.size.w);
+        let field = browse::search_field_mac(cx, &ctx.icons, &p.field)
+            .a11y(p.field_accessibility.clone())
+            .frame(Some(w), None, Alignment::LEADING)
+            .padding(ins(y, x, 0.0, 0.0));
+        page.overlay(
+            fill_frame(field, Alignment::TOP_LEADING),
+            Alignment::TOP_LEADING,
+        )
+    } else {
+        page
+    };
+    crate::desk::over(page, p.menu.overlay(cx, env), Alignment::TOP_LEADING)
 }
 
 /// The Search screen: a UI over a `SearchVm`.
@@ -951,6 +1314,14 @@ pub struct SearchScreen {
     dragging: bool,
     now: f64,
     opened: Vec<String>,
+    /// A person of the own library that Seerr's answer named was tapped, once (the shell opens the person page).
+    person_tapped: Option<crate::pages_screen::PersonTap>,
+    /// Results the pointer rested on since the last call (see [`SearchScreen::take_rested`]).
+    rested: Vec<String>,
+    /// Seerr tiles the pointer rested on since the last frame (kind and TMDB id).
+    seerr_rested: Vec<(String, i64)>,
+    /// A collection of the own library that Seerr's answer named was tapped, once (the shell opens its page).
+    tile_tapped: Option<Tile>,
     tab: usize,
     scenario: Scenario,
     menu: crate::desk::TileMenu,
@@ -968,6 +1339,12 @@ pub struct SearchScreen {
     seerr_seen: u64,
     /// The Seerr tile that was tapped, once.
     seerr_tapped: Option<swiftly_seerr::models::SeerrHit>,
+    /// The channels the typed word finds, as the host last handed them over.
+    channels: Rc<Vec<crate::live_page::Row>>,
+    /// No channel is found so far, but they are still loading.
+    channels_wait: bool,
+    /// The channel that was tapped, once.
+    channel_tapped: Option<String>,
 }
 
 impl SearchScreen {
@@ -1023,16 +1400,18 @@ impl SearchScreen {
             icons: Icons::new(&cx, env.scale),
             seerr_art,
         });
+        let field = FieldState::new(TextEditor::single_line());
         let parts = Parts {
             status: vm.status(),
             results: vm.results(),
             recents: vm.recents(),
             text: String::new(),
-            field: FieldState::new(TextEditor::single_line()).view(
+            field_accessibility: field.a11y(
+                "field",
+                swiftly_l10n::tr("Suche"),
                 swiftly_l10n::tr(PLACEHOLDER),
-                touch_idiom,
-                0.0,
             ),
+            field: field.view(swiftly_l10n::tr(PLACEHOLDER), touch_idiom, 0.0),
             bar: Bar {
                 tab: 3,
                 header: 0,
@@ -1041,10 +1420,14 @@ impl SearchScreen {
                 card: crate::desk::Card::Demo,
                 offer: None,
                 mine: (true, true, 0),
+                side: crate::desk::Side::default(),
                 glow: (crate::look_glow::Glow::default(), 0),
             },
             pictures: 0,
             menu: crate::desk::TileMenu::default(),
+            channels: Rc::default(),
+            channels_wait: false,
+            turn: 0.0,
             seerr: None,
         };
         let hub = Rc::clone(&ctx.art.hub);
@@ -1058,12 +1441,16 @@ impl SearchScreen {
             ui,
             hub,
             vm,
-            field: FieldState::new(TextEditor::single_line()),
+            field,
             clip: Box::new(crate::field_book::SystemClipboard),
             cx: cx_text,
             dragging: false,
             now: 0.0,
             opened: Vec::new(),
+            person_tapped: None,
+            rested: Vec::new(),
+            seerr_rested: Vec::new(),
+            tile_tapped: None,
             tab: 3,
             scenario,
             menu: crate::desk::TileMenu::default(),
@@ -1074,6 +1461,9 @@ impl SearchScreen {
             seerr_seen: 0,
             flow_term: String::new(),
             seerr_tapped: None,
+            channels: Rc::default(),
+            channels_wait: false,
+            channel_tapped: None,
         };
         s.sync();
         s
@@ -1118,6 +1508,17 @@ impl SearchScreen {
     pub fn set_clipboard(&mut self, clip: Box<dyn Clipboard>) {
         self.clip = clip;
     }
+    /// The top row shares the search clipboard, but not a previous search's text or undo history.
+    pub(crate) fn edit_top(&mut self, field: &mut FieldState, ev: &TextInputEvent, now: f64) {
+        let _ = field.apply(ev, self.clip.as_mut(), now);
+    }
+
+    /// Keep the committed text, selection and undo state without replaying the input.
+    pub(crate) fn accept_top(&mut self, field: FieldState) {
+        self.field = field;
+        self.query();
+    }
+
     /// One input event for the field (the shell maps winit to it); a changed text starts a new search.
     pub fn text_event(&mut self, ev: &TextInputEvent) -> swiftly_text::Outcome {
         self.field.set_focused(true, self.now);
@@ -1168,13 +1569,16 @@ impl SearchScreen {
                 let view = self
                     .field
                     .view(swiftly_l10n::tr(PLACEHOLDER), false, self.now);
+                let look = if tv {
+                    browse::search_look(true)
+                } else if Form::of(self.ui.env().idiom) == Form::Desktop {
+                    browse::search_look_mac()
+                } else {
+                    browse::search_look(false)
+                };
                 crate::ime::anchor(
                     origin,
-                    swiftly_ui::field::candidate_rect(
-                        self.ui.cx(),
-                        &view,
-                        &browse::search_look(tv),
-                    ),
+                    swiftly_ui::field::candidate_rect(self.ui.cx(), &view, &look),
                 )
             });
         crate::ime::ImeState {
@@ -1239,15 +1643,109 @@ impl SearchScreen {
         self.desk.is_some()
     }
 
+    /// The account the block speaks for (tests).
+    pub(crate) fn seerr_account(&self) -> Option<String> {
+        self.desk.as_ref()?.account_key()
+    }
+
+    /// The results the pointer rested on since the last call: the title pages behind them are fetched ahead.
+    pub fn take_rested(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.rested)
+    }
+
+    /// Reads the Seerr titles the pointer rested on ahead of the tap (see [`crate::seerr_desk::Desk::prefetch_title`]).
+    pub fn prefetch_seerr(&mut self) {
+        for (art, tmdb) in std::mem::take(&mut self.seerr_rested) {
+            if let Some(d) = &self.desk {
+                d.prefetch_title(&art, tmdb);
+            }
+        }
+    }
+
+    /// The title page of `hit` that was read ahead, with the desk it belongs to (once).
+    pub fn seerr_ahead(
+        &self,
+        hit: &swiftly_seerr::models::SeerrHit,
+    ) -> Option<(
+        crate::seerr_desk::Desk,
+        std::sync::Arc<crate::seerr_desk::Title>,
+    )> {
+        let desk = self.desk.as_ref()?;
+        Some((desk.clone(), desk.take_ahead(&hit.art, hit.id)?))
+    }
+
+    /// The Seerr tile that reports `rest:{key}` (`seerr-0:{i}` of the answer, `rail-{r}:{i}` of the discover rails).
+    fn seerr_at_rest(&self, a: &Action) -> Option<(String, i64)> {
+        let lists = self.desk.as_ref()?.lists();
+        let is = |key: String| *a == Action::from(format!("rest:{key}").as_str());
+        let found = crate::pages_screen::seerr_views::outside_tiles(&lists.search_info())
+            .iter()
+            .enumerate()
+            .find(|(i, _)| is(format!("seerr-0:{i}")))
+            .map(|(_, t)| (t.art.clone(), t.tmdb));
+        found.or_else(|| {
+            lists
+                .discover()
+                .rails
+                .iter()
+                .enumerate()
+                .find_map(|(r, rail)| {
+                    rail.tiles
+                        .iter()
+                        .enumerate()
+                        .find(|(i, _)| is(format!("rail-{r}:{i}")))
+                        .map(|(_, t)| (t.art.clone(), t.tmdb))
+                })
+        })
+    }
+
+    /// The own person that was tapped, once (the shell opens the person page).
+    pub fn take_person(&mut self) -> Option<crate::pages_screen::PersonTap> {
+        self.person_tapped.take()
+    }
+
+    /// The own collection that was tapped, once (the shell opens its page).
+    pub fn take_tile(&mut self) -> Option<Tile> {
+        self.tile_tapped.take()
+    }
+
     /// The Seerr title that was tapped, once (the shell opens its page).
     pub fn take_seerr(&mut self) -> Option<swiftly_seerr::models::SeerrHit> {
         self.seerr_tapped.take()
+    }
+
+    /// The word the channels of Live TV are searched for: the one the results belong to.
+    pub(crate) fn channel_word(&self) -> String {
+        self.vm.results().query.trim().to_owned()
+    }
+
+    /// The channels the host found for [`SearchScreen::channel_word`].
+    pub(crate) fn set_channels(&mut self, rows: Vec<crate::live_page::Row>, waiting: bool) {
+        self.channels_wait = waiting;
+        if *self.channels != rows {
+            self.channels = Rc::new(rows);
+        }
+    }
+
+    /// The channel that was tapped, once (the shell tunes it).
+    pub fn take_channel(&mut self) -> Option<String> {
+        self.channel_tapped.take()
     }
 
     /// Hands the typed term to Seerr after its 300 ms (an empty term clears the block and shows the discover rails).
     fn sync_seerr(&mut self) {
         let Some(d) = self.desk.clone() else { return };
         self.seerr_seen = d.changed();
+        let cards: Vec<(String, i64)> = d
+            .lists()
+            .discover()
+            .rails
+            .iter()
+            .flat_map(|r| r.tiles.iter().map(|t| (t.art.clone(), t.tmdb)))
+            .collect();
+        d.resolve_own(&cards);
+        // The people and collections of the search answer: the library is asked for each by TMDB id (`ownTarget`).
+        d.resolve_own(&swiftly_vm::own_lookups(&d.lists().search_info()));
         let typed = self.field.editor.text().trim().to_owned();
         let now = std::time::Instant::now();
         if typed != self.flow_term {
@@ -1270,25 +1768,57 @@ impl SearchScreen {
         }
     }
 
+    /// Seerr's rails are on their way and the empty page waits for them.
+    fn rails_coming(&self) -> bool {
+        matches!(
+            self.vm.status().status,
+            SearchStatus::Idle | SearchStatus::SignedOut
+        ) && self.desk.as_ref().is_some_and(|d| {
+            let rails = d.lists().discover();
+            rails.rails.is_empty() && rails.load == swiftly_vm::ListLoad::Loading
+        })
+    }
+
+    /// The turn of their spinner, still with Reduce Motion.
+    fn rails_turn(&self) -> f32 {
+        if self.ui.env().reduce_motion || !self.rails_coming() {
+            return 0.0;
+        }
+        crate::server_admin_pages::spinner_turn(self.now)
+    }
+
     fn sync(&mut self) {
-        self.sync_seerr();
+        let _all = crate::stats::span("search: sync");
+        {
+            let _t = crate::stats::span("search: sync_seerr");
+            self.sync_seerr();
+        }
         let header = if self.ui.env().idiom == swiftly_ui::Idiom::Desktop {
-            crate::home::bar_strength(
+            u8::from(crate::home::root_veiled(
                 self.ui.scroll_offsets().first().copied().unwrap_or(0.0) as f32,
-                crate::home::BAR_SINCE,
-                26.0,
-            )
+                false,
+            ))
         } else {
             ((self.ui.scroll_offsets().first().copied().unwrap_or(0.0) as f32 / 30.0)
                 .clamp(0.0, 1.0)
                 * 8.0)
                 .round() as u8
         };
+        let results = self.vm.results();
+        // `TabPage(glowImage: hit.first.flatMap { model.gridTileImageURL($0) } ?? StartGlow.image)`: the page glows from its first hit
+        // while there is one, else from Start's first picture.
+        let hit_tones = results
+            .groups
+            .first()
+            .and_then(|g| g.tiles.first())
+            .and_then(|t| t.image.as_ref())
+            .and_then(|img| self.hub.borrow().as_ref().and_then(|h| h.tones(img)));
         self.ui.set_parts(Parts {
             status: self.vm.status(),
-            results: self.vm.results(),
+            results,
             recents: self.vm.recents(),
             text: self.field.editor.text().to_owned(),
+            field_accessibility: self.a11y(),
             field: self.field.view(
                 swiftly_l10n::tr(PLACEHOLDER),
                 Form::of(self.ui.env().idiom) == Form::Touch,
@@ -1302,16 +1832,25 @@ impl SearchScreen {
                 card: crate::desk::card(),
                 offer: crate::desk::offer(),
                 mine: crate::desk::mine(),
-                glow: crate::look_glow::bar_state(
+                side: crate::desk::side(),
+                // `.lookGlow(image: StartGlow.image)`: without a look of its own the glow takes Start's first picture.
+                glow: crate::look_glow::bar_state_with(
                     self.ui.scroll_offsets().first().copied().unwrap_or(0.0),
+                    hit_tones
+                        .as_deref()
+                        .or(crate::look_glow::start_tones().as_deref()),
                 ),
             },
             pictures: self.hub.stamp(),
             menu: self.menu.clone(),
+            channels: Rc::clone(&self.channels),
+            channels_wait: self.channels_wait,
+            turn: self.rails_turn(),
             seerr: self.desk.as_ref().map(|d| {
                 Box::new(SeerrView {
                     search: d.lists().search_info(),
                     discover: d.lists().discover(),
+                    own: d.own(),
                 })
             }),
         });
@@ -1336,6 +1875,22 @@ impl SearchScreen {
                         self.menu_at,
                         false,
                     );
+                }
+                continue;
+            }
+            if let UiEvent::HoverRest(a) = &ev {
+                // The pointer rested on a result: the title behind it is fetched ahead (`Suite::prefetch`).
+                if let Some(t) = self
+                    .vm
+                    .results()
+                    .groups
+                    .iter()
+                    .flat_map(|g| g.tiles.iter())
+                    .find(|t| *a == Action::from(format!("rest:{}", t.row_key).as_str()))
+                {
+                    self.rested.push(t.id.clone());
+                } else if let Some(hit) = self.seerr_at_rest(a) {
+                    self.seerr_rested.push(hit);
                 }
                 continue;
             }
@@ -1374,8 +1929,10 @@ impl SearchScreen {
                 }
                 if is("field.focus") {
                     self.field.set_focused(true, self.now);
-                } else if is("field.clear") {
+                } else if is("field.clear") || is("search.clear") {
                     self.clear_text();
+                } else if is(crate::home::SWITCH) {
+                    crate::desk::request_switch_server();
                 } else if is("recents.clear") {
                     self.vm.send(SearchIntent::ClearRecents);
                 } else if is("retry") {
@@ -1390,7 +1947,36 @@ impl SearchScreen {
                 }
                 if let Some(d) = &self.desk {
                     let lists = d.lists();
+                    // The people and collections of the own library that the answer named.
+                    let own = swiftly_vm::own_search(&lists.search_info(), &d.own());
+                    for (i, person) in own.people.iter().enumerate() {
+                        if is(&format!("own-p:{i}")) {
+                            self.person_tapped = Some(person_tap(person));
+                            self.vm.send(SearchIntent::Remember);
+                        }
+                    }
+                    for (i, c) in own.collections.iter().enumerate() {
+                        if is(&format!("tile:own-c:{i}")) {
+                            self.tile_tapped = Some(collection_tile(i, c));
+                            self.vm.send(SearchIntent::Remember);
+                        }
+                    }
+                    if self.ui.env().idiom == swiftly_ui::Idiom::Desktop {
+                        let info = lists.search_info();
+                        for (i, t) in crate::pages_screen::seerr_views::outside_tiles(&info)
+                            .iter()
+                            .enumerate()
+                        {
+                            if is(&format!("seerr-0:{i}")) {
+                                self.seerr_tapped =
+                                    Some(crate::pages_screen::seerr_views::hit_of(t));
+                            }
+                        }
+                    }
                     for (g, group) in lists.search_info().groups.iter().enumerate() {
+                        if self.ui.env().idiom == swiftly_ui::Idiom::Desktop {
+                            break;
+                        }
                         for (i, t) in group.tiles.iter().enumerate() {
                             if is(&format!("seerr-{g}:{i}")) {
                                 self.seerr_tapped =
@@ -1401,8 +1987,13 @@ impl SearchScreen {
                     for (r, rail) in lists.discover().rails.iter().enumerate() {
                         for (i, t) in rail.tiles.iter().enumerate() {
                             if is(&format!("rail-{r}:{i}")) {
-                                self.seerr_tapped =
-                                    Some(crate::pages_screen::seerr_views::hit_of(t));
+                                // A title the library has opens its own page, not Seerr's.
+                                if let Some(own) = d.own().get(&(t.art.clone(), t.tmdb)) {
+                                    self.opened.push(own.id.clone());
+                                } else {
+                                    self.seerr_tapped =
+                                        Some(crate::pages_screen::seerr_views::hit_of(t));
+                                }
                             }
                         }
                     }
@@ -1412,6 +2003,12 @@ impl SearchScreen {
                         d.run(async move {
                             let _ = lists.search(term).await;
                         });
+                    }
+                }
+                for r in self.channels.iter() {
+                    if is(&format!("chan:{}", r.id)) {
+                        self.channel_tapped = Some(r.id.clone());
+                        self.vm.send(SearchIntent::Remember);
                     }
                 }
                 for g in &self.vm.results().groups {
@@ -1426,7 +2023,7 @@ impl SearchScreen {
         }
     }
 
-    /// A row of the right-click menu was chosen: the entries that open a title open its page.
+    /// A row of the right-click menu was chosen: the entry is carried out here or handed to the host.
     fn picked(&mut self, id: &str, row: usize) {
         use crate::tile_menu::Entry;
         let tile = self
@@ -1440,9 +2037,11 @@ impl SearchScreen {
         let cx = crate::tile_menu::context_for(tile.as_ref());
         let entries = crate::tile_menu::entries(crate::home::Form::Desktop, &cx, tile.as_ref());
         match entries.get(row) {
-            Some(
-                Entry::Play | Entry::FromStart | Entry::Info | Entry::Overview | Entry::ToSeries,
-            ) => {
+            Some(Entry::Play) => {
+                crate::desk::request_play(id);
+                self.vm.send(SearchIntent::Remember);
+            }
+            Some(Entry::Overview) => {
                 self.opened.push(id.to_owned());
                 self.vm.send(SearchIntent::Remember);
             }
@@ -1454,7 +2053,12 @@ impl SearchScreen {
                 self.menu
                     .open_devices(id, &cx.host.play_on, self.menu_at, false)
             }
-            _ => {}
+            Some(e @ (Entry::Watched | Entry::Unwatched | Entry::Remember)) => {
+                if let Some(t) = &tile {
+                    let _ = crate::tile_menu::run(e, t, &cx);
+                }
+            }
+            Some(Entry::Remove) | None => {}
         }
     }
 
@@ -1473,7 +2077,7 @@ impl SearchScreen {
         self.menu.is_open()
     }
 
-    /// The shortcut of `entry` (Ctrl+D, Ctrl+Shift+G, Ctrl+I) while the right-click menu is open. False when it did nothing.
+    /// The shortcut of `entry` (Ctrl+D, Ctrl+Shift+G) while the right-click menu is open. False when it did nothing.
     pub fn menu_shortcut(&mut self, entry: &crate::tile_menu::Entry) -> bool {
         match self.menu.pick_entry(entry) {
             Some(crate::desk::Pick::Row(id, i)) => {
@@ -1490,6 +2094,20 @@ impl SearchScreen {
         let hit = self.ui.secondary_click(x, y, now);
         self.drain();
         hit
+    }
+
+    /// The menu key and Shift+F10: the menu of the tile that has the keyboard focus, its first row highlighted. False when
+    /// nothing opened.
+    pub fn open_menu_at_focus(&mut self, now: f64) -> bool {
+        if self.menu.is_open() || !self.ui.secondary_at_focus(now) {
+            return false;
+        }
+        self.drain();
+        if !self.menu.is_open() {
+            return false;
+        }
+        let _ = self.menu.key(swiftly_ui::popover::MenuKey::Down, now);
+        true
     }
 
     /// A new window size or scale.
@@ -1590,7 +2208,7 @@ impl SearchScreen {
             return false;
         }
         let d = self.field.editor.display();
-        let style = browse::search_look(false).style;
+        let style = browse::search_look_mac().style;
         let layout = self.cx.text.borrow_mut().layout(
             &d.text,
             &style,
@@ -1637,9 +2255,13 @@ impl SearchScreen {
     /// One frame at `now` ms.
     pub fn frame(&mut self, now: f64) -> (DrawList, bool) {
         self.now = now;
+        self.hub.open();
         self.hub.frame(now);
         self.sync();
-        let mut list = self.ui.frame(now);
+        let mut list = {
+            let _t = crate::stats::span("search: layout and paint");
+            self.ui.frame(now)
+        };
         self.hub.finish(&mut list);
         self.drain();
         let wants = self.wants_frame();
@@ -1672,6 +2294,7 @@ impl SearchScreen {
                 .as_ref()
                 .is_some_and(|d| d.busy() || d.changed() != self.seerr_seen)
             || matches!(self.vm.status().status, SearchStatus::Searching)
+            || self.rails_coming()
     }
 
     /// The next moment (ms, app clock) the page changes without any event: the caret of the focused field toggles.
@@ -1691,5 +2314,58 @@ impl SearchScreen {
     /// Focused key on tv.
     pub fn focused(&self) -> Option<swiftly_ui::FocusId> {
         self.ui.focused()
+    }
+}
+
+#[cfg(test)]
+mod channel_row_tests {
+    use super::*;
+
+    #[test]
+    fn a_found_channel_ends_at_the_window_with_the_time_left_in_view() {
+        let env = Env::new(
+            swiftly_layout::Size::new(1454.0, 909.0),
+            1.0,
+            swiftly_ui::Idiom::Desktop,
+        );
+        let mut s = SearchScreen::new(env, Cx::deterministic(), Scenario::Empty, &[]);
+        let mut now = 0.0;
+        let mut run = |s: &mut SearchScreen, frames: u32| {
+            for _ in 0..frames {
+                now += 16.0;
+                let _ = s.frame(now);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        run(&mut s, 5);
+        s.type_text("Kanal 1190");
+        let row = crate::live_page::Row {
+            id: "c1190".into(),
+            number: "1190".into(),
+            name: "Kanal 1190".into(),
+            initials: "K".into(),
+            hue: 0,
+            now: Some("Feature 13".into()),
+            episode: None,
+            remaining: Some("Noch 16 Min.".into()),
+            after: Some("Danach 04:00 Feature 14".into()),
+            progress: 0.4,
+            label: "Kanal 1190".into(),
+            logo: None,
+            favourite: false,
+        };
+        for _ in 0..40 {
+            s.set_channels(vec![row.clone()], false);
+            run(&mut s, 10);
+            if s.frame_of("chan:c1190").is_some() {
+                break;
+            }
+        }
+        let [x, _, w, _] = s.frame_of("chan:c1190").expect("the channel's row");
+        assert!(
+            (x + w - 1454.0).abs() < 1.0,
+            "the row runs from {x} to {}",
+            x + w
+        );
     }
 }

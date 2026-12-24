@@ -235,7 +235,7 @@ pub fn reduce(
                         format!("{who}: {why}")
                     })
                     .collect();
-                let row = format!("[Uebernahme] {} Sitzungen, kein Angebot", sessions.len())
+                let row = format!("[Uebernahme] {} sessions, no offer", sessions.len())
                     + &if grounds.is_empty() {
                         String::new()
                     } else {
@@ -293,9 +293,7 @@ pub fn reduce(
         (S::Hinting(adoption), E::HintDone { error }) => {
             let mut fx = vec![];
             if let Some(error) = error {
-                fx.push(X::Log(format!(
-                    "[Uebergabe] Hinweis nicht gesendet: {error}"
-                )));
+                fx.push(X::Log(format!("[Uebergabe] hint not sent: {error}")));
             }
             fx.push(X::SendStop {
                 session_id: adoption.session.id.clone(),
@@ -445,7 +443,7 @@ mod tests {
         );
         assert!(
             fx.iter()
-                .any(|e| matches!(e, Effect::Log(l) if l.contains("1 Sitzungen, kein Angebot")))
+                .any(|e| matches!(e, Effect::Log(l) if l.contains("1 sessions, no offer")))
         );
         assert!(!fx.contains(&Effect::ReportCapabilities));
         let Flow::Quiet {
@@ -500,7 +498,7 @@ mod tests {
                 error: Some("x".into()),
             },
         );
-        assert!(matches!(&fx[0], Effect::Log(l) if l.contains("Hinweis nicht gesendet")));
+        assert!(matches!(&fx[0], Effect::Log(l) if l.contains("hint not sent")));
         assert_eq!(
             fx[1],
             Effect::SendStop {

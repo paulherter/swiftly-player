@@ -5,7 +5,6 @@ import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
@@ -38,6 +37,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+/** The server answered and the season has no episodes (tvOS `SeriesView.episodesStrip`, `.empty`): the symbol, the title and "Erneut versuchen". */
+@Composable
+internal fun TvSeasonEmpty(seasons: Boolean, retry: () -> Unit) =
+    TvEmpty(translated(if (seasons) "Keine Folgen in dieser Staffel" else "Keine Folgen"), "", Glyph.Pile,
+            button = translated("Erneut versuchen") to retry, top = 16.dp)
+
 /**
  * Mirrors tvOS `SeriesView`. **No tabs**: episodes, cast and similar titles stack like the rows of
  * the home page. Episodes are a horizontal strip of landscape tiles like "Continue watching"; the
@@ -55,19 +60,22 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
     var season by remember(target.id) { mutableStateOf(s?.selected) }
     /** Chosen by hand: then no reload corrects the season anymore (as in `SeriesPage`). */
     var selfSelected by remember(target.id) { mutableStateOf(false) }
-    var episodes by remember(target.id) { mutableStateOf(season?.let { app.episodesCache[it] ?: de.paulherter.swiftly.episodesSeed(app, s?.id ?: target.id, it) }.orEmpty()) }
-    // Separate from empty: "No episodes in this season" applies only once the server has really
-    // answered, otherwise the hint flashes before the first response (`SeriesView.loadsEpisodes` on
-    // tvOS). With remembered episodes the space is there from the first frame.
-    var loadsEpisodes by remember(target.id) { mutableStateOf(episodes.isEmpty()) }
+    val strips = remember(target.id) { SeasonEpisodes(season?.let { app.episodesCache[it] ?: de.paulherter.swiftly.episodesSeed(app, s?.id ?: target.id, it) }.orEmpty()) }
+    val episodes = strips.list
     /** The series did not arrive on first load; before, "Loading…" never ended. */
     var disrupted by remember(target.id) { mutableStateOf(false) }
+    /** The first load is over without an answer: what is stored of the series counts now. */
+    var answered by remember(target.id) { mutableStateOf(false) }
+    var cause by remember(target.id) { mutableStateOf<String?>(null) }
     var similar by remember(target.id) { mutableStateOf<List<GridTile>>(emptyList()) }
     var watchers by remember(target.id) { mutableStateOf<List<de.paulherter.swiftly.Watcher>>(emptyList()) }
     var extras by remember(target.id) { mutableStateOf<List<Extra>>(emptyList()) }
-    // **The Seerr titles inside "Ähnliches"**, as on the phone (`SeriesPage.seerrSimilar`): the same core list
-    // (`app.seerr.lists().similar`), filtered as on iOS (`missing(besides:)`): not on the server, not the series itself.
-    var seerrSimilar by remember(target.id) { mutableStateOf<List<de.paulherter.swiftly.rustcore.SeerrTileCard>>(emptyList()) }
+    /** The server gave no answer for the similar titles, which is not "there are none". */
+    var similarFailed by remember(target.id) { mutableStateOf(false) }
+    var similarCause by remember(target.id) { mutableStateOf<String?>(null) }
+    /** The header cut the description; "Beschreibung" in the "..." menu shows it whole. */
+    var descriptionCut by remember(target.id) { mutableStateOf(false) }
+    var descriptionOpen by remember(target.id) { mutableStateOf(false) }
 
     // **The plan arrives later, as on the phone** (`SeriesPage.planLoad`): `Kern.series` does not
     // deliver it, because `PlaybackInfo` takes seconds for a freshly probed file and the whole page
@@ -82,14 +90,11 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
     }
     /** Only for a manual season change; the first load fetches the episodes in `load`. */
     suspend fun episodesLoad(sid: String, stf: String) {
-        if (episodes.isEmpty()) loadsEpisodes = true
-        try {
-            val new = episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(sid, stf).await() })
-            app.episodesCache[stf] = new
-            if (season == stf) episodes = new
-        } catch (e: CancellationException) { throw e } catch (_: Exception) {}
-        finally { loadsEpisodes = false }
+        strips.load({ season == stf }) { episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(sid, stf).await() }) }
+            ?.let { app.episodesCache[stf] = it }
     }
+    // How many loads are on their way, also behind a page that stands.
+    var running by remember(target.id) { mutableIntStateOf(0) }
     /**
      * **One load, one fade-in** (mirrors iOS `SeriesDetailView.load` and phone `SeriesPage.load`).
      * Series with state and seasons, similar titles and the chosen season's episodes arrive together
@@ -100,11 +105,13 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
      */
     suspend fun load() {
         run.launch { watchers = de.paulherter.swiftly.watchersLoad(app, target.id) }
+        running++
         try {
             val (hasRead, surroundings) = coroutineScope {
                 val a = async(Dispatchers.IO) { app.rk.series(target.id).await() }
                 val b = async(Dispatchers.IO) {
-                    try { app.rk.titleField(target.id).await() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                    try { de.paulherter.swiftly.TitleField.read(JSONObject(app.rk.titleField(target.id).await())) }
+                    catch (e: CancellationException) { throw e } catch (e: Exception) { de.paulherter.swiftly.TitleField.failed(e) }
                 }
                 seriesRead(a.await()) to b.await()
             }
@@ -116,43 +123,43 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                 run.async(Dispatchers.IO) { try { app.rk.plan(st.id).await() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
             }
             val choice = if (selfSelected && season != null) season else new.selected
+            var episodesFailure: Exception? = null
             val fetched = choice?.let { w ->
                 try { episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(new.id, w).await() }) }
-                catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                catch (e: CancellationException) { throw e } catch (e: Exception) { episodesFailure = e; null }
             }
-            // Only what the server lists as extras: the trailer is not a tile of this row (tvOS `SeriesView.extras` = `more.extras`).
-            val newExtras = surroundings?.let { u -> runCatching { JSONObject(u).fieldList("extras") { Extra(it.getString("id"), it.getString("name"), it.fieldText("bild"), it.fieldText("laufzeit")) } }.getOrNull() }
-            val newSimilar = surroundings?.let { runCatching { JSONObject(it).fieldList("aehnliche") { k -> gridTileRead(k) } }.getOrNull() }
             // From here without interruption: everything lands in the same frame.
             s = new
             app.seriesCache[target.id] = new
-            newSimilar?.let { similar = it }
-            newExtras?.let { extras = it }
+            surroundings.similar?.let { similar = it }
+            similarFailed = surroundings.similar == null
+            similarCause = surroundings.cause
+            // Only what the server lists as extras: the trailer is not a tile of this row (tvOS `SeriesView.extras` = `more.extras`).
+            surroundings.extras?.let { extras = it }
             // If the user has chosen a season in the meantime, the list belongs to that choice.
             if (!selfSelected || season == null || season == choice) {
                 season = choice
-                if (fetched != null && choice != null) { app.episodesCache[choice] = fetched; episodes = fetched }
-                loadsEpisodes = false
+                val failure = episodesFailure
+                if (fetched != null && choice != null) { app.episodesCache[choice] = fetched; strips.arrived(fetched) }
+                else if (failure != null) strips.failed(failure) else strips.none()
             }
             plan?.let { p -> run.launch { planAccept(p.await()) } }
             disrupted = false
-        } catch (e: CancellationException) { throw e } catch (_: Exception) {
-            if (s != null) loadsEpisodes = false
+            cause = null
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            cause = de.paulherter.swiftly.failureWord(e)
+            similarCause = null // older than this answer
+            answered = true
+            if (s != null) strips.failed(e)
             disrupted = s == null
-        }
-    }
-    val seerrOn = app.seerrConnected.value
-    LaunchedEffect(s?.tmdb, seerrOn) {
-        val tmdb = s?.tmdb
-        if (!seerrOn || tmdb == null) { seerrSimilar = emptyList(); return@LaunchedEffect }
-        seerrSimilar = try {
-            withContext(Dispatchers.IO) { app.seerr.lists().similar("tv", tmdb) }.filter { !it.onServer && it.tmdb != tmdb }
-        } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+        } finally { running-- }
     }
     // Also after the end report: only then does the server know the position (`playbackEnded`).
     LaunchedEffect(target.id, playsNow, app.playbackEnded.intValue, app.watchStateChanged.intValue) {
         if (!playsNow) load()
     }
+    // Also the switches that decide which seasons and episodes there are ("Fehlende Folgen zeigen", F-426); the page stands until the answer is there.
+    LaunchedEffect(target.id) { de.paulherter.swiftly.followListsStale(app, { running > 0 }) { load() } }
     val series = s
     // The running episode first: whoever keeps watching should not have to search for it.
     val strip = rememberLazyListState()
@@ -175,6 +182,20 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
     // Season title and its episodes are one region: Up from any episode visits "Staffel ⌄" (tvOS `SeriesView`).
     val seasonButton = remember { FocusRequester() }
     val main = firstFocus()
+    /** The focus lies on "Erneut versuchen" of the strip or of the similar titles. */
+    var noticeFocused by remember(target.id) { mutableStateOf(false) }
+    // All parts, not only the one that says so (F-433). The button goes with the answer, before the next frame: the focus waits on the season's
+    // title, or on the head's button, as after a press.
+    de.paulherter.swiftly.AsksWhenServerSilent(app, de.paulherter.swiftly.partsSilent(cause, strips.cause, similarCause)) {
+        load()
+        if (noticeFocused && !de.paulherter.swiftly.partsSilent(cause, strips.cause, similarCause)) runCatching {
+            noticeFocused = false
+            (if (s?.seasons.orEmpty().isNotEmpty() || s?.seasonChevron != false) seasonButton else main).requestFocus()
+        }
+    }
+    /** Only a trailer the TV can play is offered in "Mehr" (tvOS `hasTrailer`). */
+    var hasTrailer by remember(target.id) { mutableStateOf(false) }
+    LaunchedEffect(target.id) { hasTrailer = trailerPlayable(app, target.id) }
     // As `TvDetail`: until `Kern.series` answers, the header from the home page (`TvPreOff`).
     val preOff = remember(target.id) { TvHandoff.of(target.id) }
     val name = series?.name ?: preOff?.title ?: target.name
@@ -193,8 +214,6 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
     // Mirrors the `MainView.errorMessage` band, wired like on the phone (`SeriesPage.meldung`);
     // Android has no shared error source like `AppModel.errorMessage`, hence its own state.
     var message by remember { mutableStateOf<String?>(null) }
-    // Whether an episode has had the focus yet: until then the season title is no focus target (no focus flash on a header).
-    var episodesLanded by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
         TvSectionPage { a ->
@@ -214,10 +233,12 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                              buttonAlpha = fadeInAlpha, modifier = Modifier.tvSection(a, "kopf", TvSectionKind.Header),
                              logo = if (app.settings.titleAsLogo) series?.logo else null,
                              heroTrim = 20.dp /* 40 pt: the series rail starts higher than the film one */,
-                             scrollingBackdrop = backdropOwn) {
-                    // Never locked while loading: the button must stay a focus target.
+                             scrollingBackdrop = backdropOwn, backdropStand = series?.tileImage, onDescriptionCut = { descriptionCut = it }) {
+                    // Until the core knows the words the button is empty, dimmed and as wide as usual (tvOS `SeriesView`), and still a focus target.
                     // Mirrors `SeriesView.starte`: without a plan it reports instead of silently doing nothing.
-                    TvButton(series?.buttonText?.ifEmpty { null } ?: translated(if (disrupted) "Erneut versuchen" else "Lädt…"), Glyph.Play, Modifier.focusRequester(main), play = true,
+                    val words = series?.buttonText?.ifEmpty { null }
+                    TvButton(words ?: "Abspielen S1 · F1", Glyph.Play, Modifier.focusRequester(main), play = true,
+                            released = words != null, wordsPending = words == null, progress = series?.state?.let { st -> st.progress.takeIf { st.resume } },
                             // Long OK or the menu key: the versions of the episode this button starts, nothing else (tvOS `versionsNext`,
                             // phone `SeriesPage`). A series has no versions of its own, so the state episode is asked per press;
                             // with one version nothing opens and the held OK is swallowed.
@@ -230,19 +251,20 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                                     de.paulherter.swiftly.versionMenu(app, episode, st.id, st.since)?.invoke()
                                 }
                             }) {
-                        if (series == null && disrupted) { disrupted = false; run.launch { load() }; return@TvButton }
                         val st = series?.state
                         if (st != null && (series?.planPresent == true || series?.seed == true)) de.paulherter.swiftly.playDefault(app, st.id, st.since)
                         else if (st != null) message = translated("Der Server hat keine Datei zu dieser Folge.")
                     }
                     if (app.settings.watchlist) {
-                        TvButton(null, if (series?.remembered == true) Glyph.BookmarkFilled else Glyph.Bookmark,
-                                description = translated("Merkliste"), active = series?.remembered == true) {
+                        val marked = de.paulherter.swiftly.watchlistMark(series != null, series?.seed == true, answered, series?.remembered == true)
+                        TvButton(null, if (marked == true) Glyph.BookmarkFilled else Glyph.Bookmark, height = TvTheme.playHeight,
+                                description = translated("Merkliste"), active = marked == true) {
                             val alt = series ?: return@TvButton
-                            s = alt.copy(remembered = !alt.remembered)
+                            val an = de.paulherter.swiftly.watchlistPress(marked) ?: return@TvButton
+                            s = alt.copy(remembered = an)
                             // Like "Watched": roll back **and report**.
                             run.launch {
-                                val reason = withContext(Dispatchers.IO) { app.rk.remember(alt.id, !alt.remembered).await() }
+                                val reason = withContext(Dispatchers.IO) { app.rk.remember(alt.id, an).await() }
                                 if (reason.isNotEmpty()) { s = alt; message = errorString(reason) }
                             }
                         }
@@ -253,18 +275,20 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                     if (alt != null) {
                         val row = TvRowActions.forSeries(alt.state != null, app.gemeinsam.value.mayCreate)
                         // Watched sits in the row (tvOS: Play, Merkliste, Gesehen, Mehr); Von vorn, Shuffle and Gemeinsam schauen are in Mehr.
-                        TvButton(null, if (alt.watched) Glyph.CheckmarkCircleFilled else Glyph.CheckmarkCircle,
-                                description = translated("Gesehen"), active = alt.watched) {
+                        val watchedSwap: () -> Unit = {
                             run.launch {
                                 s = alt.copy(watched = !alt.watched)
                                 val reason = withContext(Dispatchers.IO) { app.rk.watched(alt.id, !alt.watched).await() }
                                 if (reason.isNotEmpty()) { s = alt.copy(watched = alt.watched); message = errorString(reason) }
                             }
                         }
-                        // `TitleActions.forSeries`: "Watched" first (from the button row, see `gesehenHandlung`),
-                        // then episode/season actions, metadata last.
-                        val more = tvMore(app, series = true, planKnown = alt.state != null, begun = alt.state?.resume == true, together = row.together)
-                        TvMoreButton(more.choices, more.icons) { choice ->
+                        TvButton(null, if (alt.watched) Glyph.CheckmarkCircleFilled else Glyph.CheckmarkCircle, height = TvTheme.playHeight,
+                                description = translated("Gesehen"), active = alt.watched, perform = watchedSwap)
+                        val more = tvMore(app, series = true, planKnown = alt.state != null, begun = alt.state?.resume == true, together = row.together,
+                                          trailer = hasTrailer, watched = alt.watched, descriptionCut = descriptionCut)
+                        TvMoreButton(more) { choice ->
+                            if (choice == TV_MORE_WATCHED) { watchedSwap(); return@TvMoreButton }
+                            if (choice == TV_MORE_DESCRIPTION) { descriptionOpen = true; return@TvMoreButton }
                             run.launch {
                                 when (choice) {
                                     TV_MORE_TRAILER -> trailerStart(app, context, target.id, canOpenWeb = false)?.let { message = it }
@@ -297,12 +321,12 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                             }
                         }
                     } else {
-                        TvButton(null, Glyph.More, description = translated("Mehr")) {}
+                        TvButton(null, Glyph.More, height = TvTheme.playHeight, description = translated("Mehr")) {}
                     }
                 }
 
                 // `bottom = 16.dp`: tvOS `seasonRowRunOut` (32 pt), so the next row's title starts below the screen edge, not cut off at it.
-                Column(Modifier.tvSection(a, "folgen", TvSectionKind.NearHeader).padding(top = TvTheme.railsSpacing - TvTheme.railsPadding, bottom = 16.dp).tvInFade(fadeInAlpha)) {
+                Column(Modifier.tvSection(a, "folgen", TvSectionKind.NearHeader).padding(top = TvTheme.railsSpacing - TvTheme.railsPadding, bottom = 16.dp).tvEnters(fadeInAlpha)) {
                     Row(Modifier.padding(start = TvTheme.edgePage), verticalAlignment = Alignment.CenterVertically) {
                         val list = series?.seasons.orEmpty()
                         // Always shown, also for one season and before the list is there ("Staffel 1" as fallback): the
@@ -310,13 +334,12 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                         if (list.isNotEmpty() || series?.seasonChevron != false) {
                             val label = list.firstOrNull { it.id == season }?.name ?: list.firstOrNull()?.name ?: translated("Staffel 1")
                             // The menu opens right below the pill and starts on the current season (as the library's pills do).
-                            // The title IS the season button (tvOS `SeriesView`); it joins the focus path only once an episode
-                            // has had the focus, so Down from Play lands on the episode, and Up from there visits the season.
-                            if (list.isEmpty()) TvSeasonTitle(label, Modifier.focusRequester(seasonButton), canFocus = episodesLanded) {}
+                            // The title IS the season button (tvOS `SeriesView`): Down from Play visits it first, then the first episode.
+                            if (list.isEmpty()) TvSeasonTitle(label, Modifier.focusRequester(seasonButton), canFocus = true) {}
                             else TvCapsuleWithPanel(label, null, list.map { Choice(it.id, it.name) }, season.orEmpty(),
-                                                    seasonTitle = true, canFocus = episodesLanded, capsule = seasonButton) { w ->
+                                                    seasonTitle = true, canFocus = true, capsule = seasonButton) { w ->
                                 season = w; selfSelected = true
-                                app.episodesCache[w]?.let { episodes = it }
+                                strips.show(app.episodesCache[w].orEmpty())
                                 series?.id?.let { sid -> run.launch { episodesLoad(sid, w) } }
                             }
                         }
@@ -325,25 +348,36 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                     // not jump back and forth on a season change.
                     val spaceHeight = TvTheme.landscapeHeight + TvTheme.railsPadding * 2 + 40.dp
                     when {
-                        disrupted && series == null -> TvDisruption(app)
-                        loadsEpisodes -> Box(Modifier.padding(start = TvTheme.edgePage, top = TvTheme.titleSpacing - TvTheme.seasonTitleTuck).height(spaceHeight))
-                        episodes.isEmpty() -> Text(translated("Keine Folgen in dieser Staffel"), style = TvTheme.body, color = Theme.fontQuiet,
-                             modifier = Modifier.padding(start = TvTheme.edgePage, top = 16.dp - TvTheme.seasonTitleTuck).height(spaceHeight))
+                        // The button goes with the failure, so the focus moves to the head's button first (Apple TV has the same retry here).
+                        disrupted && series == null -> TvDisruption(app, cause, buttonModifier = Modifier.onFocusChanged { noticeFocused = it.isFocused }, retry = { runCatching { main.requestFocus() }; disrupted = false; run.launch { load() } })
+                        // The season did not come (tvOS `DisturbState` in `episodesStrip`): never "Keine Folgen", which only the server can say.
+                        // The whole page asks again, so a series that came from memory gets its seasons too. The focus waits on the season's title.
+                        strips.disrupted -> Box(Modifier.heightIn(min = spaceHeight)) {
+                            TvDisruption(app, strips.cause, buttonModifier = Modifier.onFocusChanged { noticeFocused = it.isFocused }, top = 16.dp, retry = { runCatching { seasonButton.requestFocus() }; strips.begin(); run.launch { load() } })
+                        }
+                        strips.loads -> Box(Modifier.padding(start = TvTheme.edgePage, top = TvTheme.titleSpacing - TvTheme.seasonTitleTuck).height(spaceHeight))
+                        // The button goes while the page asks again: the focus waits on the season's title, or on the head's button where there is none.
+                        episodes.isEmpty() -> Box(Modifier.heightIn(min = spaceHeight)) {
+                            val seasons = series?.seasons.orEmpty().isNotEmpty()
+                            TvSeasonEmpty(seasons) {
+                                runCatching { (if (seasons || series?.seasonChevron != false) seasonButton else main).requestFocus() }
+                                strips.begin(); run.launch { load() }
+                            }
+                        }
                         // Own horizontal bring-into-view (the page turns off the vertical one): `TvStaticRail`. A
                         // fully visible episode does not move the row, otherwise it would drift one episode further out
                         // of the header line with every Down.
                         else -> CompositionLocalProvider(LocalBringIntoViewSpec provides TvStaticRail) {
-                            val resumeAt = episodes.indexOfFirst { it.id == series?.state?.id }
-                            LazyRow(state = strip, modifier = Modifier.onFocusChanged { stripFocused = it.hasFocus; if (it.hasFocus) episodesLanded = true }
-                                        .focusProperties { enter = { if (resumeAt >= 0 && strip.layoutInfo.visibleItemsInfo.any { v -> v.index == resumeAt }) resumeTile else FocusRequester.Default }
-                                            exit = { d -> if (d == androidx.compose.ui.focus.FocusDirection.Up && episodesLanded) seasonButton else FocusRequester.Default } }.focusGroup(), contentPadding = PaddingValues(start = TvTheme.edgePage, end = TvTheme.edgePage, top = TvTheme.titleSpacing - TvTheme.seasonTitleTuck, bottom = TvTheme.railsPadding),
+                            LazyRow(state = strip, modifier = Modifier.onFocusChanged { stripFocused = it.hasFocus }
+                                        // tvOS: Down from Play visits "Staffel" first (one focus section with the strip), Down from there lands on the first episode, Up from an episode on "Staffel".
+                                        .focusProperties { exit = { d -> if (d == androidx.compose.ui.focus.FocusDirection.Up) seasonButton else FocusRequester.Default } }.focusGroup(), contentPadding = PaddingValues(start = TvTheme.edgePage, end = TvTheme.edgePage, top = TvTheme.titleSpacing - TvTheme.seasonTitleTuck, bottom = TvTheme.railsPadding),
                                     horizontalArrangement = Arrangement.spacedBy(TvTheme.tileSpacing)) {
                                 items(episodes, key = { it.id }) { f ->
                                     // Long OK or the menu key: the tile menu, as on every other episode.
                                     val menu = de.paulherter.swiftly.LocalTileMenu.current
                                     val lengthy: (() -> Unit)? = menu?.let { m -> {
                                         m(de.paulherter.swiftly.TileMenuRequest(f.id, f.name.ifEmpty { f.title }, "Episode",
-                                            f.image, true, f.subline,
+                                            f.image, true, f.subline, watchKnown = true, watched = f.watched, started = KernRules.begun(f.since),
                                             afterwards = { series?.id?.let { sid -> season?.let { st -> run.launch { episodesLoad(sid, st) } } } }))
                                     } }
                                     TvEpisodesTile(f, if (f.id == series?.state?.id) Modifier.focusRequester(resumeTile) else Modifier,
@@ -357,25 +391,30 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                     }
                 }
                 val folks = series?.actors.orEmpty()
-                if (folks.isNotEmpty()) TvCastStrip(folks, Modifier.tvInFade(fadeInAlpha).tvSection(a, "besetzung")) { p ->
+                if (folks.isNotEmpty()) TvCastStrip(folks, Modifier.tvEnters(fadeInAlpha).tvSection(a, "besetzung")) { p ->
                     open(Destination(p.id, p.name, "Person", p.role, name))
                 }
-                TvWatchedBy(watchers, Modifier.tvInFade(fadeInAlpha).tvSection(a, "gesehenvon"))
-                if (similar.isNotEmpty() || seerrSimilar.isNotEmpty()) TvStrip(translated("Ähnliches"), Modifier.tvInFade(fadeInAlpha).tvSection(a, "aehnliche")) {
-                    items(similar, key = { it.rowKey }) { k -> TvTile(k.poster, k.title, k.subline) { open(Destination(k.id, k.title, k.type)) } }
-                    // What Seerr could fetch and the server lacks: faded, with the request state in the line (as "Kann angefragt werden" on the film page).
-                    items(seerrSimilar.distinctBy { it.key }, key = { "seerr-" + it.key }) { t ->
-                        TvSeerrTile(t) { run.launch { openSeerrCard(app, t, open) } }
+                if (similar.isNotEmpty()) TvStrip(translated("Ähnliches"), Modifier.tvEnters(fadeInAlpha).tvSection(a, "aehnliche")) {
+                    items(similar, key = { it.rowKey }) { k -> TvTitleTile(k, open) }
+                }
+                // No answer is not "nothing similar": the row says so and asks again (tvOS `similarFailed`).
+                else if (similarFailed && series != null) Column(Modifier.tvEnters(fadeInAlpha).tvSection(a, "aehnliche").padding(top = TvTheme.railsSpacing - TvTheme.railsPadding)) {
+                    TvRailsTitle(translated("Ähnliches"))
+                    Box(Modifier.fillMaxWidth().height(TvTheme.posterHeight), contentAlignment = Alignment.Center) {
+                        TvDisruption(app, similarCause, buttonModifier = Modifier.onFocusChanged { noticeFocused = it.isFocused }, top = 0.dp, retry = { run.launch { load() } })
                     }
                 }
-                if (extras.isNotEmpty()) TvStrip(translated("Extras"), Modifier.tvInFade(fadeInAlpha).tvSection(a, "extras")) {
-                    items(extras, key = { it.rowKey }) { x -> TvTile(x.image, x.name, x.runtime, landscape = true) { app.play.value = PlayRequest(x.id, null) } }
+                if (extras.isNotEmpty()) TvStrip(translated("Extras"), Modifier.tvEnters(fadeInAlpha).tvSection(a, "extras")) {
+                    items(extras, key = { it.rowKey }) { x -> TvTile(x.image, x.name, null, landscape = true) { app.play.value = PlayRequest(x.id, null) } }
                 }
+                // After the rows, as on tvOS (`SeriesView`: `WatchersStrip` after Extras).
+                TvWatchedBy(watchers, Modifier.tvEnters(fadeInAlpha).tvSection(a, "gesehenvon"))
                 Spacer(Modifier.height(40.dp))
         }
         message?.let { text ->
             TvHintStrip(text, Modifier.align(Alignment.TopCenter).padding(top = 74.dp)) { message = null }
         }
+        if (descriptionOpen) TvDescriptionFull(name, series?.description.orEmpty()) { descriptionOpen = false }
     }
 }
 
@@ -392,7 +431,7 @@ fun TvEpisodesTile(f: Episode, modifier: Modifier = Modifier, lengthy: (() -> Un
     // The core's words, as the iPad's and Apple TV's row ("2. Folge 2", then "Noch 12 Min." or "52 Min.").
     val title = f.title.ifEmpty { f.name }
     val subline = f.subline?.ifEmpty { null }
-    val recede by animateFloatAsState(if (f.missing) 0.55f else 1f, tween(200), label = "fehlt")
+    val recede by animateFloatAsState(if (f.missing) 0.55f else 1f, tvTween(TV_SELECT_MS), label = "fehlt")
     TvTile(f.image, title, subline, landscape = true, progress = if (f.watched) null else f.progress,
              mark = if (f.watched) "gesehen" else null, modifier = modifier.alpha(recede),
              missingNote = if (f.missing) translated("Nicht auf dem Server") else null, lengthy = lengthy,

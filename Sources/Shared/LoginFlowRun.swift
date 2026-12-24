@@ -28,6 +28,8 @@ final class LoginFlowRun {
     @ObservationIgnored private var plexServers: [SwiftlyCore.PlexServerOption] = []
     @ObservationIgnored private var plexProfile: String?
     @ObservationIgnored private var plexProfileSwitched = false
+    /// Grows with every step that makes an answer still on its way worthless (back, another profile, a new search).
+    @ObservationIgnored private var plexTurn = 0
     /// The real session of the stored account, sent back inside the sign-in intent and returned in `done`.
     @ObservationIgnored private var kindAtSignIn: SwiftlyCore.ServerKind = .jellyfin
     /// Called once the account is saved (the flow reached `done`).
@@ -80,11 +82,30 @@ final class LoginFlowRun {
     deinit { ticker?.cancel(); waiting?.cancel(); plexPolling?.cancel() }
 
     func send(_ intent: SwiftlyCore.LoginFlowIntent) {
-        if case .plexPickProfile(let id) = intent { plexProfile = id; plexProfileSwitched = false }
+        if case .plexPickProfile(let id) = intent { plexTurn += 1; plexProfile = id; plexProfileSwitched = false }
+        // The core of the Plex run drops a connect or profile switch that is still on its way (it would save an account nobody waits for).
+        if case .back = intent, let plex { plexTurn += 1; plex.back() }
         if case .plexOtherAccount = intent { plexPolling?.cancel(); plex = nil; plexProfile = nil }
         state = flow.send(intent: intent)
         for effect in flow.takeEffects() { run(effect) }
         syncTicker()
+    }
+
+    // MARK: Servers on the network
+
+    /// The Jellyfin servers that answer on the local network become cards of the first page, until the caller is cancelled
+    /// (`searchesNetwork(for:)`). "Server hinzufügen" leaves out the ones already there: another account on those is "Konto hinzufügen".
+    func searchNetwork() async {
+        var taken: [String?] = []
+        if case .addServer = state.entry { taken = app.server.map(\.absoluteString) }
+        for await list in AccountsHost.watchServers() {
+            let new = ServerDiscovery.shown(list, except: taken).filter { server in !state.found.contains { $0.id == server.id } }
+            guard !new.isEmpty else { continue }
+            send(.discovered(servers: new.map {
+                SwiftlyCore.ServerCardInfo(id: $0.id, name: $0.name, address: $0.address, kind: .jellyfin, version: nil,
+                                           reachedLocal: true, https: $0.address.lowercased().hasPrefix("https://"), insecureBadge: false)
+            }))
+        }
     }
 
     // MARK: Effects
@@ -115,6 +136,11 @@ final class LoginFlowRun {
         case .checkPlexPin: break  // the digits come with `checkPlexPinDigits`
         case .checkPlexPinDigits(let digits): Task { await plexCheck(digits: digits) }
         case .connectPlexServer(let index): Task { await plexConnect(index: Int(index)) }
+        case .watchPlexWait(let ticket, let seconds):
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Int(seconds)))
+                self?.send(.plexOverdue(ticket: ticket))
+            }
         case .done:
             Task {  // the session in `done` is the stored account's; the app adopts it from its own store
                 let adopted: Bool
@@ -123,12 +149,21 @@ final class LoginFlowRun {
                 case .addServer, .addAccount: adopted = await app.signInWithQuickConnectAtNewServer(LoginCode(code: "", confidential: ""))
                 }
                 // The core decides the next step: a failed read-back shows its "could not save" page, never a Done that hangs.
-                if adopted { finished() } else { send(.adoptFailed) }
+                guard adopted else { send(.adoptFailed); return }
+                // The row this sign-in came from is done, also when the server has another address by now.
+                if case .signInAgain(_, let address, let kind) = state.entry { AccountsHost.shared.forgetSignIn(kind: kind, address: address) }
+                // Such a row opens the add-account entry too (`AddServerFlow`); a server still signed in has no row to lose.
+                if case .addAccount(let address, let kind) = state.entry { AccountsHost.shared.forgetSignIn(kind: kind, address: address) }
+                finished()
             }
         }
     }
 
+    /// The check asked for last: only its list of people counts.
+    @ObservationIgnored private var checkMark: UInt64 = 0
+
     private func check(mark: UInt64, url: String, kind: SwiftlyCore.ServerKind, headers: [JellyfinKit.OwnHeader]) async {
+        checkMark = mark
         guard let base = URL(string: url), let client = AppModel.makeServer(kind: kind == .emby ? .emby : .jellyfin, baseURL: base) else {
             send(.checkedFailed(mark: mark, error: .invalidServerUrl)); return
         }
@@ -138,6 +173,9 @@ final class LoginFlowRun {
         do {
             let info = try await client.checkReachability()
             server = base
+            // Stored only now: for an address where nothing answers, nothing is left in the keychain. Without it the headers were
+            // gone with the app, and the service in front of the server refused everything after the next start.
+            if !own.isEmpty { app.ownHeadersSafe(own, for: base) }
             // the Swiftly Engine card said "dein Server nutzt Jellyfin": an Engine answers the public info as
             // "Jellyfin Server" too, so its own question decides. Picked as Jellyfin, an Engine is simply found (it speaks Jellyfin).
             let asked = kind != .plex && kind != .emby ? await AccountsHost.shared.check(address: base) : nil
@@ -150,7 +188,9 @@ final class LoginFlowRun {
             let version = (engine ? asked?.version : nil) ?? info.version
             send(.checkedOk(mark: mark, kind: found, name: name, version: version))
             // The lists the next steps show: who may sign in here, and whether Quick Connect is offered.
+            // Always answered, also with none: the core keeps "Server gefunden" until this is in (its limit is the core's too).
             let (users, images) = await AccountsHost.shared.publicUsers(address: base)
+            guard mark == checkMark else { return }  // the list of an older check
             send(.usersLoaded(users: users.map { u in
                 SwiftlyCore.WhoUserInfo(id: u.id, name: u.name, image: images[u.id]?.absoluteString, passwordless: false)
             }))
@@ -232,6 +272,8 @@ final class LoginFlowRun {
     private func plexStart() async {
         plexPolling?.cancel()
         plexProfileSwitched = false
+        plexTurn += 1
+        let turn = plexTurn
         do {
             let flow = try AccountsHost.shared.plexSignIn()
             plex = flow
@@ -239,21 +281,26 @@ final class LoginFlowRun {
             // "Plex öffnen" opens the link. (With `strong: true` there is no short code and the page had only the
             // long auth address to show.)
             let pin = try await flow.start(strong: false)
+            guard turn == plexTurn else { return }
             send(.plexAnswered(answer: .waiting(url: pin.linkUrl ?? pin.plainAuthUrl, code: pin.code, secondsLeft: pin.seconds)))
-            plexPolling = Task { [weak self] in await self?.plexWait(flow) }
+            plexPolling = Task { [weak self] in await self?.plexWait(flow, turn: turn) }
         } catch {
-            send(.plexAnswered(answer: .error(error: Self.map(error))))
+            if turn == plexTurn { send(.plexAnswered(answer: plexProblem(error))) }
         }
     }
 
-    private func plexWait(_ flow: SwiftlyCore.PlexSignIn) async {
+    private func plexWait(_ flow: SwiftlyCore.PlexSignIn, turn: Int) async {
         let rest = PlexRest { [weak self] seconds in
             Task { @MainActor in self?.send(.plexAnswered(answer: .waiting(url: nil, code: nil, secondsLeft: seconds))) }
         }
         do {
-            switch try await flow.waitForToken(listener: rest) {
+            let end = try await flow.waitForToken(listener: rest)
+            guard turn == plexTurn else { return }
+            switch end {
             case .token:
-                guard case .ready(let info) = try await flow.loadAccount() else { send(.plexAnswered(answer: .expired)); return }
+                let account = try await flow.loadAccount()
+                guard turn == plexTurn else { return }
+                guard case .ready(let info) = account else { send(.plexAnswered(answer: .expired)); return }
                 if info.profiles.count > 1 {
                     send(.plexAnswered(answer: .profiles(account: info.name, profiles: info.profiles.map {
                         SwiftlyCore.LoginPlexProfile(id: $0.id, name: $0.name, image: $0.image, protected: $0.protected)
@@ -266,43 +313,67 @@ final class LoginFlowRun {
             }
         } catch is CancellationError {
         } catch {
-            send(.plexAnswered(answer: .error(error: Self.map(error))))
+            if turn == plexTurn { send(.plexAnswered(answer: plexProblem(error))) }
         }
+    }
+
+    /// A failed Plex call as the core's answer: the run already holds the finished sentence and knows whether plex.tv was reached.
+    private func plexProblem(_ error: any Error) -> SwiftlyCore.LoginPlexAnswer {
+        if plex?.lastFailureUnreachable() == true { return .unreachable }
+        if case CoreError.Failed(let message) = error { return .failed(text: message) }
+        return .error(error: Self.map(error))
     }
 
     private func plexSearch(account: String? = nil) async {
         guard let flow = plex else { return }
+        plexTurn += 1
+        let turn = plexTurn
         do {
             // An unprotected profile is switched to before the servers are asked.
             if let id = plexProfile, !plexProfileSwitched {
-                _ = try await flow.pickProfile(id: id, pin: nil)
+                let end = try await flow.pickProfile(id: id, pin: nil)
+                guard turn == plexTurn else { return }
+                // Refused: without the switch the list would be the account owner's, not this profile's.
+                guard end == .accepted else {
+                    send(.plexAnswered(answer: .failed(text: app.readable(JellyfinKit.PlexError.profilePinWrong))))
+                    return
+                }
                 plexProfileSwitched = true
             }
-            plexServers = try await flow.servers()
+            let found = try await flow.servers()
+            guard turn == plexTurn else { return }
+            plexServers = found
             send(.plexAnswered(answer: .servers(account: account, servers: plexServers.map {
                 SwiftlyCore.LoginPlexServer(id: $0.id, name: $0.name, sharedBy: $0.sharedBy, local: $0.local, online: $0.online)
             })))
         } catch {
-            send(.plexAnswered(answer: .error(error: Self.map(error))))
+            if turn == plexTurn { send(.plexAnswered(answer: plexProblem(error))) }
         }
     }
 
     private func plexCheck(digits: String) async {
         guard let flow = plex, let id = plexProfile else { return }
+        let turn = plexTurn
         do {
-            switch try await flow.pickProfile(id: id, pin: digits) {
+            let end = try await flow.pickProfile(id: id, pin: digits)
+            guard turn == plexTurn else { return }
+            switch end {
             case .accepted: plexProfileSwitched = true; send(.plexPinAnswered(answer: .ok))
             case .pinWrong: send(.plexPinAnswered(answer: .wrong))
             }
         } catch {
-            send(.plexPinAnswered(answer: .wrong))
+            // Not checked at all (no network, plex.tv down): that is no wrong PIN.
+            if turn == plexTurn { send(.plexAnswered(answer: plexProblem(error))) }
         }
     }
 
     private func plexConnect(index: Int) async {
         guard let flow = plex, plexServers.indices.contains(index) else { return }
+        let turn = plexTurn
         do {
-            switch try await flow.connect(serverId: plexServers[index].id) {
+            let end = try await flow.connect(serverId: plexServers[index].id)
+            guard turn == plexTurn else { return }
+            switch end {
             case .connected(let signed, let route):
                 send(.plexConnected(accessToken: signed.account.token, userId: signed.account.userId, userName: state.user,
                                     serverUrl: route.uri, accountKey: AccountsHost.shared.activeAccountKey))
@@ -310,7 +381,7 @@ final class LoginFlowRun {
                 send(.plexServerProbed(index: UInt32(index), reachable: false))
             }
         } catch {
-            send(.plexServerProbed(index: UInt32(index), reachable: false))
+            if turn == plexTurn { send(.plexServerProbed(index: UInt32(index), reachable: false)) }
         }
     }
 
@@ -358,5 +429,37 @@ final class LoginFlowRun {
         }
         return .other(text: error.localizedDescription)
     }
+}
+
+extension View {
+    /// Searches the local network while the first page of the sign-in stands on screen; not in the background.
+    func searchesNetwork(for run: LoginFlowRun) -> some View { modifier(NetworkSearchWhileChoosing(run: run)) }
+}
+
+private struct NetworkSearchWhileChoosing: ViewModifier {
+    let run: LoginFlowRun
+    @Environment(\.scenePhase) private var phase
+
+    func body(content: Content) -> some View {
+        let searching = NetworkSearch.available && run.state.step == .welcome && phase != .background
+        content.task(id: searching) { if searching { await run.searchNetwork() } }
+    }
+}
+
+extension SwiftlyCore.LoginPlexServer {
+    /// What a server row of the Plex sign-in says under the name, in order of urgency: running now, did not answer, then the
+    /// plain facts (whose, where).
+    var rowLine: Text {
+        if connecting { return Text("Verbinden…") }
+        if unreachable { return Text("Antwortet gerade nicht. Versuch es noch mal.") }
+        let owner = sharedBy.map { String(localized: "Von \($0) freigegeben") } ?? String(localized: "Dein Server")
+        let place = !online ? String(localized: "laut Plex offline") : local ? String(localized: "im WLAN") : String(localized: "über das Internet")
+        return Text(verbatim: "\(owner) · \(place)")
+    }
+}
+
+extension SwiftlyCore.LoginFlowState {
+    /// The Plex account has no server: a problem page instead of an empty list (title and sentence come from the core).
+    var noPlexServer: Bool { step == .plexServers && servers.isEmpty }
 }
 #endif

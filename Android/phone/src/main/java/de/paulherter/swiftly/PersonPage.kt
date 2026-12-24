@@ -5,10 +5,7 @@ import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.lazy.items
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -27,14 +24,13 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import coil3.compose.SubcomposeAsyncImage
 import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import de.paulherter.swiftly.rustcore.SeerrCast
 import de.paulherter.swiftly.rustcore.SeerrTileCard
@@ -54,7 +50,9 @@ import java.time.format.FormatStyle
 data class PeopleState(val description: String?, val born: String?, val place: String?, val image: String?,
                          val banner: List<String>, val title: List<GridTile>, val tmdb: Int? = null,
                          /** The server did not answer the title list; not "no titles". */
-                         val disrupted: Boolean = false)
+                         val disrupted: Boolean = false,
+                         /** Why, in the core's word ([failureWord]). */
+                         val cause: String? = null)
 
 /** The cast tile of a Seerr title as the person page's target: the core's one open-person intent (`seerrCastPerson`). */
 internal fun seerrPersonTarget(cast: SeerrCast, origin: String?): Destination {
@@ -65,13 +63,17 @@ internal fun seerrPersonTarget(cast: SeerrCast, origin: String?): Destination {
 /** What a person page loads: a person of a Seerr title has no library entry, so the page is complete at once. */
 internal suspend fun personLoad(app: SwiftlyApplication, target: Destination): PeopleState =
     if (target.tmdb != null) PeopleState(null, null, null, target.image, emptyList(), emptyList(), tmdb = target.tmdb)
-    else personRead(withContext(Dispatchers.IO) { app.rk.person(target.id).await() })
+    else coroutineScope {
+        // The titles past the first sixty are read again too: one of them may have been watched.
+        val later = launch { app.peopleLater[target.id]?.again() }
+        personRead(withContext(Dispatchers.IO) { app.rk.person(target.id).await() }).also { later.join() }
+    }
 
 internal fun personRead(json: String): PeopleState = JSONObject(json).let { o ->
     PeopleState(o.fieldText("beschreibung"), o.fieldText("geboren"), o.fieldText("ort"), o.fieldText("bild"),
                   o.fieldTexts("banner"), o.fieldList("titel") { gridTileRead(it) },
                   if (o.isNull("tmdb")) null else o.getInt("tmdb"),
-                  o.optBoolean("gestoert", false))
+                  o.optBoolean("gestoert", false), o.fieldText("ausfall"))
 }
 
 /** "24. Juni 1962" in the device language: `Text(datum, format: .date(.long))`. */
@@ -93,6 +95,7 @@ fun PersonPage(app: SwiftlyApplication, target: Destination, open: (Destination)
     // **Without an answer, not placeholders forever**: the error was swallowed, the page stayed empty
     // and offered no "Erneut versuchen".
     var failed by remember(target.id) { mutableStateOf(false) }
+    var cause by remember(target.id) { mutableStateOf<String?>(null) }
     WatchStateChange(app) { attempt++ }
     LaunchedEffect(target.id, attempt) {
         failed = false
@@ -100,9 +103,12 @@ fun PersonPage(app: SwiftlyApplication, target: Destination, open: (Destination)
             val new = personLoad(app, target)
             state = new
             app.peopleCache[target.id] = new
-        } catch (e: CancellationException) { throw e } catch (_: Exception) { failed = true }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { cause = failureWord(e); failed = true }
     }
     val s = state
+    // The first answer ends after sixty titles; the row's end asks for the next sixty (`PersonView`, `titleVisible`).
+    val later = remember(target.id) { personLater(app, target) }
+    val titles = later.row(s?.title.orEmpty())
     // What the person did that is not on the server: the core's list (`SeerrListsScreen.person_credits`, already without
     // the titles the server has), arriving later under the own titles.
     var requestable by remember(target.id) { mutableStateOf<List<SeerrTileCard>?>(null) }
@@ -112,7 +118,7 @@ fun PersonPage(app: SwiftlyApplication, target: Destination, open: (Destination)
     LaunchedEffect(tmdb, seerrPresent) {
         if (tmdb == null || !seerrPresent) return@LaunchedEffect
         requestable = try {
-            withContext(Dispatchers.IO) { app.seerr.lists().personCredits(tmdb.toLong()) }
+            withContext(Dispatchers.IO) { app.seerr.ready().lists().personCredits(tmdb.toLong()) }
         } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
     }
     val seerrReady = requestable != null || !seerrPresent || (s != null && tmdb == null)
@@ -122,21 +128,21 @@ fun PersonPage(app: SwiftlyApplication, target: Destination, open: (Destination)
     // moved on its own ("nothing moves decoratively"), and it ignored "reduce motion". It stays on
     // the first image.
     val banner = s?.banner.orEmpty()
-    var wholeBiography by remember { mutableStateOf(false) }
 
     val scroll = rememberScrollState()
     val density = LocalDensity.current.density
 
     val heroTop = rememberHeroTop(scroll)
-    val heroHeight = SwiftlyTokens.Size.personPhoto.dp
+    val wide = LocalWide.current
+    val heroHeight = if (wide) Theme.heroHeightWide else SwiftlyTokens.Size.personPhoto.dp
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
         // The page is the header's haze source (`HeaderAndContent`): the detail header blurs what runs under it.
-        HeaderAndContent(header = { DetailHeader(target.name, { ((scroll.value / density - 150f) / 70f).coerceIn(0f, 1f) }, back) }) { _ ->
-        Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+        HeaderAndContent(header = { DetailHeader(target.name, { detailStrength(scroll.value.toFloat(), density) }, back) }) { _ ->
+        Column(Modifier.fillMaxSize().verticalScroll(scroll, flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling())) {
             // **Person B** (`PersonView.hero`): a large photo on top, the name on the picture bottom left. The portrait is the
             // picture; the banner of the person's titles is only the fallback when there is no portrait.
             Box(Modifier.fillMaxWidth().height(heroHeight)) {
-                AsyncImage(model = s?.image ?: banner.firstOrNull(), contentDescription = null, contentScale = ContentScale.Crop,
+                ServerPicture(model = s?.image ?: banner.firstOrNull(), contentDescription = null, contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize().swiftlyHeroParallax(heroHeight, heroTop))
                 HeroRunOut(Modifier.align(Alignment.BottomStart))
                 Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = Theme.edgeSpacing)
@@ -147,8 +153,8 @@ fun PersonPage(app: SwiftlyApplication, target: Destination, open: (Destination)
                     Column(Modifier.alpha(on)) {
                         val row = Theme.small
                         Text(s?.born?.let(::longDate)?.let { translated("Geboren %@", it) } ?: " ",
-                             style = row, color = Theme.fontQuiet, maxLines = 1)
-                        Text(s?.place ?: " ", style = row, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                             style = row, color = Theme.fontQuiet, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(s?.place ?: " ", style = row, color = Theme.fontQuiet, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -162,42 +168,35 @@ fun PersonPage(app: SwiftlyApplication, target: Destination, open: (Destination)
                      modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = SwiftlyTokens.Spacing.md.dp))
             }
 
-            // Four lines, then "Mehr", so the biography does not push the titles away before one wants it.
+            // The expandable text of the title pages, so the biography does not push the titles away before one wants it.
             s?.description?.let { text ->
-                Column(Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = SwiftlyTokens.Spacing.md.dp).alpha(on),
-                       verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
-                    Text(text, style = Theme.body.copy(lineHeight = 21.sp), color = Theme.fontQuiet,
-                         maxLines = if (wholeBiography) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis,
-                         modifier = Modifier.animateContentSize(tween(200, easing = EaseInOut)))
-                    // The same "Mehr" as in the expandable text, hence the same size: 13 Medium.
-                    Text(translated(if (wholeBiography) "Weniger" else "Mehr"),
-                         style = Theme.tile, color = Theme.accent,
-                         modifier = Modifier.heightIn(min = SwiftlyTokens.Size.controlHeight.dp).tapOn { wholeBiography = !wholeBiography })
-                }
+                Box(Modifier.padding(horizontal = Theme.edgeSpacing)
+                        .readColumn(wide).alpha(on)) { CollapsibleText(text) }
             }
 
-            // While nothing is there, three placeholders in the shape of the row.
+            // While nothing is there, a placeholder row as on Home.
             if (s == null && failed) {
-                DisturbHint(app.serverAddress(), spacingTop = 26.dp, retry = { attempt++ })
+                DisturbHint(app.serverAddress(), cause, spacingTop = 26.dp, retry = { attempt++ })
             } else if (s == null) {
-                Row(Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = Theme.railsSpacing),
-                    horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
-                    repeat(3) { LoadField(Modifier.size(Theme.tileWidth, Theme.tileHeight)) }
-                }
+                RailsPlaceholder(landscape = false, Modifier.padding(top = Theme.railsSpacing))
             }
             if (s != null) {
                 if (s.title.isNotEmpty()) {
                     Box(Modifier.alpha(on)) {
                         Segment(translated("Auf deinem Server"), Theme.tileSpacing) {
-                            items(s.title, key = { it.rowKey }) { k -> GridTileView(k, Modifier.width(Theme.tileWidth)) { open(Destination(k.id, k.title, k.type)) } }
+                            items(titles, key = { it.rowKey }) { k ->
+                                // The page's scope: the question outlives the tile that asked it.
+                                if (k.rowKey == titles.last().rowKey) LaunchedEffect(titles.size) { run.launch { later.next() } }
+                                GridTileView(k, Modifier.width(Theme.tileWidth)) { open(Destination(k.id, k.title, k.type)) }
+                            }
                         }
                     }
                 }
                 // Under the own server, so nothing shifts above it.
                 requestable?.takeIf { it.isNotEmpty() }?.let { list ->
-                    Segment(translated("Kann angefragt werden"), Theme.tileSpacing) {
+                    Segment(translated("Nicht auf deinem Server"), Theme.tileSpacing) {
                         tilesWithKey(list, { it.key }) { t ->
-                            SeerrCardTile(t, Modifier.width(Theme.tileWidth)) { run.launch { openSeerrCard(app, t, open) } }
+                            SeerrCardTile(t, Modifier.width(Theme.railsWidth(wide))) { run.launch { openSeerrCard(app, t, open) } }
                         }
                     }
                 }
@@ -205,14 +204,14 @@ fun PersonPage(app: SwiftlyApplication, target: Destination, open: (Destination)
                 // inventory; if the server did not answer, nobody checked it. The error notice replaces only this
                 // section, since image, name and biography are there.
                 if (s.disrupted && s.title.isEmpty()) {
-                    DisturbHint(app.serverAddress(), Modifier.alpha(on), spacingTop = 26.dp, retry = { attempt++ })
+                    DisturbHint(app.serverAddress(), s.cause, Modifier.alpha(on), spacingTop = 26.dp, retry = { attempt++ })
                 } else if (s.title.isEmpty() && requestable.isNullOrEmpty() && seerrReady) {
                     Text(translated("Auf deinem Server gibt es sonst nichts mit %@.", target.name),
                          style = Theme.body, color = Theme.fontQuiet,
-                         modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 26.dp).alpha(on))
+                         modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = SwiftlyTokens.Spacing.xl.dp).alpha(on))
                 }
             }
-            Spacer(Modifier.navigationBarsPadding().height(30.dp))
+            Spacer(Modifier.navigationBarsPadding().height((SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm).dp))
         }
         }
     }

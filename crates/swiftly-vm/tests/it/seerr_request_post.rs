@@ -16,6 +16,11 @@ const USER: i64 = 32;
 const ADMIN: i64 = 2;
 
 fn world(perms: i64) -> Arc<MockTransport> {
+    world_answering(perms, 201, r#"{"id":42,"status":1}"#)
+}
+
+/// A Seerr that answers `POST request` with `status` and `answer`.
+fn world_answering(perms: i64, status: u16, answer: &str) -> Arc<MockTransport> {
     Arc::new(
         MockTransport::new()
             .route("auth/me", 200, &format!(r#"{{"id":2,"displayName":"demo","permissions":{perms}}}"#))
@@ -43,7 +48,7 @@ fn world(perms: i64) -> Arc<MockTransport> {
                 r#"{"server":{"id":1,"name":"radarr","isDefault":true,"activeProfileId":4,"activeDirectory":"/movies"},
                 "profiles":[{"id":4,"name":"HD-1080p"}],"rootFolders":[{"path":"/movies"}],"tags":[]}"#,
             )
-            .route_method(Method::Post, "request", 201, r#"{"id":42,"status":1}"#),
+            .route_method(Method::Post, "request", status, answer),
     )
 }
 
@@ -154,5 +159,104 @@ fn an_administrator_sends_server_quality_and_folder_with_the_film() {
     assert_eq!(
         body(&sent[0]),
         json!({"mediaType": "movie", "mediaId": 603, "serverId": 1, "profileId": 4, "rootFolder": "/movies"})
+    );
+}
+
+/// SP-099: every way Seerr says no reaches the sheet as a sentence, the sheet stays open and the button can be pressed
+/// again. A session that ended between opening the sheet and the press is one of them (the bodies are Seerr's own).
+#[test]
+fn a_refused_request_says_why_and_can_be_sent_again() {
+    for (status, answer, text) in [
+        (
+            403,
+            r#"{"message":"Movie Quota exceeded."}"#,
+            "Dein Film-Limit für diese Woche ist erreicht.",
+        ),
+        (
+            403,
+            r#"{"message":"You do not have permission to make movie requests."}"#,
+            "Dafür fehlt dir die Berechtigung.",
+        ),
+        (
+            403,
+            r#"{"message":"This media is blocklisted."}"#,
+            "Dieser Titel ist gesperrt.",
+        ),
+        (
+            401,
+            r#"{"message":"Unauthorized"}"#,
+            "Seerr braucht eine neue Anmeldung.",
+        ),
+        (
+            403,
+            r#"{"status":403,"error":"You do not have permission to access this endpoint"}"#,
+            "Seerr braucht eine neue Anmeldung.",
+        ),
+        (
+            500,
+            r#"{"message":"No default server"}"#,
+            "Seerr meldet: No default server",
+        ),
+    ] {
+        let world = world_answering(USER, status, answer);
+        let screen = title(&world, "movie", 603);
+        block_on(screen.load());
+        screen.open_sheet(None);
+        block_on(screen.load_sheet());
+        let refused = SeerrRequestResult::Failed {
+            message: text.to_owned(),
+        };
+        assert_eq!(block_on(screen.confirm()), refused, "{status} {answer}");
+        assert_eq!(screen.info().sheet.error.as_deref(), Some(text));
+        assert_eq!(block_on(screen.confirm()), refused, "the second press");
+        assert_eq!(posts(&world).len(), 2, "{status}: both presses go out");
+    }
+}
+
+/// 409 is no failure: the title was asked for already, the sheet closes. 202 means that no season is left.
+#[test]
+fn a_duplicate_closes_the_sheet_and_no_season_left_is_said() {
+    let world = world_answering(
+        USER,
+        409,
+        r#"{"message":"Request for this media already exists."}"#,
+    );
+    let screen = title(&world, "movie", 603);
+    block_on(screen.load());
+    screen.open_sheet(None);
+    block_on(screen.load_sheet());
+    assert_eq!(block_on(screen.confirm()), SeerrRequestResult::Exists);
+    assert_eq!(screen.info().sheet.error, None);
+
+    let world = world_answering(
+        USER,
+        202,
+        r#"{"message":"No seasons available to request"}"#,
+    );
+    let screen = title(&world, "tv", 7777);
+    block_on(screen.load());
+    screen.open_sheet(None);
+    block_on(screen.load_sheet());
+    assert_eq!(
+        block_on(screen.confirm()),
+        SeerrRequestResult::Failed {
+            message: "Alle Staffeln sind schon angefragt oder da.".to_owned()
+        }
+    );
+}
+
+/// An administrator's request is approved on the spot (`status` 2) and says so.
+#[test]
+fn an_administrators_request_is_approved_at_once() {
+    let world = world_answering(ADMIN, 201, r#"{"id":42,"status":2}"#);
+    let screen = title(&world, "movie", 603);
+    block_on(screen.load());
+    screen.open_sheet(None);
+    block_on(screen.load_sheet());
+    assert_eq!(
+        block_on(screen.confirm()),
+        SeerrRequestResult::Requested {
+            auto_approved: true
+        }
     );
 }

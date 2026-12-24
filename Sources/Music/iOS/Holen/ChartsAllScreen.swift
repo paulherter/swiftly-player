@@ -23,7 +23,7 @@ struct ChartsAllScreen: View {
                     .padding(.horizontal, Theme.edgeSpacing)
                     .padding(.bottom, 12)   // token-lint: allow title to list
                     .accessibilityAddTraits(.isHeader)
-                ForEach(Array((rail?.tiles ?? []).enumerated()), id: \.element.id) { index, tile in
+                ForEach(Array((rail?.tiles ?? []).enumerated()), id: \.element.rowKey) { index, tile in
                     ChartRow(rank: index + 1, tile: tile, trailingGap: 0) { ChartsRail.open(tile, push: { push($0) }) }
                         .padding(.leading, Theme.edgeSpacing)
                         .padding(.trailing, Theme.edgeSpacing - 8)   // token-lint: allow the ring box has its own 8 pt

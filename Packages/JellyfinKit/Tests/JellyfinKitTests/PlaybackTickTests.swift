@@ -224,6 +224,16 @@ struct PlaybackTickTests {
         #expect(messages == 2)
     }
 
+    @Test("Die erste Fortschrittsmeldung folgt dem Start nach zwei Sekunden")
+    func firstReportFollowsStart() {
+        var s = PlaybackTick.Snapshot()
+        #expect(tick(&s, measurement(position: 900)).startReport)
+        // Half-second ticks: nothing for 1.5 s, the report with the fourth tick, then the normal spacing.
+        var at: [Int] = []
+        for i in 1...45 where tick(&s, measurement(position: 900 + Double(i) / 2)).progressReport { at.append(i) }
+        #expect(at == [4, 24, 44])
+    }
+
     @Test("Liegt der Finger am Regler, bleibt die Zeit stehen")
     func atSlider() {
         var s = PlaybackTick.Snapshot(position: 1200, firstImagePresent: true,

@@ -35,7 +35,12 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
+import de.paulherter.swiftly.rustcore.BarReader
 import de.paulherter.swiftly.rustcore.LegacyVideoDecoder
+import de.paulherter.swiftly.rustcore.PictureBars
+import de.paulherter.swiftly.rustcore.PictureZoom
+import de.paulherter.swiftly.rustcore.PlayerPictureMode
+import de.paulherter.swiftly.rustcore.pictureZoom
 import androidx.media3.common.AudioAttributes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -66,7 +71,7 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
 
     /** Can the bundled FFmpeg audio extension decode this sound format? False in a build without its libraries. */
     fun ffmpegDecodes(mime: String?): Boolean =
-        mime != null && !testMarker("no-ffmpeg") && runCatching { androidx.media3.decoder.ffmpeg.FfmpegLibrary.supportsFormat(mime) }.getOrDefault(false)
+        !testMarker("no-ffmpeg") && ffmpegAudioDecodes(mime)
 
     /** The next open (`media3Configure`) offers the device's sound decoders last; the FFmpeg extension decodes where it can. */
     fun ffmpegAudioPrefer(on: Boolean) { ffmpegAudioFirst = on }
@@ -79,7 +84,12 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
     fun media3Configure(passthrough: String, dolbyVisionOff: Boolean, bufferLevel: String = "normal", multichannel: Boolean = false) {
         dvOff = dolbyVisionOff
         // The buffer window (`pufferstufe`) and the 5.1 switch (`mehrkanalTon`) are fixed at build time too.
-        if (passthrough != passthroughBuilt || bufferLevel != bufferBuilt || multichannel != multichannelBuilt) media3Down()
+        if (passthrough != passthroughBuilt || bufferLevel != bufferBuilt || multichannel != multichannelBuilt) {
+            // Taking the player down drops the captions' frame too; its host stays on screen, so they go back into it.
+            val host = captionFrame?.parent as? FrameLayout
+            media3Down()
+            if (host != null && captionFrame == null) attachCaptions(host)
+        }
         passthroughBuilt = passthrough; bufferBuilt = bufferLevel; multichannelBuilt = multichannel
     }
     private var renderers: SwiftlyRenderersFactory? = null
@@ -93,7 +103,11 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
     /** What is known about a track; `fourcc` in the four-letter identifier the core reads. */
     class TrackDetail(val id: Int, val audio: Boolean, val language: String?, val fourcc: Int, val channels: Int, val rate: Int,
                       /** Jellyfin index of an attached subtitle file (Media3 only). */
-                      val file: Long?)
+                      val file: Long?,
+                      /** Can this device (or the FFmpeg extension) decode it? Sound the menu lists but cannot play is `false`. */
+                      val supported: Boolean = true,
+                      /** The codec in the server's spelling, empty when unknown ([liveTrackCodec]). */
+                      val codec: String = "")
     /** Playback counters for the stall watch. */
     class Counters(val readBytes: Long, val demuxReadBytes: Long, val displayedPictures: Long, val lostPictures: Long,
                    val decodedVideo: Long, val decodedAudio: Long, val playedAbuffers: Long, val lostAbuffers: Long,
@@ -142,7 +156,8 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
     /** How many picture cues (PGS, VobSub) Media3 handed out last. */
     @Volatile var cueBitmaps: Int = 0
         private set
-    private var fillFrame = false
+    private var picture = PlayerPictureMode.ORIGINAL
+    private val fillFrame: Boolean get() = picture == PlayerPictureMode.FILL
 
     // MARK: Cue at a paused seek (contract line 14)
 
@@ -244,7 +259,10 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
     fun isAttached(): Boolean = frame?.parent != null
 
     /** A small copy (an eighth of the size) of the picture on the video surface for the glass to smear; `null` when none is up. */
-    fun snapshot(done: (android.graphics.Bitmap?) -> Unit) = surfaceSnapshot(frame?.getChildAt(0) as? SurfaceView, done)
+    fun snapshot(done: (android.graphics.Bitmap?) -> Unit) = surfaceSnapshot(frame?.getChildAt(0) as? SurfaceView, done = done)
+
+    /** [snapshot] for the running picture under the player's sheets (see [surfacePicture]). */
+    suspend fun sheetPicture(first: Boolean) = surfacePicture(frame?.getChildAt(0) as? SurfaceView, first)
 
     /** Three buffers taken in turn: a copy is never written while the frame before it may still be drawn from it. */
     private val glassBuffers = arrayOfNulls<android.graphics.Bitmap>(3)
@@ -262,7 +280,8 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
             ?: android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888).also { glassBuffers[glassNext] = it }
         glassNext = (glassNext + 1) % glassBuffers.size
         val at = IntArray(2).also { view.getLocationInWindow(it) }
-        val area = androidx.compose.ui.geometry.Rect(at[0].toFloat(), at[1].toFloat(), (at[0] + view.width).toFloat(), (at[1] + view.height).toFloat())
+        val grown = frame?.scaleX ?: 1f
+        val area = androidx.compose.ui.geometry.Rect(at[0].toFloat(), at[1].toFloat(), at[0] + view.width * grown, at[1] + view.height * grown)
         runCatching {
             android.view.PixelCopy.request(view, bitmap, { result ->
                 val lit = result == android.view.PixelCopy.SUCCESS && (0 until 16).any { i ->
@@ -281,12 +300,17 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         val e = exo ?: return
         val r = frame ?: AspectRatioFrameLayout(context).also { neu ->
             neu.addView(SurfaceView(context), FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            // A new size (rotation, small window) needs a new zoom.
+            neu.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> zoomApply(animated = false) }
+            zoomShown = wholePicture
             frame = neu
         }
         r.resizeMode = if (fillFrame) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
         if (r.parent == null) l.addView(r, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         r.visibility = View.VISIBLE
         e.setVideoSurfaceView(r.getChildAt(0) as SurfaceView)
+        zoomApply(animated = false)
+        barsRead()
     }
 
     /**
@@ -296,7 +320,7 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
      * the file's style"; the file's own sizes never apply.
      */
     private fun subtitleStyleApply(view: CaptionLayer) {
-        val f = runCatching { org.json.JSONObject(KernRules.subtitleLookFacts(look, SubtitleBase.of(isTv))) }.getOrNull()
+        val f = runCatching { SystemCaptions.facts(look, isTv) }.getOrNull()
         view.apply(f)
     }
 
@@ -311,10 +335,13 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
     /** The caption layer on screen (tests read pixels from it). */
     val captionLayer: CaptionLayer? get() = subtitleView
 
+    private var captionsSeen = 0
+
     /** A look that changed while a video runs (sync, settings): applied at once, main thread. */
     fun lookSet(json: String) = onMain {
-        if (json == look) return@onMain
+        if (json == look && captionsSeen == SystemCaptions.version) return@onMain
         look = json
+        captionsSeen = SystemCaptions.version
         subtitleView?.let { subtitleStyleApply(it) }
     }
 
@@ -326,14 +353,14 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
      */
     fun attachCaptions(h: FrameLayout) {
         val c = captionFrame ?: AspectRatioFrameLayout(context).also { neu ->
-            val sv = CaptionLayer(context).apply { subtitleStyleApply(this); clearanceSet(captionClearance, animated = false) }
+            val sv = CaptionLayer(context).apply { subtitleStyleApply(this); clearanceSet(captionClearance) }
             neu.addView(sv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             subtitleView = sv
             captionFrame = neu
         }
         (c.parent as? FrameLayout)?.takeIf { it !== h }?.removeView(c)
         if (c.parent == null) h.addView(c, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
-        c.resizeMode = if (fillFrame) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        c.resizeMode = captionResizeMode()
         if (videoAspect > 0f) c.setAspectRatio(videoAspect)
         c.alpha = frame?.alpha ?: 1f
     }
@@ -350,11 +377,102 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         subtitleView = null
     }
 
-    fun fillFrameSet(new: Boolean) {
-        fillFrame = new
-        val mode = if (new) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
-        frame?.resizeMode = mode
-        captionFrame?.resizeMode = mode
+    fun fillFrameSet(new: Boolean) = pictureSet(if (new) PlayerPictureMode.FILL else PlayerPictureMode.ORIGINAL)
+
+    /** The picture format: whole, filling the screen (cut at the sides), or zoomed until burnt-in bars are gone (iOS `picture(_:)`). */
+    fun pictureSet(mode: PlayerPictureMode) = onMain {
+        picture = mode
+        frame?.resizeMode = if (fillFrame) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        zoomApply(animated = true)
+        captionFrame?.resizeMode = captionResizeMode()
+        barsRead()
+    }
+
+    // MARK: Zoom (which bars count and how far the picture grows is the core, `letterbox`)
+
+    /** The bars of the open title; `null` until enough pictures were read. */
+    private var bars: PictureBars? = null
+    /** Reads the open title; another title gets another one, so a picture copied from the title before does not count for it. */
+    private var barReader: BarReader? = null
+    private var zoomShown = wholePicture
+
+    private fun barsReset() {
+        main.removeCallbacks(barsTick)
+        barReader = null; bars = null
+    }
+
+    private val barsTick = Runnable { barsSample() }
+
+    /** Reads pictures of the running film while "Zoomen" is on; the core says when one is wanted. */
+    private fun barsRead() {
+        main.removeCallbacks(barsTick)
+        if (picture == PlayerPictureMode.ZOOM) main.post(barsTick)
+    }
+
+    /**
+     * One picture of the running film, small. iOS reads stills ahead of the playhead; Media3 has none, so the pictures come from the
+     * surface as the film plays, each a while after the one before. Later ones only make the bars smaller.
+     */
+    private fun barsSample() {
+        val e = exo ?: return
+        val view = frame?.getChildAt(0) as? SurfaceView ?: return
+        if (picture != PlayerPictureMode.ZOOM) return
+        main.postDelayed(barsTick, BarReading.BAR_LOOK_MS)
+        if (!e.isPlaying || view.width < 8 || view.height < 8 || !view.holder.surface.isValid) return
+        val reader = barReader ?: BarReader().also { barReader = it }
+        // The position inside a channel's moving window can stand still while it plays: there the clock counts.
+        val live = e.isCurrentMediaItemLive
+        val at = if (live) android.os.SystemClock.elapsedRealtime() else e.currentPosition
+        if (!reader.ask(at / 1000.0, live)) return
+        val side = BarReading.BAR_PICTURE
+        val copy = android.graphics.Bitmap.createBitmap(side, side, android.graphics.Bitmap.Config.ARGB_8888)
+        runCatching {
+            android.view.PixelCopy.request(view, copy, { result ->
+                val pixels = if (result == android.view.PixelCopy.SUCCESS) IntArray(side * side).also { copy.getPixels(it, 0, side, 0, 0, side, side) } else null
+                reader.add(pixels?.let(::greyPicture), side.toUInt())
+                if (reader === barReader) barsFound(reader.bars())
+            }, main)
+        }.onFailure { reader.add(null, side.toUInt()) }
+    }
+
+    private fun barsFound(found: PictureBars?) {
+        if (found == null || found == bars) return
+        bars = found
+        AppLog.writeOut("[Bild] Balken oben ${(found.top * 1000).toInt() / 10.0} % unten ${(found.bottom * 1000).toInt() / 10.0} %")
+        zoomApply(animated = true)
+    }
+
+    private fun zoomNow(): PictureZoom {
+        val l = layout; val b = bars
+        if (picture != PlayerPictureMode.ZOOM || l == null || b == null) return wholePicture
+        return pictureZoom(videoAspect.toDouble(), l.width.toDouble(), l.height.toDouble(), b)
+    }
+
+    private fun zoomApply(animated: Boolean) {
+        val f = frame ?: return
+        val z = zoomNow()
+        if (z == zoomShown) return
+        zoomShown = z
+        val scale = z.scale.toFloat(); val shift = z.shift.toFloat()
+        if (animated) {
+            // The system runs this at once when animations are off (Reduce Motion).
+            f.animate().scaleX(scale).scaleY(scale).translationY(shift)
+                .setDuration((de.paulherter.swiftly.design.SwiftlyMotion.token(de.paulherter.swiftly.design.SwiftlyMotion.Role.EmphasizedLand).response * 1000).toLong())
+                .setInterpolator { t -> 1f - (1f + BarReading.ZOOM_SPRING * t) * kotlin.math.exp(-BarReading.ZOOM_SPRING * t) }
+                .start()
+        } else {
+            f.animate().cancel()
+            f.scaleX = scale; f.scaleY = scale; f.translationY = shift
+        }
+        // Not inside a layout pass (a size change calls this from one).
+        main.post { captionFrame?.resizeMode = captionResizeMode() }
+    }
+
+    /** The captions keep to the picture; over a zoomed picture they have the whole screen, as on Apple. */
+    private fun captionResizeMode(): Int = when {
+        fillFrame -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        zoomNow().scale > 1.0 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
     }
 
     // MARK: Open
@@ -374,11 +492,13 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
 
     /**
      * **Media3 plays the address from `since` seconds** (main thread). External subtitles go in right away
-     * (`subtitles`: Jellyfin index and address).
+     * (`subtitles`: Jellyfin index and address). [channel]: Live TV, see [channelSource].
      */
-    fun openMedia3(address: String, since: Double?, subtitles: List<Pair<Long, String>>, formats: Map<Long, String> = emptyMap()) {
+    fun openMedia3(address: String, since: Double?, subtitles: List<Pair<Long, String>>, formats: Map<Long, String> = emptyMap(), channel: Boolean = false) {
         val e = exo ?: buildMedia3().also { exo = it }
         displayRateReset()
+        meterReset()
+        barsReset()
         attachMedia3()
         val configs = subtitles.mapNotNull { (index, url) ->
             val kind = subtitleKind(url, formats[index]) ?: return@mapNotNull null
@@ -391,7 +511,8 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         tracksArrived = false
         silentAudioReported = false
         seen.clear()
-        e.setMediaItem(item, ((since ?: 0.0) * 1000).toLong().coerceAtLeast(0))
+        val stream = if (channel) channelSource(dataSources(), item, RecordingSubtitleParsers(cueTable)) else null
+        if (stream != null) e.setMediaSource(stream, openedAtMs) else e.setMediaItem(item, openedAtMs)
         e.prepare()
     }
 
@@ -410,27 +531,27 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
             .build()
     }
 
+    private fun dataSources() = DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setUserAgent("Swiftly")
+        .setAllowCrossProtocolRedirects(true)).setTransferListener(byteCounter)
+
     private fun buildMedia3(): ExoPlayer {
+        val deviceSound = soundSelector({ ffmpegAudioFirst }, ::ffmpegDecodes)
         val factory = SwiftlyRenderersFactory(context, audioDelayProcessor, passthroughBuilt, stereoDownmix = !multichannelBuilt)
             .also { renderers = it }
             // Dolby Vision off (profile 7 setting, Fire TV HDR10+ switch): without the DV decoder Media3 takes the HEVC
             // base layer (HDR10) of profile 4/7/8; profile 5 has none, so it is never switched off.
             .setMediaCodecSelector { mime, secure, tunneling ->
                 if (dvOff && mime == MimeTypes.VIDEO_DOLBY_VISION) emptyList()
-                // No device decoder for a sound the FFmpeg extension decodes: Media3 then gives that track to the extension
-                // (the capability check runs again on every open, so no rebuild of the player is needed).
-                else if (ffmpegAudioFirst && MimeTypes.isAudio(mime) && ffmpegDecodes(mime)) emptyList()
                 // Debug builds only: a device sound decoder that cannot be created (proof of the retry chain, see `testMarker`).
-                else if (MimeTypes.isAudio(mime) && testMarker("fail-audio-decoder")) listOf(brokenDecoder(mime))
-                else androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+                else if (MimeTypes.isAudio(mime) && testMarker("fail-audio-decoder") && !(ffmpegAudioFirst && ffmpegDecodes(mime))) listOf(brokenDecoder(mime))
+                else deviceSound.getDecoderInfos(mime, secure, tunneling)
             }
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-            .setEnableDecoderFallback(true)
-        val sources = DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setUserAgent("Swiftly")
-            .setAllowCrossProtocolRedirects(true)).setTransferListener(byteCounter)
+            // The `no-ffmpeg` test marker takes the extension's renderer away too, as on a device whose ABI has no FFmpeg libraries.
+            .setExtensionRendererMode(if (testMarker("no-ffmpeg")) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+                else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         return ExoPlayer.Builder(context, factory)
             .also { b -> loadControlFor(bufferBuilt)?.let { b.setLoadControl(it) } }
-            .setMediaSourceFactory(DefaultMediaSourceFactory(sources, DolbyVisionBaseLayerExtractors({ dvOff }, cueTable))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSources(), DolbyVisionBaseLayerExtractors({ dvOff }, cueTable))
                 .setSubtitleParserFactory(RecordingSubtitleParsers(cueTable)))
             // `PlayItem` manages audio focus itself, as with VLC.
             .setAudioAttributes(androidx.media3.common.AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
@@ -441,6 +562,7 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
                 // rate (23.976), and on a 60/120 Hz panel the only even multiple of that is 120. TV keeps
                 // Media3's default; there `TvImageTick` switches the output mode.
                 if (!isTv) it.videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+                it.setVideoFrameMetadataListener(frameMeter)
             }
     }
 
@@ -455,10 +577,46 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         androidx.media3.exoplayer.mediacodec.MediaCodecInfo.newInstance(
             "c2.swiftly.broken.decoder", mime, mime, null, false, true, false, false, false)
 
+    /**
+     * **Debug builds only: frame-rate probe.** Every 2 s after the first picture one `[FpsProbe]` line: the decoder's rendered
+     * and dropped counts since the last line (so `rendered / 2` is the presented rate), the video format Media3 reports
+     * (size, frame rate, codec, decoder), the display mode and the source (`file` or `net`).
+     */
+    private var fpsProbeRun = 0
+    private fun fpsProbeStart() {
+        val e = exo ?: return
+        val mine = ++fpsProbeRun
+        var lastRendered = 0; var lastDropped = 0; var lastAt = android.os.SystemClock.elapsedRealtime()
+        val tick = object : Runnable {
+            override fun run() {
+                val x = exo ?: return
+                if (mine != fpsProbeRun || x !== e) return
+                val c = x.videoDecoderCounters?.also { it.ensureUpdated() }
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (c != null && x.isPlaying) {
+                    val r = c.renderedOutputBufferCount; val d = c.droppedBufferCount
+                    val dt = (now - lastAt) / 1000.0
+                    val f = x.videoFormat
+                    @Suppress("DEPRECATION")
+                    val mode = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.mode
+                    AppLog.writeOut("[FpsProbe] src=${if (x.currentMediaItem?.localConfiguration?.uri?.scheme == "file") "file" else "net"} " +
+                        "rendered/s=${"%.1f".format((r - lastRendered) / dt)} dropped/s=${"%.1f".format((d - lastDropped) / dt)} " +
+                        "fmt=${f?.width}x${f?.height} fr=${f?.frameRate} rate=${frameRate()} codec=${f?.sampleMimeType} br=${f?.bitrate} " +
+                        "display=${mode?.physicalWidth}x${mode?.physicalHeight}@${mode?.refreshRate} pos=${x.currentPosition}")
+                    lastRendered = r; lastDropped = d
+                }
+                lastAt = now
+                main.postDelayed(this, 2000)
+            }
+        }
+        main.postDelayed(tick, 2000)
+    }
+
     /** Take Media3 down (main thread), if it was running. */
     fun media3Down() {
         val e = exo ?: return
         preRollCancel(null)
+        barsReset()
         removeFrame()
         e.removeListener(media3Listener)
         e.release()
@@ -510,6 +668,7 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
             emit(Event.Frame)
             // The live runner (`Werkzeuge/android-live.py`) waits for this line: the format is known by now.
             AppLog.writeOut("[Media3] Erstes Bild")
+            if (BuildConfig.DEBUG) fpsProbeStart()
             exo?.videoFormat?.let { AppLog.writeOut("[Media3] Video ${it.sampleMimeType} ${it.codecs.orEmpty()} ${it.width}×${it.height}") }
         }
 
@@ -538,27 +697,12 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
 
         override fun onPlayerError(error: PlaybackException) {
             AppLog.writeOut("[Media3] Fehler ${error.errorCodeName}: ${error.message}")
-            // Which renderer failed: a sound renderer is told by its format (`ExoPlaybackException.rendererFormat`).
-            val failed = (error as? androidx.media3.exoplayer.ExoPlaybackException)
-                ?.takeIf { it.type == androidx.media3.exoplayer.ExoPlaybackException.TYPE_RENDERER }?.rendererFormat
-            val audioMime = failed?.sampleMimeType?.takeIf { MimeTypes.isAudio(it) }
-            if (failed != null) AppLog.writeOut("[Media3] Fehler im Renderer ${failed.sampleMimeType} ${failed.channelCount} Kanäle")
-            lastError = ErrorKind(error.errorCodeName,
-                soundOutput = error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED,
-                decoder = error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
-                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED,
-                audio = audioMime != null, audioMime = audioMime)
+            lastError = errorKindOf(error)
             emit(Event.Error)
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
-            if (videoSize.width > 0 && videoSize.height > 0)
-                (videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height).let { videoAspect = it; frame?.setAspectRatio(it); captionFrame?.setAspectRatio(it) }
+            pictureAspect(videoSize.width, videoSize.height, videoSize.pixelWidthHeightRatio)?.let { videoAspect = it; frame?.setAspectRatio(it); captionFrame?.setAspectRatio(it); zoomApply(animated = false) }
         }
 
         override fun onTracksChanged(tracks: Tracks) {
@@ -567,6 +711,11 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
             // **Sound tracks, but none the device or the FFmpeg extension can decode** (AC-3 without a decoder): Media3 plays the
             // picture silently and raises no error, so the retry chain never starts. Treat it as the decoder failing for that sound.
             val sound = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+            sound.forEachIndexed { n, g -> (0 until g.length).forEach { t ->
+                val f = g.getTrackFormat(t)
+                AppLog.writeOut("[Media3] Ton-Spur $n (Gruppe ${g.mediaTrackGroup.id}): ${f.sampleMimeType} ${f.language.orEmpty()} ${f.channelCount}ch " +
+                    "spielbar=${g.isTrackSupported(t, true)} gewaehlt=${g.isTrackSelected(t)}")
+            } }
             if (sound.isNotEmpty() && !silentAudioReported && sound.none { g -> (0 until g.length).any { g.isTrackSupported(it, true) } }) {
                 silentAudioReported = true
                 val mime = sound.first().getTrackFormat(0).sampleMimeType
@@ -580,6 +729,13 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
     // MARK: Control: the same names as libVLC's `MediaPlayer`.
 
     val isPlaying: Boolean get() = exoPlaying
+
+    /** The clock runs and loaded data lies ahead of it (more than the core's 0.05 s): what is missing then is no stream. */
+    val playsFromStock: Boolean get() = exo?.takeIf { onMainThread() }
+        ?.let { it.isPlaying && it.bufferedPosition - it.currentPosition > 50 } ?: false
+
+    /** The title should play, whether or not the stream lets it: `false` only after a pause. */
+    val wantsPlay: Boolean get() = (preRoll as? PreRoll.State.Reading)?.resume ?: exo?.playWhenReady ?: true
 
     /** Milliseconds. */
     var time: Long
@@ -625,14 +781,25 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
 
     // MARK: Tracks: Media3 ids are group × 100 + track; -1 means off, as with VLC.
 
-    private fun tracksOf(kind: Int): List<Pair<Int, Format>> {
+    /**
+     * The tracks of one kind as `id to format`. Sound tracks come in the file's own order, always every one of them: Media3
+     * lists its track groups per renderer (what the device decodes first, then what the FFmpeg extension decodes, then what
+     * nothing decodes), so in the player's order the n-th sound track is not the n-th stream of the file, and the core, which
+     * pairs the player's tracks with the server's streams by order, would pick another track than the one asked for.
+     * `playableOnly` keeps only what a renderer can play now (subtitles always are).
+     */
+    private fun tracksOf(kind: Int, playableOnly: Boolean = kind != C.TRACK_TYPE_AUDIO): List<Pair<Int, Format>> {
         val e = exo?.takeIf { onMainThread() } ?: return emptyList()
-        val list = ArrayList<Pair<Int, Format>>()
-        e.currentTracks.groups.forEachIndexed { g, group ->
-            if (group.type != kind) return@forEachIndexed
-            for (t in 0 until group.length) if (group.isTrackSupported(t, true)) list += (g * 100 + t) to group.getTrackFormat(t)
-        }
-        return list
+        val ids = listedTracks(e.currentTracks.groups, kind)
+            .filter { !playableOnly || e.currentTracks.groups[it.first / 100].isTrackSupported(it.first % 100, true) }
+        return if (kind == C.TRACK_TYPE_AUDIO) inContainerOrder(ids) { e.currentTracks.groups[it.first / 100].mediaTrackGroup.id } else ids
+    }
+
+    /** Can a renderer play this track (`id` from [audioTracks]) on this device now (decoder, passthrough or FFmpeg extension)? */
+    fun trackPlayable(id: Int): Boolean {
+        val e = exo?.takeIf { onMainThread() } ?: return false
+        val group = e.currentTracks.groups.getOrNull(id / 100) ?: return false
+        return id % 100 < group.length && group.isTrackSupported(id % 100, true)
     }
 
     private fun selectedOf(kind: Int): Int {
@@ -661,9 +828,12 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
             Math.abs(e.currentPosition - openedAtMs) < 4_000) seekTo(e.currentPosition, force = true)
     }
 
+    /** Every sound track of the file in the file's order, also those no renderer of this device can play (see [tracksOf]). */
     val audioTracks: List<Track>? get() = tracksOf(C.TRACK_TYPE_AUDIO).map { Track(it.first, it.second.label) }
+    /** The sound tracks a renderer can play now, in the file's order. */
+    val audioTracksPlayable: List<Track>? get() = tracksOf(C.TRACK_TYPE_AUDIO, playableOnly = true).map { Track(it.first, it.second.label) }
     val spuTracks: List<Track>? get() = tracksOf(C.TRACK_TYPE_TEXT).map { Track(it.first, it.second.label) }
-    val audioTracksCount: Int get() = tracksOf(C.TRACK_TYPE_AUDIO).size
+    val audioTracksCount: Int get() = tracksOf(C.TRACK_TYPE_AUDIO, playableOnly = true).size
 
     var audioTrack: Int
         get() = selectedOf(C.TRACK_TYPE_AUDIO)
@@ -673,18 +843,49 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         set(id) { choose(C.TRACK_TYPE_TEXT, id) }
 
     /** Language, codec and channels per track id. */
-    fun trackDetails(): Map<Int, TrackDetail> =
-        (tracksOf(C.TRACK_TYPE_AUDIO).map { it to true } + tracksOf(C.TRACK_TYPE_TEXT).map { it to false })
+    fun trackDetails(): Map<Int, TrackDetail> {
+        val supported = HashSet<Int>()
+        exo?.takeIf { onMainThread() }?.currentTracks?.groups?.forEachIndexed { g, group ->
+            for (t in 0 until group.length) if (group.isTrackSupported(t, true)) supported += g * 100 + t
+        }
+        return (tracksOf(C.TRACK_TYPE_AUDIO).map { it to true } + tracksOf(C.TRACK_TYPE_TEXT).map { it to false })
             .associate { (s, audio) ->
                 val f = s.second
                 s.first to TrackDetail(s.first, audio, f.language?.takeIf { it != C.LANGUAGE_UNDETERMINED }, fourccOf(f),
                     f.channelCount.coerceAtLeast(0), f.sampleRate.coerceAtLeast(0),
                     // Media3 may put something in front of the id when merging.
-                    f.id?.substringAfter("datei:", "")?.takeWhile { it.isDigit() }?.toLongOrNull())
+                    f.id?.substringAfter("datei:", "")?.takeWhile { it.isDigit() }?.toLongOrNull(),
+                    s.first in supported, liveTrackCodec(f.sampleMimeType, f.codecs))
             }
+    }
 
-    /** The file's frame rate once known, for `TvImageTick`. */
-    fun frameRate(): Double? = exo?.takeIf { onMainThread() }?.videoFormat?.frameRate?.takeIf { it > 0 }?.toDouble()
+    /**
+     * The file's frame rate once known, for `TvImageTick` and the phone's display vote. Media3 reads it from the container header,
+     * and a Matroska file (every converted download is one, and many films) arrives with none: `Format.frameRate` stays
+     * unset, no display mode was ever matched and 24 fps ran on the panel's UI mode. Then the rate comes from the picture times
+     * of the first frames ([frameMeter]).
+     */
+    fun frameRate(): Double? = exo?.takeIf { onMainThread() }?.videoFormat?.frameRate?.takeIf { it > 0 }?.toDouble() ?: measuredRate
+
+    /** The rate measured from the first frames of a file whose header names none; `null` until measured. */
+    @Volatile private var measuredRate: Double? = null
+    private val meterStamps = LongArray(METER_FRAMES)
+    @Volatile private var meterCount = 0
+
+    /** The presentation times of the first [METER_FRAMES] frames; their median step is the frame rate ([rateOfSteps]). */
+    private val frameMeter = androidx.media3.exoplayer.video.VideoFrameMetadataListener { presentationTimeUs, _, _, _ ->
+        val n = meterCount
+        if (n < METER_FRAMES) {
+            meterStamps[n] = presentationTimeUs
+            meterCount = n + 1
+            if (n + 1 == METER_FRAMES) rateOfSteps(meterStamps)?.let {
+                measuredRate = it
+                AppLog.writeOut("[Bildrate] Datei ohne Bildrate im Kopf, aus den Bildzeiten gemessen: $it fps")
+            }
+        }
+    }
+
+    private fun meterReset() { measuredRate = null; meterCount = 0 }
 
     // MARK: Display rate (phone)
 
@@ -750,6 +951,21 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
 
     /** The visible video surface: Media3's own SurfaceView. */
     private fun videoSurfaces(): List<SurfaceView> = listOfNotNull(frame?.getChildAt(0) as? SurfaceView)
+
+    /** What Media3 reads of a file's own tracks (main thread): for the tech badge of a stored file, which has no server description. */
+    class FileTracks(val videoCodec: String, val width: Int, val height: Int, val frameRate: Double,
+                     val audioCodec: String, val channels: Int, val language: String)
+
+    /** The picture and sound track that play, `null` until the picture format is known. */
+    fun fileTracks(): FileTracks? {
+        val e = exo?.takeIf { onMainThread() } ?: return null
+        val v = e.videoFormat ?: return null
+        if (v.width <= 0) return null
+        val a = e.audioFormat
+        return FileTracks(serverCodec(v.sampleMimeType), v.width, v.height, frameRate() ?: -1.0,
+            serverCodec(a?.sampleMimeType), a?.channelCount?.coerceAtLeast(0) ?: 0,
+            a?.language?.takeIf { it != C.LANGUAGE_UNDETERMINED }.orEmpty())
+    }
 
     /** Counters from the decoder counters and the bytes read. */
     fun counters(): Counters? {
@@ -906,6 +1122,56 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
  * divides evenly (24 fps on a 60/120 Hz panel), 60 Hz with pulldown, as the iPhone plays it, instead
  * of 120 Hz for the whole film.
  */
+private const val METER_FRAMES = 48
+
+/** The server's spelling of a codec (`h264`, `aac`) from Media3's MIME type; empty when unknown (the badge then shows no codec). */
+internal fun serverCodec(mime: String?): String = when (mime) {
+    MimeTypes.VIDEO_H264 -> "h264"; MimeTypes.VIDEO_H265, MimeTypes.VIDEO_DOLBY_VISION -> "hevc"; MimeTypes.VIDEO_AV1 -> "av1"
+    MimeTypes.VIDEO_VP9 -> "vp9"; MimeTypes.VIDEO_MPEG2 -> "mpeg2video"; MimeTypes.VIDEO_VC1 -> "vc1"; MimeTypes.VIDEO_MP4V -> "mpeg4"
+    MimeTypes.AUDIO_AAC -> "aac"; MimeTypes.AUDIO_AC3 -> "ac3"; MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC -> "eac3"
+    MimeTypes.AUDIO_DTS -> "dts"; MimeTypes.AUDIO_DTS_HD, MimeTypes.AUDIO_DTS_EXPRESS -> "dtshd"; MimeTypes.AUDIO_TRUEHD -> "truehd"
+    MimeTypes.AUDIO_FLAC -> "flac"; MimeTypes.AUDIO_ALAC -> "alac"; MimeTypes.AUDIO_OPUS -> "opus"; MimeTypes.AUDIO_MPEG -> "mp3"
+    MimeTypes.AUDIO_VORBIS -> "vorbis"
+    else -> ""
+}
+
+/**
+ * The codec of a channel's sound or subtitle track in the server's spelling, so the core can tell which of the server's tracks it is;
+ * empty where Media3 does not say it exactly (every DTS kind is `dts` there, `audio/mpeg` may be MP2). [codecs] names the format
+ * of subtitles Media3 has already turned into cues.
+ */
+internal fun liveTrackCodec(mime: String?, codecs: String?): String = when (val m = if (mime == MimeTypes.APPLICATION_MEDIA3_CUES) codecs else mime) {
+    MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD, MimeTypes.AUDIO_DTS_EXPRESS -> "dts"
+    MimeTypes.AUDIO_MPEG -> ""
+    MimeTypes.APPLICATION_DVBSUBS -> "dvbsub"; MimeTypes.APPLICATION_PGS -> "pgssub"; MimeTypes.APPLICATION_VOBSUB -> "dvdsub"
+    MimeTypes.APPLICATION_SUBRIP -> "subrip"; MimeTypes.TEXT_SSA -> "ass"; MimeTypes.TEXT_VTT -> "webvtt"
+    MimeTypes.APPLICATION_TX3G -> "mov_text"; MimeTypes.APPLICATION_TTML -> "ttml"
+    MimeTypes.APPLICATION_CEA608 -> "eia_608"; MimeTypes.APPLICATION_CEA708 -> "eia_708"
+    else -> serverCodec(m)
+}
+
+/**
+ * Where the numbers of a channel's tracks begin. Media3 has no stream numbers of its own; numbers this high are never mistaken for
+ * the server's, so the core finds the server's track by order, language and codec and sends these numbers back.
+ */
+internal const val LIVE_TRACK_BASE = 10_000L
+
+/**
+ * The frame rate from presentation times in microseconds (frames in order). A Matroska file counts in whole milliseconds, so single
+ * steps are 16 or 17 ms for 60 fps: the rate is the mean of the steps near the median (a dropped frame doubles one step and is
+ * left out), then snapped to the nearest rate films are made in when within half a percent (a millisecond clock cannot tell 24 from 23.976, and the display match does not need it). `null` with fewer than ten usable steps.
+ */
+internal fun rateOfSteps(stamps: LongArray): Double? {
+    val steps = (1 until stamps.size).map { stamps[it] - stamps[it - 1] }.filter { it > 0 }.sorted()
+    if (steps.size < 10) return null
+    val median = steps[steps.size / 2]
+    val near = steps.filter { it * 2 > median && it * 2 < median * 3 }
+    val fps = 1_000_000.0 / near.average()
+    val known = doubleArrayOf(23.976, 24.0, 25.0, 29.97, 30.0, 47.952, 48.0, 50.0, 59.94, 60.0, 119.88, 120.0)
+    known.minByOrNull { kotlin.math.abs(it - fps) }?.takeIf { kotlin.math.abs(it - fps) / it < 0.005 }?.let { return it }
+    return kotlin.math.round(fps * 1000) / 1000
+}
+
 internal object PhoneFrameRate {
     const val CEILING = 60.5f
 
@@ -919,12 +1185,39 @@ internal object PhoneFrameRate {
     }
 }
 
-/** A small copy (an eighth of the size) of the picture on a video surface for the glass to smear; `null` when none is up. */
-internal fun surfaceSnapshot(view: SurfaceView?, done: (android.graphics.Bitmap?) -> Unit) {
+/** How the bars are read from the running film, and how the picture lands. */
+private object BarReading {
+    /** How often the running film is asked whether the next picture is due. */
+    const val BAR_LOOK_MS = 1_000L
+    /** Side of the small copy; only rows are compared, so its shape does not matter. */
+    const val BAR_PICTURE = 256
+    /** A spring without overshoot that has landed when its time is over. */
+    const val ZOOM_SPRING = 9f
+}
+
+/** How wide the picture is against its height as it must be shown: broadcasts store 4:3 and 16:9 alike in 720 x 576 and say the rest in the pixel's shape. */
+internal fun pictureAspect(width: Int, height: Int, pixelRatio: Float): Float? =
+    if (width <= 0 || height <= 0) null else width * (if (pixelRatio > 0f) pixelRatio else 1f) / height
+
+/**
+ * One copy for the running picture under the player's sheets. The [first] one must show something (a surface the system will not read
+ * comes back black); after it a dark copy is a dark scene and counts.
+ */
+internal suspend fun surfacePicture(view: SurfaceView?, first: Boolean): androidx.compose.ui.graphics.ImageBitmap? =
+    kotlinx.coroutines.suspendCancellableCoroutine { k ->
+        surfaceSnapshot(view, readable = !first) { if (k.isActive) k.resumeWith(Result.success(it?.asImageBitmap())) }
+    }
+
+/**
+ * A small copy (an eighth of the size) of the picture on a video surface for the glass to smear; `null` when none is up.
+ * [readable]: a copy of this surface has already shown a picture, so a black one is taken as it is.
+ */
+internal fun surfaceSnapshot(view: SurfaceView?, readable: Boolean = false, done: (android.graphics.Bitmap?) -> Unit) {
     if (view == null || view.width < 8 || view.height < 8 || !view.holder.surface.isValid) { done(null); return }
     val bitmap = android.graphics.Bitmap.createBitmap(view.width / 8, view.height / 8, android.graphics.Bitmap.Config.ARGB_8888)
     runCatching {
         android.view.PixelCopy.request(view, bitmap, { result ->
+            if (readable) { done(if (result == android.view.PixelCopy.SUCCESS) bitmap else null); return@request }
             // A copy that came back black (a surface the system cannot read) would only darken the glass: treat it as none.
             val sample = if (result == android.view.PixelCopy.SUCCESS) (0 until 64).maxOf { i ->
                 val c = bitmap.getPixel((i % 8) * bitmap.width / 8, (i / 8) * bitmap.height / 8)
@@ -935,3 +1228,21 @@ internal fun surfaceSnapshot(view: SurfaceView?, done: (android.graphics.Bitmap?
         }, Handler(Looper.getMainLooper()))
     }.onFailure { done(null) }
 }
+
+/**
+ * The menu's tracks of one kind as (group x 100 + track) ids, in container order. Sound lists every track, also one this
+ * device cannot decode: dropping it shifts the positions that map to the server's stream indexes and makes it unreachable.
+ */
+@UnstableApi
+internal fun listedTracks(groups: List<Tracks.Group>, kind: Int): List<Pair<Int, Format>> {
+    val list = ArrayList<Pair<Int, Format>>()
+    groups.forEachIndexed { g, group ->
+        if (group.type != kind) return@forEachIndexed
+        for (t in 0 until group.length)
+            if (trackListed(kind, group.isTrackSupported(t, true))) list += (g * 100 + t) to group.getTrackFormat(t)
+    }
+    return list
+}
+
+/** Sound is listed whether or not this device decodes it; other kinds only when they can be shown. */
+internal fun trackListed(kind: Int, supported: Boolean): Boolean = kind == C.TRACK_TYPE_AUDIO || supported

@@ -133,6 +133,9 @@ fn keys_of(pages: &[Page]) -> Vec<(PageId, String)> {
         .collect()
 }
 
+// reference is now Catalyst build 61: the desktop goldens gain "Titel als Logo" (`titelAlsLogo`, switch off) in "Kacheln und Listen",
+// because that build's Aussehen page shows the row between "Alphabet in Listen" and "Leere Serien ausblenden"
+// (Design-Arbeit/linux-1zu1/catalyst/catalyst-set-kacheln.png); the key reads in the desktop's detail hero (logo instead of title text).
 #[test]
 fn goldens_match_for_every_platform_kind_and_live_tv() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/settings_tree");
@@ -165,6 +168,48 @@ fn goldens_match_for_every_platform_kind_and_live_tv() {
     assert!(
         wrong.is_empty(),
         "snapshots differ or are missing: {wrong:?}"
+    );
+}
+
+/// A settings row has no second line, except the rows below. Small explanatory lines are too much, the way Apple
+/// does it; a line stays only where the row cannot be understood without it (why it is dead, or what
+/// it holds as data). New rows get no hint text: add to this list only with that reason.
+const ROWS_WITH_A_SECOND_LINE: &[&str] = &[
+    "utDateiStil",       // Plex: why the switch is dead
+    "bitratenGrenze",    // Direct Play: why the limit is dead
+    "liveAktiv",         // the server has no Live TV
+    "downloadsSpeicher", // how many titles the size is for
+    "serverUndAbgleich", // the server name
+];
+
+#[test]
+fn no_settings_row_has_a_second_line_unless_it_is_on_the_list() {
+    let mut wrong = std::collections::BTreeSet::new();
+    for platform in [
+        Platform::Phone,
+        Platform::Tablet,
+        Platform::Desktop,
+        Platform::Tv,
+    ] {
+        for kind in [ServerKind::Jellyfin, ServerKind::Emby, ServerKind::Plex] {
+            for live in [false, true] {
+                for page in tree(&input(platform, kind, live), "de") {
+                    for section in &page.sections {
+                        for row in &section.rows {
+                            if row.under.is_some()
+                                && !ROWS_WITH_A_SECOND_LINE.contains(&row.key.as_ref())
+                            {
+                                wrong.insert(row.key.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "rows with a second line that are not on the list: {wrong:?}"
     );
 }
 
@@ -373,7 +418,8 @@ fn platform_rules() {
     assert!(has(Platform::Tv, "bildrateAnpassen") && !has(Platform::Phone, "bildrateAnpassen"));
     assert!(has(Platform::Tv, "askProfileAtLaunch") && !has(Platform::Phone, "askProfileAtLaunch"));
     assert!(has(Platform::Desktop, "discordAnzeigen") && !has(Platform::Phone, "discordAnzeigen"));
-    assert!(!has(Platform::Desktop, "titelAlsLogo") && has(Platform::Phone, "titelAlsLogo"));
+    // reference is now Catalyst build 61: Catalyst shows "Titel als Logo" and the desktop title page draws the logo too.
+    assert!(has(Platform::Desktop, "titelAlsLogo") && has(Platform::Phone, "titelAlsLogo"));
     // No downloads on a TV.
     assert!(!has(Platform::Tv, "downloadsAn") && !has(Platform::Tv, "downloads"));
 }
@@ -528,6 +574,21 @@ fn plex_explains_why_the_subtitle_style_row_is_dimmed() {
             .under,
         None
     );
+}
+
+/// F-257: the unit is text, a Russian user reads "10 / 10 с".
+#[test]
+fn the_skip_lengths_are_written_in_the_language_of_the_app() {
+    for (lang, unit) in [("de", " s"), ("en", " s"), ("ru", " с")] {
+        let pages = tree(&input(Platform::Phone, ServerKind::Jellyfin, false), lang);
+        let RowControl::Choice { options, .. } =
+            &find(&pages, PageId::Playback, "skip").unwrap().control
+        else {
+            panic!("not a choice")
+        };
+        assert!(options.iter().any(|o| o.label == format!("10 / 10{unit}")));
+        assert!(options.iter().all(|o| o.label.ends_with(unit)), "{lang}");
+    }
 }
 
 #[test]
@@ -744,7 +805,7 @@ fn the_live_tv_switch_is_in_the_profile_group_funktionen_and_dims_without_live_t
 }
 
 #[test]
-fn the_tv_serves_the_network_row_the_headers_value_and_the_seerr_second_line() {
+fn the_tv_serves_the_network_row_and_the_headers_value() {
     let mut i = input(Platform::Tv, ServerKind::Jellyfin, false);
     let pages = tree(&i, "de");
     assert!(find(&pages, PageId::Advanced, "pufferstufe").is_some());
@@ -768,14 +829,9 @@ fn the_tv_serves_the_network_row_the_headers_value_and_the_seerr_second_line() {
         panic!("not a link")
     };
     assert_eq!(value.as_deref(), Some("2"));
-    // the Seerr link keeps its second line on the TV, the other link rows stay one line
+    // no row of the Seerr link has a second line on any platform
     let seerr = find(&pages, PageId::ServerSync, "seerr").unwrap();
-    assert_eq!(
-        seerr.under.as_deref(),
-        Some("Request what isn’t there yet"),
-        "{:?}",
-        seerr.under
-    );
+    assert_eq!(seerr.under, None);
     assert_eq!(
         find(&pages, PageId::Advanced, "eigeneHeader")
             .unwrap()

@@ -99,6 +99,62 @@ impl From<SeerrAccess> for SeerrConnection {
     }
 }
 
+/// What the silent move to https looks at (`Core::seerr_move_to_https`). No `Debug`: it carries the plex.tv token.
+#[derive(uniffi::Record, Clone)]
+pub struct SeerrMoveStart {
+    /// The server as in `seerr_password_slot`.
+    pub server: String,
+    pub mode: swiftly_seerr::SeerrMode,
+    pub media_address: Option<String>,
+    /// The setting `seerrServer`.
+    pub config: Option<String>,
+    /// The profile's stored session.
+    pub stored: SeerrConnection,
+    /// The media server account's name.
+    pub user: Option<String>,
+    pub plex_token: Option<String>,
+}
+
+/// What the silent move to https ended with (`Core::seerr_move_to_https`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum SeerrMoveEnd {
+    /// Store this in place of the old session.
+    Moved {
+        /// The session and the address.
+        session: SeerrMoved,
+    },
+    /// Seerr on https takes neither the session nor the account: drop the session, keep the password. The person signs in
+    /// again on the Seerr page.
+    SignInAgain,
+    /// What is stored stays.
+    Unchanged,
+}
+
+/// The session the silent move to https ended with.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SeerrMoved {
+    /// The new session to store for the profile.
+    pub connection: SeerrConnection,
+    /// The setting `seerrServer` of the server.
+    pub server_config: String,
+}
+
+/// The refused address in the host's key-value store.
+pub(crate) struct RefusedInStore {
+    pub(crate) store: Arc<dyn crate::stores::KeyValueStore>,
+    pub(crate) slot: String,
+}
+
+impl swiftly_seerr::RefusedMoves for RefusedInStore {
+    fn refused_at(&self) -> Option<String> {
+        String::from_utf8(self.store.get(self.slot.clone())?).ok()
+    }
+    fn remember(&self, address: &str) {
+        self.store
+            .set(self.slot.clone(), address.as_bytes().to_vec());
+    }
+}
+
 /// The platform's cookie store (`HTTPCookieStorage` on Apple). Optional: every call sends the
 /// cookie of the connection itself.
 #[uniffi::export(with_foreign)]
@@ -126,6 +182,14 @@ pub trait SeerrPasswordSource: Send + Sync {
 #[must_use]
 pub fn seerr_password_slot(server: String, user: String) -> String {
     swiftly_seerr::password_slot(&server, &user)
+}
+
+/// Whether a password typed in the Seerr form belongs to the media server account and may be kept
+/// (`swiftly_seerr::is_account_name`).
+#[uniffi::export]
+#[must_use]
+pub fn seerr_is_account_name(account: String, typed: String) -> bool {
+    swiftly_seerr::is_account_name(&account, &typed)
 }
 
 /// The secure-store slot of one account's Seerr session (`swiftly_seerr::session_slot`): per server and user, never shared
@@ -202,7 +266,10 @@ pub(crate) fn readable(e: &swiftly_net::ErrorKind) -> CoreError {
 fn readable_in(locale: &swiftly_l10n::Locale, e: &swiftly_net::ErrorKind) -> CoreError {
     use swiftly_net::{ErrorKind, TransportReason};
     let message = match e {
-        ErrorKind::Transport(TransportReason::Other(t)) => t.clone(),
+        // A server's own words are no key and stay; the client's sentences are keys.
+        ErrorKind::Transport(TransportReason::Other(t)) => {
+            swiftly_l10n::Translator::new(locale.clone()).t(t)
+        }
         other => swiftly_l10n::error_text::readable_error(
             &swiftly_l10n::Translator::new(locale.clone()),
             other,
@@ -411,5 +478,34 @@ mod language_tests {
         );
         // A language with no catalogue falls back to English, not German.
         assert_eq!(text(&Locale::for_device(None)), "Not signed in.");
+    }
+
+    /// The Seerr client's own sentences are catalogue keys (it recognises a refusal by them); what a server wrote
+    /// itself stays as it is.
+    #[test]
+    fn the_seerr_clients_own_sentences_are_translated() {
+        let said = |tag: &str, t: &str| {
+            let e = ErrorKind::Transport(swiftly_net::TransportReason::Other(t.into()));
+            match readable_in(&Locale::for_device(Some(tag)), &e) {
+                CoreError::Failed { message } => message,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        assert_eq!(
+            said("en-US", "Name oder Passwort stimmen nicht."),
+            "Name or password is wrong."
+        );
+        assert_ne!(
+            said("en-US", "Seerr hat keine Sitzung mitgegeben."),
+            "Seerr hat keine Sitzung mitgegeben."
+        );
+        assert_eq!(
+            said("de-DE", "Name oder Passwort stimmen nicht."),
+            "Name oder Passwort stimmen nicht."
+        );
+        assert_eq!(
+            said("en-US", "Quota reached, 3 days"),
+            "Quota reached, 3 days"
+        );
     }
 }

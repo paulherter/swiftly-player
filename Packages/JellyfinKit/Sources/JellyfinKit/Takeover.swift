@@ -202,6 +202,7 @@ public enum Takeover {
         sessions
             .filter { fits($0, ownDevicesIdentifier: ownDevicesIdentifier,
                             ownUserIdentifier: ownUserIdentifier, now: now) }
+            .filter { !isOwnOldSession($0, in: sessions, ownDevicesIdentifier: ownDevicesIdentifier) }
             // Most recent first: whoever did something last is probably sitting in front of it.
             // `sorted` is stable, so ties keep the server's order.
             .sorted { left, right in
@@ -236,6 +237,19 @@ public enum Takeover {
                                now: Date = Date()) -> RemoteSession? {
         offerings(from: sessions, ownDevicesIdentifier: ownDevicesIdentifier,
                  ownUserIdentifier: ownUserIdentifier, now: now).first
+    }
+
+    /// **An older run of this very app.** After a reinstall the device ID is new, but the server keeps the old
+    /// session for a while, with the same device name and program as the session of this run. Only recognised while
+    /// the own session is in the list (it carries the name and program to compare with). Same rule as the core's
+    /// `is_own_old_session`.
+    public static func isOwnOldSession(_ s: RemoteSession, in sessions: [RemoteSession],
+                                       ownDevicesIdentifier: String) -> Bool {
+        if s.devicesIdentifier == ownDevicesIdentifier { return false }
+        guard let name = s.deviceName, !name.isEmpty, let program = s.program, !program.isEmpty else { return false }
+        return sessions.contains {
+            $0.devicesIdentifier == ownDevicesIdentifier && $0.deviceName == name && $0.program == program
+        }
     }
 
     static func fits(_ s: RemoteSession, ownDevicesIdentifier: String,

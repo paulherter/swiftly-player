@@ -4,15 +4,16 @@
 //! and the tvOS `DetailHeader`; differences are noted in the code.
 
 use crate::art;
-use crate::home::{Form, glass_ground, ramp};
+use crate::home::{BAR_SINCE, BAR_SPAN, Form, HeadBar, bar_strength, glass_ground, ramp};
 use crate::home_data::Scenario;
 use crate::hub::{HubSlot, HubSlotExt};
 use crate::net::AppTransport;
 use crate::title_data;
+use crate::title_fade::TitleFade;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use swiftly_design::tokens::{desktop, touch, tv};
+use swiftly_design::tokens::{touch, tv};
 use swiftly_design::tokens_generated::color;
 use swiftly_design::tokens_generated::desktop as dsk;
 use swiftly_layout::{Align, Alignment, Axis, EdgeInsets, FlexFrame, Size};
@@ -26,7 +27,7 @@ use swiftly_ui::popover::{self, Anchor, MenuController, MenuEntry as PopEntry, M
 use swiftly_ui::{Action, Cx, Env, FocusLook, ImageId, Node, Paint, Ui, UiEvent};
 use swiftly_vm::{
     ActionsPart, BottomPart, CastTile, DetailIntent, DetailVm, DownloadState, HeroPart, MenuEntry,
-    PlayAction, Tile,
+    PlayAction, RowState, Tile,
 };
 
 /// The tv page edge (`TVSpec.edgePage`).
@@ -35,6 +36,15 @@ pub(crate) const TV_EDGE: f32 = 80.0;
 const HERO_TOUCH: f32 = 350.0;
 /// Height of the Mac backdrop (`DetailPageMetric.heroImage`).
 pub(crate) const HERO_DESKTOP: f32 = 454.0;
+/// The Catalyst title page (iPad layout): the text column (`Theme.formWidth`), the play button's block (`readWidth` 700 x
+/// `wideButtonShare` 0.5) and the picture's share of the page (`Backdrop.titleImageShare`).
+pub(crate) const CATALYST_TITLE_COLUMN: f32 = 420.0;
+pub(crate) const CATALYST_PRIMARY_WIDTH: f32 = 350.0;
+/// Where the download card's top left lies against the top left of the field it grew out of, in layout points (measured on
+/// `catalyst-film-laden.png`: the card at window x 384, y 344 over the "Laden" field).
+const LOAD_CARD_DX: f32 = 10.8;
+const LOAD_CARD_DY: f32 = -16.8;
+pub(crate) const CATALYST_IMAGE_SHARE: f32 = 0.62;
 /// Room above and below a tile row inside its scroll view for the hover growth: at least the Mac's
 /// `.padding(.vertical, 4)` of `PagingRail`, more when the tile is taller than the Mac's 174 points (it grows by
 /// `(scale - 1) / 2` of its height on each side).
@@ -89,6 +99,46 @@ pub(crate) fn txt(
     )
 }
 
+/// [`txt`] in Onest: the Mac sets these lines with `.font(.swiftly(token))`, not with the Inter `Font.app`.
+pub(crate) fn txt_onest(
+    cx: &Cx,
+    s: &str,
+    st: swiftly_design::TextStyle,
+    c: swiftly_design::Colour,
+    lines: Option<usize>,
+) -> Node {
+    Node::text(
+        cx,
+        s,
+        &TextStyle::from(st).onest(),
+        color(c),
+        lines,
+        swiftly_text::Align::Start,
+    )
+}
+
+/// [`txt`] with the type token's own line height in points (the Mac's `TypeToken.lineHeight`, e.g. 16 for the 13 pt steps).
+pub(crate) fn txt_lh(
+    cx: &Cx,
+    s: &str,
+    st: swiftly_design::TextStyle,
+    c: swiftly_design::Colour,
+    lines: Option<usize>,
+    line: f32,
+) -> Node {
+    Node::text(
+        cx,
+        s,
+        &TextStyle {
+            line_height: swiftly_text::LineHeight::Points(line),
+            ..TextStyle::from(st)
+        },
+        color(c),
+        lines,
+        swiftly_text::Align::Start,
+    )
+}
+
 pub(crate) fn txt_center(
     cx: &Cx,
     s: &str,
@@ -106,29 +156,26 @@ pub(crate) fn txt_center(
     )
 }
 
-pub(crate) fn rgba(c: swiftly_design::Colour, a: f32) -> Color {
-    Color::new(c.r, c.g, c.b, a)
+/// [`txt_center`] in Onest (the package tile's caption: the default typeface of the parts).
+pub(crate) fn txt_center_onest(
+    cx: &Cx,
+    s: &str,
+    st: swiftly_design::TextStyle,
+    c: swiftly_design::Colour,
+    lines: usize,
+) -> Node {
+    Node::text(
+        cx,
+        s,
+        &TextStyle::from(st).onest(),
+        color(c),
+        Some(lines),
+        swiftly_text::Align::Center,
+    )
 }
 
-/// The 44 heavy hero title as SwiftUI sets it: `lineLimit(1)` + `minimumScaleFactor(0.5)` in a 700 x 44 frame. The
-/// font's own line (44 x 1.21 = 53.2 pt) is taller than the frame, so SwiftUI scales the text (size and tracking)
-/// down to fit the height, and further for a title wider than the frame, but never below half.
-fn fitted_hero_title(cx: &Cx, title: &str, width: f32, height: f32) -> swiftly_design::TextStyle {
-    let full = weight(dsk::TEXT_TITLE_DETAIL, 44.0, 800);
-    let natural = cx.measure_text(
-        title,
-        &swiftly_text::TextStyle::from(full),
-        Some(1),
-        swiftly_layout::Proposal::NIL,
-    );
-    let k = (width / natural.w.max(1.0))
-        .min(height / natural.h.max(1.0))
-        .clamp(0.5, 1.0);
-    swiftly_design::TextStyle {
-        size: full.size * k,
-        tracking: full.tracking * k,
-        ..full
-    }
+pub(crate) fn rgba(c: swiftly_design::Colour, a: f32) -> Color {
+    Color::new(c.r, c.g, c.b, a)
 }
 
 pub(crate) fn weight(
@@ -179,6 +226,11 @@ impl Art {
         }
     }
 
+    /// The same pictures for the library grid's tiles (`browse::grid_tile`).
+    pub(crate) fn for_grid(&self) -> crate::browse::Art {
+        crate::browse::Art::of(self.posters.clone(), Rc::clone(&self.hub))
+    }
+
     /// The hues of the landscape picture `id` shows (empty when none).
     pub(crate) fn tones(&self, id: &str) -> &[f64] {
         let h = id.bytes().fold(7_usize, |a, b| {
@@ -206,6 +258,65 @@ impl Art {
         match (hub, image) {
             (Some(hub), Some(_)) => hub.node(image, w, h, radius),
             _ => self.node(landscape, id, w, h, radius),
+        }
+    }
+
+    /// The logo of a title page (`TitleMark` under `arrivesStill`): the place stays empty while the logo is on its way, then
+    /// it is there without a fade; the `name` stands in only for a logo that does not come.
+    fn title_logo(
+        &self,
+        logo: &swiftly_vm::ImageRef,
+        id: &str,
+        (w, h): (f32, f32),
+        name: impl FnOnce() -> Node,
+    ) -> Node {
+        let hub = self.hub.borrow().clone();
+        match hub.filter(|_| !self.blank.get()) {
+            Some(hub) => {
+                let slot = hub.slot_with(Some(logo), w, h, swiftly_images::Priority::Visible, 0.0);
+                let name = || name().frame(Some(w), Some(h), Alignment::LEADING);
+                crate::hub::remote_node(slot, w, h, 0.0, name)
+            }
+            None => self.node_for(Some(logo), true, id, w, h, 0.0),
+        }
+    }
+
+    /// [`Art::node_for`] without the symbol a missing picture gets (`Picture(url:corner:)` on the Mac: the plain ground).
+    pub(crate) fn node_plain(
+        &self,
+        image: Option<&swiftly_vm::ImageRef>,
+        landscape: bool,
+        id: &str,
+        w: f32,
+        h: f32,
+        radius: f32,
+    ) -> Node {
+        if self.blank.get() {
+            return Node::rect(Color::CLEAR, radius).frame(Some(w), Some(h), Alignment::CENTER);
+        }
+        let hub = self.hub.borrow().clone();
+        match hub {
+            Some(hub) => hub.node_plain(image, w, h, radius),
+            None => self.node(landscape, id, w, h, radius),
+        }
+    }
+
+    /// [`Art::node_for`] for a Seerr hit: where no picture arrives, a colour plate with the title (`PicturePlate`).
+    pub(crate) fn node_plate(
+        &self,
+        image: Option<&swiftly_vm::ImageRef>,
+        title: &str,
+        w: f32,
+        h: f32,
+        radius: f32,
+    ) -> Node {
+        if self.blank.get() {
+            return Node::rect(Color::CLEAR, radius).frame(Some(w), Some(h), Alignment::CENTER);
+        }
+        let hub = self.hub.borrow().clone();
+        match hub {
+            Some(hub) => hub.node_with_plate(image, w, h, radius, title),
+            None => self.node(false, title, w, h, radius),
         }
     }
 
@@ -265,27 +376,29 @@ impl Art {
         }
     }
 
-    /// The mood-colour hues of a title page's head, there at the FIRST frame: the BlurHash of the head picture gives them
-    /// with no download (`swiftly_images::tone::tones_from_blurhash`, the core's own function), so the page colour never
-    /// waits for the sharp picture and never changes when it lands (one source per page, no pop). Without a BlurHash
-    /// (a server that sends none) the loaded sharp picture gives them, as before, and they fade in when they arrive.
+    /// The mood-colour hues of a title page's head: the loaded picture's own once it is there, until then the BlurHash's
+    /// (`MoodLoader`: `remembered(for: url)` wins over `ImageTone.tones(blurHash:)`, the hash only stands in for the first
+    /// frames). The BlurHash gives them with no download (`swiftly_images::tone::tones_from_blurhash`, the core's own
+    /// function), so the page colour does not wait for the sharp picture. A server whose hash is of another picture than the
+    /// header one (a series with only the poster's hash) therefore ends in the header picture's colour, as on the Mac.
     pub(crate) fn tones_for_head(&self, head: &Head) -> Vec<f64> {
+        let own = self.tones_for(head.image.as_ref(), &head.id);
+        if !own.is_empty() {
+            return own;
+        }
         if !self.blank.get()
             && self.hub.borrow().is_some()
             && head.image.is_some()
             && let Some(hash) = head.stand.blur.as_deref()
         {
-            let tones = self
+            return self
                 .hub
                 .borrow()
                 .as_ref()
                 .map(|hub| hub.tones_of_blur(hash))
                 .unwrap_or_default();
-            if !tones.is_empty() {
-                return tones;
-            }
         }
-        self.tones_for(head.image.as_ref(), &head.id)
+        own
     }
 
     pub(crate) fn pick(&self, landscape: bool, id: &str) -> Option<ImageId> {
@@ -332,15 +445,41 @@ fn thumb_tones(rgba: &[u8]) -> Vec<f64> {
 pub(crate) fn mood_strips(
     tones: &[f64],
     since: f32,
-    (y0, y1): (f32, f32),
+    rows: (f32, f32),
     origin: f32,
     w: f32,
     alpha: impl Fn(f32) -> f32,
 ) -> Node {
+    mood_strips_at(tones, since, rows, origin, w, alpha, false)
+}
+
+/// [`mood_strips`] on the desktop pages: thin strips, so no stair shows from left to right across the page.
+pub(crate) fn mood_strips_fine(
+    tones: &[f64],
+    since: f32,
+    rows: (f32, f32),
+    origin: f32,
+    w: f32,
+    alpha: impl Fn(f32) -> f32,
+) -> Node {
+    mood_strips_at(tones, since, rows, origin, w, alpha, true)
+}
+
+fn mood_strips_at(
+    tones: &[f64],
+    since: f32,
+    (y0, y1): (f32, f32),
+    origin: f32,
+    w: f32,
+    alpha: impl Fn(f32) -> f32,
+    fine: bool,
+) -> Node {
     let mesh = swiftly_images::mood::title_mesh(tones, f64::from(since));
     let total = since + swiftly_images::mood::RUN_OUT as f32;
     let at = |r: usize, c: usize| mesh.points[r * mesh.columns + c].color;
-    let mut strips = Vec::new();
+    let mut cells = Vec::new();
+    let cell_w = w / (mesh.columns - 1) as f32;
+    let mut y = 0.0;
     for r in 0..mesh.rows - 1 {
         let (ya, yb) = (
             mesh.points[r * mesh.columns].y * total,
@@ -350,7 +489,14 @@ pub(crate) fn mood_strips(
         if hi <= lo || yb <= ya {
             continue;
         }
-        let step = if y1 - y0 <= 300.0 { 5.0 } else { 14.0 };
+        // Each strip is one flat colour from top to bottom, so its height decides the stairs the eye sees from left to right
+        // across the page: a strip's step in colour must stay under the one level of the dither (14 pt strips showed as bands).
+        let step = match (fine, y1 - y0 <= 300.0) {
+            (true, true) => 2.0,
+            (true, false) => 4.0,
+            (false, true) => 5.0,
+            (false, false) => 14.0,
+        };
         let n = ((hi - lo) / step).ceil().max(1.0) as usize;
         for i in 0..n {
             let (sa, sb) = (
@@ -369,76 +515,35 @@ pub(crate) fn mood_strips(
                     a,
                 )
             };
-            let cells: Vec<Node> = (0..mesh.columns - 1)
-                .map(|c| {
-                    let (l, rr) = (mix(c), mix(c + 1));
-                    Node::rect(l, 0.0)
-                        .paint(Paint::Linear {
-                            gradient: LinearGradient {
-                                start: l,
-                                end: rr,
-                                from: [0.0, 0.5],
-                                to: [1.0, 0.5],
-                            },
-                            radius: 0.0,
-                        })
-                        .frame(
-                            Some(w / (mesh.columns - 1) as f32),
-                            Some(sb - sa),
-                            Alignment::CENTER,
-                        )
-                })
-                .collect();
-            strips.push(Node::hstack(Align::Start, Some(0.0), cells));
+            let mut x = 0.0;
+            for c in 0..mesh.columns - 1 {
+                let (l, rr) = (mix(c), mix(c + 1));
+                cells.push((
+                    [x, y, cell_w, sb - sa],
+                    LinearGradient {
+                        start: l,
+                        end: rr,
+                        from: [0.0, 0.5],
+                        to: [1.0, 0.5],
+                    },
+                ));
+                x += cell_w;
+            }
+            y += sb - sa;
         }
     }
-    Node::vstack(Align::Start, Some(0.0), strips).padding(ins(y0 - origin, 0.0, 0.0, 0.0))
+    Node::flexible()
+        .paint(Paint::Cells(cells.into()))
+        .frame(Some(w), Some(y), Alignment::CENTER)
+        .padding(ins(y0 - origin, 0.0, 0.0, 0.0))
 }
 
-/// `ImageMood.reveal` for a screen's mood backdrop: a tone that is there at the first build stands at once; one that
-/// arrives later (after the push has settled) only fades in place with `Mood` (smooth 0.55 s). The backdrop is laid
-/// out at its final size from the first frame (`mood_strips` sizes by the page, never by the tone), so the fade is the
-/// only thing that moves.
-#[derive(Default)]
-pub(crate) struct MoodFade {
-    since: Option<f64>,
-    busy: bool,
-}
-
-impl MoodFade {
-    /// Whether the fade still needs frames.
-    pub(crate) fn is_busy(&self) -> bool {
-        self.busy
-    }
-
-    /// `(held, alpha)` for this frame: `held` while the push still slides and the tone was not there at the first
-    /// build; `alpha` 1 when the tone was there, else the quantised `Mood` progress since it became visible.
-    pub(crate) fn step(
-        &mut self,
-        tones: bool,
-        first: bool,
-        travelling: bool,
-        now: f64,
-        reduce_motion: bool,
-    ) -> (bool, f32) {
-        let hold = travelling && !first;
-        self.busy = false;
-        if !tones || hold || first {
-            return (hold, 1.0);
-        }
-        let t0 = *self.since.get_or_insert(now);
-        let p = swiftly_motion::catalogue::Id::Mood
-            .curve()
-            .progress((now - t0) / 1000.0) as f32;
-        // Quantised: the page is rebuilt when the value changes, not every frame of the last decimals.
-        let alpha = if reduce_motion {
-            1.0
-        } else {
-            (p.clamp(0.0, 1.0) * 64.0).round() / 64.0
-        };
-        self.busy = alpha < 1.0;
-        (hold, alpha)
-    }
+/// Whether a tone waits before the page draws it (`InTravel.land`): one that was not there at the first build (`first`) comes
+/// when the push has settled. Then it stands at once: nothing inside a title page fades in when it arrives (`arrivesStill`,
+/// `ImageMood.swift`). The backdrop is laid out at its final size from the first frame (`mood_strips` sizes by the page,
+/// never by the tone), so nothing moves.
+pub(crate) fn holds_tone(first: bool, travelling: bool) -> bool {
+    travelling && !first
 }
 
 /// Sizes that differ by form factor.
@@ -482,14 +587,17 @@ pub(crate) fn look(env: &Env) -> Look {
         Form::Desktop => Look {
             form,
             pad,
-            edge: desktop::DETAIL_LEFT,
-            sections: 26.0,
-            tile_gap: dsk::SPACE_TILE_GAP,
-            poster: Size::new(dsk::SIZE_POSTER_WIDTH, dsk::SIZE_POSTER_HEIGHT),
-            corner: dsk::RADIUS_TILE,
+            // Catalyst: `Theme.margin(wide:)` = 28 (the iPad's page margin), not the native Mac's 36.
+            edge: 28.0,
+            sections: 24.0,
+            // Catalyst rails: `Theme.railsWidth(wide:)` 172 x 258 posters, `tileSpacing` 12 apart.
+            tile_gap: 12.0,
+            poster: Size::new(172.0, 258.0),
+            // Pictures and captions as on Start and in the library (`SwiftlyTile`): `Radius.tile`, `labelTile`, `captionSmall`.
+            corner: crate::home::mac::RADIUS_POSTER,
             rail: dsk::TEXT_HEADING_RAIL,
-            tile: dsk::TEXT_LABEL_TILE,
-            small: dsk::TEXT_CAPTION_SMALL,
+            tile: crate::browse::metrics(env).title,
+            small: crate::browse::metrics(env).small,
             body: dsk::TEXT_BODY_DEFAULT,
             row_height: 36.0,
         },
@@ -526,26 +634,69 @@ pub(crate) enum Route {
 /// Small UI values the view reads besides the parts.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) struct UiState {
-    /// Header strength in eighths.
-    pub header: u8,
+    // Shared draw-time values. Updating these does not rebuild or relayout the page.
+    pub title_content: swiftly_ui::Fade,
+    title_ground: swiftly_ui::Fade,
+    pub title_header: swiftly_ui::Fade,
+    /// How the bar of the page stands.
+    pub header: HeadBar,
+    /// Desktop: how far the page has scrolled, in whole points (the mood edge of the top bar samples the page colour there).
+    pub offset: u16,
     /// The look's glow and how far the page has scrolled (only the playlist page draws it, like the Mac).
     pub glow: (crate::look_glow::Glow, u16),
     /// The overview is expanded.
     pub overview_open: bool,
-    /// The request sheet's season list goes on above / below (its edges fade only there).
-    pub sheet_list: (bool, bool),
+    /// The viewer ("Gesehen von") whose words stand under the row (`WatchersStrip.picked`, the user id).
+    pub watcher: Option<String>,
+    /// Where the click was that opened the sheet in front (`MenuAtPointer`).
+    pub sheet_at: Option<(f32, f32)>,
+    /// The choice open over the request sheet (true: quality, false: folder) and where its click was.
+    pub sheet_pick: Option<(bool, (f32, f32))>,
+    /// A page of its own lies over this one (an opened request or report), and how its bar stands (`home::bar_strength`):
+    /// Back closes it first.
+    pub page_over: Option<u8>,
+    /// The turn of the ring in place of a management list that is still being read (`SectionRing`).
+    pub ring: Option<f32>,
+    /// The Seerr title page's season list is open, and where it was asked for.
+    pub season_pick: Option<(f32, f32)>,
     /// A sheet (more menu, version picker, season list) is open: 0 none, 1 more, 2 versions, 3 seasons.
     pub sheet: u8,
     /// Tab in front on the series page.
     pub tab: u8,
+    /// The series page last changed what stands under its tabs by a tap on a tab, not by a season or "Mehr Folgen".
+    pub tab_turned: bool,
     /// Focused key on tv.
     pub focus: Option<u64>,
     /// The anchored panel of the Mac (More, season list, tile and episode menus).
     pub menu: MenuController,
+    more_owner: bool,
     /// The rail the pointer is over (its paging arrows show) and whether it can page left and right (`PagingRail`).
     pub rail_hover: Option<(String, bool, bool)>,
-    /// The page tab under the pointer (the series page's `TabButton` turns bright on hover).
-    pub hover_tab: Option<u8>,
+}
+
+impl UiState {
+    /// A shared controller also serves seasons, versions and tile menus.
+    pub(crate) fn menu_for(&mut self, more: bool) -> &mut MenuController {
+        self.more_owner = more;
+        &mut self.menu
+    }
+
+    /// A tap on a viewer of `ws` shows their words under the row, a second one takes them away. True when `a` was one.
+    pub(crate) fn watcher_tap(&mut self, ws: &[swiftly_vm::WatcherTile], a: &Action) -> bool {
+        let Some(w) = ws
+            .iter()
+            .find(|w| *a == Action::from(format!("watcher:{}", w.user_id).as_str()))
+        else {
+            return false;
+        };
+        self.watcher =
+            (self.watcher.as_deref() != Some(w.user_id.as_str())).then(|| w.user_id.clone());
+        true
+    }
+
+    pub(crate) fn more_active(&self) -> bool {
+        self.more_owner && self.menu.is_open() && !self.menu.is_flow()
+    }
 }
 
 thread_local! {
@@ -572,10 +723,40 @@ pub(crate) struct PageParts<D: Clone + PartialEq> {
 
 type PageFn<D> = dyn Fn(&D, &UiState, &Env, &Cx) -> Node;
 
+/// Which bar stands over an opened page.
+pub(crate) enum HeadKind {
+    /// Film, series, person (`DetailHeader`).
+    Detail,
+    /// A page with its name in large letters (`SubpageHeader`).
+    Subpage,
+    /// Genre, collection, playlist (`BlurHeader`).
+    Grid,
+}
+
+/// The data of an opened page says which bar the page has.
+pub(crate) trait Headed {
+    fn head_kind(&self) -> HeadKind {
+        HeadKind::Detail
+    }
+
+    /// The tones the page's glow takes while the look has no colour of its own ("Dynamisch"); `tones_of` gives those of a
+    /// picture that has loaded. `None`: only the look's own glow.
+    fn glow_tones(
+        &self,
+        _tones_of: &dyn Fn(&swiftly_vm::ImageRef) -> Option<Vec<f64>>,
+    ) -> Option<Vec<f64>> {
+        None
+    }
+}
+
+impl Headed for Data {}
+
 /// A `Ui` with a navigation stack (root list -> title page) around a data value `D`.
-pub(crate) struct Pushed<D: Clone + PartialEq + 'static> {
+pub(crate) struct Pushed<D: Clone + PartialEq + Headed + 'static> {
     ui: Ui<PageParts<D>>,
     nav: Nav<Route>,
+    /// The desktop pages over a section come and go as Catalyst's do; the other form factors travel with `nav`.
+    title: Option<TitleFade>,
     /// Places the pages at draw time (the slide, the dim over the page below, the edge strip).
     drive: Rc<swiftly_ui::nav::NavDrive>,
     data: D,
@@ -590,6 +771,8 @@ pub(crate) struct Pushed<D: Clone + PartialEq + 'static> {
     root_scrolls: usize,
     /// The rail the pointer is over.
     hovered_rail: Option<String>,
+    /// The last [`Self::drain`] had an event or a chosen action to handle.
+    pub(crate) had_events: bool,
 }
 
 fn root_page(cx: &Cx, env: &Env, art: &Art) -> Node {
@@ -654,7 +837,7 @@ fn root_page(cx: &Cx, env: &Env, art: &Art) -> Node {
     )
 }
 
-impl<D: Clone + PartialEq + 'static> Pushed<D> {
+impl<D: Clone + PartialEq + Headed + 'static> Pushed<D> {
     pub(crate) fn new(
         env: Env,
         cx: Cx,
@@ -703,6 +886,7 @@ impl<D: Clone + PartialEq + 'static> Pushed<D> {
         let mut s = Pushed {
             ui,
             nav,
+            title: None,
             drive,
             data,
             sx,
@@ -712,9 +896,25 @@ impl<D: Clone + PartialEq + 'static> Pushed<D> {
             injected: Vec::new(),
             root_scrolls: usize::from(!bare),
             hovered_rail: None,
+            had_events: false,
         };
         s.sync();
         s
+    }
+
+    pub(crate) fn for_title(mut self, overlay: bool) -> Self {
+        if overlay && self.ui.env().idiom == swiftly_ui::Idiom::Desktop {
+            self.title = Some(TitleFade::default());
+        }
+        self
+    }
+
+    /// A page that is no title page: on the desktop it stands at once and fades when it goes ([`TitleFade::whole`]).
+    pub(crate) fn for_page(mut self) -> Self {
+        if self.ui.env().idiom == swiftly_ui::Idiom::Desktop {
+            self.title = Some(TitleFade::whole());
+        }
+        self
     }
 
     pub(crate) fn set_data(&mut self, d: D) {
@@ -730,32 +930,54 @@ impl<D: Clone + PartialEq + 'static> Pushed<D> {
             Some((key, offset > 4.0, offset < max - 4.0))
         });
         RAIL_HOVER.with(|h| *h.borrow_mut() = self.sx.rail_hover.clone());
-        self.sx.sheet_list = self
-            .ui
-            .scroll_of("sheet-list")
-            .map_or((false, false), |(offset, max, _)| {
-                (offset > 1.0, offset < max - 1.0)
-            });
         let off = self.page_offset() as f32;
-        // Touch: 30 pt to full strength; Mac `DetailHeader`: opacity = clamp((offset - 74) / 42).
-        let t = if self.ui.env().idiom == swiftly_ui::Idiom::Desktop {
-            (off - 74.0) / 42.0
-        } else {
-            off / 30.0
-        };
         self.sx.header = if self.ui.env().idiom == swiftly_ui::Idiom::Desktop {
-            (t.clamp(0.0, 1.0) * f32::from(crate::home::BAR_STEPS)).round() as u8
+            match self.data.head_kind() {
+                HeadKind::Detail => HeadBar::detail(off),
+                HeadKind::Subpage => HeadBar::subpage(bar_strength(off, BAR_SINCE, BAR_SPAN)),
+                HeadKind::Grid => HeadBar::grid(off),
+            }
         } else {
-            (t.clamp(0.0, 1.0) * 8.0).round() as u8
+            // Touch: 30 pt to full strength.
+            HeadBar::touch(((off / 30.0).clamp(0.0, 1.0) * 8.0).round() as u8)
         };
-        self.sx.glow = crate::look_glow::bar_state(off as f64);
+        if self.sx.page_over.is_some() {
+            let off = self
+                .ui
+                .scroll_of("detail-scroll")
+                .map_or(0.0, |(o, _, _)| o as f32);
+            self.sx.page_over = Some(bar_strength(off, BAR_SINCE, BAR_SPAN));
+        }
+        self.sx.offset = if self.ui.env().idiom == swiftly_ui::Idiom::Desktop {
+            off.clamp(0.0, 4000.0).round() as u16
+        } else {
+            0
+        };
+        let glow_tones = self
+            .data
+            .glow_tones(&|img| self.hub.borrow().as_ref().and_then(|h| h.tones(img)));
+        self.sx.glow = crate::look_glow::bar_state_with(off as f64, glow_tones.as_deref());
         // Place the pages first (the build below reads where they are), then tell the view only what changes its tree.
-        let layers = self.nav.layers();
+        // The bare root belongs to Suite. Keep the title in place at its full width
+        // through its final pop frame. All other stacks use the usual Nav placement.
+        let (layers, pages) = if let Some(title) = &self.title {
+            let mut pages = Vec::with_capacity(2);
+            pages.push((0, Route::Root));
+            if title.open || title.moving {
+                pages.push((1, Route::Page));
+            }
+            (Layers::at(1.0, pages.len()), pages)
+        } else {
+            (
+                self.nav.layers(),
+                self.nav.pages().map(|(s, r)| (s, *r)).collect(),
+            )
+        };
         self.drive.set(layers);
         self.ui.set_parts(PageParts {
             top: layers.top,
             below: layers.below,
-            pages: self.nav.pages().map(|(s, r)| (s, *r)).collect(),
+            pages,
             data: self.data.clone(),
             sx: self.sx.clone(),
             pictures: self.hub.stamp(),
@@ -764,7 +986,7 @@ impl<D: Clone + PartialEq + 'static> Pushed<D> {
 
     /// The page offset of the title page (the scroll after the root list's; the demo root is a poster row with its own).
     pub(crate) fn page_offset(&self) -> f64 {
-        if self.nav.depth() > 1 {
+        if self.depth() > 1 || self.title.as_ref().is_some_and(|t| t.moving) {
             self.ui
                 .scroll_offsets()
                 .get(self.root_scrolls)
@@ -776,6 +998,12 @@ impl<D: Clone + PartialEq + 'static> Pushed<D> {
     }
 
     pub(crate) fn push(&mut self, now: f64) {
+        if let Some(title) = &mut self.title {
+            // The page is built by the first frame, once, from the data and pictures it has by then: built here as well, the
+            // click paid for two whole pages before anything moved.
+            title.retarget(true, now, self.ui.env().reduce_motion);
+            return;
+        }
         if self.nav.depth() == 1 {
             self.nav.push(Route::Page, now);
         }
@@ -783,20 +1011,27 @@ impl<D: Clone + PartialEq + 'static> Pushed<D> {
     }
 
     pub(crate) fn pop(&mut self, now: f64) -> bool {
-        let r = self.nav.pop(now);
+        let r = if let Some(title) = &mut self.title {
+            title.retarget(false, now, self.ui.env().reduce_motion)
+        } else {
+            self.nav.pop(now)
+        };
         self.sync();
         r
     }
 
     /// The title page is fully in and nothing moves: the page below is hidden.
     pub(crate) fn covers(&self) -> bool {
+        if let Some(title) = &self.title {
+            return title.open && !title.moving;
+        }
         self.nav.depth() > 1 && !self.nav.is_animating()
     }
 
     /// While a title page slides in or out: how far the page below has moved back (points, negative) and its dim.
     pub(crate) fn below(&self) -> Option<(f32, f32)> {
         // Not `depth()`: that is already 1 while the page leaves, and the page behind must travel back into place then.
-        if self.nav.pages().count() < 2 {
+        if self.title.is_some() || self.nav.pages().count() < 2 {
             return None;
         }
         let w = self.ui.env().size.w;
@@ -809,14 +1044,18 @@ impl<D: Clone + PartialEq + 'static> Pushed<D> {
     }
 
     pub(crate) fn depth(&self) -> usize {
-        self.nav.depth()
+        self.title
+            .as_ref()
+            .map_or_else(|| self.nav.depth(), |t| 1 + usize::from(t.open))
     }
 
     /// Takes the UI's events; the back swipe is handled here, taps are returned.
     pub(crate) fn drain(&mut self, now: f64) -> Vec<Action> {
         let width = self.ui.env().size.w;
         let mut taps = std::mem::take(&mut self.injected);
-        for ev in self.ui.take_events() {
+        let events = self.ui.take_events();
+        self.had_events = !taps.is_empty() || !events.is_empty();
+        for ev in events {
             if self.nav.handle(&ev, width, now) {
                 continue;
             }
@@ -826,15 +1065,6 @@ impl<D: Clone + PartialEq + 'static> Pushed<D> {
             } else if let UiEvent::LongPress(a) = &ev {
                 taps.push(*a);
             } else if let UiEvent::HoverChanged { action, entered } = &ev {
-                for i in 0..4_u8 {
-                    if *action == Action::from(format!("tab-hover:{i}").as_str()) {
-                        if *entered {
-                            self.sx.hover_tab = Some(i);
-                        } else if self.sx.hover_tab == Some(i) {
-                            self.sx.hover_tab = None;
-                        }
-                    }
-                }
                 let keys = RAIL_KEYS.with(|k| k.borrow().clone());
                 for key in keys {
                     if *action == Action::from(format!("rail:{key}").as_str()) {
@@ -858,7 +1088,14 @@ impl<D: Clone + PartialEq + 'static> Pushed<D> {
                     }
                 });
                 if let Some((key, dir)) = paged {
-                    let step = f64::from(look(self.ui.env()).poster.w + 16.0);
+                    // The cast row pages by its own piece (`widthJePiece: 84 + 22`), the poster rows by tile and gap.
+                    let step = if key == "cast" {
+                        f64::from(CAST_PIECE)
+                    } else if is_collection_row(&key) {
+                        f64::from(swiftly_design::tokens_generated::touch::SIZE_POSTER_WIDTH + 16.0)
+                    } else {
+                        f64::from(look(self.ui.env()).poster.w + 16.0)
+                    };
                     self.ui.scroll_key_by(
                         format!("rail-row:{key}").as_str(),
                         dir * RAIL_STEP_TILES * step,
@@ -866,6 +1103,8 @@ impl<D: Clone + PartialEq + 'static> Pushed<D> {
                     );
                 } else if a == Action::from("open") {
                     self.push(now);
+                } else if a == Action::from("back") && self.sx.page_over.is_some() {
+                    taps.push(Action::from("sheet-close"));
                 } else if a == Action::from("back") {
                     self.pop(now);
                 } else {
@@ -884,18 +1123,39 @@ impl<D: Clone + PartialEq + 'static> Pushed<D> {
         &mut self.ui
     }
 
+    /// The window-point frame of the control `key`.
+    pub(crate) fn frame_of(&self, key: &str) -> Option<[f32; 4]> {
+        self.ui.frame_of(key)
+    }
+
     pub(crate) fn frame_list(&mut self, now: f64) -> (DrawList, bool) {
         self.now = now;
-        self.nav.update(now);
+        if let Some(title) = &mut self.title {
+            let value = title.sample(now);
+            self.sx.title_content.set(value.content);
+            self.sx.title_ground.set(value.ground);
+            self.sx.title_header.set(value.header);
+        } else {
+            self.nav.update(now);
+        }
+        self.hub.open();
         self.sync();
         let mut list = self.ui.frame(now);
         self.hub.finish(&mut list);
-        let wants = self.ui.needs_frame() || self.nav.is_animating() || self.hub.busy();
+        let wants = self.wants_frame();
         (list, wants)
     }
 
+    /// The page itself moves: it slides in or out.
+    pub(crate) fn slides(&self) -> bool {
+        self.nav.is_animating() || self.title.as_ref().is_some_and(|t| t.moving)
+    }
+
     pub(crate) fn wants_frame(&self) -> bool {
-        self.ui.needs_frame() || self.nav.is_animating() || self.hub.busy()
+        self.ui.needs_frame()
+            || self.nav.is_animating()
+            || self.hub.busy()
+            || self.title.as_ref().is_some_and(|t| t.moving)
     }
 
     pub(crate) fn cx(&self) -> &Cx {
@@ -928,6 +1188,8 @@ pub(crate) struct Stand {
 #[derive(Clone, PartialEq, Default)]
 pub(crate) struct Head {
     pub id: String,
+    /// The title as a logo picture, if the server has one (`titelAlsLogo` draws it instead of the name).
+    pub logo: Option<swiftly_vm::ImageRef>,
     pub image: Option<swiftly_vm::ImageRef>,
     pub stand: Stand,
     pub title: String,
@@ -945,14 +1207,22 @@ pub(crate) struct Head {
     pub favorite: bool,
     pub fav_caption: String,
     pub download: Option<DownloadState>,
+    /// How much of the copy is on this device, 0 to 1; `None` without a copy or while its size is unknown.
+    pub download_share: Option<f32>,
     pub proof: Option<Proof>,
     /// The chips of the seed (stars, age rating) stand, the playback chip is still to come: a skeleton holds its place.
     pub proof_pending: bool,
+    /// The plan has answered and says nothing (settled, not visible): the Mac then shows no stars and no age rating either.
+    pub proof_quiet: bool,
+    /// The More list is open: its field stays lit (set by the page from the menu state, not by the view model).
+    pub more_open: bool,
     pub message: Option<String>,
     pub trailer: bool,
     /// The core lists two or more versions to play: only then Play takes the long press (the version menu). With one
     /// version (or none known yet) a press of any length is a tap.
     pub versions: bool,
+    /// The public page of the title (TMDB, else IMDb): the share button's link (`ShareTitleLink`); none, no button.
+    pub share: Option<String>,
 }
 
 pub(crate) struct Kit<'a> {
@@ -961,10 +1231,8 @@ pub(crate) struct Kit<'a> {
     pub lk: Look,
     pub art: &'a Art,
     pub icons: &'a Icons,
-    /// `(held, fade)` of the page's mood colour (`MoodFade::step`): the cover of the desktop backdrop is drawn in the very
-    /// colour the page has behind it, so a held or fading tone never shows the picture's edge. The fade is set while the
-    /// tone fades in; its value moves at draw time and is never an input of the view.
-    pub mood: (bool, Option<swiftly_ui::Fade>),
+    /// The page's mood colour still waits for the push to settle ([`holds_tone`]); the picture it comes from waits with it.
+    pub hold_mood: bool,
 }
 
 /// The width of a fixed-width column on a page `available` points wide with `edge` points of margin on both sides: the
@@ -1006,7 +1274,8 @@ pub(crate) fn focus_tint(mut n: Node, rest: Color, focused: Color) -> Node {
     n
 }
 
-/// A chip of the proof row. Mac `chip`: 26 high, 9 side, symbol 12 and text 12 semibold 5 apart, corner 8.
+/// A chip of the proof row. Mac `SwiftlyBadge(.tinted)`: 25 high measured (13 type, 4 above and below), 10 side, symbol 13 and
+/// text 13 regular 6 apart, corner 8.
 pub(crate) fn mark(
     k: &Kit,
     icon: Option<(&str, Color)>,
@@ -1018,20 +1287,34 @@ pub(crate) fn mark(
     let mac = k.lk.form == Form::Desktop;
     let mut kids = Vec::new();
     if let Some((i, tint)) = icon {
-        kids.push(k.icons.node(i, if mac { 12.0 } else { 11.0 }, false, tint));
+        // Mac: the symbol is 13 pt type, its advance is 15 (the SF symbol's side space) with the star's ink 11 wide.
+        kids.push(if mac {
+            k.icons
+                .node(i, 14.0, false, tint)
+                .frame(Some(15.0), Some(16.0), Alignment::CENTER)
+        } else {
+            k.icons.node(i, 11.0, false, tint)
+        });
     }
-    let w = if mac { 600 } else { w };
-    kids.push(txt(
-        k.cx,
-        s,
-        weight(k.lk.small, if mac { 12.0 } else { k.lk.small.size }, w),
-        c,
-        Some(1),
-    ));
-    let side = if mac { 9.0 } else { 8.0 };
-    Node::hstack(Align::Center, Some(if mac { 5.0 } else { 4.0 }), kids)
+    let chip_style = swiftly_design::TextStyle {
+        // `labelTile` through `SwiftlyBadgeLabel`: 13 regular, tracking 0.11, line 16 (so 16 + 4 + 4 = 24 high).
+        tracking: if mac { 0.11 } else { k.lk.small.tracking },
+        ..weight(k.lk.small, if mac { 13.0 } else { k.lk.small.size }, w)
+    };
+    kids.push(if mac {
+        txt_lh(k.cx, s, chip_style, c, Some(1), 16.0).fixed_size(true, false)
+    } else {
+        txt(k.cx, s, chip_style, c, Some(1))
+    });
+    let side = if mac { 10.0 } else { 8.0 };
+    Node::hstack(Align::Center, Some(if mac { 6.0 } else { 4.0 }), kids)
         .padding(ins(0.0, side, 0.0, side))
-        .frame(None, Some(26.0), Alignment::CENTER)
+        .frame(
+            None,
+            // Mac: measured 25 pt in the Mac picture (257.5..282.5): the 13 pt line renders 17 high, not the token's 16.
+            Some(if mac { 22.0 } else { 26.0 }),
+            Alignment::CENTER,
+        )
         .background(Node::rect(fill, 8.0), Alignment::CENTER)
 }
 
@@ -1041,20 +1324,18 @@ pub(crate) fn proof_row(k: &Kit, h: &Head) -> Node {
     if let Some((direct, hint, rating, age)) = &h.proof {
         let mac = k.lk.form == Form::Desktop;
         let area = color(color::SURFACE_CONTROL);
-        // Mac: accent chip on a quiet accent surface, warning on 15 % warning, rating and age white on 8 % white.
+        // Mac: every chip is the quiet text tone on 15 % of itself; touch and tv keep their own surfaces.
         let quiet = |c: swiftly_design::Colour| if mac { rgba(c, 0.15) } else { area };
-        let plain = if mac {
-            Color::new(1.0, 1.0, 1.0, 0.08)
-        } else {
-            area
-        };
         let (rate_c, rate_w) = if mac {
-            (color::TEXT_PRIMARY, 600)
+            (color::TEXT_SECONDARY, 400)
         } else {
             (color::TEXT_SECONDARY, 600)
         };
+        let plain = quiet(rate_c);
+        // Mac: stars and age rating stand while the row waits or the plan says something (`!settled || visible`).
+        let titled = !(mac && h.proof_quiet);
         // Mac `ProofRow`: stars, age rating, then the playback mark last (its width is the only unknown).
-        if let Some(r) = rating {
+        if let Some(r) = rating.as_ref().filter(|_| titled) {
             kids.push(mark(
                 k,
                 Some(("star.fill", color(rate_c))),
@@ -1064,10 +1345,22 @@ pub(crate) fn proof_row(k: &Kit, h: &Head) -> Node {
                 plain,
             ));
         }
-        if let Some(a) = age {
+        if let Some(a) = age.as_ref().filter(|_| titled) {
             kids.push(mark(k, None, a, rate_c, rate_w, plain));
         }
-        if h.proof_pending {
+        if mac {
+            // The Mac shows no Direct Play chip, only a quiet "Umgewandelt" when the server converts; while the row waits
+            // an invisible one keeps the place.
+            let converting = swiftly_l10n::tr("Umgewandelt");
+            if h.proof_pending {
+                kids.push(
+                    mark(k, None, converting, rate_c, rate_w, plain)
+                        .opacity(0.0, swiftly_ui::Motion::Instant),
+                );
+            } else if !*direct && hint.is_some() && !h.proof_quiet {
+                kids.push(mark(k, None, converting, rate_c, rate_w, plain));
+            }
+        } else if h.proof_pending {
             // The playback chip of the plan is not there yet: a skeleton of its size, replaced in place.
             kids.push(Node::rect(plain, 13.0).frame(Some(97.3), Some(26.0), Alignment::CENTER));
         } else if *direct {
@@ -1080,18 +1373,13 @@ pub(crate) fn proof_row(k: &Kit, h: &Head) -> Node {
                 quiet(crate::look_glow::accent()),
             ));
         } else if let Some(hint) = hint {
-            let hc = if mac {
-                color::STATE_WARNING
-            } else {
-                color::TEXT_PRIMARY
-            };
             kids.push(mark(
                 k,
-                Some(("warning.fill", color(color::STATE_WARNING))),
+                Some(("warning.fill", color(crate::look_glow::warning()))),
                 hint,
-                hc,
-                if mac { 600 } else { 400 },
-                quiet(color::STATE_WARNING),
+                color::TEXT_PRIMARY,
+                400,
+                quiet(crate::look_glow::warning()),
             ));
         }
     }
@@ -1174,29 +1462,75 @@ pub(crate) fn play_button(k: &Kit, h: &Head, action: &str) -> Node {
         return n.focusable(focus_id("play"), Some(FocusLook::tile(16.0)));
     }
     if lk.form == Form::Desktop {
-        // `DetailPlayButton`: 280 x 56, white, corner 10, play 18 then the label 17 semibold, 10 apart, centred.
-        let tri = k.icons.node("play.fill", 18.0, false, color(fg));
-        let label = txt(k.cx, &h.label, weight(lk.body, 17.0, 600), fg, Some(1));
-        let row = Node::hstack(Align::Center, Some(10.0), vec![tri, label]).frame(
-            Some(desktop::DETAIL_PRIMARY_WIDTH),
-            Some(desktop::DETAIL_BUTTON_HEIGHT),
+        // `SwiftlyButtonStyle.play`: 280 x 56, pure white, corner 16, play 17 then the label 17 semibold, 8 apart, centred;
+        // the watched share is a 3 pt line inside the lower edge (accent on black 8 %).
+        let on_fill = if on {
+            crate::look_glow::on_accent()
+        } else {
+            fg
+        };
+        let tri = k.icons.node("play.fill", 17.0, false, color(on_fill));
+        // `SwiftlyButtonStyle` through `.app`: Onest, no tracking (Abspielen 99 on the reference, 102 in Inter).
+        let label_style = swiftly_design::TextStyle {
+            // `labelPrimary`.
+            tracking: 0.15,
+            ..weight(lk.body, 17.0, 600)
+        };
+        let label = txt_onest(k.cx, &h.label, label_style, on_fill, Some(1));
+        // The fill is `SwiftlyButtonStyle` minHeight 52 (`Size.primaryHeight`) inside the page's 56 frame, centred (measured on
+        // the Mac picture: fill 52 in a 56 slot).
+        // Catalyst: the button is 350 wide (`titleActionBlock`) and its own 52 high, no slot around it.
+        let (w, slot) = (CATALYST_PRIMARY_WIDTH, 52.0_f32);
+        let hgt = 52.0_f32;
+        let row = Node::hstack(Align::Center, Some(8.0), vec![tri, label]).frame(
+            Some(w),
+            Some(hgt),
             Alignment::CENTER,
         );
-        // Hover: white 88 % (a 12 % ground surface over the white); press 0.97 / 0.85; right click = the tile menu.
+        let mut layers = vec![
+            Node::rect(if on { Color::WHITE } else { color(bg) }, 16.0).frame(
+                Some(w),
+                Some(hgt),
+                Alignment::CENTER,
+            ),
+        ];
+        if let Some(p) = h.progress.filter(|p| *p > 0.0 && on) {
+            layers.push(
+                Node::zstack(
+                    Alignment::LEADING,
+                    vec![
+                        Node::rect(Color::new(0.0, 0.0, 0.0, 0.08), 0.0).frame(
+                            Some(w),
+                            Some(3.0),
+                            Alignment::CENTER,
+                        ),
+                        Node::rect(color(crate::look_glow::accent()), 0.0).frame(
+                            Some(w * p.clamp(0.0, 1.0)),
+                            Some(3.0),
+                            Alignment::CENTER,
+                        ),
+                    ],
+                )
+                .frame(Some(w), Some(hgt), Alignment::BOTTOM_LEADING),
+            );
+        }
+        let surface = Node::zstack(Alignment::CENTER, layers).clipped_rounded(16.0);
+        // Hover: the fill at 0.9 (a 10 % ground surface over the white); press 0.97 / 0.75; right click = the version menu.
         let n = row
-            .background(Node::rect(color(bg), 10.0), Alignment::CENTER)
+            .background(surface, Alignment::CENTER)
             .key("play")
             .on_tap(Action::from(action))
             // Right click lists only the versions; with one version nothing opens.
             .on_secondary(Action::from(PLAY_MENU));
         // A long press (touch) lists them too, but only when there is a choice: else a slow click must still play.
         let n = with_versions_hold(n, h);
-        return if on {
-            n.hover_surface(rgba(color::SURFACE_BASE, 0.12), 10.0)
-                .press_style(PressStyle::Button)
+        let n = if on {
+            n.hover_surface(rgba(color::SURFACE_BASE, 0.10), 16.0)
+                .press_style(PressStyle::Primary)
         } else {
             n.disabled(false).press_style(PressStyle::None)
         };
+        return n.frame(Some(w), Some(slot), Alignment::CENTER);
     }
     let (w, height, label_st): (Option<f32>, f32, _) =
         (None, touch::CONTROL_HEIGHT, weight(lk.body, 17.0, 600));
@@ -1275,7 +1609,109 @@ pub(crate) fn resume_info(k: &Kit, h: &Head, width: Option<f32>) -> Vec<Node> {
     v
 }
 
-fn action_button(k: &Kit, key: &str, icon: &str, caption: &str, active: bool) -> Node {
+/// Space between two fields of the Mac action row.
+const RAIL_GAP: f32 = 5.0;
+
+/// `.lineLimit(1).minimumScaleFactor(min)`: `st` scaled down so `text` fits `width` on one line, never below `min` of its
+/// size (only then the line is cut).
+pub(crate) fn fit_line(
+    cx: &Cx,
+    text: &str,
+    st: swiftly_design::TextStyle,
+    width: f32,
+    min: f32,
+) -> swiftly_design::TextStyle {
+    let natural = cx
+        .measure_text(
+            text,
+            &TextStyle::from(st),
+            Some(1),
+            swiftly_layout::Proposal::NIL,
+        )
+        .w;
+    if natural <= width {
+        return st;
+    }
+    let k = (width / natural).max(min);
+    swiftly_design::TextStyle {
+        size: st.size * k,
+        tracking: st.tracking * k,
+        ..st
+    }
+}
+
+/// The ring the "Laden" field draws instead of its arrow while a copy is on its way (`DownloadGlyph`), and its share.
+/// Nothing on the device and a finished copy keep the arrow.
+fn load_ring(h: &Head) -> Option<(RowState, f32)> {
+    let share = h.download_share.unwrap_or(0.0);
+    match h.download? {
+        DownloadState::Queued => Some((RowState::Waiting, share)),
+        DownloadState::Loading(share) => Some((RowState::Loading, share)),
+        DownloadState::Paused => Some((RowState::Paused, share)),
+        DownloadState::Failed => Some((RowState::Failed, share)),
+        DownloadState::Nothing | DownloadState::Ready => None,
+    }
+}
+
+/// What a screen reader says after "Laden" (`downloadValue`): "geladen" when done, the percent while it loads.
+fn load_value(h: &Head) -> Option<String> {
+    match (h.download?, h.download_share) {
+        (DownloadState::Nothing, _) => None,
+        (DownloadState::Ready, _) => Some(swiftly_l10n::t("geladen")),
+        (_, share) => share
+            .map(|s| swiftly_l10n::plural("%lld Prozent geladen", (s * 100.0).round() as i64, &[])),
+    }
+}
+
+/// The state and share of a stored title as the "Laden" field takes them. The share moves in the steps the ring draws, so
+/// the page is not built again for less.
+fn field_state(item: Option<&swiftly_downloads::DownloadItem>) -> (DownloadState, Option<f32>) {
+    let Some(item) = item else {
+        return (DownloadState::Nothing, None);
+    };
+    let share = item
+        .share()
+        .map(|s| crate::downloads_screen::widgets::ring_step(s as f32));
+    let state = match RowState::from(item.state) {
+        RowState::Waiting => DownloadState::Queued,
+        RowState::Loading => DownloadState::Loading(share.unwrap_or(0.0)),
+        RowState::Paused => DownloadState::Paused,
+        RowState::Done => DownloadState::Ready,
+        RowState::Failed => DownloadState::Failed,
+    };
+    (state, share)
+}
+
+/// One field of the action row; `field_w` is the width the Mac row gives it.
+fn action_button(
+    k: &Kit,
+    key: &str,
+    icon: &str,
+    caption: &str,
+    active: bool,
+    field_w: f32,
+) -> Node {
+    action_field(k, key, icon, caption, active, field_w, None)
+}
+
+/// [`action_button`] with a download's `ring` in the place of its glyph.
+fn action_field(
+    k: &Kit,
+    key: &str,
+    icon: &str,
+    caption: &str,
+    active: bool,
+    field_w: f32,
+    ring: Option<(RowState, f32)>,
+) -> Node {
+    let glyph = |size: f32, tint| match ring {
+        Some((state, share)) => {
+            crate::downloads_screen::widgets::ring_face(k.cx, k.icons, Some(state), share, size)
+        }
+        None => k
+            .icons
+            .node(icon, size, !icon.ends_with(".fill"), color(tint)),
+    };
     let lk = &k.lk;
     let tint = if active {
         crate::look_glow::accent()
@@ -1285,10 +1721,7 @@ fn action_button(k: &Kit, key: &str, icon: &str, caption: &str, active: bool) ->
     match lk.form {
         Form::Touch => {
             // Icon 22 over the caption, no surface; the row distributes the fields (`ActionButton`, stretches).
-            let ic = k
-                .icons
-                .node(icon, 22.0, !icon.ends_with(".fill"), color(tint))
-                .frame(None, Some(36.0), Alignment::CENTER);
+            let ic = glyph(22.0, tint).frame(None, Some(36.0), Alignment::CENTER);
             let cap = txt_center(
                 k.cx,
                 caption,
@@ -1308,20 +1741,30 @@ fn action_button(k: &Kit, key: &str, icon: &str, caption: &str, active: bool) ->
             .on_tap(Action::from(key))
         }
         Form::Desktop => {
-            // `DetailIconButton`: 48 x 56, glyph only (no field), 85 % white at rest, accent when on.
-            let c = if active {
-                color(crate::look_glow::accent())
-            } else {
-                rgba(color::TEXT_PRIMARY, 0.85)
-            };
-            k.icons
-                .node(icon, 22.0, !icon.ends_with(".fill"), c)
-                .frame(Some(48.0), Some(56.0), Alignment::CENTER)
-                .a11y_label(swiftly_ui::a11y::Role::Button, caption)
-                .key(key)
-                .on_tap(Action::from(key))
-                .tooltip(caption)
-                .press_style(PressStyle::Button)
+            // `.iconColumn` field of the title action row: glyph 20 over the word 13 tertiary, 5 apart, 52 high; the row
+            // gives every field an equal share. White 6 % under the pointer, glyph and word at 0.55 while pressed.
+            let ic = glyph(20.0, tint).frame(Some(20.0), Some(20.0), Alignment::CENTER);
+            let cap = txt_center(
+                k.cx,
+                caption,
+                // `TitleActionRow.swift`: one line, down to 0.8 of its size before it is cut ("Просмотрено").
+                fit_line(k.cx, caption, weight(lk.small, 13.0, 400), field_w, 0.8),
+                color::TEXT_TERTIARY,
+                1,
+            );
+            wide(
+                Node::vstack(Align::Center, Some(5.0), vec![ic, cap]).frame(
+                    None,
+                    Some(52.0),
+                    Alignment::CENTER,
+                ),
+                Alignment::CENTER,
+            )
+            .a11y_label(swiftly_ui::a11y::Role::Button, caption)
+            .key(key)
+            .on_tap(Action::from(key))
+            .hover_surface(Color::new(1.0, 1.0, 1.0, 0.06), 16.0)
+            .press_style(PressStyle::Field)
         }
         Form::Tv => {
             // `ThemedButtonStyle(onlySymbol)`: 76 square, corner 16, white 10 % at rest, `reason` glyph when focused.
@@ -1349,12 +1792,25 @@ fn action_button(k: &Kit, key: &str, icon: &str, caption: &str, active: bool) ->
     }
 }
 
+/// What a press on the watchlist field asks for. While the server has not said whether the title is on the list the field
+/// shows the resting word and a press does nothing (`titleActionRow`, TitleActionRow.swift).
+pub(crate) fn watchlist_press(state: swiftly_vm::WatchlistState) -> Option<bool> {
+    match state {
+        swiftly_vm::WatchlistState::Loading => None,
+        swiftly_vm::WatchlistState::On => Some(false),
+        swiftly_vm::WatchlistState::Off => Some(true),
+    }
+}
+
 /// The row of small actions: watchlist, download, trailer, watched, more.
 pub(crate) fn action_rail(k: &Kit, h: &Head) -> Node {
     let mut kids = Vec::new();
     // The Mac shows the watchlist button only while the watchlist is switched on (`DetailView.swift:644`).
     let watchlist =
         k.lk.form != Form::Desktop || crate::live::current().is_none_or(|w| w.watchlist_shown());
+    // The Mac row holds the fields that show (Merken, Gesehen, Laden, Mehr) in equal shares.
+    let fields = 2 + usize::from(watchlist) + usize::from(h.download.is_some());
+    let field_w = (CATALYST_PRIMARY_WIDTH - RAIL_GAP * (fields - 1) as f32) / fields as f32;
     if watchlist {
         kids.push(action_button(
             k,
@@ -1366,33 +1822,46 @@ pub(crate) fn action_rail(k: &Kit, h: &Head) -> Node {
             },
             &h.fav_caption,
             h.favorite,
+            field_w,
         ));
     }
-    // Touch and desktop have the "Laden" field next to Merkliste (desktop: the More list has it as well, but nobody looks
-    // there for it); tv keeps it in the More list only.
-    let state = h
-        .download
-        .filter(|_| matches!(k.lk.form, Form::Touch | Form::Desktop));
-    if let Some(state) = state {
+    // Touch and the Catalyst Mac app have the "Laden" field next to Merkliste (`titleActionRow(downloadShown: actions?.download
+    // != nil)`, reference is now Catalyst build 61: `catalyst-film-laden.png` shows four fields); tv keeps it in the More list only.
+    let state = h.download.filter(|_| k.lk.form != Form::Tv);
+    let download_field = state.map(|state| {
         let (icon, active) = match state {
+            // `DownloadGlyph`: the tray with the arrow, outline only (the accent when a copy is there).
+            DownloadState::Ready if k.lk.form == Form::Desktop => ("tray-arrow-down", true),
+            _ if k.lk.form == Form::Desktop => ("tray-arrow-down", false),
             DownloadState::Ready => ("arrow-circle-down.fill", true),
             _ => ("arrow-circle-down", false),
         };
-        kids.push(action_button(
-            k,
-            "download",
-            icon,
-            swiftly_l10n::tr("Laden"),
-            active,
-        ));
+        let caption = swiftly_l10n::tr("Laden");
+        let field = action_field(k, "download", icon, caption, active, field_w, load_ring(h));
+        match load_value(h) {
+            Some(value) => {
+                let role = swiftly_ui::a11y::Role::Button;
+                field.a11y(swiftly_ui::a11y::A11yNode::new("", role, caption).with_value(value))
+            }
+            None => field,
+        }
+    });
+    // The Catalyst row is Merkliste, Gesehen, Laden, Mehr (`titleActionRow`); touch keeps Laden next to Merkliste.
+    let mut download_field = download_field;
+    if k.lk.form != Form::Desktop
+        && let Some(f) = download_field.take()
+    {
+        kids.push(f);
     }
-    if h.trailer && k.lk.form != Form::Tv {
+    // The Mac has no Trailer field: it is the first entry of the More list.
+    if h.trailer && k.lk.form == Form::Touch {
         kids.push(action_button(
             k,
             "trailer",
             "monitor-play",
             swiftly_l10n::tr("Trailer"),
             false,
+            field_w,
         ));
     }
     // tvOS: "Gesehen" sits in the action panel, not in the row.
@@ -1405,46 +1874,68 @@ pub(crate) fn action_rail(k: &Kit, h: &Head) -> Node {
             } else {
                 "check-circle"
             },
-            // The Mac's tooltip names what the click does (`DetailView.swift:659`).
-            if k.lk.form == Form::Desktop {
-                if h.watched {
-                    swiftly_l10n::tr("Als ungesehen markieren")
-                } else {
-                    swiftly_l10n::tr("Als gesehen markieren")
-                }
-            } else {
-                swiftly_l10n::tr("Gesehen")
-            },
+            swiftly_l10n::tr("Gesehen"),
             h.watched,
+            field_w,
         ));
     }
-    kids.push(action_button(
+    kids.extend(download_field);
+    let mut more = action_button(
         k,
         "more",
         "dots-three",
         swiftly_l10n::tr("Mehr"),
         false,
-    ));
+        field_w,
+    );
+    if k.lk.form == Form::Desktop && h.more_open {
+        // The field stays lit (white 12 %) while its list is open (`open: true`).
+        more = more.background(
+            Node::rect(Color::new(1.0, 1.0, 1.0, 0.12), 16.0),
+            Alignment::CENTER,
+        );
+    }
+    kids.push(more);
     let gap = match k.lk.form {
         Form::Touch => 8.0,
-        Form::Desktop => 4.0,
+        Form::Desktop => RAIL_GAP,
         Form::Tv => 24.0,
     };
     let row = Node::hstack(Align::Start, Some(gap), kids);
-    if k.lk.form == Form::Touch {
-        wide(row, Alignment::LEADING)
-    } else {
-        row
+    match k.lk.form {
+        Form::Touch => wide(row, Alignment::LEADING),
+        // The fields share the play button's width evenly.
+        Form::Desktop => row.frame(Some(CATALYST_PRIMARY_WIDTH), None, Alignment::LEADING),
+        Form::Tv => row,
     }
 }
 
 /// The overview, collapsed to three lines until tapped, and the "Regie" line.
 /// Three quiet lines of the final size while the title has not answered (`DescriptionSlot`): the description arrives in
 /// place, nothing under it moves.
+/// One shape of a section that still waits (`Theme.fontVeryQuiet` at `tintFill`).
+fn slot_shape(w: f32, h: f32, radius: f32) -> Node {
+    Node::rect(rgba(color::TEXT_TERTIARY, 0.15), radius).frame(Some(w), Some(h), Alignment::CENTER)
+}
+
 fn description_slot(k: &Kit, mac: bool) -> Node {
-    let (pitch, bar) = if mac {
-        (14.0 * 1.21 + 4.5, 11.0)
-    } else {
+    if mac {
+        // `DescriptionSlot`: the room of three lines, on it from 4 down three bars 12 high and 8 apart, the last one 120 short.
+        let width = capped(CATALYST_TITLE_COLUMN, k.env.size.w, k.lk.edge);
+        let bar = |w: f32| slot_shape(w, 12.0, 4.0);
+        return Node::vstack(
+            Align::Start,
+            Some(8.0),
+            vec![bar(width), bar(width), bar((width - 120.0).max(0.0))],
+        )
+        .padding(ins(4.0, 0.0, 0.0, 0.0))
+        .frame(
+            Some(width),
+            Some(3.0 * (15.0 * 1.21 + 3.0)),
+            Alignment::TOP_LEADING,
+        );
+    }
+    let (pitch, bar) = {
         let h = k.cx.text.borrow_mut().layout(
             "Ag",
             &TextStyle::from(k.lk.body),
@@ -1456,7 +1947,7 @@ fn description_slot(k: &Kit, mac: bool) -> Node {
     };
     let width = match k.lk.form {
         Form::Touch => k.env.size.w - 2.0 * k.lk.edge,
-        Form::Desktop => 620.0,
+        Form::Desktop => capped(CATALYST_TITLE_COLUMN, k.env.size.w, k.lk.edge),
         Form::Tv => 900.0,
     };
     let line = |w: f32| {
@@ -1480,133 +1971,116 @@ pub(crate) fn description(k: &Kit, h: &Head, open: bool) -> Option<Node> {
     let lines = if open || mac { None } else { Some(3) };
     let width = match k.lk.form {
         Form::Touch => k.env.size.w - 2.0 * k.lk.edge,
-        Form::Desktop => 620.0,
+        Form::Desktop => capped(CATALYST_TITLE_COLUMN, k.env.size.w, k.lk.edge),
         Form::Tv => 900.0,
     };
-    // Mac `overview`: 14, line spacing 4.5 (pitch about 1.55 of the size), cut by characters at 150 with an accent "Mehr"
-    // right behind the last word; one tap opens the whole text.
+    // Catalyst `CollapsibleText` (`Style.swift`): 15 regular in the primary colour, line spacing 3, three lines; a text that
+    // needs more shows the cut with a "Mehr" row (accent, 28 high, 4 below the text), opened "Weniger".
     let style = if mac {
         TextStyle {
-            line_height: swiftly_text::LineHeight::Points(14.0 * 1.21 + 4.5),
-            ..TextStyle::from(weight(k.lk.body, 14.0, 400))
+            line_height: swiftly_text::LineHeight::Points(15.0 * 1.21 + 3.0),
+            ..TextStyle::from(weight(k.lk.body, 15.0, 400))
         }
+        .onest()
     } else {
         TextStyle::from(k.lk.body)
     };
-    let long = mac && text.chars().count() > 170;
-    let shown: String = if long && !open {
-        let head: String = text.chars().take(150).collect();
-        let clean = head.rfind(' ').map_or(head.as_str(), |i| &head[..i]);
-        format!("{clean}\u{2026} ")
+    let tone = if mac {
+        color::TEXT_PRIMARY
     } else {
-        text.clone()
+        color::TEXT_SECONDARY
     };
-    let mut body = Node::text(
-        k.cx,
-        &shown,
-        &style,
-        color(color::TEXT_SECONDARY),
-        lines,
-        swiftly_text::Align::Start,
-    )
-    .frame(Some(width), None, Alignment::LEADING);
-    // `withAnimation(Theme.leap)` around the toggle: the frame follows the text's height, the rest is clipped away.
-    let mut target_h = None;
-    if long && open {
-        target_h = Some(
-            k.cx.text
-                .borrow_mut()
-                .layout(
-                    &shown,
-                    &style,
-                    Some(width),
-                    None,
-                    swiftly_text::Align::Start,
-                )
-                .height(),
-        );
-    }
-    if long && !open {
+    let long = mac && {
         let l = k.cx.text.borrow_mut().layout(
-            &shown,
+            text,
             &style,
             Some(width),
             None,
             swiftly_text::Align::Start,
         );
-        target_h = Some(l.height());
-        if let Some(last) = l.lines().last() {
-            let more_style = TextStyle::from(weight(k.lk.body, 14.0, 600));
-            let more = Node::text(
-                k.cx,
-                swiftly_l10n::tr("Mehr"),
-                &more_style,
-                color(crate::look_glow::accent()),
-                Some(1),
-                swiftly_text::Align::Start,
-            );
-            // Swift sets "Mehr" as running text, so a word that does not fit on the last line wraps to a new one.
-            let word =
-                k.cx.text
-                    .borrow_mut()
-                    .layout(
-                        swiftly_l10n::tr("Mehr"),
-                        &more_style,
-                        None,
-                        None,
-                        swiftly_text::Align::Start,
-                    )
-                    .lines()
-                    .last()
-                    .map_or(0.0, |w| w.width);
-            if last.width + 4.0 + word > width {
-                let pitch = 14.0 * 1.21 + 4.5;
-                let rows = l.lines().len() as f32 + 1.0;
-                target_h = Some(rows * pitch);
-                body = body
-                    .frame(Some(width), Some(rows * pitch), Alignment::TOP_LEADING)
-                    .overlay(
-                        more.padding(ins(last.top + pitch + 2.0, 0.0, 0.0, 0.0)),
-                        Alignment::TOP_LEADING,
-                    );
+        l.lines().len() > 3
+    };
+    let lines = if long && !open { Some(3) } else { lines };
+    let body = Node::text(
+        k.cx,
+        text,
+        &style,
+        color(tone),
+        lines,
+        swiftly_text::Align::Start,
+    )
+    .frame(Some(width), None, Alignment::LEADING);
+    // `withAnimation(Theme.leap)` around the toggle: the frame follows the text's height (three lines, or all of them), the rest
+    // is clipped away, so the "Mehr" row below rises and falls with the text instead of jumping.
+    let body = if long {
+        let h =
+            k.cx.text
+                .borrow_mut()
+                .layout(
+                    text,
+                    &style,
+                    Some(width),
+                    if open { None } else { Some(3) },
+                    swiftly_text::Align::Start,
+                )
+                .height();
+        body.animated_frame(
+            Some(width),
+            Some(h),
+            Alignment::TOP_LEADING,
+            swiftly_ui::feel::leap(),
+        )
+        .clipped()
+    } else {
+        body
+    };
+    let mut body = body.key("overview").on_tap(Action::from("overview"));
+    if long {
+        body = body.cursor(swiftly_ui::interact::Cursor::Pointer);
+    }
+    let half = 0.0_f32;
+    let mut kids = vec![body];
+    if long {
+        let toggle = txt(
+            k.cx,
+            if open {
+                swiftly_l10n::tr("Weniger")
             } else {
-                body = body.overlay(
-                    more.padding(ins(last.top + 2.0, last.width + 4.0, 0.0, 0.0)),
-                    Alignment::TOP_LEADING,
-                );
-            }
+                swiftly_l10n::tr("Mehr")
+            },
+            weight(k.lk.tile, 13.0, 500),
+            crate::look_glow::accent(),
+            Some(1),
+        )
+        .frame(None, Some(28.0), Alignment::LEADING)
+        .key("overview-toggle")
+        .on_tap(Action::from("overview"));
+        if mac {
+            // "Mehr" stands 4 under the text (`CollapsibleText`: `Spacing.xs`), the director 8 under both.
+            let text = kids.remove(0);
+            kids.push(Node::vstack(Align::Start, Some(4.0), vec![text, toggle]));
+        } else {
+            kids.push(toggle);
         }
     }
-    if let Some(h) = target_h {
-        body = body
-            .animated_frame(
-                Some(width),
-                Some(h),
-                Alignment::TOP_LEADING,
-                swiftly_ui::feel::leap(),
-            )
-            .clipped();
-    }
-    let mut kids = vec![body.key("overview").on_tap(Action::from("overview"))];
     if !h.directors.is_empty() {
-        let s = weight(k.lk.small, if mac { 13.0 } else { 12.0 }, 400);
+        let s = weight(k.lk.small, 12.0, 400);
         kids.push(Node::hstack(
             Align::Start,
-            Some(if mac { 8.0 } else { 5.0 }),
+            // Reference is now Catalyst build 61: `creditGap` = `Spacing.xs` (4; the 14 is tvOS only), the native Mac's 8 stood 4 too wide.
+            Some(if mac { 4.0 } else { 5.0 }),
             vec![
-                txt(
-                    k.cx,
+                regie_txt(
+                    k,
+                    mac,
                     swiftly_l10n::tr("Regie"),
                     s,
-                    if mac {
-                        color::TEXT_TERTIARY
-                    } else {
-                        color::TEXT_SECONDARY
-                    },
+                    color::TEXT_SECONDARY,
                     Some(1),
                 ),
-                txt(
-                    k.cx,
+                regie_txt(
+                    k,
+                    mac,
                     &h.directors.join(", "),
                     s,
                     color::TEXT_PRIMARY,
@@ -1615,7 +2089,29 @@ pub(crate) fn description(k: &Kit, h: &Head, open: bool) -> Option<Node> {
             ],
         ));
     }
-    Some(Node::vstack(Align::Start, Some(8.0), kids))
+    Some(Node::vstack(Align::Start, Some(8.0 - half), kids))
+}
+
+/// The "Regie" row: Onest on the Mac (`.font(.swiftly(captionDefault))`), the ordinary Inter style elsewhere.
+fn regie_txt(
+    k: &Kit,
+    mac: bool,
+    s: &str,
+    st: swiftly_design::TextStyle,
+    c: swiftly_design::Colour,
+    lines: Option<usize>,
+) -> Node {
+    if !mac {
+        return txt(k.cx, s, st, c, lines);
+    }
+    Node::text(
+        k.cx,
+        s,
+        &TextStyle::from(st).onest(),
+        color(c),
+        lines,
+        swiftly_text::Align::Start,
+    )
 }
 
 pub(crate) fn gradient(from: [f32; 2], to: [f32; 2], a: Color, b: Color, w: f32, h: f32) -> Node {
@@ -1663,196 +2159,23 @@ pub(crate) fn curve_at(c: &[(f32, f32)], t: f32) -> f32 {
         })
 }
 
-/// The page ground (mood colour) at `(x fraction of the page, y points)`; the plain ground without hues.
-pub(crate) fn mood_sampler(tones: &[f64], since: f32) -> impl Fn(f32, f32) -> Color {
-    let ground = color(color::SURFACE_BASE);
-    let mesh =
-        (!tones.is_empty()).then(|| swiftly_images::mood::title_mesh(tones, f64::from(since)));
-    let total = since + swiftly_images::mood::RUN_OUT as f32;
-    move |xf: f32, y: f32| {
-        let Some(mesh) = &mesh else { return ground };
-        let (rows, cols) = (mesh.rows, mesh.columns);
-        let at = |r: usize, c: usize| mesh.points[r * cols + c].color;
-        let r = (0..rows - 1)
-            .find(|&r| y <= mesh.points[(r + 1) * cols].y * total)
-            .unwrap_or(rows - 2);
-        let (ya, yb) = (
-            mesh.points[r * cols].y * total,
-            mesh.points[(r + 1) * cols].y * total,
-        );
-        let t = if yb > ya {
-            f64::from(((y - ya) / (yb - ya)).clamp(0.0, 1.0))
-        } else {
-            0.0
-        };
-        let cf = (xf.clamp(0.0, 1.0) * (cols - 1) as f32).min((cols - 1) as f32 - 0.001);
-        let (c, u) = (cf.floor() as usize, f64::from(cf.fract()));
-        let mix = |a: f64, b: f64, f: f64| a + (b - a) * f;
-        let pick = |c: usize| {
-            let (p, q) = (at(r, c), at(r + 1, c));
-            (mix(p.r, q.r, t), mix(p.g, q.g, t), mix(p.b, q.b, t))
-        };
-        let (l, rr) = (pick(c), pick(c + 1));
-        Color::new(
-            mix(l.0, rr.0, u) as f32,
-            mix(l.1, rr.1, u) as f32,
-            mix(l.2, rr.2, u) as f32,
-            1.0,
-        )
-    }
-}
-
-/// The cover of the Mac backdrop as one small picture: per texel the page colour (`sample`) with alpha `1 - h(x) * v(y)`
-/// (the two multiplied masks, `Backdrop.swift:59-85`). The Mac lays a mask over the picture; here the GPU stretches this
-/// picture with bilinear filtering over the whole backdrop, so the fade is smooth in both directions: no seams where
-/// pieces meet, no steps where a strip ends, and the renderer adds the noise that keeps the 8-bit ramp from banding.
-/// The ends of both axes are sampled exactly on the edge, so the foot is fully opaque and the left edge fully covered.
-/// `None` when the image page is full.
-fn backdrop_cover(
-    cx: &Cx,
-    key: String,
-    sample: &dyn Fn(f32, f32) -> Color,
-    page_w: f32,
-    bw: f32,
-    height: f32,
-) -> Option<ImageId> {
-    const COLUMNS: usize = 96;
-    let cache_key = (key, 0);
-    if let Some(hit) = cx.icon_cache.borrow().get(&cache_key) {
-        return *hit;
-    }
-    let rows = (height / 4.0).ceil() as usize;
-    let mut px = Vec::with_capacity(COLUMNS * rows * 4);
-    for j in 0..rows {
-        let t = j as f32 / (rows - 1) as f32;
-        let (y, v) = (t * height, curve_at(&BACKDROP_V, t));
-        for i in 0..COLUMNS {
-            let x = i as f32 / (COLUMNS - 1) as f32;
-            let c = sample((page_w - bw + x * bw) / page_w, y);
-            let a = 1.0 - curve_at(&BACKDROP_H, x) * v;
-            px.extend([c.r, c.g, c.b, a].map(|f| (f.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
-        }
-    }
-    let id = cx.add_image(COLUMNS as u32, rows as u32, &px);
-    cx.icon_cache.borrow_mut().insert(cache_key, id);
-    id
-}
-
-/// The Mac backdrop: the picture right aligned and 454 high, covered by the page colour with alpha `1 - h(x) * v(y)`.
-/// The cover takes the page's colour as the page draws it this frame (held while the push slides in, faded in with
-/// `mood.1`), never the final tone ahead of it: before, the cover was in the new tone while the page behind was still
-/// black, so the picture showed as a hard-edged block (ledger row d-page1).
+/// The picture itself runs out into the page mood (no cover over it, which would show its edge).
 fn desktop_backdrop(k: &Kit, h: &Head, w: f32) -> Node {
-    let bw = (w * 0.62).max(520.0).min(w);
-    let (held, fade) = k.mood.clone();
-    let tones = if held {
-        Vec::new()
-    } else {
-        k.art.tones_for_head(h)
-    };
-    let mood = mood_sampler(&tones, HERO_DESKTOP);
-    let ground = color(color::SURFACE_BASE);
-    let hues = tones
-        .iter()
-        .fold(0u64, |a, t| a.rotate_left(7) ^ t.to_bits());
-    // The cover in the colour `ground + (mood - ground) * a`.
-    let layer = |a: f32| {
-        let mood = &mood;
-        let sample = move |xf: f32, y: f32| {
-            let m = mood(xf, y);
-            Color::new(
-                ground.r + (m.r - ground.r) * a,
-                ground.g + (m.g - ground.g) * a,
-                ground.b + (m.b - ground.b) * a,
-                1.0,
-            )
-        };
-        let key = format!(
-            "backdrop:{}:{}:{hues:x}:{}",
-            h.id,
-            (bw / w * 1000.0).round(),
-            (a * 64.0).round()
-        );
-        faded_backdrop(
-            k,
-            h.image.as_ref(),
-            &h.stand,
-            &h.id,
-            w,
-            bw,
-            HERO_DESKTOP,
-            &sample,
-            key,
-        )
-    };
-    match fade {
-        // While the tone fades in: the picture under the ground's cover, and the picture under the tone's cover on top of
-        // it at the fade's opacity. The picture is opaque, so this is the same pixel as one cover of the mixed colour; the
-        // fade moves at draw time and the page is not built again for it.
-        Some(f) if !tones.is_empty() => Node::zstack(
-            Alignment::TOP_LEADING,
-            vec![layer(0.0), layer(1.0).driven_by(std::rc::Rc::new(f))],
-        )
-        .frame(Some(w), Some(HERO_DESKTOP), Alignment::TOP_LEADING),
-        _ => layer(1.0),
-    }
-}
-
-/// A page backdrop like `Backdrop` + `BackdropsFade` on the Mac: the picture `bw` wide and `height` high, right aligned
-/// in a page `w` wide, covered by the colour the page has behind it (`sample`, at x as a fraction of the page and y in
-/// points) with alpha `1 - h(x) * v(y)`. The cover ends in the page's own colour on the left and at the foot, so no edge
-/// of the picture shows on a page that has a tint of its own.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn faded_backdrop(
-    k: &Kit,
-    image: Option<&swiftly_vm::ImageRef>,
-    stand: &Stand,
-    id: &str,
-    w: f32,
-    bw: f32,
-    height: f32,
-    sample: &dyn Fn(f32, f32) -> Color,
-    key: String,
-) -> Node {
-    let img = k.art.hero_for(image, stand, id, bw, height);
-    let cover = match backdrop_cover(k.cx, key, sample, w, bw, height) {
-        Some(id) => Node::ramp_image(id, bw, height),
-        None => strip_cover(sample, w, bw, height),
-    };
-    let covered = img.overlay(cover, Alignment::TOP_LEADING);
-    Node::hstack(Align::Start, Some(0.0), vec![Node::spacer(), covered]).frame(
+    // Catalyst `TitleHeroTop` (iPad): the picture is `titleImageShare` of the page wide and 16:9.
+    let bw = (w * CATALYST_IMAGE_SHARE).min(w);
+    let bh = bw * 9.0 / 16.0;
+    let mut picture = k.art.hero_for(h.image.as_ref(), &h.stand, &h.id, bw, bh);
+    picture.fade_top_right = true;
+    let layer = Node::hstack(Align::Start, Some(0.0), vec![Node::spacer(), picture]).frame(
         Some(w),
-        Some(height),
+        Some(bh),
         Alignment::TOP_LEADING,
-    )
-}
-
-/// The same cover as 6 point strips of horizontal gradients, for a full image page.
-fn strip_cover(sample: &dyn Fn(f32, f32) -> Color, w: f32, bw: f32, height: f32) -> Node {
-    let band = 6.0_f32;
-    let n = (height / band).ceil() as usize;
-    let bands: Vec<Node> = (0..n)
-        .map(|i| {
-            let (y0, y1) = (i as f32 * band, ((i + 1) as f32 * band).min(height));
-            let ym = (y0 + y1) * 0.5;
-            let v = curve_at(&BACKDROP_V, ym / height);
-            let stops: Vec<(f32, Color)> = BACKDROP_H
-                .iter()
-                .map(|&(x, a)| {
-                    let c = sample((w - bw + x * bw) / w, ym);
-                    (x, Color::new(c.r, c.g, c.b, 1.0 - a * v))
-                })
-                .collect();
-            Node::rect(Color::CLEAR, 0.0)
-                .paint(Paint::Stops {
-                    stops,
-                    vertical: false,
-                    radius: 0.0,
-                })
-                .frame(Some(bw), Some(y1 - y0), Alignment::CENTER)
-        })
-        .collect();
-    Node::vstack(Align::Start, Some(0.0), bands)
+    );
+    if k.hold_mood {
+        layer.opacity(0.0, swiftly_ui::Motion::Instant)
+    } else {
+        layer
+    }
 }
 
 /// The hero: picture with the page's ground running out at the foot, title and the quiet line on it (touch, desktop);
@@ -1923,34 +2246,50 @@ pub(crate) fn hero(k: &Kit, h: &Head, buttons: Vec<Node>) -> Node {
                 .overlay(info, Alignment::BOTTOM_LEADING)
         }
         Form::Desktop => {
-            // `DetailHero`: the block sits at 36 / 172; the backdrop is right aligned, `max(62 % page, 520)` wide and 454 high,
-            // faded by two multiplied masks (`Backdrop.swift:59-85`), over the mood colour of the page.
+            // The Catalyst title page (iPad layout, `TitleHeroTop` + `SeriesPageFrame`): the picture sits top right, `0.62` of
+            // the page wide and 16:9, faded by the same two masks; the text column starts at the picture's middle (half of its
+            // height from the page's width alone), is 420 wide (`titleColumn`) and starts at the page margin 28.
             let backdrop = desktop_backdrop(k, h, w);
-            // The 700 pt column never outgrows the page: a narrow window (the minimum is 900 pt with the sidebar) shrinks it, so
-            // a long title scales and then ends in an ellipsis inside the window instead of running out of it.
-            let col_w = 700.0_f32.min((w - 2.0 * lk.edge).max(240.0));
-            let mut col = vec![
-                txt(
+            let col_w = CATALYST_TITLE_COLUMN.min((w - 2.0 * lk.edge).max(240.0));
+            let top = w * CATALYST_IMAGE_SHARE * 9.0 / 32.0;
+            // `Theme.titleLargeScaled` = `Font.appScaled(28, .bold)`: Onest on Catalyst (Küstenwache 307 px on the
+            // reference, Onest at -0.59 draws 309, Inter 303).
+            let name = || {
+                txt_onest(
                     k.cx,
                     &h.title,
-                    fitted_hero_title(k.cx, &h.title, col_w, 44.0),
+                    swiftly_design::tokens_generated::touch::TEXT_TITLE_LARGE,
                     color::TEXT_PRIMARY,
-                    Some(1),
+                    Some(3),
                 )
-                .frame(Some(col_w), Some(44.0), Alignment::LEADING),
-                txt(
+            };
+            let mut col = vec![
+                // `TitleMark` on the title page measures 28 bold (the library's big title is 34), at most three lines;
+                // with "Titel als Logo" on and a logo on the server it draws the logo (2 rows high, the column wide).
+                match h.logo.as_ref().filter(|_| crate::live::title_logo_shown()) {
+                    Some(logo) => k.art.title_logo(logo, &h.id, (col_w, 56.0), name).frame(
+                        Some(col_w),
+                        Some(56.0),
+                        Alignment::LEADING,
+                    ),
+                    None => name().frame(Some(col_w), None, Alignment::LEADING),
+                },
+                // `metaLine`: 12 regular, quiet, two lines at most; 4 under the name (Onest, no tracking: `.growing(12)`).
+                txt_onest(
                     k.cx,
                     &h.secondary,
-                    weight(lk.small, 14.0, 400),
+                    weight(lk.small, 12.0, 400),
                     color::TEXT_SECONDARY,
-                    Some(1),
+                    Some(2),
                 )
-                .padding(ins(12.0, 0.0, 0.0, 0.0)),
+                // 4 under the name plus what the name's own line (28 pt Onest) is taller than the glyphs; the bottom 0.6 keeps the
+                // buttons where they were (the meta line stood 3.5 units low against the reference after the move to Onest).
+                .padding(ins(5.0, 0.0, 0.6, 0.0)),
             ];
             col.extend(buttons);
             let block = Node::vstack(Align::Start, Some(0.0), col)
                 .frame(Some(col_w), None, Alignment::TOP_LEADING)
-                .padding(ins(desktop::DETAIL_TOP, lk.edge, 0.0, 0.0));
+                .padding(ins(top, lk.edge, 0.0, 0.0));
             block
                 .frame(Some(w), None, Alignment::TOP_LEADING)
                 .background(backdrop, Alignment::TOP_LEADING)
@@ -2042,64 +2381,47 @@ pub(crate) fn hero_buttons(k: &Kit, h: &Head, open: bool) -> Vec<Node> {
     let primary_w = if tvf {
         None
     } else {
-        Some(desktop::DETAIL_PRIMARY_WIDTH)
+        Some(CATALYST_PRIMARY_WIDTH)
     };
-    let mut v = vec![
-        proof_row(k, h).padding(ins(if tvf { 24.0 } else { 14.0 }, 0.0, 0.0, 0.0)),
-        // Mac: play, an 8 pt spacer, then the icons, 4 apart (`DetailPageMetric` button rail).
-        Node::hstack(
-            Align::Center,
-            Some(if tvf { 24.0 } else { 4.0 }),
-            if tvf {
-                vec![play_button(k, h, "play"), action_rail(k, h)]
-            } else {
-                vec![
-                    play_button(k, h, "play"),
-                    Node::fixed(8.0, 1.0),
-                    action_rail(k, h),
-                ]
-            },
-        )
-        .padding(ins(if tvf { 32.0 } else { 20.0 }, 0.0, 0.0, 0.0)),
-    ];
-    // Mac `DetailView.block`: the progress bar and the remaining time stand only when the title has been started
-    // (progress and a remaining text); a fresh film or a series without a resume point has no such block at all, and
-    // the description follows the buttons directly.
-    if tvf || (h.progress.is_some_and(|p| p > 0.0) && h.remaining.is_some()) {
+    // Catalyst: the quiet line sits 16 + 4 above the chips (`lg` under the name block, `xs` over the column).
+    let mut v = vec![proof_row(k, h).padding(ins(if tvf { 24.0 } else { 20.0 }, 0.0, 0.0, 0.0))];
+    if tvf {
+        v.push(
+            Node::hstack(
+                Align::Center,
+                Some(24.0),
+                vec![play_button(k, h, "play"), action_rail(k, h)],
+            )
+            .padding(ins(32.0, 0.0, 0.0, 0.0)),
+        );
         let info = resume_info(k, h, primary_w.or(Some(420.0)));
         v.push(
             Node::vstack(Align::Start, Some(6.0), info.into_iter().rev().collect())
                 .padding(ins(16.0, 0.0, 0.0, 0.0)),
         );
-    }
-    if !tvf && let Some(m) = &h.message {
-        // `HintStrip`: a capsule 34 high on `raised` with a 1 px `margin` border; the screen withdraws it after 3 s.
-        let strip = txt(
-            k.cx,
-            m,
-            weight(k.lk.body, 15.0, 400),
-            color::TEXT_PRIMARY,
-            Some(1),
-        )
-        .padding(ins(0.0, 14.0, 0.0, 14.0))
-        .frame(None, Some(34.0), Alignment::CENTER)
-        .background(
-            Node::rect(color(color::SURFACE_RAISED), 17.0).paint(Paint::Stroke {
-                color: color(color::SURFACE_FOCUS),
-                width: 1.0,
-                radius: 17.0,
-            }),
-            Alignment::CENTER,
-        )
-        .a11y_label(swiftly_ui::a11y::Role::Status, m.as_str())
-        .key("message")
-        .on_tap(Action::from("dismiss"))
-        .appear_from(0.97, 0.0)
-        .exit_to(0.97, 0.0);
-        v.push(strip.padding(ins(12.0, 0.0, 0.0, 0.0)));
+    } else {
+        // Mac `buttonRail`: the play row over the action row, 12 apart. The
+        // watched share is the line inside the button, so no resume block follows.
+        v.push(
+            // Catalyst `SeriesPageFrame`: `blockGap` 20 over the block, button and row `actionGap` 16 apart.
+            Node::vstack(
+                Align::Start,
+                Some(16.0),
+                vec![
+                    Node::hstack(Align::Center, Some(0.0), vec![play_button(k, h, "play")]).frame(
+                        None,
+                        Some(52.0),
+                        Alignment::LEADING,
+                    ),
+                    action_rail(k, h),
+                ],
+            )
+            .padding(ins(20.0, 0.0, 0.0, 0.0)),
+        );
     }
     if !tvf && let Some(d) = description(k, h, open) {
-        v.push(d.padding(ins(36.0, 0.0, 0.0, 0.0)));
+        // `sm` under the action block plus `blockGap` 20.
+        v.push(d.padding(ins(28.0, 0.0, 0.0, 0.0)));
     }
     v
 }
@@ -2107,7 +2429,23 @@ pub(crate) fn hero_buttons(k: &Kit, h: &Head, open: bool) -> Vec<Node> {
 // ---- rails -----------------------------------------------------------------------------------------------------------
 
 pub(crate) fn rail_title(k: &Kit, s: &str) -> Node {
-    txt(k.cx, s, k.lk.rail, color::TEXT_PRIMARY, Some(1))
+    // The Mac's typeface (Inter) sets no tracking (`SwiftlyTypeface.app`); only Onest on the iPhone does.
+    let st = if k.lk.form == Form::Desktop {
+        swiftly_design::TextStyle {
+            tracking: 0.0,
+            ..k.lk.rail
+        }
+    } else {
+        k.lk.rail
+    };
+    // Reference is now Catalyst build 61: `RailTitle` is `SwiftlyRailHeader` through `.app` (`heading.rail` 20 semibold in Onest, no
+    // tracking): "Besetzung" read 2 % wider in Inter.
+    let title = if k.lk.form == Form::Desktop {
+        txt_onest(k.cx, s, st, color::TEXT_PRIMARY, Some(1))
+    } else {
+        txt(k.cx, s, st, color::TEXT_PRIMARY, Some(1))
+    };
+    title
         .a11y(swiftly_ui::a11y::A11yNode::new("", swiftly_ui::a11y::Role::Heading, s).with_level(2))
 }
 
@@ -2135,6 +2473,22 @@ fn focus_section(n: Node, k: &Kit, key: &str) -> Node {
     }
 }
 
+/// What one page of the cast row moves per tile (`PagingRail(widthJePiece: 84 + 22, imageHeight: 84)`).
+const CAST_PIECE: f32 = CAST_IMAGE + 14.0;
+/// The height of the cast circle: the paging arrows sit on its middle.
+pub(crate) const CAST_IMAGE: f32 = 88.0;
+/// Catalyst `ExtraEntry`: a landscape tile 210 wide, 16:9.
+const EXTRA_SIZE: Size = Size {
+    w: 210.0,
+    h: 210.0 * 9.0 / 16.0,
+};
+
+/// The extras of a series on their own tab (`SeriesView.extrasSection`): the landscape tiles in one row, without a heading.
+pub(crate) fn extras_row(k: &Kit, tiles: &[Tile]) -> Node {
+    let heading = Node::fixed(0.0, 0.0);
+    tile_rail_with_heading(k, "extras", heading, tiles, true, tile_size(k, true))
+}
+
 /// A section: heading over a horizontal row, both inset by the page edge.
 pub(crate) fn segment(
     k: &Kit,
@@ -2144,9 +2498,11 @@ pub(crate) fn segment(
     spacing: f32,
     height: f32,
 ) -> Node {
+    // Reference is now Catalyst build 61: the row's margin lies inside the scroller (`ScrollView { ... .padding(.horizontal,
+    // margin) }`), so the clip is the page's own edge, the window's at the right.
     let edge = k.lk.edge;
     let row = Node::hstack(Align::Start, Some(spacing), kids).padding(ins(0.0, edge, 0.0, edge));
-    segment_row(k, key, title, row, height)
+    segment_row(k, key, rail_title(k, title), row, height)
 }
 
 /// [`segment`] whose `count` tiles of one `item` size are built only when they near the window (`build(i)` makes tile
@@ -2163,6 +2519,7 @@ pub(crate) fn segment_lazy(
     height: f32,
     build: impl Fn(usize) -> Node + 'static,
 ) -> Node {
+    // Reference is now Catalyst build 61: margin inside the scroller (see `segment`).
     let edge = k.lk.edge;
     let row = if k.lk.form == Form::Tv {
         Node::hstack(Align::Start, Some(spacing), (0..count).map(build).collect())
@@ -2170,10 +2527,10 @@ pub(crate) fn segment_lazy(
     } else {
         Node::lazy_stack(Axis::Horizontal, spacing, count, item, edge, edge, build)
     };
-    segment_row(k, key, title, row, height)
+    segment_row(k, key, rail_title(k, title), row, height)
 }
 
-fn segment_row(k: &Kit, key: &str, title: &str, row: Node, height: f32) -> Node {
+fn segment_row(k: &Kit, key: &str, heading: Node, row: Node, height: f32) -> Node {
     let edge = k.lk.edge;
     let headroom = if k.lk.form == Form::Tv {
         swiftly_ui::tuning::FOCUS_HEADROOM_PT
@@ -2184,7 +2541,15 @@ fn segment_row(k: &Kit, key: &str, title: &str, row: Node, height: f32) -> Node 
     // the Mac row pads its content by 4 points vertically ("so the tiles are not clipped at the top when they grow on
     // hover", `PagingRail` in `MacComponents.swift`).
     let grow = if k.lk.form == Form::Desktop {
-        hover_room(k.lk.poster.h)
+        // `PagingRail` pads its content by `Spacing.xs` (4, `MacComponents.swift:469`); a tile that grows past it (the
+        // posters) takes what it needs, the 84 pt cast circles stay at the Mac's 4.
+        hover_room(if key == "cast" {
+            CAST_IMAGE
+        } else if is_collection_row(key) {
+            collection_tile_size(k).h
+        } else {
+            k.lk.poster.h
+        })
     } else {
         0.0
     };
@@ -2214,7 +2579,14 @@ fn segment_row(k: &Kit, key: &str, title: &str, row: Node, height: f32) -> Node 
             _ => (false, false, false),
         });
         let arrow = |asset: &str, label: &str, action: String, trailing: bool| {
-            let at = grow + k.lk.poster.h / 2.0 - 17.0;
+            let image_h = match key {
+                "cast" => CAST_IMAGE,
+                "extras" => EXTRA_SIZE.h,
+                "watchers" => 60.0,
+                _ if is_collection_row(key) => collection_tile_size(k).h,
+                _ => k.lk.poster.h,
+            };
+            let at = grow + image_h / 2.0 - 17.0;
             let b = k
                 .icons
                 .node(asset, 15.0, false, color(color::TEXT_PRIMARY))
@@ -2278,11 +2650,29 @@ fn segment_row(k: &Kit, key: &str, title: &str, row: Node, height: f32) -> Node 
             Alignment::TOP_TRAILING,
         );
     }
+    // The search page's discover rails (Catalyst `SeerrDiscoverView.rail`, `Spacing.md` under the title and no room of its own for
+    // the hover) read 14 from the title to the picture: the room above the row is already inside the row here.
+    // The film and series pages' rows (`RailSection`: `VStack(spacing: md)` and no room of its own for the hover) read 12 from the
+    // title to the picture, the room above the row included (reference is now Catalyst build 61: the cast circles stood 3.8 pt low
+    // with 12 + the row's own 4).
+    // Catalyst build 61, third measurement (anfragen, suche): the pictures stood 1.5 low under the same title, so 12.5 here and 1.5 more
+    // between the rails (`discover_rails`) keep the second title where it was.
+    let under_title = if k.lk.form == Form::Desktop && key.starts_with("rail-") {
+        (12.5 - grow).max(0.0)
+    } else if k.lk.form == Form::Desktop {
+        (12.0 - grow).max(0.0)
+    } else {
+        12.0
+    };
     let n = Node::vstack(
         Align::Start,
-        Some(if k.lk.form == Form::Tv { 20.0 } else { 12.0 }),
+        Some(if k.lk.form == Form::Tv {
+            20.0
+        } else {
+            under_title
+        }),
         vec![
-            rail_title(k, title)
+            heading
                 .frame(
                     Some((k.env.size.w - 2.0 * edge).max(40.0)),
                     None,
@@ -2328,29 +2718,58 @@ pub(crate) fn tile_character_icon(kind: Option<&str>, series_id: Option<&str>) -
     }
 }
 
-pub(crate) fn poster_tile(k: &Kit, t: &Tile, key: &str, landscape: bool) -> Node {
+/// The picture of a tile in the page's rails.
+fn tile_size(k: &Kit, landscape: bool) -> Size {
     let lk = &k.lk;
-    let size = if landscape {
+    if landscape && lk.form == Form::Desktop {
+        EXTRA_SIZE
+    } else if landscape {
         Size::new(lk.poster.h * 16.0 / 9.0, lk.poster.h * 0.72)
     } else {
         lk.poster
-    };
-    let mut img = placeholder_symbol(k, t, size)
-        .unwrap_or_else(|| {
-            k.art.node_for(
-                t.image.as_ref(),
-                landscape,
-                &t.id,
-                size.w,
-                size.h,
-                lk.corner,
-            )
-        })
-        .paint(Paint::Stroke {
+    }
+}
+
+/// The picture of a tile under "Teil der Sammlung": the Mac's `CollectionRail` gives its `SwiftlyTile` no width, so it has the
+/// poster's own size, not the wider one of the other rails (`Theme.railsWidth`).
+fn collection_tile_size(k: &Kit) -> Size {
+    use swiftly_design::tokens_generated::touch::{SIZE_POSTER_HEIGHT, SIZE_POSTER_WIDTH};
+    if k.lk.form == Form::Desktop {
+        Size::new(SIZE_POSTER_WIDTH, SIZE_POSTER_HEIGHT)
+    } else {
+        k.lk.poster
+    }
+}
+
+/// Whether the row `key` is a collection's.
+fn is_collection_row(key: &str) -> bool {
+    key.starts_with("collection:")
+}
+
+pub(crate) fn poster_tile(k: &Kit, t: &Tile, key: &str, landscape: bool) -> Node {
+    sized_tile(k, t, key, landscape, tile_size(k, landscape))
+}
+
+/// [`poster_tile`] with a picture of `size` (a grid's flexible column).
+pub(crate) fn sized_tile(k: &Kit, t: &Tile, key: &str, landscape: bool, size: Size) -> Node {
+    let lk = &k.lk;
+    let mut img = placeholder_symbol(k, t, size).unwrap_or_else(|| {
+        k.art.node_for(
+            t.image.as_ref(),
+            landscape,
+            &t.id,
+            size.w,
+            size.h,
+            lk.corner,
+        )
+    });
+    if lk.form != Form::Desktop {
+        img = img.paint(Paint::Stroke {
             color: color(color::BORDER_TILE),
             width: 1.0,
             radius: lk.corner,
         });
+    }
     if lk.form == Form::Desktop {
         // Mac `PosterCell(progress:, mark:)`: the corner mark (watched, open episodes, seasons) and the progress bar.
         if let Some(mark) = crate::browse::tile_mark(k.cx, k.icons, t) {
@@ -2358,27 +2777,30 @@ pub(crate) fn poster_tile(k: &Kit, t: &Tile, key: &str, landscape: bool) -> Node
         }
         if let Some(share) = t.progress.filter(|p| *p > 0.0) {
             img = img.overlay(
-                crate::home::progress_bar(size.w, lk.corner, share),
+                crate::home::tile_progress(size.w, lk.corner, share),
                 Alignment::BOTTOM_LEADING,
             );
         }
-        // Mac `PosterCell`: the picture alone grows 1.04 on hover (`.scaleEffect(hovers ? 1.04 : 1)` on the image area);
-        // the title and the line under it stay where they are.
-        img = img.hover_scale(swiftly_ui::feel::HOVER_TILE_SCALE);
     }
     let mut lines = vec![
-        txt(k.cx, &t.title, lk.tile, color::TEXT_PRIMARY, Some(1)).frame(
-            Some(size.w),
-            None,
-            Alignment::LEADING,
-        ),
+        txt(
+            k.cx,
+            &t.title,
+            lk.tile,
+            crate::browse::title_ink(lk.form, &t.badges),
+            Some(1),
+        )
+        .frame(Some(size.w), None, Alignment::LEADING),
     ];
     if let Some(s) = &t.subtitle {
-        lines.push(txt(k.cx, s, lk.small, color::TEXT_TERTIARY, Some(1)).frame(
-            Some(size.w),
-            None,
-            Alignment::LEADING,
-        ));
+        // The Mac's second line has monospaced digits (`monospacedSubtitle`), as on Start and in the library.
+        let line = if lk.form == Form::Desktop {
+            let start = swiftly_text::Align::Start;
+            crate::home::tabular_text(k.cx, s, lk.small, color::TEXT_TERTIARY, Some(1), start)
+        } else {
+            txt(k.cx, s, lk.small, color::TEXT_TERTIARY, Some(1))
+        };
+        lines.push(line.frame(Some(size.w), None, Alignment::LEADING));
     }
     let mut n = Node::vstack(
         Align::Start,
@@ -2386,11 +2808,13 @@ pub(crate) fn poster_tile(k: &Kit, t: &Tile, key: &str, landscape: bool) -> Node
         vec![img, Node::vstack(Align::Start, Some(2.0), lines)],
     )
     .key(key)
-    .on_tap(Action::from(format!("tile:{}", t.row_key).as_str()))
-    .on_long_press(Action::from(format!("tilemenu:{}", t.row_key).as_str()));
+    .on_tap(Action::from(format!("tile:{}", t.row_key).as_str()));
     if lk.form == Form::Desktop {
-        // A right click opens the tile menu.
-        n = n.on_secondary(Action::from(format!("tilemenu:{}", t.row_key).as_str()));
+        // No menu: the Mac's rails of a title page (similar, extras, collection) have none. Picture and caption grow together
+        // under the pointer (`SwiftlyTileButtonStyle`).
+        n = n.hover_grow();
+    } else {
+        n = n.on_long_press(Action::from(format!("tilemenu:{}", t.row_key).as_str()));
     }
     if lk.form == Form::Tv {
         n = n.focusable(focus_id(key), Some(FocusLook::tile(lk.corner)));
@@ -2398,78 +2822,187 @@ pub(crate) fn poster_tile(k: &Kit, t: &Tile, key: &str, landscape: bool) -> Node
     n
 }
 
-fn tile_row_height(k: &Kit, landscape: bool) -> f32 {
-    let h = if landscape {
-        k.lk.poster.h * 0.72
-    } else {
-        k.lk.poster.h
-    };
-    h + 8.0 + 36.0
+/// The height of a row of tiles with a picture of `size`.
+fn tile_row_height(k: &Kit, size: Size) -> f32 {
+    // Desktop: the tile's text block is 34 (title 16 + 2 + line 15 + 1, `HomeView.swift:542`), the touch one 36.
+    size.h
+        + 8.0
+        + if k.lk.form == Form::Desktop {
+            34.0
+        } else {
+            36.0
+        }
 }
 
 pub(crate) fn tile_rail(k: &Kit, key: &str, title: &str, tiles: &[Tile], landscape: bool) -> Node {
+    let size = tile_size(k, landscape);
+    tile_rail_with_heading(k, key, rail_title(k, title), tiles, landscape, size)
+}
+
+fn tile_rail_with_heading(
+    k: &Kit,
+    key: &str,
+    heading: Node,
+    tiles: &[Tile],
+    landscape: bool,
+    size: Size,
+) -> Node {
     let kids = tiles
         .iter()
         .enumerate()
-        .map(|(i, t)| poster_tile(k, t, &format!("{key}:{i}"), landscape))
+        .map(|(i, t)| sized_tile(k, t, &format!("{key}:{i}"), landscape, size))
         .collect();
-    segment(
-        k,
-        key,
-        title,
-        kids,
-        k.lk.tile_gap,
-        tile_row_height(k, landscape),
+    let edge = k.lk.edge;
+    let row =
+        Node::hstack(Align::Start, Some(k.lk.tile_gap), kids).padding(ins(0.0, edge, 0.0, edge));
+    segment_row(k, key, heading, row, tile_row_height(k, size))
+}
+
+fn collection_heading(k: &Kit, action: &str, name: &str) -> Node {
+    use swiftly_ui::a11y::{A11yNode, Role};
+
+    let title = swiftly_l10n::tr("Teil der Sammlung");
+    Node::vstack(
+        Align::Start,
+        Some(0.0),
+        vec![
+            Node::hstack(
+                Align::Center,
+                Some(dsk::SPACE_XS),
+                vec![
+                    rail_title(k, title),
+                    k.icons
+                        .node("caret-right", 13.0, false, color(color::TEXT_PRIMARY)),
+                ],
+            ),
+            txt_onest(k.cx, name, k.lk.body, color::TEXT_SECONDARY, Some(1)),
+        ],
     )
+    .key(action)
+    .a11y(A11yNode::new("", Role::Button, format!("{title}, {name}")).merged())
+    .on_tap(Action::from(action))
+    .focusable(focus_id(action), None)
+    .focus_ring(color(crate::look_glow::accent()), dsk::RADIUS_SMALL)
+}
+
+/// `SwiftlyTile(person:)`: an 88 circle (`Theme.castWidth`), the name (two lines at most) and the role centred under it. No
+/// picture: the person symbol on the area ground.
+fn person_tile(k: &Kit, c: &CastTile, i: usize) -> Node {
+    let m = crate::browse::metrics(k.env);
+    let mut lines = vec![txt_center_onest(
+        k.cx,
+        &c.name,
+        m.title,
+        color::TEXT_PRIMARY,
+        2,
+    )];
+    if let Some(r) = c.role.as_ref().filter(|r| !r.is_empty()) {
+        lines.push(txt_center_onest(k.cx, r, m.small, color::TEXT_TERTIARY, 1));
+    }
+    let portrait = if c.image.is_none() && k.art.hub.borrow().is_some() {
+        Node::rect(color(color::SURFACE_CONTROL), CAST_IMAGE / 2.0)
+            .frame(Some(CAST_IMAGE), Some(CAST_IMAGE), Alignment::CENTER)
+            .overlay(
+                k.icons.node("user", 44.0, true, color(color::TEXT_PRIMARY)),
+                Alignment::CENTER,
+            )
+    } else {
+        k.art.node_for(
+            c.image.as_ref(),
+            false,
+            &c.id,
+            CAST_IMAGE,
+            CAST_IMAGE,
+            CAST_IMAGE / 2.0,
+        )
+    };
+    Node::vstack(
+        Align::Center,
+        Some(8.0),
+        vec![portrait, Node::vstack(Align::Center, Some(2.0), lines)],
+    )
+    .frame(Some(CAST_IMAGE), None, Alignment::TOP)
+    .key(format!("cast:{i}").as_str())
+    .on_tap(Action::from(format!("person:{}", c.row_key).as_str()))
+    .hover_grow()
+}
+
+/// The height of a [`person_tile`]: circle, 8, the name on one or two lines, 2 and the role.
+fn person_tile_height(k: &Kit, c: &CastTile) -> f32 {
+    let m = crate::browse::metrics(k.env);
+    let line = |s: &str, st: swiftly_design::TextStyle, lines: usize| {
+        let room = swiftly_layout::Proposal::new(Some(CAST_IMAGE), None);
+        k.cx.measure_text(s, &TextStyle::from(st).onest(), Some(lines), room)
+            .h
+    };
+    let role = c.role.as_ref().filter(|r| !r.is_empty());
+    CAST_IMAGE + 8.0 + line(&c.name, m.title, 2) + role.map_or(0.0, |r| 2.0 + line(r, m.small, 1))
+}
+
+/// The least and the greatest width of a column of the cast grid (`personTile`, `personTileMax`).
+const PERSON_COLUMN: (f32, f32) = (84.0, 110.0);
+
+/// The columns of the cast grid (`GridItem(.adaptive)`, `rowPadV` apart) on `usable` points: how many, and how wide each is.
+fn person_columns(usable: f32) -> (usize, f32) {
+    let (least, most) = PERSON_COLUMN;
+    let n = (((usable + 14.0) / (least + 14.0)).floor() as usize).max(1);
+    let w = (usable - (n - 1) as f32 * 14.0) / n as f32;
+    (n, w.clamp(0.0, most))
+}
+
+/// The cast of a series on its own tab (`SeriesView.cast`): a grid of [`person_tile`]s, the rows `gridRowGap` (32) apart.
+pub(crate) fn cast_grid(k: &Kit, cast: &[CastTile]) -> Node {
+    let edge = k.lk.edge;
+    let (per, w) = person_columns(k.env.size.w - 2.0 * edge);
+    let mut tiles = cast
+        .iter()
+        .enumerate()
+        .map(|(i, c)| person_tile(k, c, i).frame(Some(w), None, Alignment::CENTER));
+    let mut rows = Vec::new();
+    loop {
+        let row: Vec<Node> = tiles.by_ref().take(per).collect();
+        if row.is_empty() {
+            break;
+        }
+        rows.push(Node::hstack(Align::Center, Some(14.0), row));
+    }
+    Node::vstack(Align::Start, Some(32.0), rows).padding(ins(0.0, edge, 0.0, edge))
+}
+
+/// The cast grid while the people are on their way: four round shapes of 76 over the bar of a name.
+pub(crate) fn cast_grid_slot(k: &Kit) -> Node {
+    let edge = k.lk.edge;
+    let (per, w) = person_columns(k.env.size.w - 2.0 * edge);
+    let kids = (0..per.min(4))
+        .map(|_| {
+            Node::vstack(
+                Align::Center,
+                Some(8.0),
+                vec![
+                    crate::home::load_field(76.0, 76.0, 38.0),
+                    crate::home::load_field(60.0, 12.0, 4.0),
+                ],
+            )
+            .frame(Some(w), None, Alignment::CENTER)
+        })
+        .collect();
+    Node::hstack(Align::Start, Some(14.0), kids).padding(ins(0.0, edge, 0.0, edge))
 }
 
 pub(crate) fn cast_rail(k: &Kit, cast: &[CastTile]) -> Node {
     if k.lk.form == Form::Desktop {
-        // Mac `HeaderImage`: 84 circle, name 13 semibold (2 lines) and role 12 very quiet under it, left aligned, 22 apart.
+        // Catalyst `castSection`: the tiles `rowPadV` (14) apart.
         let kids = cast
             .iter()
             .enumerate()
-            .map(|(i, c)| {
-                let key = format!("cast:{i}");
-                let mut lines = vec![txt(
-                    k.cx,
-                    &c.name,
-                    weight(k.lk.small, 13.0, 600),
-                    color::TEXT_PRIMARY,
-                    Some(2),
-                )];
-                if let Some(r) = c.role.as_ref().filter(|r| !r.is_empty()) {
-                    lines.push(txt(
-                        k.cx,
-                        r,
-                        weight(k.lk.small, 12.0, 400),
-                        color::TEXT_TERTIARY,
-                        Some(1),
-                    ));
-                }
-                Node::vstack(
-                    Align::Start,
-                    Some(7.0),
-                    vec![
-                        k.art
-                            .node_for(c.image.as_ref(), false, &c.id, 84.0, 84.0, 42.0),
-                        Node::vstack(Align::Start, Some(1.0), lines),
-                    ],
-                )
-                .frame(Some(84.0), None, Alignment::TOP_LEADING)
-                .key(key.as_str())
-                .on_tap(Action::from(format!("person:{}", c.row_key).as_str()))
-                .hover_scale(swiftly_ui::feel::HOVER_TILE_SCALE)
-            })
+            .map(|(i, c)| person_tile(k, c, i))
             .collect();
-        return segment(
-            k,
-            "cast",
-            swiftly_l10n::tr("Besetzung"),
-            kids,
-            22.0,
-            84.0 + 7.0 + 15.0 * 2.0 + 14.0,
-        );
+        // The row is as tall as its tallest tile: a name on two lines makes room for its role.
+        let height = cast
+            .iter()
+            .map(|c| person_tile_height(k, c))
+            .fold(CAST_IMAGE + 8.0 + 34.0, f32::max);
+        return segment(k, "cast", swiftly_l10n::tr("Besetzung"), kids, 14.0, height);
     }
     let size = if k.lk.form == Form::Tv {
         150.0
@@ -2521,25 +3054,6 @@ pub(crate) fn cast_rail(k: &Kit, cast: &[CastTile]) -> Node {
 /// Design name: FileRow
 pub(crate) fn file_excerpt(k: &Kit, b: &BottomPart) -> Option<Node> {
     let f = b.file.as_ref()?;
-    if k.lk.form == Form::Desktop {
-        // Mac `FileRow`: the values in one line, 22 apart, small very quiet under a hairline, 14 below it.
-        let vals: Vec<Node> = f
-            .rows
-            .iter()
-            .map(|r| txt(k.cx, &r.value, k.lk.small, color::TEXT_TERTIARY, Some(1)))
-            .collect();
-        let row = Node::hstack(Align::Start, Some(22.0), vals).padding(ins(14.0, 0.0, 0.0, 0.0));
-        let line = Node::rect(color(color::BORDER_HAIRLINE), 0.0).frame(
-            None,
-            Some(1.0),
-            Alignment::CENTER,
-        );
-        return Some(
-            wide(row, Alignment::LEADING)
-                .overlay(wide(line, Alignment::CENTER), Alignment::TOP)
-                .padding(ins(0.0, k.lk.edge, 0.0, k.lk.edge)),
-        );
-    }
     let line =
         || Node::rect(color(color::BORDER_HAIRLINE), 0.0).frame(None, Some(1.0), Alignment::CENTER);
     let st = weight(
@@ -2551,14 +3065,36 @@ pub(crate) fn file_excerpt(k: &Kit, b: &BottomPart) -> Option<Node> {
         rail_title(k, &f.title).padding(ins(0.0, 0.0, 8.0, 0.0)),
         wide(line(), Alignment::CENTER),
     ];
+    let mac = k.lk.form == Form::Desktop;
     for r in &f.rows {
+        let label = txt(k.cx, &r.label, st, color::TEXT_SECONDARY, Some(1));
+        let value = if mac {
+            // `SwiftlyFactRow`: the label keeps its width, the value has figures of one width and two lines at most; a longer
+            // file name loses its middle, so its ending stays readable.
+            Node::text(
+                k.cx,
+                &r.value,
+                &swiftly_text::TextStyle::from(st)
+                    .with_tabular()
+                    .with_middle(),
+                swiftly_ui::components::color(color::TEXT_PRIMARY),
+                Some(2),
+                swiftly_text::Align::End,
+            )
+        } else {
+            txt(k.cx, &r.value, st, color::TEXT_PRIMARY, Some(1))
+        };
         let row = Node::hstack(
             Align::Center,
-            Some(14.0),
+            Some(if mac { 12.0 } else { 14.0 }),
             vec![
-                txt(k.cx, &r.label, st, color::TEXT_SECONDARY, Some(1)),
-                Node::spacer(),
-                txt(k.cx, &r.value, st, color::TEXT_PRIMARY, Some(1)),
+                if mac {
+                    label.fixed_size(true, false)
+                } else {
+                    label
+                },
+                Node::rest(),
+                value,
             ],
         )
         .frame(None, Some(k.lk.row_height), Alignment::CENTER);
@@ -2566,6 +3102,18 @@ pub(crate) fn file_excerpt(k: &Kit, b: &BottomPart) -> Option<Node> {
         kids.push(wide(line(), Alignment::CENTER));
     }
     Some(Node::vstack(Align::Start, Some(0.0), kids).padding(ins(0.0, k.lk.edge, 0.0, k.lk.edge)))
+}
+
+/// `DisturbHint` inside a page of the desktop: what went wrong and the way to try again, centred on `width` points.
+pub(crate) fn disturb_hint(k: &Kit, retry: &str, width: f32) -> Node {
+    let (title, text) = crate::net::page_trouble(swiftly_l10n::tr(
+        "%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?",
+    ));
+    crate::home::status_inline(k.cx, k.icons, "hard-drive-x", &title, &text, retry).frame(
+        Some(width),
+        None,
+        Alignment::TOP,
+    )
 }
 
 /// "Ähnliche Titel" failed: heading and the retry hint (`DisturbHint`).
@@ -2598,12 +3146,37 @@ fn disturbed(k: &Kit, title: &str, retry: &str) -> Node {
         .padding(ins(0.0, edge, 0.0, edge))
 }
 
+/// The words of a viewer (`Watcher.caption`): "2 × · 3 von 8 Folgen · gestern".
+fn watcher_caption(w: &swiftly_vm::WatcherTile) -> String {
+    let mut parts = Vec::new();
+    if w.play_count > 1 {
+        parts.push(format!("{} ×", w.play_count));
+    }
+    parts.extend(w.progress_text.clone());
+    if let Some(at) = &w.last_watched {
+        let tr = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
+        parts.push(swiftly_vm::when_text(&tr, at));
+    }
+    parts.join(" · ")
+}
+
+/// The name, then the words (`Watcher.spoken`).
+fn watcher_spoken(w: &swiftly_vm::WatcherTile) -> String {
+    let caption = watcher_caption(w);
+    if caption.is_empty() {
+        w.name.clone()
+    } else {
+        format!("{}, {caption}", w.name)
+    }
+}
+
 /// "Gesehen von" on Mac and tv (`WatcherAvatar`, `WatcherTile`): avatar with a ring track (white 18 %), initial 0.42 of the
 /// inner disc semibold; Mac 60 with a 3 pt ring, 22 apart, tv 150 with a 5 pt ring and the name under it.
 /// The accent arc runs from 12 o'clock clockwise (`Paint::Arc`, round caps). On tv name and caption fade in with the focus
 /// (`opacity(focus ? 1 : 0)`, the 70 pt is reserved) and the tile grows with it.
+/// On the Mac a tap shows the words of the viewer `picked` under the row (`WatchersStrip`).
 /// Design name: WatcherAvatar
-pub(crate) fn watchers_rail(k: &Kit, ws: &[swiftly_vm::WatcherTile]) -> Node {
+pub(crate) fn watchers_rail(k: &Kit, ws: &[swiftly_vm::WatcherTile], picked: Option<&str>) -> Node {
     let tvf = k.lk.form == Form::Tv;
     let (size, line) = if tvf { (150.0, 5.0) } else { (60.0, 3.0) };
     let inner = if tvf {
@@ -2616,18 +3189,29 @@ pub(crate) fn watchers_rail(k: &Kit, ws: &[swiftly_vm::WatcherTile]) -> Node {
         .enumerate()
         .map(|(i, w)| {
             let arc = w.ring.clamp(0.0, 1.0) as f32;
-            let disc = txt_center(
-                k.cx,
-                &w.initial,
-                weight(k.lk.rail, inner * 0.42, 600),
-                color::TEXT_PRIMARY,
-                1,
-            )
-            .frame(Some(inner), Some(inner), Alignment::CENTER)
-            .background(
-                Node::rect(color(color::SURFACE_RAISED), inner / 2.0),
-                Alignment::CENTER,
-            );
+            let disc = if w.image.is_some() && k.art.hub.borrow().is_some() {
+                k.art.node_for(
+                    w.image.as_ref(),
+                    false,
+                    &w.user_id,
+                    inner,
+                    inner,
+                    inner / 2.0,
+                )
+            } else {
+                txt_center(
+                    k.cx,
+                    &w.initial,
+                    weight(k.lk.rail, inner * 0.42, 600),
+                    color::TEXT_PRIMARY,
+                    1,
+                )
+                .frame(Some(inner), Some(inner), Alignment::CENTER)
+                .background(
+                    Node::rect(color(color::SURFACE_RAISED), inner / 2.0),
+                    Alignment::CENTER,
+                )
+            };
             let av = disc
                 .frame(Some(size), Some(size), Alignment::CENTER)
                 .paint(Paint::Stroke {
@@ -2643,24 +3227,6 @@ pub(crate) fn watchers_rail(k: &Kit, ws: &[swiftly_vm::WatcherTile]) -> Node {
                 });
             if tvf {
                 let key = format!("watcher:{i}");
-                let mut parts = Vec::new();
-                if w.play_count > 1 {
-                    parts.push(format!("{} ×", w.play_count));
-                }
-                if let (Some(done), Some(all)) = (w.watched_count, w.total_count)
-                    && all > 0
-                    && done < all
-                {
-                    parts.push(swiftly_l10n::t_args(
-                        "%lld von %lld Folgen",
-                        &[done.into(), all.into()],
-                    ));
-                } else if w.ring > 0.0 && w.ring < 1.0 {
-                    parts.push(format!("{} %", (w.ring * 100.0).round() as i64));
-                }
-                if let Some(t) = &w.last_watched {
-                    parts.push(t.clone());
-                }
                 let hidden = |c: swiftly_design::Colour| rgba(c, 0.0);
                 let name = focus_tint(
                     txt_center(k.cx, &w.name, k.lk.tile, color::TEXT_PRIMARY, 1),
@@ -2670,7 +3236,7 @@ pub(crate) fn watchers_rail(k: &Kit, ws: &[swiftly_vm::WatcherTile]) -> Node {
                 let cap = focus_tint(
                     txt_center(
                         k.cx,
-                        &parts.join(" · "),
+                        &watcher_caption(w),
                         k.lk.small,
                         color::TEXT_SECONDARY,
                         1,
@@ -2688,37 +3254,73 @@ pub(crate) fn watchers_rail(k: &Kit, ws: &[swiftly_vm::WatcherTile]) -> Node {
                     .key(key.as_str())
                     .focusable(focus_id(key.as_str()), Some(look));
             }
-            av
+            let tap = format!("watcher:{}", w.user_id);
+            av.a11y_label(swiftly_ui::a11y::Role::Button, watcher_spoken(w))
+                .key(tap.as_str())
+                .on_tap(Action::from(tap.as_str()))
+                .press_style(swiftly_ui::interact::PressStyle::Button)
         })
         .collect();
-    segment(
+    let row = segment(
         k,
         "watchers",
         swiftly_l10n::tr("Gesehen von"),
         items,
-        if tvf { 0.0 } else { 22.0 },
+        // `WatchersStrip`: `Spacing.md` between the rings.
+        if tvf { 0.0 } else { 12.0 },
         if tvf { size + 70.0 } else { size },
+    );
+    let Some(w) = ws
+        .iter()
+        .find(|w| !tvf && Some(w.user_id.as_str()) == picked)
+    else {
+        return row;
+    };
+    let words = txt_onest(
+        k.cx,
+        &watcher_spoken(w),
+        crate::browse::metrics(k.env).small,
+        color::TEXT_SECONDARY,
+        None,
+    )
+    .padding(ins(0.0, k.lk.edge, 0.0, k.lk.edge));
+    Node::vstack(
+        Align::Start,
+        Some(8.0),
+        vec![row, words.reveal_as("watcher-words")],
     )
 }
 
 /// Everything below the head of a movie page, in the Swift order: watchers, cast, extras, collections, similar, file.
-pub(crate) fn bottom(k: &Kit, b: &BottomPart, pad_top: f32) -> Node {
-    let mut kids = bottom_head(k, b);
-    kids.extend(bottom_rest(k, b));
+pub(crate) fn bottom(
+    k: &Kit,
+    b: &BottomPart,
+    missing: &[swiftly_vm::SeerrTileCard],
+    pad_top: f32,
+) -> Node {
+    let mut kids = bottom_head(k, b, None);
+    kids.extend(bottom_rest(k, b, missing));
     bottom_stack(k, kids, pad_top)
 }
 
 /// The rows under the head, stacked as the page spaces its sections.
 pub(crate) fn bottom_stack(k: &Kit, kids: Vec<Node>, pad_top: f32) -> Node {
-    Node::vstack(Align::Start, Some(k.lk.sections), kids).padding(ins(pad_top, 0.0, 0.0, 0.0))
+    // Catalyst `RailSection`: every section carries `railsSpacing` (36) over itself; the rail rows here carry their own
+    // hover room (4 above and below), measured 3.4 more than the Catalyst gap, so 32 stand between the rails.
+    let gap = if k.lk.form == Form::Desktop {
+        32.0
+    } else {
+        k.lk.sections
+    };
+    Node::vstack(Align::Start, Some(gap), kids).padding(ins(pad_top, 0.0, 0.0, 0.0))
 }
 
 /// The rows the page can show before the fresh title has answered: who watched it and the cast. What the seed knows
 /// stands in; a row that is still to come keeps its final height as a placeholder, so the real row replaces it in place.
-pub(crate) fn bottom_head(k: &Kit, b: &BottomPart) -> Vec<Node> {
+pub(crate) fn bottom_head(k: &Kit, b: &BottomPart, picked: Option<&str>) -> Vec<Node> {
     let mut kids = Vec::new();
     if !b.watchers.is_empty() && k.lk.form != Form::Touch {
-        kids.push(watchers_rail(k, &b.watchers));
+        kids.push(watchers_rail(k, &b.watchers, picked));
     } else if !b.watchers.is_empty() {
         let av = 44.0;
         let items = b
@@ -2760,16 +3362,25 @@ pub(crate) fn bottom_head(k: &Kit, b: &BottomPart) -> Vec<Node> {
     if b.watchers.is_empty() && b.watchers_pending && k.lk.form == Form::Desktop {
         kids.push(watchers_slot(k));
     }
+    let cast_at = kids.len();
     if !b.cast.is_empty() {
         kids.push(cast_rail(k, &b.cast));
     } else if b.cast_pending && k.lk.form == Form::Desktop {
         kids.push(cast_slot(k));
     }
+    // Mac order: Besetzung, then Gesehen von (`DetailView.swift:160-191`).
+    if k.lk.form == Form::Desktop {
+        kids.rotate_left(cast_at);
+    }
     kids
 }
 
 /// The rails that need the fresh answers (extras, collections, similar titles, the file): they arrive after the page.
-pub(crate) fn bottom_rest(k: &Kit, b: &BottomPart) -> Vec<Node> {
+pub(crate) fn bottom_rest(
+    k: &Kit,
+    b: &BottomPart,
+    missing: &[swiftly_vm::SeerrTileCard],
+) -> Vec<Node> {
     let mut kids = Vec::new();
     if !b.extras.is_empty() {
         // `TitleRail(play: true)` shows the extras as posters like the other rails (`DetailView.swift:169`).
@@ -2778,27 +3389,50 @@ pub(crate) fn bottom_rest(k: &Kit, b: &BottomPart) -> Vec<Node> {
             "extras",
             swiftly_l10n::tr("Extras"),
             &b.extras,
-            k.lk.form != Form::Desktop,
+            true,
         ));
     }
     for c in &b.collections {
-        kids.push(tile_rail(
-            k,
-            &format!("collection:{}", c.id),
-            &c.title,
-            &c.tiles,
-            false,
+        let key = format!("collection:{}", c.id);
+        let heading = if k.lk.form == Form::Desktop && !c.id.is_empty() {
+            collection_heading(k, &format!("open-{key}"), &c.title)
+        } else {
+            rail_title(k, &c.title)
+        };
+        let size = collection_tile_size(k);
+        kids.push(tile_rail_with_heading(
+            k, &key, heading, &c.tiles, false, size,
         ));
     }
-    if !b.similar.is_empty() {
-        let title = if k.lk.form == Form::Desktop {
-            swiftly_l10n::tr("Ähnliches")
-        } else {
-            swiftly_l10n::tr("Ähnliche Titel")
-        };
-        kids.push(tile_rail(k, "similar", title, &b.similar, false));
-    } else if b.similar_failed && k.lk.form != Form::Desktop {
-        // The Mac's film page shows nothing for a failed list of similar titles (`TitleRail` of an empty list).
+    if !(b.similar.is_empty() && missing.is_empty()) {
+        // Own titles first, then the ones Seerr could fetch.
+        let own = b.similar.iter().enumerate();
+        let tiles = own
+            .map(|(i, t)| poster_tile(k, t, &format!("similar:{i}"), false))
+            .chain(missing.iter().enumerate().map(|(i, t)| {
+                crate::pages_screen::seerr_views::seerr_tile_card(k, t, &format!("missing:{i}"))
+            }))
+            .collect();
+        kids.push(segment(
+            k,
+            "similar",
+            swiftly_l10n::tr("Ähnliche Titel"),
+            tiles,
+            k.lk.tile_gap,
+            tile_row_height(k, tile_size(k, false)),
+        ));
+    } else if b.similar_failed && k.lk.form == Form::Desktop {
+        // The hint stands right under the row's title (`DisturbHint(spacingTop: 0)`).
+        kids.push(Node::vstack(
+            Align::Start,
+            Some(12.0),
+            vec![
+                rail_title(k, swiftly_l10n::tr("Ähnliche Titel"))
+                    .padding(ins(0.0, k.lk.edge, 0.0, k.lk.edge)),
+                disturb_hint(k, "retry-similar", k.env.size.w),
+            ],
+        ));
+    } else if b.similar_failed {
         kids.push(disturbed(
             k,
             swiftly_l10n::tr("Ähnliche Titel"),
@@ -2811,42 +3445,31 @@ pub(crate) fn bottom_rest(k: &Kit, b: &BottomPart) -> Vec<Node> {
     kids
 }
 
-/// The cast row before the title has answered: the heading and circles of the final size (the row is 135 high).
+/// The cast row before the title has answered (`CastSlot`): the heading and six circles, 12 apart, over the room of a name
+/// on two lines and a role.
 fn cast_slot(k: &Kit) -> Node {
-    let kids = (0..8)
-        .map(|_| {
-            Node::rect(color(color::SURFACE_CONTROL), 42.0)
-                .frame(Some(84.0), Some(84.0), Alignment::CENTER)
-                .frame(Some(84.0), None, Alignment::TOP_LEADING)
-        })
+    let kids = (0..6)
+        .map(|_| slot_shape(CAST_IMAGE, CAST_IMAGE, CAST_IMAGE / 2.0))
         .collect();
     segment(
         k,
         "cast",
         swiftly_l10n::tr("Besetzung"),
         kids,
-        22.0,
-        84.0 + 7.0 + 15.0 * 2.0 + 14.0,
+        12.0,
+        CAST_IMAGE + 8.0 + 3.0 * 16.0,
     )
 }
 
-/// The "Gesehen von" row before the viewers have answered: the heading and discs of the final size.
+/// The "Gesehen von" row before the viewers have answered (`WatchersSlot`): the heading and three discs of the final size.
 fn watchers_slot(k: &Kit) -> Node {
-    let kids = (0..3)
-        .map(|_| {
-            Node::rect(color(color::SURFACE_CONTROL), 30.0).frame(
-                Some(60.0),
-                Some(60.0),
-                Alignment::CENTER,
-            )
-        })
-        .collect();
+    let kids = (0..3).map(|_| slot_shape(60.0, 60.0, 30.0)).collect();
     segment(
         k,
         "watchers",
         swiftly_l10n::tr("Gesehen von"),
         kids,
-        22.0,
+        12.0,
         60.0,
     )
 }
@@ -2957,14 +3580,36 @@ fn sheet_with(k: &Kit, title: &str, rows: &[(String, bool)], prefix: &str) -> No
     fill_frame(panel, place).background(scrim, Alignment::CENTER)
 }
 
-/// The back button and the title that fades in with the scroll (`DetailHeaderReader`); on tv there is none (Menu goes back).
-/// Design name: DetailHeader
-pub(crate) fn top_bar(k: &Kit, title: &str, strength: u8) -> Node {
+/// The back button and the title that fades in with the scroll (`DetailHeaderReader`); on tv there is none (Menu goes back). `mood`
+/// is the bar's edge where a page has its own, `None` the plain veil. Design name: DetailHeader
+///
+/// With `share` the share button stands on the right (Catalyst `DetailHeader`'s `right`): the back disc's twin, the same
+/// glass disc 40, its centre on the same line, the same distance from the right edge.
+pub(crate) fn top_bar_share(
+    k: &Kit,
+    title: &str,
+    bar: HeadBar,
+    mood: Option<Node>,
+    share: bool,
+) -> Node {
+    top_bar_back(k, title, bar, mood, share, true)
+}
+
+/// As [`top_bar_share`], with `back` false for a page opened from a sidebar bookmark (`SidebarTitle`:
+/// `.environment(\.swiftlyBackHidden, true)`): the disc is not drawn, the rest of the bar is.
+pub(crate) fn top_bar_back(
+    k: &Kit,
+    title: &str,
+    bar: HeadBar,
+    mood: Option<Node>,
+    share: bool,
+    back: bool,
+) -> Node {
     let lk = &k.lk;
     if lk.form == Form::Tv {
         return Node::fixed(0.0, 0.0);
     }
-    let s = f32::from(strength) / 8.0;
+    let s = f32::from(bar.title) / 8.0;
     let top = if lk.form == Form::Touch {
         k.env.safe.top
     } else {
@@ -2995,34 +3640,103 @@ pub(crate) fn top_bar(k: &Kit, title: &str, strength: u8) -> Node {
         )
         .frame(Some(k.env.size.w - 120.0), Some(36.0), Alignment::CENTER)
         .padding(ins(top + 4.0, 0.0, 0.0, 0.0));
-        let glass = glass_ground(k.env.size.w, h, strength, 0.7);
+        let glass = glass_ground(k.env.size.w, h, bar.title, 0.7);
         return glass
             .overlay(wide(name, Alignment::TOP), Alignment::TOP)
             .overlay(back, Alignment::TOP_LEADING);
     }
     if lk.form == Form::Desktop {
-        // `DetailHeader`: 52 high; the arrows' 62 pt column is a clear spacer, the real ‹ › belong to the window bar
-        // (`desk.rs`), so this bar has no back button of its own (it would be a second, misplaced "Zurück").
-        // The title is 14 semibold after that column and fades in with the scroll; the bar's ground is the page ground.
-        let s = f32::from(strength) / f32::from(crate::home::BAR_STEPS);
-        // The title is only read once it is visible: before, the large title of the page says the same.
+        // The Catalyst `DetailHeader` (`StylePlayer.swift`): the back arrow on the player's glass disc (40, `SwiftlyBackButton(surface:
+        // .glass)`), its centre on the top row's line (54), its edge 2 before the page margin; the small title stands centred
+        // between the two ends and fades in with the scroll. There are no history arrows in the window.
+        let s = bar.title_alpha();
+        let disc = 40.0;
+        let left = 28.0 - 2.0;
+        // The 44 hit area reaches 2 past the margin, the 40 disc stands ON it (`DetailHeader`: margin - (44 - 40) / 2 + the
+        // 2 of the centred disc): its edge is 28 from the window edge, as measured on the Catalyst picture (reference is now
+        // Catalyst build 61: back disc 1.75 pt further in than the old 26).
+        let disc_edge = 28.0;
+        let down = crate::desk::TOP_CENTER - disc / 2.0;
+        // `SwiftlyHeaderGlyph`: `iconGlyph` 20 semibold; a chevron's weight sits right of its box, so on the disc it moves left by
+        // `chevronOptical` (1.5), the share glyph up by `shareOptical` (1.5).
+        let back_shown = back;
+        let glyph = |asset: &str, optical: EdgeInsets| {
+            let ink = color(swiftly_ui::components::ON_GLASS);
+            crate::forms::header_glyph(
+                k.icons.node(asset, 20.0, true, ink).padding(optical).frame(
+                    Some(disc),
+                    Some(disc),
+                    Alignment::CENTER,
+                ),
+                Some(crate::desk::knob_glass(disc)),
+            )
+        };
+        let back = glyph("caret-left", ins(0.0, 0.0, 0.0, 3.0))
+            .a11y_label(swiftly_ui::a11y::Role::Button, swiftly_l10n::tr("Zurück"))
+            .tooltip(swiftly_l10n::tr("Zurück"))
+            .key("back-button")
+            .on_tap(Action::from("back"))
+            .padding(ins(down, disc_edge, 0.0, 0.0));
+        // The title is only read once it is visible: before, the large title of the page says the same. One line between the two
+        // discs (12 clear of each, 10 more for the ellipsis): centred while it fits, started at the left edge of the room and cut
+        // with an ellipsis when it does not (a centred line that is too long runs over the discs).
+        let room = (k.env.size.w - 2.0 * (left + disc + 22.0)).max(40.0);
+        let style = TextStyle::from(weight(lk.body, 15.0, 600)).onest();
+        let natural =
+            k.cx.measure_text(title, &style, Some(1), swiftly_layout::Proposal::NIL)
+                .w;
+        let fits = natural <= room;
         let name = Node::text(
             k.cx,
             title,
-            &TextStyle::from(weight(lk.body, 14.0, 600)),
+            &style,
             rgba(color::TEXT_PRIMARY, s),
             Some(1),
-            swiftly_text::Align::Start,
+            if fits {
+                swiftly_text::Align::Center
+            } else {
+                swiftly_text::Align::Start
+            },
         )
-        .padding(ins(0.0, 94.0, 0.0, 16.0))
-        .frame(None, Some(52.0), Alignment::LEADING);
-        let name = if strength == 0 {
+        .frame(
+            Some(room),
+            Some(2.0 * crate::desk::TOP_CENTER),
+            if fits {
+                Alignment::CENTER
+            } else {
+                Alignment::LEADING
+            },
+        );
+        let name = if bar.title == 0 {
             name.a11y_hidden()
         } else {
             name
         };
-        let name = wide(name, Alignment::LEADING);
-        return crate::home::header_backdrop(s).overlay(name, Alignment::TOP);
+        let name = wide(name, Alignment::CENTER);
+        let edge = mood.unwrap_or_else(|| bar.backdrop());
+        let mut layers = vec![edge, name];
+        if back_shown {
+            layers.push(back);
+        }
+        if share {
+            let disc_node = glyph("share", ins(0.0, 0.0, 3.0, 0.0))
+                .a11y_label(swiftly_ui::a11y::Role::Button, swiftly_l10n::tr("Teilen"))
+                .tooltip(swiftly_l10n::tr("Teilen"))
+                .key("share-button")
+                .on_tap(Action::from("share"))
+                .padding(ins(down, 0.0, 0.0, disc_edge));
+            layers.push(wide(disc_node, Alignment::TOP_TRAILING));
+        }
+        // One stack, so the title and the disc stand even while the edge is empty (no tones yet).
+        return wide(
+            Node::zstack(Alignment::TOP_LEADING, layers),
+            Alignment::TOP_LEADING,
+        )
+        .frame(
+            None,
+            Some(2.0 * crate::desk::TOP_CENTER),
+            Alignment::TOP_LEADING,
+        );
     }
     let ground =
         Node::rect(rgba(color::SURFACE_BASE, s), 0.0).frame(None, Some(h), Alignment::CENTER);
@@ -3059,14 +3773,6 @@ pub(crate) fn top_bar(k: &Kit, title: &str, strength: u8) -> Node {
     wide(ground, Alignment::TOP)
         .overlay(wide(name, Alignment::TOP), Alignment::TOP)
         .overlay(back, Alignment::TOP_LEADING)
-}
-
-/// The page ground colour.
-pub(crate) fn ground(n: Node) -> Node {
-    fill_frame(n, Alignment::TOP_LEADING).background(
-        Node::rect(color(color::SURFACE_BASE), 0.0),
-        Alignment::CENTER,
-    )
 }
 
 pub(crate) fn status_card(
@@ -3121,6 +3827,8 @@ struct Data {
     hero: Arc<HeroPart>,
     actions: Arc<ActionsPart>,
     bottom: Arc<BottomPart>,
+    /// Similar films only Seerr knows, after the library's own in the rail.
+    missing: Arc<Vec<swiftly_vm::SeerrTileCard>>,
     menu: Vec<String>,
     /// Title and rows of the tile menu on a rail, the device names and the download sheet (sheets 3, 4 and 5).
     tile_title: String,
@@ -3133,18 +3841,34 @@ struct Data {
     /// Late data waits for the push to settle (`InTravel.waitFor()`): what was not there at the first build.
     hold_bottom: bool,
     hold_mood: bool,
-    /// `ImageMood.reveal`: the tone arriving after the first build fades in with `Mood` (smooth 0.55 s). Whether it is
-    /// fading is part of the view; how far it has come is `mood_fade`, read at draw time.
-    mood_fading: bool,
-    mood_fade: swiftly_ui::Fade,
+    /// Whether the picture's hues are known: they may arrive after the page, which is then built again with them.
+    tones: bool,
     /// `Theme.reveal` on the rails arriving after the first build (`withAnimation(Theme.reveal) { bottomPresent = true }`),
     /// read at draw time.
     bottom_fade: swiftly_ui::Fade,
 }
 
+/// The public page of a title for the share button (`ShareTitleLink.link`, HomeView.swift): TMDB's page when the item has a
+/// TMDB id, else IMDb's; nothing for a title the server knows by neither. `json` is the item as the server sends it.
+pub(crate) fn share_link(json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let ids = v.get("ProviderIds")?;
+    let id = |key: &str| ids.get(key)?.as_str().filter(|s| !s.is_empty());
+    let kind = match v.get("Type")?.as_str()? {
+        "Series" => Some("tv"),
+        "Movie" => Some("movie"),
+        _ => None,
+    };
+    if let (Some(kind), Some(tmdb)) = (kind, id("Tmdb")) {
+        return Some(format!("https://www.themoviedb.org/{kind}/{tmdb}"));
+    }
+    id("Imdb").map(|imdb| format!("https://www.imdb.com/title/{imdb}"))
+}
+
 fn head_of(h: &HeroPart, a: &ActionsPart, trailer: bool) -> Head {
     Head {
         id: h.id.clone(),
+        logo: h.logo.clone(),
         image: h.image.clone(),
         stand: Stand {
             pictures: h.tile_images.clone(),
@@ -3163,6 +3887,7 @@ fn head_of(h: &HeroPart, a: &ActionsPart, trailer: bool) -> Head {
         favorite: a.favorite,
         fav_caption: a.favorite_caption.clone(),
         download: a.download.as_ref().map(|d| d.state),
+        download_share: None,
         proof: if a.proof.visible
             || matches!(a.proof.phase, swiftly_vm::ProofPhase::Waiting)
             || a.proof.rating.is_some()
@@ -3179,10 +3904,38 @@ fn head_of(h: &HeroPart, a: &ActionsPart, trailer: bool) -> Head {
         },
         // Like the Mac (`proof.phase != .settled`): the playback chip's slot is held from frame 1, whatever else is known.
         proof_pending: !a.proof.visible && matches!(a.proof.phase, swiftly_vm::ProofPhase::Waiting),
+        proof_quiet: !a.proof.visible && matches!(a.proof.phase, swiftly_vm::ProofPhase::Settled),
+        more_open: false,
         message: a.message.clone(),
         trailer,
         versions: false,
+        share: None,
     }
+}
+
+/// The top bar of a film / series page. On the desktop it is the plain top veil of every page (`SwiftlyTopVeil`, `HeadBar::backdrop`),
+/// like Catalyst's `DetailHeader`: the native Mac's mood-colour edge (`MoodHeaderEdge`) is not part of the Catalyst app, and at rest
+/// it painted a red band along the top (reference is now Catalyst build 61: at (300,60) 26,14,19, the band made it 38,15,25).
+pub(crate) fn title_top_bar(k: &Kit, h: &Head, _hold_mood: bool, sx: &UiState) -> Node {
+    // A page opened from a sidebar bookmark has no back button (`SidebarTitle`).
+    let back = crate::desk::marked_title().as_deref() != Some(h.id.as_str());
+    top_bar_back(k, &h.title, sx.header, None, h.share.is_some(), back)
+        .driven_by(Rc::new(sx.title_header.clone()))
+}
+
+/// The message of a title page (a failed Merken, a refused plan) as the app's toast over the page.
+pub(crate) fn message_toast(cx: &Cx, h: &Head) -> Node {
+    use swiftly_ui::components::{toast, toast_layer};
+    let message = h.message.as_deref();
+    let message = message.map(|m| toast(cx, m, "message"));
+    toast_layer(message.into_iter().collect())
+}
+
+pub(crate) fn title_ground(page: Node, sx: &UiState) -> Node {
+    fill_frame(page, Alignment::TOP_LEADING).background(
+        Node::rect(color(color::SURFACE_BASE), 0.0).driven_by(Rc::new(sx.title_ground.clone())),
+        Alignment::CENTER,
+    )
 }
 
 fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) -> Node {
@@ -3192,9 +3945,13 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
         lk: look(env),
         art,
         icons,
-        mood: (d.hold_mood, d.mood_fading.then(|| d.mood_fade.clone())),
+        hold_mood: d.hold_mood,
     };
-    let h = &d.head;
+    let head = Head {
+        more_open: sx.more_active(),
+        ..d.head.clone()
+    };
+    let h = &head;
     let lk = &k.lk;
     let bottom_pad = match lk.form {
         Form::Touch => 32.0 + env.safe.bottom,
@@ -3206,7 +3963,7 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
             let mut kids = vec![hero(&k, h, vec![]), body_touch(&k, h, sx.overview_open)];
             if d.bottom.ready && !d.hold_bottom {
                 kids.push(
-                    bottom(&k, &d.bottom, 0.0)
+                    bottom(&k, &d.bottom, &d.missing, 0.0)
                         .padding(ins(touch::RAILS_SPACING - touch::BLOCK_GAP, 0.0, 0.0, 0.0))
                         .driven_by(std::rc::Rc::new(d.bottom_fade.clone())),
                 );
@@ -3226,8 +3983,7 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
             } else {
                 let total = since + swiftly_images::mood::RUN_OUT as f32;
                 stack.background(
-                    mood_strips(&tones, since, (0.0, total), 0.0, env.size.w, |_| 1.0)
-                        .driven_by(std::rc::Rc::new(d.mood_fade.clone())),
+                    mood_strips(&tones, since, (0.0, total), 0.0, env.size.w, |_| 1.0),
                     Alignment::TOP_LEADING,
                 )
             }
@@ -3237,10 +3993,10 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
             let mut kids = vec![top];
             // The cast and viewers rows stand in frame 1 (the seed's rows, or placeholders of their final height) and the
             // real rows replace them in place; only the rails that arrive after the page fade in.
-            let mut rows = bottom_head(&k, &d.bottom);
+            let mut rows = bottom_head(&k, &d.bottom, sx.watcher.as_deref());
             if d.bottom.ready && !d.hold_bottom {
                 rows.extend(
-                    bottom_rest(&k, &d.bottom)
+                    bottom_rest(&k, &d.bottom, &d.missing)
                         .into_iter()
                         .map(|n| n.driven_by(std::rc::Rc::new(d.bottom_fade.clone()))),
                 );
@@ -3263,8 +4019,7 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
             } else {
                 let total = HERO_DESKTOP + swiftly_images::mood::RUN_OUT as f32;
                 stack.background(
-                    mood_strips(&tones, HERO_DESKTOP, (0.0, total), 0.0, env.size.w, |_| 1.0)
-                        .driven_by(std::rc::Rc::new(d.mood_fade.clone())),
+                    mood_strips_fine(&tones, HERO_DESKTOP, (0.0, total), 0.0, env.size.w, |_| 1.0),
                     Alignment::TOP_LEADING,
                 )
             }
@@ -3272,7 +4027,7 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
         Form::Tv => {
             let mut kids = vec![hero(&k, h, hero_buttons(&k, h, false))];
             if d.bottom.ready {
-                kids.push(bottom(&k, &d.bottom, 0.0));
+                kids.push(bottom(&k, &d.bottom, &d.missing, 0.0));
             }
             wide(
                 Node::vstack(Align::Start, Some(0.0), kids),
@@ -3282,8 +4037,9 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
     };
     let content = content.padding(ins(0.0, 0.0, bottom_pad, 0.0));
     let scroll = Node::scroll(Axis::Vertical, None, content).key("detail-scroll");
-    let mut page = fill_frame(scroll, Alignment::TOP_LEADING);
-    page = page.overlay(top_bar(&k, &h.title, sx.header), Alignment::TOP);
+    let mut page =
+        fill_frame(scroll, Alignment::TOP_LEADING).driven_by(Rc::new(sx.title_content.clone()));
+    page = page.overlay(title_top_bar(&k, h, d.hold_mood, sx), Alignment::TOP);
     if let (Some(failure), Form::Desktop) = (d.hero.failure, lk.form) {
         // The fresh title never came (`page.trouble`): the whole page says so, with a way to ask again.
         let (title, text) = failure.copy(&crate::desk::card().server_name());
@@ -3313,47 +4069,44 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
                 Node::rect(color(color::SURFACE_RAISED), 12.0),
                 Alignment::CENTER,
             )
-            .key("message")
-            .on_tap(Action::from("dismiss"));
+            .key("message");
         page = page.overlay(
             strip.padding(ins(env.safe.top + 56.0, 16.0, 0.0, 16.0)),
             Alignment::TOP,
         );
     }
-    if let Some(menu) = sx.menu.overlay(cx, env) {
-        page = page.overlay(menu, Alignment::TOP_LEADING);
+    if lk.form == Form::Desktop {
+        page = page.overlay(message_toast(cx, h), Alignment::TOP);
     }
-    match sx.sheet {
+    page = crate::desk::over(
+        page,
+        crate::desk::menu_over(&sx.menu, cx, env),
+        Alignment::TOP_LEADING,
+    );
+    let sheet = match sx.sheet {
         1 => {
             let rows: Vec<(String, bool)> = d.menu.iter().map(|s| (s.clone(), false)).collect();
-            page = page.overlay(sheet(&k, &h.title, &rows, "menu"), Alignment::CENTER);
+            Some(sheet(&k, &h.title, &rows, "menu"))
         }
         3 => {
             let rows: Vec<(String, bool)> =
                 d.tile_rows.iter().map(|s| (s.clone(), false)).collect();
-            page = page.overlay(sheet(&k, &d.tile_title, &rows, "tmenu"), Alignment::CENTER);
+            Some(sheet(&k, &d.tile_title, &rows, "tmenu"))
         }
         4 => {
             let rows: Vec<(String, bool)> = d.devices.iter().map(|s| (s.clone(), false)).collect();
-            page = page.overlay(
-                sheet(
-                    &k,
-                    swiftly_l10n::tr("Abspielen auf \u{2026}"),
-                    &rows,
-                    "tdev",
-                ),
-                Alignment::CENTER,
-            );
+            Some(sheet(
+                &k,
+                swiftly_l10n::tr("Abspielen auf \u{2026}"),
+                &rows,
+                "tdev",
+            ))
         }
-        5 => {
-            page = page.overlay(
-                crate::load_panel::load_sheet(cx, icons, env, &d.load),
-                Alignment::CENTER,
-            )
-        }
-        _ => {}
-    }
-    ground(page)
+        5 => Some(crate::load_panel::load_sheet(cx, icons, env, &d.load)),
+        _ => None,
+    };
+    page = crate::desk::over(page, sheet, Alignment::CENTER);
+    title_ground(page, sx)
 }
 
 /// The popover key of a focus-engine key.
@@ -3375,6 +4128,12 @@ const RESOLVE_WAIT_MS: f64 = 8000.0;
 const FAILED_VERSIONS: &str =
     "Die Fassungen konnten nicht geladen werden. Probier es gleich nochmal.";
 
+pub(crate) struct CollectionTap {
+    pub id: String,
+    pub name: String,
+    pub art: Option<&'static str>,
+}
+
 /// The Detail screen: a UI over a `DetailVm`, pushed from a poster of a list.
 pub struct DetailScreen {
     host: Pushed<Data>,
@@ -3382,13 +4141,12 @@ pub struct DetailScreen {
     first_ready: Option<(bool, bool)>,
     /// The push has settled once: later data is never held again (the pop must not pull rails out).
     settled_once: bool,
-    /// When the tone became visible after the first build, and whether it still fades.
-    mood: MoodFade,
-    mood_busy: bool,
+    /// The rails still fade in.
+    rails_busy: bool,
     bottom_since: Option<f64>,
     alphas: (f32, f32),
-    /// The tone's and the rails' fade, read at draw time (`Data::mood_fade`, `Data::bottom_fade`).
-    fades: (swiftly_ui::Fade, swiftly_ui::Fade),
+    /// The rails' fade, read at draw time (`Data::bottom_fade`).
+    bottom_fade: swiftly_ui::Fade,
     art: Rc<Art>,
     vm: DetailVm<AppTransport>,
     menu: Vec<MenuEntry>,
@@ -3403,8 +4161,15 @@ pub struct DetailScreen {
     /// "Laden" asked for in the live app (once): the button the add sheet grows out of.
     download_req: Option<Option<swiftly_layout::Rect>>,
     person_req: Option<crate::pages_screen::PersonTap>,
+    collection_req: Option<CollectionTap>,
     /// The similar or collection tile that was tapped (the Mac's `navigator.openIt(.title)`), once.
     tile_req: Option<Tile>,
+    /// Seerr's part of the similar films, once the TMDB id is known (asked once, also without a connection).
+    seerr: Option<crate::seerr_desk::SimilarFeed>,
+    /// Which title Seerr was asked about, and with which connection.
+    seerr_asked: crate::seerr_desk::Asked,
+    /// The similar film only Seerr knows that was tapped, once.
+    seerr_req: Option<swiftly_seerr::models::SeerrHit>,
     /// When the message strip appeared (ms); it withdraws itself after 3 s (`HintStrip`).
     message_since: Option<f64>,
     /// Trailer links the core wants opened in the browser (`DetailEffect::OpenWeb`), taken by the app.
@@ -3416,10 +4181,17 @@ pub struct DetailScreen {
     notice: Option<(String, f64)>,
     /// The options last sent to the core, to send them again when a setting or the account's right changes.
     sent_options: Option<swiftly_vm::DetailOptions>,
-    /// View models of tile-menu writes (watched, watchlist) kept until the request has gone out.
-    writers: Vec<DetailVm<AppTransport>>,
+    /// Whether the core was told that the title's file is on the device, and when that was last looked up (ms).
+    sent_downloaded: Option<bool>,
+    /// The download list and the title the "Laden" field was last read for.
+    field_seen: Option<(u64, String)>,
+    /// The state and share of this title's copy on the device, as the field shows them.
+    field: (DownloadState, Option<f32>),
+    looked_downloaded: f64,
     /// The list changes already reloaded for (`desk::list_changes`, the Mac's `pagesRefresh`).
     seen_changes: u64,
+    /// Asks a silent server again (F-433).
+    wait: crate::library_screen::TitleWait,
 }
 
 impl DetailScreen {
@@ -3433,8 +4205,7 @@ impl DetailScreen {
         Self::with_root(env, cx, scenario, false, None)
     }
 
-    /// A detail screen for the app: the root page is transparent, so the page below shows through while the title page
-    /// slides in over it.
+    /// A detail screen for the app. Its transparent root shows the previous page through the transition.
     pub fn overlay(env: Env, cx: Cx, scenario: Scenario) -> DetailScreen {
         Self::with_root(env, cx, scenario, true, None)
     }
@@ -3466,16 +4237,16 @@ impl DetailScreen {
         let art3 = Rc::clone(&art);
         let host = Pushed::new(env, cx, data, art, bare, move |d, sx, env, cx| {
             page(d, sx, env, cx, &art2, &icons)
-        });
+        })
+        .for_title(bare);
         let mut s = DetailScreen {
             host,
             first_ready: None,
             settled_once: false,
-            mood: MoodFade::default(),
-            mood_busy: false,
+            rails_busy: false,
             bottom_since: None,
             alphas: (1.0, 1.0),
-            fades: (swiftly_ui::Fade::default(), swiftly_ui::Fade::default()),
+            bottom_fade: swiftly_ui::Fade::default(),
             art: art3,
             menu: vm.more_menu(),
             vm,
@@ -3487,14 +4258,22 @@ impl DetailScreen {
             play_req: None,
             download_req: None,
             person_req: None,
+            collection_req: None,
             tile_req: None,
+            seerr: None,
+            seerr_asked: crate::seerr_desk::Asked::default(),
+            seerr_req: None,
             message_since: None,
             web_req: Vec::new(),
             resolving: None,
             notice: None,
             sent_options: crate::live::current().map(|w| title_data::live_detail_options(&w)),
-            writers: Vec::new(),
+            sent_downloaded: None,
+            field_seen: None,
+            field: (DownloadState::Nothing, None),
+            looked_downloaded: 0.0,
             seen_changes: crate::desk::list_changes(),
+            wait: crate::library_screen::TitleWait::new(crate::net::server_returns()),
         };
         s.refresh();
         s
@@ -3504,6 +4283,7 @@ impl DetailScreen {
         let (hero, actions, bottom) = (vm.hero(), vm.actions(), vm.bottom());
         let mut head = head_of(&hero, &actions, true);
         head.versions = vm.versions().len() >= 2;
+        head.share = vm.item_json().as_deref().and_then(share_link);
         head.overview_wait = hero.overview.is_none() && hero.failure.is_none() && !bottom.ready;
         let loading = !bottom.ready && !actions.play.ready.is_ready();
         Data {
@@ -3516,19 +4296,26 @@ impl DetailScreen {
             hero,
             actions,
             bottom,
+            missing: Arc::default(),
             head,
             loading,
             hold_bottom: false,
             hold_mood: false,
-            mood_fading: false,
-            mood_fade: swiftly_ui::Fade::default(),
+            tones: false,
             bottom_fade: swiftly_ui::Fade::default(),
         }
     }
 
     fn refresh(&mut self) {
+        self.update_data();
+        self.host.sync();
+    }
+
+    /// Reads the view model into the page's data; the next sync builds the page from it (in a frame `frame_list` does, once).
+    fn update_data(&mut self) {
         self.menu = self.vm.more_menu();
         let mut d = Self::data(&self.vm);
+        d.head.download_share = self.field.1;
         let tile = self.tile_id.as_ref().and_then(|id| self.rail_tile(id));
         let mcx = crate::tile_menu::context_for(tile.as_ref());
         let form = Form::of(self.host.ui().env().idiom);
@@ -3542,6 +4329,9 @@ impl DetailScreen {
             .map(|r| r.label)
             .collect();
         d.load = self.load.clone();
+        if let Some(feed) = &self.seerr {
+            d.missing = feed.cards();
+        }
         if let Some((m, _)) = &self.notice {
             d.head.message = Some(m.clone());
         }
@@ -3553,17 +4343,10 @@ impl DetailScreen {
         let tones = !self.art.tones_for_head(&d.head).is_empty();
         let first = *self.first_ready.get_or_insert((d.bottom.ready, tones));
         d.hold_bottom = travelling && !first.0;
-        let reduce = self.host.ui().env().reduce_motion;
-        let (hold, alpha) = self
-            .mood
-            .step(tones, first.1, travelling, self.host.now, reduce);
-        d.hold_mood = hold;
-        d.mood_fading = alpha < 1.0;
-        // The fades move at draw time: the screen sets their values, the page is not built again for a step of them.
-        d.mood_fade = self.fades.0.clone();
-        d.bottom_fade = self.fades.1.clone();
-        self.fades.0.set(alpha);
-        self.mood_busy = self.mood.is_busy();
+        d.hold_mood = holds_tone(first.1, travelling);
+        d.tones = tones;
+        // The fade moves at draw time: the screen sets its value, the page is not built again for a step of it.
+        d.bottom_fade = self.bottom_fade.clone();
         let mut bottom_alpha = 1.0;
         if d.bottom.ready && !d.hold_bottom && !first.0 {
             let now = self.host.now;
@@ -3576,12 +4359,11 @@ impl DetailScreen {
             } else {
                 (p.clamp(0.0, 1.0) * 64.0).round() / 64.0
             };
-            self.mood_busy |= bottom_alpha < 1.0;
         }
-        self.fades.1.set(bottom_alpha);
-        self.alphas = (alpha, bottom_alpha);
+        self.rails_busy = bottom_alpha < 1.0;
+        self.bottom_fade.set(bottom_alpha);
+        self.alphas = (if d.hold_mood { 0.0 } else { 1.0 }, bottom_alpha);
         self.host.set_data(d);
-        self.host.sync();
     }
 
     /// Opacity of the tone behind the page and of the rails in the last frame (tests; 1 at rest).
@@ -3662,7 +4444,7 @@ impl DetailScreen {
         if versions.len() < 2 || self.host.sx.menu.is_open() || self.host.sx.sheet != 0 {
             return false;
         }
-        self.host.sx.menu.open(
+        self.host.sx.menu_for(false).open(
             version_entries(&versions),
             anchor,
             VERSION_MENU_WIDTH,
@@ -3677,16 +4459,101 @@ impl DetailScreen {
         true
     }
 
+    /// Puts the state of the copy on the device into the "Laden" field.
+    fn show_field(&mut self, field: (DownloadState, Option<f32>)) {
+        if self.field.0 != field.0 {
+            self.vm.send(DetailIntent::DownloadState(field.0));
+        }
+        self.field = field;
+    }
+
+    /// A press on the "Laden" field of a title that has a copy here or on its way (`ringTap`). `false`: it has none, so
+    /// the add sheet opens.
+    fn steer_copy(&self) -> bool {
+        let Some(w) = crate::live::current() else {
+            return false;
+        };
+        let id = self.vm.hero().id.clone();
+        let Some(item) = crate::live_downloads::entry(&w.core, &w.account, &id) else {
+            return false;
+        };
+        if let Some(intent) = crate::live_downloads::ring_press(item.state.into(), &id) {
+            let _ = crate::live_downloads::shared(&w.core, &w.account).send(intent);
+        }
+        true
+    }
+
+    /// Whether someone looks at the page: a page that lies under another one, under the player or in a window behind others asks nothing.
+    pub(crate) fn set_front(&mut self, front: bool) {
+        self.wait.set_front(front);
+    }
+
+    /// How often the page asked a silent server by itself.
+    pub fn auto_retries(&self) -> u32 {
+        self.wait.tries()
+    }
+
+    /// Asks a silent server for the whole page again (F-433), never one that refused.
+    fn ask_again(&mut self, now: f64) {
+        let answer = self.answer();
+        if self.wait.due(crate::net::server_returns(), answer, now) {
+            self.vm.send(DetailIntent::Load);
+        }
+    }
+
+    /// What the server said to this page, for [`Self::ask_again`]: the core speaks for all its parts at once and never
+    /// calls a refusal silence.
+    fn answer(&self) -> crate::library_screen::Answer {
+        use crate::library_screen::Answer;
+        let part = self.vm.bottom();
+        if part.waits_for_server {
+            Answer::Offline
+        } else if !part.ready {
+            Answer::Pending
+        } else {
+            Answer::Settled
+        }
+    }
+
     /// What the core tells the host to do (the Mac's `DetailView.drain`): play, open a trailer page, open the add
     /// sheet, hand the title to another device, and the two "something changed on the server" notes.
     fn pump_effects(&mut self, now: f64) {
         use swiftly_vm::{DetailEffect as E, MenuKind};
         self.pump_resolve(now);
         if let Some(w) = crate::live::current() {
+            if self.vm.hero().kind.as_deref() == Some("Movie")
+                && let Some(tmdb) = self.vm.tmdb_id()
+            {
+                crate::seerr_desk::SimilarFeed::follow(
+                    &mut self.seerr,
+                    &mut self.seerr_asked,
+                    &w.core,
+                    tmdb,
+                    || w.core.seerr_stored(),
+                );
+            }
             let options = title_data::live_detail_options(&w);
             if self.sent_options.as_ref() != Some(&options) {
                 self.sent_options = Some(options.clone());
                 self.vm.send(DetailIntent::Options(Box::new(options)));
+            }
+            // The file on the device decides what Play does (`setDownloaded`): it starts without the server's versions.
+            if self.sent_downloaded.is_none() || (now - self.looked_downloaded).abs() > 1000.0 {
+                self.looked_downloaded = now;
+                let on = w.plays_file(&self.vm.hero().id);
+                if self.sent_downloaded.unwrap_or(false) != on {
+                    self.vm.send(DetailIntent::Downloaded { on });
+                }
+                self.sent_downloaded = Some(on);
+            }
+            // The "Laden" field shows this title's copy on the device (`downloadEntries`): the ring while it loads, the
+            // accent once it is there.
+            let list = crate::live_downloads::device_version(&w.account.key());
+            let id = self.vm.hero().id.clone();
+            if !matches!(&self.field_seen, Some((v, i)) if *v == list && *i == id) {
+                let entry = crate::live_downloads::entry(&w.core, &w.account, &id);
+                self.show_field(field_state(entry.as_ref()));
+                self.field_seen = Some((list, id));
             }
             // After the player, a state change or a watchlist change the page loads the title again, so the resume
             // point, the watched mark and "Weiter mit ..." are current (`model.pagesRefresh` -> `refresh()`).
@@ -3709,11 +4576,20 @@ impl DetailScreen {
                 }
                 E::OpenWeb(url) => self.web_req.push(url.to_string()),
                 E::OpenDownload | E::Menu(MenuKind::Download) => {
-                    let at = self
-                        .host
-                        .ui()
-                        .frame_of("more")
-                        .map(|f| swiftly_layout::Rect::new(f[0], f[1], f[2], f[3]));
+                    // The Mac's menu sheet opens at the click that chose "Laden" (`MenuAtPointer`: the card's top left 18 under
+                    // the spot). The spot is taken from the field that was pressed, not from the pointer: by the time the
+                    // effect is drained the pointer may have moved on, and
+                    // the card then flew to wherever it was (reference is now Catalyst build 61: `catalyst-film-laden.png`,
+                    // the card 11 pt right of the field's left edge and 12 pt under its top).
+                    let field = self.host.ui().frame_of("download").map(|f| (f[0], f[1]));
+                    let at = field.map(|(fx, fy)| {
+                        swiftly_layout::Rect::new(
+                            fx + LOAD_CARD_DX,
+                            fy + LOAD_CARD_DY - 18.0,
+                            0.0,
+                            0.0,
+                        )
+                    });
                     self.download_req = Some(at);
                 }
                 E::Menu(MenuKind::PlayOn { id, .. }) => {
@@ -3805,27 +4681,49 @@ impl DetailScreen {
         self.person_req.take()
     }
 
+    /// The collection header activated from the film detail, once.
+    pub(crate) fn take_collection(&mut self) -> Option<CollectionTap> {
+        self.collection_req.take()
+    }
+
     /// The similar or collection tile that was tapped, once: the title page of that tile opens next.
     pub fn take_tile(&mut self) -> Option<Tile> {
         self.tile_req.take()
     }
 
-    /// The "Laden" request of the last press, once: the rect of the More button the add sheet grows out of (`None`
+    /// The similar film only Seerr knows that was tapped, once: its Seerr page opens next.
+    pub fn take_seerr(&mut self) -> Option<swiftly_seerr::models::SeerrHit> {
+        self.seerr_req.take()
+    }
+
+    /// The "Laden" request of the last press, once: the rect of the field the add sheet grows out of (`None`
     /// when the page has not been laid out). The host builds a `LoadRequest::Add` from the live title.
     pub fn take_download(&mut self) -> Option<Option<swiftly_layout::Rect>> {
         self.download_req.take()
     }
 
     fn drain(&mut self, now: f64) {
+        self.handle_events(now);
+        self.refresh();
+    }
+
+    fn handle_events(&mut self, now: f64) {
         for a in self.host.drain(now) {
             let is = |s: &str| a == Action::from(s);
             let pressed = self
-                .rail_ids()
+                .rail_tiles()
                 .into_iter()
-                .find(|id| is(&format!("tilemenu:{id}")));
+                .find(|t| is(&format!("tilemenu:{}", t.row_key)))
+                .map(|t| t.id);
             let desktop = self.host.ui().env().idiom == swiftly_ui::Idiom::Desktop;
             if a == popover::DISMISS {
                 self.host.sx.menu.close();
+            } else if is("share") {
+                // The desktop has no share sheet: the link of the title goes to the clipboard and the hint strip says so.
+                if let Some(link) = self.vm.item_json().as_deref().and_then(share_link) {
+                    let _ = crate::signin_flows::copy_text(&link);
+                    crate::desk::post_hint(swiftly_l10n::tr("Kopiert").to_string());
+                }
             } else if desktop && is("more") {
                 self.open_more_menu();
             } else if is(PLAY_MENU) {
@@ -3845,29 +4743,26 @@ impl DetailScreen {
                 let action = self.vm.play(Some(&id));
                 self.log.push(format!("start version {id}"));
                 self.launch(action, None, now);
-            } else if desktop && let Some(id) = pressed.clone() {
-                // Right click on a rail tile: the menu at the pointer, same entries as the sheet.
-                self.tile_id = Some(id);
-                let tile = self.tile_id.as_ref().and_then(|id| self.rail_tile(id));
-                let mcx = crate::tile_menu::context_for(tile.as_ref());
-                let form = Form::of(self.host.ui().env().idiom);
-                let items = crate::tile_menu::pop_items(form, &mcx, tile.as_ref());
-                if !items.is_empty() {
-                    let p = self.host.pointer;
-                    self.host.sx.menu.open(
-                        items,
-                        Anchor::Pointer(swiftly_layout::Point::new(p.0, p.1)),
-                        swiftly_ui::feel::DROPDOWN_WIDTH,
-                        false,
-                    );
-                }
+            } else if desktop
+                && let Some(collection) = self
+                    .vm
+                    .bottom()
+                    .collections
+                    .iter()
+                    .find(|c| !c.id.is_empty() && is(&format!("open-collection:{}", c.id)))
+            {
+                self.collection_req = Some(CollectionTap {
+                    id: collection.id.clone(),
+                    name: collection.title.clone(),
+                    art: swiftly_library::LibraryGenre::art_to_type(self.vm.hero().kind.as_deref()),
+                });
             } else if let Some(id) = self
                 .vm
                 .bottom()
                 .extras
                 .iter()
+                .find(|t| is(&format!("tile:{}", t.row_key)))
                 .map(|t| t.id.clone())
-                .find(|id| is(&format!("tile:{id}")))
             {
                 // Mac: an extra plays from the start instead of opening a page (`DV:157,282`).
                 self.play_req = Some(crate::live_play::PlayRequest {
@@ -3877,14 +4772,20 @@ impl DetailScreen {
                 });
                 self.log.push(format!("play extra {id}"));
             } else if let Some(tile) = self
-                .rail_ids()
+                .rail_tiles()
                 .into_iter()
-                .find(|id| is(&format!("tile:{id}")))
-                .and_then(|id| self.rail_tile(&id))
+                .find(|t| is(&format!("tile:{}", t.row_key)))
             {
                 // Mac `TitleRail` / `CollectionRail`: a tile opens that title's page (`navigator.openIt(.title)`).
                 self.log.push(format!("open {}", tile.id));
                 self.tile_req = Some(tile);
+            } else if let Some(card) = self.seerr.as_ref().and_then(|feed| {
+                let cards = feed.cards();
+                (0..cards.len())
+                    .find(|n| is(&format!("missing:{n}")))
+                    .map(|n| cards[n].clone())
+            }) {
+                self.seerr_req = Some(crate::pages_screen::seerr_views::hit_of(&card));
             } else if is("play") {
                 let action = self.vm.play(None);
                 self.launch(action, None, now);
@@ -3893,7 +4794,7 @@ impl DetailScreen {
                 .bottom()
                 .cast
                 .iter()
-                .find(|c| is(&format!("person:{}", c.id)))
+                .find(|c| is(&format!("person:{}", c.id)) || is(&format!("person:{}", c.row_key)))
                 .cloned()
             {
                 // Mac `navigator.openIt(.person(person, origin:))`: the page of the person opens over this one.
@@ -3906,10 +4807,10 @@ impl DetailScreen {
                     tmdb: None,
                 });
             } else if is("favorite") {
-                self.vm.send(DetailIntent::SetWatchlist {
-                    on: !self.vm.actions().favorite,
-                });
-                crate::desk::note_list_change();
+                if let Some(on) = watchlist_press(self.vm.actions().watchlist) {
+                    self.vm.send(DetailIntent::SetWatchlist { on });
+                    crate::desk::note_list_change();
+                }
             } else if is("watched") {
                 self.vm.send(DetailIntent::SetWatched {
                     on: !self.vm.actions().watched,
@@ -3917,7 +4818,10 @@ impl DetailScreen {
                 crate::desk::note_list_change();
             } else if is("download") && crate::live::current().is_some() {
                 // The live app: the view model answers with `OpenDownload`, the host opens the add sheet (as on the Mac).
-                self.vm.send(DetailIntent::DownloadPressed);
+                // The field itself steers a copy that is already there.
+                if !self.steer_copy() {
+                    self.vm.send(DetailIntent::DownloadPressed);
+                }
             } else if is("download") {
                 // Touch: the "Laden" field opens the download sheet (`LoadSheet`) before anything is fetched.
                 self.load = crate::load_panel::LoadSpec::demo(&self.vm.hero().title);
@@ -3938,16 +4842,16 @@ impl DetailScreen {
                 self.tile_id = Some(id);
                 self.host.sx.sheet = 3;
             } else if is("trailer") {
+                self.host.sx.menu.close();
                 self.vm.send(DetailIntent::Trailer);
             } else if is("more") {
                 self.host.sx.sheet = 1;
+            } else if self.host.sx.watcher_tap(&self.vm.bottom().watchers, &a) {
+                // Their words stand under the row now, or are gone.
             } else if is("overview") {
                 self.host.sx.overview_open = !self.host.sx.overview_open;
             } else if is("close-sheet") {
                 self.host.sx.sheet = 0;
-            } else if is("dismiss") {
-                self.message_since = None;
-                self.vm.send(DetailIntent::DismissMessage);
             } else if is("retry-similar") || is("retry") {
                 self.vm.send(DetailIntent::RetrySimilar);
                 self.vm.send(DetailIntent::Load);
@@ -3965,28 +4869,23 @@ impl DetailScreen {
                 self.log.push(format!("tap {}", a.0));
             }
         }
-        self.refresh();
     }
 
-    fn rail_ids(&self) -> Vec<String> {
+    /// Every tile of the rails. A tap names the tile's `row_key` (a title that stands twice in a rail is `id#2`), never
+    /// its id alone.
+    fn rail_tiles(&self) -> Vec<Tile> {
         let b = self.vm.bottom();
         b.similar
             .iter()
             .chain(b.extras.iter())
             .chain(b.collections.iter().flat_map(|c| c.tiles.iter()))
-            .map(|t| t.id.clone())
+            .cloned()
             .collect()
     }
 
     /// The tile of a rail by id.
     fn rail_tile(&self, id: &str) -> Option<Tile> {
-        let b = self.vm.bottom();
-        b.similar
-            .iter()
-            .chain(b.extras.iter())
-            .chain(b.collections.iter().flat_map(|c| c.tiles.iter()))
-            .find(|t| t.id == id)
-            .cloned()
+        self.rail_tiles().into_iter().find(|t| t.id == id)
     }
 
     /// What the create panel says the group will watch when `id` (the page's title or a tile on it) is chosen.
@@ -4037,7 +4936,7 @@ impl DetailScreen {
                     .push(swiftly_vm::TileRequest::Together { id: id.clone() }),
                 other => {
                     let Some(t) = tile.clone() else { continue };
-                    match crate::tile_menu::run(&other, &t, &mcx, &mut self.writers) {
+                    match crate::tile_menu::run(&other, &t, &mcx) {
                         crate::tile_menu::Outcome::Play(req) => {
                             self.log.push(format!("play {}", t.id));
                             self.play_req = Some(req);
@@ -4096,6 +4995,8 @@ impl DetailScreen {
 
     /// A finger goes down.
     pub fn touch_down(&mut self, x: f32, y: f32, now: f64) {
+        // A box opens where the finger was, not where a mouse last moved.
+        self.host.pointer = (x, y);
         self.host.ui().touch_down(x, y, now);
         self.drain(now);
     }
@@ -4122,10 +5023,8 @@ impl DetailScreen {
     #[must_use]
     pub fn with_images(mut self, hub: Rc<crate::hub::ImageHub>) -> Self {
         self.host.hub.attach(hub);
-        // What was "there at the first build" is what the real pictures say, not the demo art the constructor saw
-        // (its tone would stand at once and the live tone would pop in instead of fading).
+        // What was "there at the first build" is what the real pictures say, not the demo art the constructor saw.
         self.first_ready = None;
-        self.mood = MoodFade::default();
         self
     }
 
@@ -4137,10 +5036,10 @@ impl DetailScreen {
     /// One frame at `now` ms: the vm's newest parts, then the UI and the push animation.
     pub fn frame(&mut self, now: f64) -> (DrawList, bool) {
         self.host.now = now;
-        self.refresh();
-        if self.vm.actions().message.is_some() {
+        self.update_data();
+        if let Some(text) = &self.vm.actions().message {
             let since = *self.message_since.get_or_insert(now);
-            if now - since >= 3000.0 {
+            if now - since >= swiftly_ui::components::toast_ms(text) {
                 self.message_since = None;
                 self.vm.send(DetailIntent::DismissMessage);
             }
@@ -4148,8 +5047,15 @@ impl DetailScreen {
             self.message_since = None;
         }
         let mut r = self.host.frame_list(now);
-        r.1 |= self.mood_busy;
-        self.drain(now);
+        r.1 |= self.rails_busy || self.seerr.as_ref().is_some_and(|f| f.fills());
+        self.handle_events(now);
+        // Only when something came: a build after the frame was drawn is not seen, and the first frame of a page paid for the
+        // whole page a second time.
+        // The frame in which the page came to rest also counts: what waited for that (`settled_once`) starts from this moment.
+        if self.host.had_events || (self.host.covers() && !self.settled_once) {
+            self.refresh();
+        }
+        self.ask_again(now);
         self.pump_effects(now);
         r
     }
@@ -4167,6 +5073,8 @@ impl DetailScreen {
 
     /// The pointer moved to `(x, y)` (hover, tooltips, cursor).
     pub fn pointer_move(&mut self, x: f32, y: f32, now: f64) {
+        // The last spot of the pointer: a menu choice opens its sheet there (`MenuAtPointer`).
+        self.host.pointer = (x, y);
         self.host.ui().pointer_move(x, y, now);
     }
 
@@ -4207,60 +5115,39 @@ impl DetailScreen {
         self.host.sx.menu.is_open()
     }
 
-    /// Opens the More panel under its button (Mac): entries of the view model plus "Laden".
+    /// Opens the More box at the click (`SwiftlySheet(title:actions:)` in `MenuAtPointer`) under the film's title.
     fn open_more_menu(&mut self) {
-        let rect = self
-            .host
-            .ui()
-            .frame_of("more")
-            .map_or(swiftly_layout::Rect::new(0.0, 0.0, 48.0, 56.0), |f| {
-                swiftly_layout::Rect::new(f[0], f[1], f[2], f[3])
-            });
-        self.open_more_menu_at(Anchor::Button(rect));
+        let items = crate::tile_menu::more_rows(&self.menu);
+        let title = self.vm.hero().title.clone();
+        let (x, y) = self.host.pointer;
+        self.host
+            .sx
+            .menu_for(true)
+            .open_boxed(items, title, swiftly_layout::Point::new(x, y));
     }
 
-    fn open_more_menu_at(&mut self, anchor: Anchor) {
-        let mut items: Vec<PopEntry> = self
-            .menu
-            .iter()
-            .enumerate()
-            .map(|(i, e)| {
-                PopEntry::Item(
-                    MenuItem::new(Action::from(format!("menu:{i}").as_str()), e.text.clone())
-                        .icon(crate::tile_menu::more_icon(&e.kind)),
-                )
-            })
-            .collect();
-        if self.vm.actions().download.is_some() {
-            items.push(PopEntry::Item(
-                MenuItem::new(Action::from("download"), swiftly_l10n::tr("Laden"))
-                    .icon("arrow-circle-down"),
-            ));
-        }
-        // Seerr's entry (the core's title menu rule, told to the suite as `desk::report_offered`).
-        if crate::desk::report_offered() {
-            items.push(PopEntry::Item(
-                MenuItem::new(Action::from("report"), swiftly_l10n::t("Problem melden"))
-                    .icon("warning"),
-            ));
-        }
-        if crate::desk::delete_offered() {
-            items.push(PopEntry::Item(
-                MenuItem::new(
-                    Action::from("delete"),
-                    swiftly_l10n::t("Vom Server löschen"),
-                )
-                .icon("trash")
-                .destructive(),
-            ));
-        }
-        // The Mac panel is 260 wide, right aligned under the button.
-        self.host.sx.menu.open(items, anchor, 260.0, false);
+    /// Whether the page still slides in or out. Not [`Self::wants_frame`]: that also waits for every picture that loads
+    /// anywhere in the window, and a page that has left would stay in front, unseen, and take the clicks.
+    pub fn slides(&self) -> bool {
+        self.host.slides()
     }
 
     /// An animation or a glide needs another frame.
     pub fn wants_frame(&self) -> bool {
-        self.host.wants_frame() || self.mood_busy
+        // The ring of a running download moves on; a page that has left does not wait for it.
+        let loads = self.host.covers()
+            && matches!(
+                self.field.0,
+                DownloadState::Queued | DownloadState::Loading(_)
+            );
+        // A press on Play that waits for the second read, or a title the app has not taken yet: the next frame goes on.
+        let asked =
+            self.resolving.is_some() || self.play_req.is_some() && crate::live::current().is_some();
+        self.host.wants_frame()
+            || asked
+            || self.rails_busy
+            || loads
+            || self.seerr.as_ref().is_some_and(|f| f.fills())
     }
 
     /// A new window size or scale.
@@ -4291,10 +5178,10 @@ impl DetailScreen {
     /// Opens the More panel (tests).
     /// Opens the tile menu of the first tile on the rails (tests); false when no rail has a tile.
     pub fn open_tile_menu(&mut self) -> bool {
-        let Some(id) = self.rail_ids().into_iter().next() else {
+        let Some(tile) = self.rail_tiles().into_iter().next() else {
             return false;
         };
-        self.tile_id = Some(id);
+        self.tile_id = Some(tile.id);
         self.open_sheet(3);
         true
     }
@@ -4318,47 +5205,6 @@ impl DetailScreen {
 }
 
 #[cfg(test)]
-mod backdrop_edge_tests {
-    use super::*;
-    use swiftly_render::Atlas;
-
-    /// The cover of a page backdrop is the page's own colour, fully opaque, on the left edge and on the foot, and clear
-    /// where the picture shows: with a tinted page ground a cover in the wrong colour left a box with hard edges.
-    #[test]
-    fn the_cover_ends_in_the_page_colour_on_the_left_and_at_the_foot() {
-        let cx = Cx::deterministic().with_image_page(512);
-        let ground = Color::new(0.40, 0.10, 0.20, 1.0);
-        let id = backdrop_cover(&cx, "edge".into(), &|_, _| ground, 1000.0, 620.0, 421.0)
-            .expect("room on the page");
-        let images = cx.images.borrow();
-        let (pw, ph) = images.page.size();
-        let (x0, y0) = (
-            (id.uv[0] * pw as f32).round() as usize,
-            (id.uv[1] * ph as f32).round() as usize,
-        );
-        let at = |col: usize, row: usize| {
-            let i = ((y0 + row) * pw as usize + x0 + col) * 4;
-            let p = &images.page.pixels()[i..i + 4];
-            (p[0], p[1], p[2], p[3])
-        };
-        let rows = (421.0_f32 / 4.0).ceil() as usize;
-        let want = (102, 26, 51);
-        for row in [0, rows / 2, rows - 1] {
-            let (r, g, b, a) = at(0, row);
-            assert_eq!((r, g, b), want, "left edge, row {row}");
-            assert_eq!(a, 255, "the left edge at row {row} is not fully covered");
-        }
-        for col in [0, 48, 95] {
-            let (r, g, b, a) = at(col, rows - 1);
-            assert_eq!((r, g, b), want, "foot, column {col}");
-            assert_eq!(a, 255, "the foot at column {col} is not fully covered");
-        }
-        // The picture shows at the right and in the upper half.
-        assert!(at(95, 0).3 < 5, "the top right is covered: {:?}", at(95, 0));
-    }
-}
-
-#[cfg(test)]
 mod round2_tests {
     use super::*;
 
@@ -4367,6 +5213,20 @@ mod round2_tests {
         let mut s = DetailScreen::new(env, Cx::deterministic(), Scenario::Ready);
         let _ = s.frame(0.0);
         s
+    }
+
+    #[test]
+    fn only_the_more_button_owns_the_more_highlight() {
+        let mut sx = UiState::default();
+        let anchor = || Anchor::Pointer(swiftly_layout::Point::new(0.0, 0.0));
+        sx.menu_for(true).open(vec![], anchor(), 260.0, false);
+        assert!(sx.more_active());
+        sx.menu.close();
+        assert!(!sx.more_active());
+        sx.menu_for(false).open_flow(vec![], 220.0, false);
+        assert!(sx.menu.is_flow() && !sx.more_active());
+        sx.menu_for(false).open(vec![], anchor(), 260.0, false);
+        assert!(!sx.menu.is_flow() && !sx.more_active());
     }
 
     /// Esc with the "Mehr" panel open closes only the panel; the next Esc leaves the page (`DetailView`'s catcher layer).
@@ -4394,6 +5254,51 @@ mod round2_tests {
         assert!(s.is_open(), "the film page stays");
         assert!(s.back(now + 16.0));
         assert!(!s.is_open(), "the second Esc leaves the page");
+    }
+
+    /// A title the server names twice in a rail has the row keys `id` and `id#2`: both tiles take the click.
+    #[test]
+    fn both_tiles_of_a_title_that_stands_twice_in_a_rail_take_the_click() {
+        let extra = r#"{"Id":"x1","Name":"Making of","Type":"Video","RunTimeTicks":9000000000}"#;
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, swiftly_ui::Idiom::Desktop);
+        for n in 0..2 {
+            let vm = title_data::detail_vm_with_extras(&format!("[{extra},{extra}]"));
+            let keys: Vec<_> = vm
+                .bottom()
+                .extras
+                .iter()
+                .map(|t| t.row_key.clone())
+                .collect();
+            assert_eq!(keys, ["x1", "x1#2"]);
+            let mut s = DetailScreen::from_vm(env, Cx::deterministic(), vm, false);
+            let _ = s.frame(0.0);
+            s.open(0.0);
+            let mut now = 0.0;
+            let mut run = |s: &mut DetailScreen, frames: usize| {
+                for _ in 0..frames {
+                    now += 16.0;
+                    let _ = s.frame(now);
+                }
+                now
+            };
+            let mut at = run(&mut s, 90);
+            let key = format!("extras:{n}");
+            for _ in 0..80 {
+                if (s.frame_of(&key)).is_some_and(|f| f[1] > 120.0 && f[1] + f[3] < 760.0) {
+                    break;
+                }
+                s.wheel_scroll(640.0, 400.0, 0.0, 120.0, at);
+                at = run(&mut s, 12);
+            }
+            let f = s.frame_of(&key).expect("the tile");
+            assert!(f[1] > 120.0 && f[1] + f[3] < 760.0, "on screen: {f:?}");
+            let (x, y) = (f[0] + f[2] / 2.0, f[1] + 40.0);
+            s.touch_down(x, y, at);
+            s.touch_up(x, y, at + 30.0);
+            run(&mut s, 5);
+            let play = s.take_play().unwrap_or_else(|| panic!("tile {n} plays"));
+            assert_eq!(play.item_id, "x1");
+        }
     }
 
     fn three_versions() -> Vec<swiftly_vm::VersionOption> {
@@ -4698,7 +5603,7 @@ mod round3_tests {
             lk: look(&w.env),
             art: &w.art,
             icons: &w.icons,
-            mood: (false, None),
+            hold_mood: false,
         }
     }
 
@@ -4720,6 +5625,153 @@ mod round3_tests {
         );
         assert_eq!(tile_character_icon(Some("Movie"), None), "film-strip");
         assert_eq!(tile_character_icon(None, None), "film-strip");
+    }
+
+    /// Every caption of the action row with the width its line takes in full, in drawing order.
+    fn captions(k: &Kit, n: &Node, out: &mut Vec<(String, f32)>) {
+        for p in &n.paint {
+            if let Paint::Text { text, style, .. } = p {
+                let w =
+                    k.cx.measure_text(text, style, Some(1), swiftly_layout::Proposal::NIL)
+                        .w;
+                out.push((text.clone(), w));
+            }
+        }
+        for c in &n.children {
+            captions(k, c, out);
+        }
+    }
+
+    /// The words under the buttons of a film and a series page are never cut, in every language of the catalogue and in both
+    /// states. The Linux package of 22.12. drew "Add to…" under the bookmark: the menu's "Add to Watchlist" in a field of
+    /// 84 pt (the core sends the short word since, `the_bookmark_says_the_short_word_of_the_action_row`).
+    #[test]
+    fn no_caption_of_the_action_row_is_cut_in_any_language() {
+        let w = world(false);
+        let k = kit(&w);
+        let field = (CATALYST_PRIMARY_WIDTH - 3.0 * 5.0) / 4.0;
+        for lang in ["de", "en", "ru"] {
+            swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse(lang)));
+            for on in [false, true] {
+                let h = Head {
+                    favorite: on,
+                    watched: on,
+                    fav_caption: swiftly_l10n::tr(if on {
+                        "Gemerkt (Aktionszeile)"
+                    } else {
+                        "Merken (Aktionszeile)"
+                    })
+                    .to_owned(),
+                    download: Some(DownloadState::Ready),
+                    ..Head::default()
+                };
+                let mut seen = Vec::new();
+                captions(&k, &action_rail(&k, &h), &mut seen);
+                assert_eq!(seen.len(), 4, "{lang}: {seen:?}");
+                for (word, wide) in &seen {
+                    assert!(
+                        *wide <= field,
+                        "{lang}: {word} takes {wide} of {field} pt and is cut"
+                    );
+                }
+            }
+        }
+        swiftly_l10n::set_thread_locale(None);
+    }
+
+    /// The "Laden" field follows the copy on the device: the arrow without one and with a finished one, the ring while it
+    /// waits, loads, stands still or failed, and the words a screen reader adds.
+    #[test]
+    fn the_load_field_shows_how_far_the_copy_is() {
+        use swiftly_downloads::{Art as Kind, DownloadItem, DownloadState as Stored};
+        swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse("de")));
+        let copy = |state: Stored, loaded: i64| {
+            let mut item = DownloadItem::new("m1", "acc", Kind::Film, "Film", 1000, 0.0);
+            item.state = state;
+            item.loaded = loaded;
+            field_state(Some(&item))
+        };
+        let head = |(state, share): (DownloadState, Option<f32>)| Head {
+            download: Some(state),
+            download_share: share,
+            ..Head::default()
+        };
+        let quarter = head(copy(Stored::Loads, 250));
+        assert_eq!(load_ring(&quarter), Some((RowState::Loading, 0.25)));
+        assert_eq!(load_value(&quarter).as_deref(), Some("25 Prozent geladen"));
+        let paused = head(copy(Stored::Halted, 500));
+        assert_eq!(load_ring(&paused), Some((RowState::Paused, 0.5)));
+        let ring = |h: &Head| load_ring(h).map(|r| r.0);
+        assert_eq!(ring(&head(copy(Stored::Waits, 0))), Some(RowState::Waiting));
+        assert_eq!(ring(&head(copy(Stored::Error, 0))), Some(RowState::Failed));
+        let done = head(copy(Stored::Done, 1000));
+        assert_eq!(load_ring(&done), None);
+        assert_eq!(load_value(&done).as_deref(), Some("geladen"));
+        let none = head(field_state(None));
+        assert_eq!((load_ring(&none), load_value(&none)), (None, None));
+        // The row really draws it: the loading field is another picture than the resting one.
+        let w = world(false);
+        let k = kit(&w);
+        assert_ne!(
+            nodes(&action_rail(&k, &quarter)),
+            nodes(&action_rail(&k, &none))
+        );
+        swiftly_l10n::set_thread_locale(None);
+    }
+
+    /// The styles of the texts under `n` that read `word`.
+    fn styles_of(n: &Node, word: &str, out: &mut Vec<TextStyle>) {
+        for p in &n.paint {
+            if let Paint::Text { text, style, .. } = p
+                && text == word
+            {
+                out.push(*style);
+            }
+        }
+        for c in &n.children {
+            styles_of(c, word, out);
+        }
+    }
+
+    /// F-298: the line under a tile has digits of one width (`monospacedSubtitle`), so "2011" and "2020" end at one place, in the
+    /// title page's rails as on Start.
+    #[test]
+    fn the_years_under_the_rail_tiles_are_equally_wide() {
+        let w = world(false);
+        let k = kit(&w);
+        let wide = |year: &str| {
+            let mut t = tile("Movie", None, vec![], None);
+            t.subtitle = Some(year.into());
+            let mut styles = Vec::new();
+            styles_of(&poster_tile(&k, &t, "r:0", false), year, &mut styles);
+            assert_eq!(styles.len(), 1, "{year}");
+            let nil = swiftly_layout::Proposal::NIL;
+            k.cx.measure_text(year, &styles[0], Some(1), nil).w
+        };
+        assert!((wide("2011") - wide("2020")).abs() < 0.01);
+        assert!((wide("1111") - wide("8888")).abs() < 0.01);
+    }
+
+    /// F-296: the Mac's `CollectionRail` gives its tiles no width (116 x 174), "Ähnliche Titel" has the rails' own (172).
+    #[test]
+    fn a_collection_rail_has_the_posters_own_width() {
+        let w = world(false);
+        let k = kit(&w);
+        assert_eq!(collection_tile_size(&k), Size::new(116.0, 174.0));
+        assert_eq!(tile_size(&k, false), Size::new(172.0, 258.0));
+        // The row is as high as its own tiles: picture, 8, the 34 of the caption.
+        let row = |size| tile_row_height(&k, size);
+        assert!((row(collection_tile_size(&k)) - 216.0).abs() < 0.01);
+        assert!((row(tile_size(&k, false)) - 300.0).abs() < 0.01);
+        assert!((row(tile_size(&k, true)) - (EXTRA_SIZE.h + 42.0)).abs() < 0.01);
+        // The other forms keep one width for every rail.
+        let env = Env::new(Size::new(1920.0, 1080.0), 1.0, swiftly_ui::Idiom::Tv);
+        let tv = Kit {
+            env: &env,
+            lk: look(&env),
+            ..kit(&w)
+        };
+        assert_eq!(collection_tile_size(&tv), tile_size(&tv, false));
     }
 
     #[test]
@@ -4836,6 +5888,35 @@ mod round3_tests {
 }
 
 #[cfg(test)]
+mod watchlist_press_tests {
+    use super::*;
+    use swiftly_vm::WatchlistState;
+
+    #[test]
+    fn a_known_state_is_switched_and_an_unknown_one_left_alone() {
+        assert_eq!(watchlist_press(WatchlistState::Loading), None);
+        assert_eq!(watchlist_press(WatchlistState::On), Some(false));
+        assert_eq!(watchlist_press(WatchlistState::Off), Some(true));
+    }
+
+    #[test]
+    fn a_press_before_the_server_has_answered_does_nothing() {
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, swiftly_ui::Idiom::Desktop);
+        let mut s = DetailScreen::new(env, Cx::deterministic(), Scenario::Loading);
+        s.open(0.0);
+        for i in 0..=60 {
+            let _ = s.frame(f64::from(i) * 16.0);
+        }
+        assert_eq!(s.vm.actions().watchlist, WatchlistState::Loading);
+        let [x, y, w, h] = s.frame_of("favorite").expect("the field");
+        s.touch_down(x + w / 2.0, y + h / 2.0, 1_010.0);
+        s.touch_up(x + w / 2.0, y + h / 2.0, 1_040.0);
+        let _ = s.frame(1_060.0);
+        assert_eq!(s.vm.actions().watchlist, WatchlistState::Loading);
+    }
+}
+
+#[cfg(test)]
 mod refused_flag_tests {
     use super::*;
 
@@ -4891,42 +5972,58 @@ mod refused_flag_tests {
 }
 
 #[cfg(test)]
-mod mood_fade_tests {
-    use super::MoodFade;
+mod tone_tests {
+    use super::*;
+    use swiftly_layout::Size;
 
     #[test]
-    fn a_tone_there_at_the_first_build_stands_at_once() {
-        let mut m = MoodFade::default();
-        assert_eq!(m.step(true, true, false, 0.0, false), (false, 1.0));
-        assert!(!m.is_busy());
+    fn a_tone_waits_only_when_it_lands_while_the_page_slides() {
+        assert!(!holds_tone(true, true), "there at the first build");
+        assert!(holds_tone(false, true));
+        assert!(!holds_tone(false, false), "the push has settled");
     }
 
+    /// A tone that comes late stands at once: `ImageMood.swift:61` sets it with no animation inside a title page
+    /// (`arrivesStill()`, `BrowseViews.swift:183`, `SeriesView.swift:235`).
     #[test]
-    fn a_late_tone_only_fades_and_is_held_while_the_page_slides() {
-        let mut m = MoodFade::default();
-        // No tone yet: nothing drawn, nothing animating.
-        assert_eq!(m.step(false, false, false, 0.0, false), (false, 1.0));
-        // It lands during the push: held.
-        assert_eq!(m.step(true, false, true, 100.0, false), (true, 1.0));
-        assert!(!m.is_busy());
-        // Settled: the fade starts at 0 and rises monotonically to 1 over Mood (0.55 s).
-        let mut last = -1.0_f32;
-        for i in 0..=14 {
-            let (hold, a) = m.step(true, false, false, 200.0 + f64::from(i) * 50.0, false);
-            assert!(!hold);
-            assert!(a >= last, "monotonic: {a} after {last}");
-            last = a;
+    fn a_late_tone_is_whole_in_the_first_frame_that_shows_it() {
+        const STEP: f64 = 1000.0 / 60.0;
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, swiftly_ui::Idiom::Desktop);
+        let mut s = DetailScreen::overlay(env, Cx::deterministic(), Scenario::Ready);
+        let _ = s.frame(0.0);
+        // The rails were there at the first build, the tone was not.
+        s.first_ready = Some((true, false));
+        s.open(0.0);
+        let mut now = 0.0;
+        let (mut held, mut shown) = (0, Vec::new());
+        for _ in 0..90 {
+            now += STEP;
+            let opacities: Vec<f32> = s.frame(now).0.quads().iter().map(|q| q.opacity).collect();
+            match s.arrival_alphas().0 {
+                0.0 => held += 1,
+                1.0 => shown.push(opacities),
+                a => panic!("the tone fades: {a}"),
+            }
         }
-        assert_eq!(last, 1.0);
-        assert!(!m.is_busy());
-        let mut f = MoodFade::default();
-        assert!(f.step(true, false, false, 0.0, false).1 < 0.2);
-        assert!(f.is_busy());
-        assert_eq!(
-            f.step(true, false, false, 0.0, true).1,
-            1.0,
-            "reduce motion"
-        );
+        assert!(held > 0, "it waits while the page opens");
+        assert!(shown.len() > 30, "it comes when the page stands");
+        // The answer of one frame is drawn by the next.
+        assert_eq!(shown[1], shown[shown.len() - 1], "nothing fades after it");
+    }
+}
+
+#[cfg(test)]
+mod person_columns_tests {
+    use super::person_columns;
+
+    /// The columns fill the width with 14 between them, never narrower than 84 while two fit, never wider than 110.
+    #[test]
+    fn columns_fill_the_width_between_their_limits() {
+        assert_eq!(person_columns(966.0), (10, 84.0));
+        let (n, w) = person_columns(1144.0);
+        assert_eq!(n, 11);
+        assert!((n as f32 * w + (n - 1) as f32 * 14.0 - 1144.0).abs() < 0.01);
+        assert_eq!(person_columns(150.0), (1, 110.0));
     }
 }
 
@@ -4946,5 +6043,158 @@ mod capped_tests {
         assert_eq!(capped(640.0, 60.0, 36.0), 0.0);
         assert_eq!(capped(640.0, 0.0, 36.0), 0.0);
         assert_eq!(capped(640.0, -10.0, 0.0), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod mood_mesh_tests {
+    use super::*;
+
+    /// The colour mesh is one node. It draws what the row of nodes per strip drew, but for the dark lines those had where two
+    /// strips meet inside a pixel (F-79): there it is never darker.
+    #[test]
+    fn the_mood_mesh_is_one_node_with_the_same_pixels() {
+        let tones: Vec<f64> = vec![0.6, 0.62, 0.08, 0.1];
+        let (since, w) = (HERO_DESKTOP, 1283.0_f32);
+        let total = since + swiftly_images::mood::RUN_OUT as f32;
+        let per_strip = move |tones: &[f64]| {
+            let mesh = swiftly_images::mood::title_mesh(tones, f64::from(since));
+            let mut strips = Vec::new();
+            for r in 0..mesh.rows - 1 {
+                let (ya, yb) = (
+                    mesh.points[r * mesh.columns].y * total,
+                    mesh.points[(r + 1) * mesh.columns].y * total,
+                );
+                if yb <= ya {
+                    continue;
+                }
+                let n = ((yb - ya) / 4.0).ceil().max(1.0) as usize;
+                for i in 0..n {
+                    let (sa, sb) = (
+                        ya + (yb - ya) * i as f32 / n as f32,
+                        ya + (yb - ya) * (i + 1) as f32 / n as f32,
+                    );
+                    let f = f64::from(((sa + sb) * 0.5 - ya) / (yb - ya));
+                    let mix = |c: usize| {
+                        let p = mesh.points[r * mesh.columns + c].color;
+                        let q = mesh.points[(r + 1) * mesh.columns + c].color;
+                        Color::new(
+                            (p.r + (q.r - p.r) * f) as f32,
+                            (p.g + (q.g - p.g) * f) as f32,
+                            (p.b + (q.b - p.b) * f) as f32,
+                            1.0,
+                        )
+                    };
+                    let cells = (0..mesh.columns - 1)
+                        .map(|c| {
+                            Node::rect(mix(c), 0.0)
+                                .paint(Paint::Linear {
+                                    gradient: LinearGradient {
+                                        start: mix(c),
+                                        end: mix(c + 1),
+                                        from: [0.0, 0.5],
+                                        to: [1.0, 0.5],
+                                    },
+                                    radius: 0.0,
+                                })
+                                .frame(
+                                    Some(w / (mesh.columns - 1) as f32),
+                                    Some(sb - sa),
+                                    Alignment::CENTER,
+                                )
+                        })
+                        .collect();
+                    strips.push(Node::hstack(Align::Start, Some(0.0), cells));
+                }
+            }
+            Node::vstack(Align::Start, Some(0.0), strips)
+        };
+        let picture = |old: bool| {
+            let env = Env::new(Size::new(w, total), 1.0, swiftly_ui::Idiom::Desktop);
+            let node = tones.clone();
+            let view = move |_: &(), _: &Env, _: &Cx| {
+                if old {
+                    per_strip(&node)
+                } else {
+                    mood_strips_fine(&node, since, (0.0, total), 0.0, w, |_| 1.0)
+                }
+            };
+            let mut ui = Ui::new(view, (), env, Cx::deterministic());
+            let list = ui.frame(0.0);
+            let ends: Vec<[f32; 2]> = list
+                .quads()
+                .iter()
+                .map(|q| [q.rect.max_x(), q.rect.max_y()])
+                .collect();
+            (ends, ui.render(&list, Color::BLACK))
+        };
+        let ((old_ends, old), (new_ends, new)) = (picture(true), picture(false));
+        assert!(
+            old_ends.len() > 500,
+            "the mesh was drawn: {}",
+            old_ends.len()
+        );
+        // A node per strip has its start colour under the gradient, the mesh needs none.
+        assert_eq!(old_ends.len(), 2 * new_ends.len());
+        let (mut cut_x, mut cut_y) = (vec![false; old.width], vec![false; old.height]);
+        for [x, y] in old_ends {
+            for (at, cut) in [(x, &mut cut_x), (y, &mut cut_y)] {
+                if (at - at.round()).abs() > 0.001
+                    && let Some(cut) = cut.get_mut(at as usize)
+                {
+                    *cut = true;
+                }
+            }
+        }
+        for (y, row_cut) in cut_y.iter().enumerate() {
+            for (x, column_cut) in cut_x.iter().enumerate() {
+                let (before, after) = (old.pixel(x, y), new.pixel(x, y));
+                for (b, a) in before.iter().zip(after) {
+                    let step = i16::from(a) - i16::from(*b);
+                    // One level: the dither rounds the other way.
+                    assert!(step >= -1, "darker at {x},{y}: {before:?} {after:?}");
+                    assert!(
+                        *row_cut || *column_cut || step <= 1,
+                        "changed at {x},{y}: {before:?} {after:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// F-79: no row of the real mesh is darker than its neighbours, at the scales of the Windows and the Linux picture. The Mac's
+    /// page measures 0.35, the page with the lines 2.5.
+    #[test]
+    fn the_mood_mesh_has_no_dark_rows() {
+        let tones: Vec<f64> = vec![0.6, 0.62, 0.08, 0.1];
+        let (since, w) = (HERO_DESKTOP, 640.0_f32);
+        let total = since + swiftly_images::mood::RUN_OUT as f32;
+        for scale in [1.0, 1.5, 1.8] {
+            let tones = tones.clone();
+            let mut ui = Ui::new(
+                move |_: &(), _: &Env, _: &Cx| {
+                    mood_strips_fine(&tones, since, (0.0, total), 0.0, w, |_| 1.0)
+                },
+                (),
+                Env::new(Size::new(w, total), scale, swiftly_ui::Idiom::Desktop),
+                Cx::deterministic(),
+            );
+            let list = ui.frame(0.0);
+            let img = ui.render(&list, Color::BLACK);
+            let means: Vec<f64> = (4..img.height - 4)
+                .map(|y| {
+                    let sum: u64 = (0..img.width)
+                        .flat_map(|x| img.pixel(x, y).into_iter().take(3))
+                        .map(u64::from)
+                        .sum();
+                    sum as f64 / (3 * img.width) as f64
+                })
+                .collect();
+            let line = means
+                .windows(3)
+                .map(|m| (m[0] + m[2]) / 2.0 - m[1])
+                .fold(0.0, f64::max);
+            assert!(line < 0.35, "scale {scale}: {line:.2}");
+        }
     }
 }

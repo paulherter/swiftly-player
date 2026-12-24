@@ -20,13 +20,44 @@ public final class SecretGate: @unchecked Sendable {
     private let lock = NSLock()
     private var memory: [String: Data] = [:]
 
-    public init(memoryOnly: Bool) { self.memoryOnly = memoryOnly }
+    /// Tests only: what the system would answer to a read instead of the entry; `nil` reads it.
+    private let refusal: (@Sendable (_ oldKeychain: Bool) -> OSStatus?)?
+
+    public init(memoryOnly: Bool) {
+        self.memoryOnly = memoryOnly
+        refusal = nil
+    }
+
+    init(refusing refusal: @escaping @Sendable (_ oldKeychain: Bool) -> OSStatus?) {
+        memoryOnly = true
+        self.refusal = refusal
+    }
+
+    #if DEBUG
+    /// Tests and proof runs only: the entries this answers `true` for read like a locked keychain, for the app's `Keychain` and
+    /// for the core's store alike. Locked on one side only, the core still read the entry and moved the accounts waiting next
+    /// to it, which a locked keychain never allows. `-SwiftlyKeychainLocked <seconds>` locks all of them for that long after
+    /// the launch.
+    public nonisolated(unsafe) static var locked: (_ account: String) -> Bool = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-SwiftlyKeychainLocked"), at + 1 < arguments.count,
+              let seconds = Double(arguments[at + 1]) else { return { _ in false } }
+        let end = Date().addingTimeInterval(seconds)
+        return { _ in Date() < end }
+    }()
+    #endif
 
     // MARK: The four calls the stores use (same shape as the `SecItem…` calls they replace)
 
     public func copyMatching(_ query: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
+        #if DEBUG
+        if let account = (query as? [String: Any])?[kSecAttrAccount as String] as? String, Self.locked(account) {
+            return errSecInteractionNotAllowed
+        }
+        #endif
         guard memoryOnly else { return SecItemCopyMatching(query, result) }
         guard let slot = Self.slot(query) else { return errSecParam }
+        if let refused = refusal?(slot.hasSuffix("old")) { return refused }
         lock.lock()
         let found = memory[slot]
         lock.unlock()
@@ -63,6 +94,31 @@ public final class SecretGate: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return memory.removeValue(forKey: slot) == nil ? errSecItemNotFound : errSecSuccess
+    }
+
+    /// The account names of every entry `query` (class, service and keychain, no account) matches: names only, no value is
+    /// read. `nil` when they cannot be listed.
+    func names(_ query: [String: Any]) -> [String]? {
+        guard let service = query[kSecAttrService as String] as? String, query[kSecAttrAccount as String] == nil else { return nil }
+        guard memoryOnly else {
+            var all = query
+            all[kSecReturnAttributes as String] = true
+            all[kSecMatchLimit as String] = kSecMatchLimitAll
+            var found: CFTypeRef?
+            switch SecItemCopyMatching(all as CFDictionary, &found) {
+            case errSecSuccess: return (found as? [[String: Any]])?.compactMap { $0[kSecAttrAccount as String] as? String }
+            case errSecItemNotFound: return []
+            default: return nil
+            }
+        }
+        let old = (query[kSecUseDataProtectionKeychain as String] as? Bool) == false
+        if let refused = refusal?(old), refused != errSecItemNotFound { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return memory.keys.compactMap { slot in
+            let parts = slot.components(separatedBy: "\u{1f}")
+            return parts.count == 3 && parts[0] == service && parts[2] == (old ? "old" : "new") ? parts[1] : nil
+        }
     }
 
     /// Service, account and which of the two Mac keychains (the old file one is `kSecUseDataProtectionKeychain: false`).

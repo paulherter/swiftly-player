@@ -96,7 +96,7 @@ struct ProfileView: View {
                         if supporter {
                             SwiftlyLookCard(look: LookStore.shared.palette.look, size: 44)
                         } else {
-                            SwiftlyLookStack(icons: ["LookFan-Sunset", "LookIcon-Original", "LookIcon-NeonNight"].map { Image($0) })
+                            SwiftlyLookStack.support
                         }
                         VStack(alignment: .leading, spacing: 0) {
                             Text(supporter ? "Dein Look" : "Swiftly unterstützen")

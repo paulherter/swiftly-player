@@ -40,6 +40,7 @@ fn run(mode: &'static str) -> (Value, Vec<String>) {
             device_id: "dev".into(),
             plex_machine_id: None,
             plex_account_token: None,
+            plex_is_local: None,
         }),
     )
     .unwrap();

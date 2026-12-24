@@ -128,7 +128,12 @@ impl Sim<'_> {
             Kind::More => false,
         };
         match p.kind {
-            Kind::Load(r) => self.s.page_loaded(r, &self.source, p.answer, p.cancelled),
+            Kind::Load(r) => {
+                let next = self.s.page_loaded(r, &self.source, p.answer, p.cancelled);
+                if let Some(cmd) = next {
+                    self.enqueue(Kind::Load(r), Some(cmd));
+                }
+            }
             Kind::TitleFilter(r) => {
                 let next = self
                     .s

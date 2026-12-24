@@ -96,11 +96,11 @@ public enum StartLibraries {
         enum Keys: String, CodingKey { case id, collection = "sammlung" }
     }
 
-    /// Whether a library has titles to show; music, playlists and live TV carry no
+    /// Whether a library has titles to show; music, playlists, live TV, books and photos carry no
     /// poster row.
     public static func selectable(_ library: Item) -> Bool {
         switch library.collectionType?.lowercased() {
-        case "music", "playlists", "livetv", "books": false
+        case "music", "playlists", "livetv", "books", "photos": false
         default: true
         }
     }

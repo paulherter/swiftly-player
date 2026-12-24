@@ -59,6 +59,8 @@ jobs:
         run: |
           mkdir -p "$GOLDEN_ACTUAL_DIR"
           cargo test --workspace --locked
+          # Its tests need the features; the line above skips them without a word.
+          cargo test --locked -p swiftly-licence --features give,receive,web-purchase
         env:
           GOLDEN_ACTUAL_DIR: ${{ runner.temp }}/golden-actual
       - name: Keep the pictures of failed golden tests

@@ -93,6 +93,8 @@ pub struct NodeValues {
     pub opacity: f64,
     /// A touch is held on the node.
     pub pressed: bool,
+    /// How much of the node's hover, focus or selected surface shows (0 to 1).
+    pub highlight: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -194,10 +196,15 @@ pub struct Ui<P> {
     focus_visible: bool,
     pointer: PointerState,
     hover_actions: HashMap<u64, Action>,
+    /// The hover curve of the nodes that name their own (`Node::hover_motion`), so the way back runs on it as well.
+    hover_motions: HashMap<u64, crate::anim::Motion>,
     scroll_tuning: ScrollTuning,
     tap_cursor: Option<Cursor>,
     /// Nodes that left the tree and play their exit transition.
     ghosts: Vec<Ghost>,
+    /// The drives of the parts that did not show when the lazy lists were last filled: once one of them shows, its lists
+    /// have no items yet.
+    parked: Vec<std::rc::Rc<dyn crate::drive::DrawDrive>>,
 }
 
 impl<P: PartialEq + Clone> Ui<P> {
@@ -227,9 +234,11 @@ impl<P: PartialEq + Clone> Ui<P> {
             focus_visible: false,
             pointer: PointerState::default(),
             hover_actions: HashMap::new(),
+            hover_motions: HashMap::new(),
             scroll_tuning: ScrollTuning::touch(),
             tap_cursor: None,
             ghosts: Vec::new(),
+            parked: Vec::new(),
         };
         ui.scroll_tuning = match ui.env.idiom {
             crate::env::Idiom::Desktop => ScrollTuning::for_os(Os::current()),
@@ -292,8 +301,11 @@ impl<P: PartialEq + Clone> Ui<P> {
             seen: &mut self.seen,
             now: self.now,
             reduce: self.env.reduce_motion,
+            window: (self.env.size.h, self.env.foot),
             scroll: self.scroll_tuning,
             first: self.view_runs == 1,
+            scrolling: false,
+            parked: Vec::new(),
         };
         let id = child_id(0, node.key, 0, node.name);
         let mut root = reconcile(&mut rec, node, id);
@@ -303,6 +315,9 @@ impl<P: PartialEq + Clone> Ui<P> {
         let t = crate::probe::lap(crate::probe::Phase::Layout, t);
         apply(&mut root, &placed, &mut rec);
         materialize(&mut root, Point::new(0.0, 0.0), win, &mut rec);
+        self.parked = rec.parked;
+        let reduce = self.env.reduce_motion;
+        crate::glide::follow(&root, &mut self.states, self.now, reduce);
         let t = crate::probe::lap(crate::probe::Phase::Apply, t);
         // A node with an exit transition that is gone now stays as a ghost; one that came back takes its state over.
         let seen = &self.seen;
@@ -312,6 +327,7 @@ impl<P: PartialEq + Clone> Ui<P> {
             extract_exits(
                 &mut old,
                 Point::new(0.0, 0.0),
+                None,
                 &self.states,
                 seen,
                 &mut gone,
@@ -319,8 +335,7 @@ impl<P: PartialEq + Clone> Ui<P> {
         }
         for g in &gone {
             let (scale, opacity) = g.node.exit.unwrap_or((1.0, 0.0));
-            let reduce = self.env.reduce_motion;
-            let motion = g.node.motion.resolved(reduce);
+            let motion = g.node.exit_motion.unwrap_or(g.node.motion).resolved(reduce);
             if let Some(st) = self.states.get_mut(&g.node.id) {
                 let to_scale = if reduce {
                     st.decl_scale.target()
@@ -375,10 +390,16 @@ impl<P: PartialEq + Clone> Ui<P> {
             seen: &mut self.seen,
             now: self.now,
             reduce: self.env.reduce_motion,
+            window: (self.env.size.h, self.env.foot),
             scroll: self.scroll_tuning,
             first: false,
+            scrolling: true,
+            parked: Vec::new(),
         };
         materialize(root, Point::new(0.0, 0.0), win, &mut rec);
+        self.parked = rec.parked;
+        let reduce = self.env.reduce_motion;
+        crate::glide::follow(root, &mut self.states, self.now, reduce);
         self.refresh_focus();
     }
 
@@ -386,6 +407,7 @@ impl<P: PartialEq + Clone> Ui<P> {
 
     /// Advances animations, scroll bodies, press delays and the long-press timer to `now_ms`, then emits the quads.
     pub fn frame(&mut self, now_ms: f64) -> DrawList {
+        crate::recolour::follow(now_ms, self.env.reduce_motion);
         // The app-wide theme (the accent) changed since this view ran: build it again with the new colours.
         if self.theme_seen != theme_epoch() {
             self.theme_seen = theme_epoch();
@@ -402,10 +424,18 @@ impl<P: PartialEq + Clone> Ui<P> {
                 list: &mut list,
                 text: &mut ts,
                 states: &self.states,
+                on: 0.0,
+                held: 0.0,
             };
             paint(root, Point::new(0.0, 0.0), Xf::ID, &mut pc, true, 0.0);
             for g in &self.ghosts {
+                if let Some(clip) = g.clip {
+                    pc.list.push_clip(clip);
+                }
                 paint(&g.node, g.origin, Xf::ID, &mut pc, false, 0.0);
+                if g.clip.is_some() {
+                    pc.list.pop_clip();
+                }
             }
         }
         if let Some((text, anchor)) = self.visible_tooltip(now_ms) {
@@ -426,6 +456,7 @@ impl<P: PartialEq + Clone> Ui<P> {
     /// Whether another frame is needed (an animation, a glide, a delayed press or a held touch is running).
     pub fn needs_frame(&self) -> bool {
         self.arena.is_some()
+            || crate::recolour::recolours()
             || self.focus.is_held()
             || self.pointer_timers_pending()
             || self.states.values().any(NodeState::busy)
@@ -465,6 +496,9 @@ impl<P: PartialEq + Clone> Ui<P> {
             st.hover_t.advance(now);
             st.press_surface.advance(now);
             st.sel_t.advance(now);
+            st.glide.advance(now);
+            st.on_t.advance(now);
+            st.held_t.advance(now);
             if st.scroll.is_some() {
                 if st.scroll_pos != st.bar.seen {
                     st.bar.seen = st.scroll_pos;
@@ -509,6 +543,7 @@ impl<P: PartialEq + Clone> Ui<P> {
             && matches!(a.mode, Mode::Undecided)
             && !a.tap_failed
             && !a.long_fired
+            && !self.cx.mouse_press.get()
             && now - a.down_t >= tuning::LONG_PRESS_MS
             && let Some(action) = a.entries.iter().rev().find_map(|e| e.gestures.long_press)
         {
@@ -529,7 +564,9 @@ impl<P: PartialEq + Clone> Ui<P> {
             // An animated frame size changed: the tree is laid out again with the new size (an animated frame is rare and small).
             self.rebuild();
         }
-        if scrolled {
+        // A page that comes into the picture was built while it stood outside: its lists get their items now.
+        let shows = self.parked.iter().any(|d| !d.read().skip);
+        if scrolled || shows {
             self.sync_windows();
             if self.pointer.pos.is_some() {
                 self.refresh_pointer(now);
@@ -706,14 +743,11 @@ impl<P: PartialEq + Clone> Ui<P> {
         })
     }
 
-    /// The pointer (no button) moved: the bar under it wakes; one it left starts to fade.
-    fn bars_hot(&mut self, at: Option<Point>, now: f64) {
+    /// The pointer (no button) moved: the bar under it is hot (wider while it shows); it does not wake on its own.
+    fn bars_hot(&mut self, at: Option<Point>, _now: f64) {
         let under = at.and_then(|p| self.bar_under(p.x, p.y)).map(|(id, _)| id);
         for (id, st) in &mut self.states {
             let hot = under == Some(*id);
-            if st.bar.hot && !hot {
-                st.bar.active_at = now;
-            }
             st.bar.hot = hot;
         }
     }
@@ -914,12 +948,18 @@ impl<P: PartialEq + Clone> Ui<P> {
 
     fn release_press(&mut self, id: u64, now: f64) {
         let reduce = self.env.reduce_motion;
+        let pointed = self.pointer.hovered.contains(&id);
         if let Some(st) = self.states.get_mut(&id) {
             st.press = Press::Idle;
             let m = crate::feel::press_release().resolved(reduce);
             st.press_scale.set_target(1.0, now, m);
             st.press_opacity.set_target(1.0, now, m);
             st.press_surface.set_target(0.0, now, m);
+            st.held_t.set_target(0.0, now, m);
+            if st.press_style == PressStyle::Stage && pointed {
+                let grow = crate::feel::tile_hover().resolved(reduce);
+                st.hover_t.set_target(1.0, now, grow);
+            }
         }
     }
 
@@ -988,6 +1028,9 @@ impl<P: PartialEq + Clone> Ui<P> {
                 {
                     self.events.push(UiEvent::Tap(action));
                     tapped = true;
+                    if self.env.idiom == crate::env::Idiom::Desktop {
+                        self.focus_clicked(&a.entries);
+                    }
                 }
             }
         }
@@ -1001,6 +1044,19 @@ impl<P: PartialEq + Clone> Ui<P> {
             self.release_press(id, now_ms);
         }
         self.sync_windows();
+    }
+
+    /// The keyboard goes on where the mouse clicked: focus rests, unseen, on the innermost focusable under the click.
+    fn focus_clicked(&mut self, entries: &[HitEntry]) {
+        let clicked = entries.iter().rev().find_map(|e| {
+            self.fnodes
+                .iter()
+                .find(|n| n.node == e.id)
+                .and_then(|n| n.item)
+        });
+        if let Some(item) = clicked {
+            self.focus.set(&self.fmap, item.id);
+        }
     }
 
     /// The system cancelled the touch.
@@ -1095,6 +1151,28 @@ impl<P: PartialEq + Clone> Ui<P> {
         true
     }
 
+    /// The menu key on the focused item: reports `UiEvent::Secondary` for it at a place inside its leading edge. False when
+    /// no focus is shown or neither the item nor anything around it declared one.
+    pub fn secondary_at_focus(&mut self, now_ms: f64) -> bool {
+        self.tick(now_ms);
+        let current = self.focus.current().filter(|_| self.focus_visible);
+        let Some((action, r)) = self
+            .fnodes
+            .iter()
+            .find(|n| current.is_some() && n.item.map(|i| i.id) == current)
+            .and_then(|n| Some((n.secondary?, n.rect)))
+        else {
+            return false;
+        };
+        self.pointer.tip = None;
+        self.events.push(UiEvent::Secondary {
+            action,
+            x: r.x + 24.0_f32.min(r.w * 0.5),
+            y: r.y + r.h * 0.5,
+        });
+        true
+    }
+
     /// The cursor the node under the pointer asks for.
     pub fn cursor(&self) -> Cursor {
         self.pointer.cursor
@@ -1183,8 +1261,12 @@ impl<P: PartialEq + Clone> Ui<P> {
         }
         for id in old.iter().filter(|id| !hovered.contains(id)) {
             if let Some(st) = self.states.get_mut(id) {
-                st.hover_t
-                    .set_target(0.0, now, crate::feel::hover().resolved(reduce));
+                let back = self
+                    .hover_motions
+                    .get(id)
+                    .copied()
+                    .unwrap_or_else(crate::feel::hover);
+                st.hover_t.set_target(0.0, now, back.resolved(reduce));
             }
         }
         // Leave events need the node's action, which only a live node still has: look it up among the old ids.
@@ -1196,6 +1278,10 @@ impl<P: PartialEq + Clone> Ui<P> {
                 });
             }
         }
+        self.hover_motions = found
+            .iter()
+            .filter_map(|e| e.interact.hover_motion.map(|m| (e.id, m)))
+            .collect();
         self.hover_actions = found
             .iter()
             .filter_map(|e| e.interact.hover_action.map(|a| (e.id, a)))
@@ -1419,6 +1505,16 @@ impl<P: PartialEq + Clone> Ui<P> {
         ok
     }
 
+    /// Puts focus on an item without showing it: only when focus is drawn already does the item scroll into view. For a
+    /// surface that opened: the next key begins there. Returns whether it took.
+    pub fn place_focus(&mut self, id: impl Into<FocusId>) -> bool {
+        let id = id.into();
+        if self.focus_visible {
+            return self.set_focus(id, self.now);
+        }
+        self.focus.set(&self.fmap, id)
+    }
+
     /// The focus amount of an item: 0 unfocused, 1 focused, a spring in between (tests, tools).
     pub fn focus_amount(&self, id: impl Into<FocusId>) -> Option<f64> {
         let id = id.into();
@@ -1462,6 +1558,7 @@ impl<P: PartialEq + Clone> Ui<P> {
                 Point::new(0.0, 0.0),
                 &self.states,
                 &mut vec![],
+                None,
                 None,
                 &mut nodes,
             );
@@ -1620,9 +1717,20 @@ impl<P: PartialEq + Clone> Ui<P> {
         Some((st.scroll_pos, b.metrics.max, b.metrics.viewport))
     }
 
-    /// Scrolls the scroll view with `key` by `delta` points (clamped) with the Mac's `reveal` curve (easeInOut 0.28 s,
-    /// the paging arrows of a rail); a new call restarts from the current position. False when it has no state yet.
+    /// Scrolls the scroll view with `key` by `delta` points (clamped) with the `reveal` curve (the paging arrows of a
+    /// rail); a new call restarts from the current position. False when it has no state yet.
     pub fn scroll_key_by(&mut self, key: impl Into<Key>, delta: f64, now: f64) -> bool {
+        self.scroll_key_with(key, delta, Motion::of(Id::Reveal), now)
+    }
+
+    /// [`scroll_key_by`](Self::scroll_key_by) with `motion`; `Motion::Instant` and Reduce Motion jump.
+    pub fn scroll_key_with(
+        &mut self,
+        key: impl Into<Key>,
+        delta: f64,
+        motion: Motion,
+        now: f64,
+    ) -> bool {
         let Some(id) = self.root.as_ref().and_then(|r| find_key(r, key.into())) else {
             return false;
         };
@@ -1635,10 +1743,9 @@ impl<P: PartialEq + Clone> Ui<P> {
         };
         let at = b.position();
         let target = b.metrics.clamp(at + delta);
-        if reduce {
-            b.jump_to(target);
-        } else {
-            b.animate_curve(target, Id::Reveal.curve(), now);
+        match motion.curve().filter(|_| !reduce) {
+            Some(curve) => b.animate_curve(target, curve, now),
+            None => b.jump_to(target),
         }
         st.scroll_pos = b.position();
         self.sync_windows();
@@ -1675,6 +1782,7 @@ impl<P: PartialEq + Clone> Ui<P> {
             scale: st.scale(),
             opacity: st.opacity(),
             pressed: st.press != Press::Idle,
+            highlight: st.highlight(),
         })
     }
 
@@ -1717,14 +1825,42 @@ fn show_press(st: &mut NodeState, now: f64) {
         in_scroll: false,
     };
     let m = Motion::Instant;
+    st.held_t.set_target(1.0, now, m);
+    let scale = if st.reduce {
+        1.0
+    } else {
+        crate::feel::PRESS_BUTTON_SCALE
+    };
     match st.press_style {
         PressStyle::None => {}
-        PressStyle::Row => st.press_surface.set_target(1.0, now, m),
-        PressStyle::Button => {
-            st.press_scale
-                .set_target(crate::feel::PRESS_BUTTON_SCALE, now, m);
-            st.press_opacity
-                .set_target(crate::feel::PRESS_BUTTON_OPACITY, now, m);
+        PressStyle::Row => st
+            .press_surface
+            .set_target(crate::feel::PRESS_ROW_GAIN, now, m),
+        PressStyle::ListRow => {
+            st.press_surface.set_target(1.0, now, m);
+            if st.hover_t.value() > 0.0 && !st.reduce {
+                st.press_scale
+                    .set_target(crate::feel::PRESS_LIST_ROW_SCALE, now, m);
+            }
+        }
+        PressStyle::Side => st.press_surface.set_target(1.0, now, m),
+        PressStyle::Button => st.press_scale.set_target(scale, now, m),
+        PressStyle::Stage => {
+            st.press_scale.set_target(scale, now, m);
+            let back = crate::feel::tile_hover().resolved(st.reduce);
+            st.hover_t.set_target(0.0, now, back);
+        }
+        PressStyle::Primary | PressStyle::Field => {
+            st.press_scale.set_target(scale, now, m);
+            st.press_opacity.set_target(
+                if st.press_style == PressStyle::Primary {
+                    crate::feel::PRESS_PRIMARY_OPACITY
+                } else {
+                    crate::feel::PRESS_FIELD_OPACITY
+                },
+                now,
+                m,
+            );
         }
         PressStyle::Text => st
             .press_opacity
@@ -1761,6 +1897,11 @@ fn draw_tooltip(
 ) {
     use crate::components::color;
     use swiftly_design::tokens_generated::color;
+    // A tip with a key ("Label\u{1f}T") is the Mac player's own tooltip (`TipIconEntry`, `PlayerLayers.swift:115-131`).
+    if let Some((label, key)) = text.split_once(crate::feel::TOOLTIP_KEY_SEP) {
+        draw_key_tooltip(list, ts, label, key, anchor);
+        return;
+    }
     let (size, weight) = crate::feel::TOOLTIP_FONT;
     let style = swiftly_text::TextStyle::new(size, weight);
     let l = ts.layout(text, &style, None, Some(1), swiftly_text::Align::Start);
@@ -1796,4 +1937,59 @@ fn draw_tooltip(
     );
     ts.atlas
         .draw(&l, list, x + px, y + py, color(color::TEXT_PRIMARY));
+}
+
+/// The player's keyed tooltip: Onest 13 regular (tracking 0.1) in white with the key after an 8 pt gap in white .596, padding
+/// 8 / 4, radius 6 continuous, `surface.raised`, shadow black .5 / 9 / y 6, no hairline. The box hangs from the button's
+/// top-trailing corner: its trailing edge 4 pt past the button's, its top 6 pt under the button (`offset(x: 4, y: height + 6)`).
+fn draw_key_tooltip(
+    list: &mut DrawList,
+    ts: &mut crate::cx::TextSystem,
+    label: &str,
+    key: &str,
+    anchor: swiftly_layout::Rect,
+) {
+    use crate::components::color;
+    use swiftly_design::tokens_generated::color;
+    let mut style = swiftly_text::TextStyle::new(13.0, 400).onest();
+    style.tracking = 0.1;
+    let a = ts.layout(label, &style, None, Some(1), swiftly_text::Align::Start);
+    let b = (!key.is_empty())
+        .then(|| ts.layout(key, &style, None, Some(1), swiftly_text::Align::Start));
+    let gap = if b.is_some() { 8.0 } else { 0.0 };
+    let tw = a.width() + gap + b.as_ref().map_or(0.0, |l| l.width());
+    let th = a.height();
+    let (w, h) = (tw + 16.0, th + 8.0);
+    let (win_w, win_h) = (list.width(), list.height());
+    let mut x = anchor.x + anchor.w + 4.0 - w;
+    let mut y = anchor.y + anchor.h + 6.0;
+    if y + h > win_h - 4.0 {
+        y = (anchor.y - h - 4.0).max(4.0);
+    }
+    x = x.min(win_w - w - 4.0).max(4.0);
+    let r = swiftly_render::Rect::new(x, y, w, h);
+    let (sa, blur, dy) = crate::feel::PANEL_SHADOW;
+    list.shadow(
+        r,
+        swiftly_render::ShadowStyle {
+            color: Color::new(0.0, 0.0, 0.0, sa),
+            dx: 0.0,
+            dy,
+            blur,
+            spread: 0.0,
+        },
+        6.0,
+    );
+    list.fill(r, color(color::SURFACE_RAISED), 6.0);
+    ts.atlas
+        .draw(&a, list, x + 8.0, y + 4.0, color(color::TEXT_PRIMARY));
+    if let Some(b) = b {
+        ts.atlas.draw(
+            &b,
+            list,
+            x + 8.0 + a.width() + gap,
+            y + 4.0,
+            Color::new(0.596, 0.596, 0.596, 1.0),
+        );
+    }
 }

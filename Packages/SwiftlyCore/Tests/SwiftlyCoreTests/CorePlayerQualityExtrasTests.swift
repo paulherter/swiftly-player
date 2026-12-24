@@ -6,9 +6,9 @@ import Testing
 /// **Stages (d) and (e): the core decides the quality switch and cuts the chapter name and the scrub preview.**
 /// Scripted with the fake engine of ``CorePlayerDecisionTests``; the screens only send intents and read.
 @Suite(.serialized) struct CorePlayerQualityExtrasTests {
-    @MainActor func make() throws -> CorePlayerDecisionTests.Run {
+    @MainActor func make(locale: String = "de") throws -> CorePlayerDecisionTests.Run {
         try CorePlayerDecisionTests().run(
-            CorePlayerDecisionTests.Server(), startAt: 600, autoSkip: false, next: false, sections: [])
+            CorePlayerDecisionTests.Server(), startAt: 600, autoSkip: false, next: false, sections: [], locale: locale)
     }
 
     private func started(_ effects: [PlayerEffectOut]) -> [(String, Double)] {
@@ -41,17 +41,23 @@ import Testing
         #expect(r.model.takeEffects().isEmpty)
     }
 
+    /// The core says the line in the language the player was made with; nothing process-wide is set here.
     @Test @MainActor func aReloadedModelSaysWhenTheOriginalPlays() async throws {
-        let r = try make()
-        defer { r.observing.cancel() }
-        var prefs = playerPrefs
-        prefs.directPlay = false
-        prefs.bitrateLimit = 8
-        r.model.setPrefs(prefs)
-        #expect(r.model.transport.hint == nil)
-        r.model.afterQualitySwitch()
-        try? await Task.sleep(for: .milliseconds(400))
-        #expect(r.model.transport.hint?.contains("Originalqualität") == true, "\(String(describing: r.model.transport.hint))")
+        for (language, line) in [
+            ("de", "Läuft in Originalqualität. Der Server wandelt nichts um."),
+            ("en", "Playing in original quality. The server isn’t converting anything."),
+        ] {
+            let r = try make(locale: language)
+            defer { r.observing.cancel() }
+            var prefs = playerPrefs
+            prefs.directPlay = false
+            prefs.bitrateLimit = 8
+            r.model.setPrefs(prefs)
+            #expect(r.model.transport.hint == nil)
+            r.model.afterQualitySwitch()
+            try? await Task.sleep(for: .milliseconds(400))
+            #expect(r.model.transport.hint == line, "\(language)")
+        }
     }
 
     @Test @MainActor func scrubbingNamesTheChapterAndCutsTheTile() async throws {

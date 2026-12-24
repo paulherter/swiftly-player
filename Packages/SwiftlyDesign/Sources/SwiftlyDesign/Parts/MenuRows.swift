@@ -10,7 +10,7 @@ private struct MenuText: View {
     @Environment(\.swiftlyMenuLook) private var look
     let text: String
     var token: TypeToken = SwiftlyTokens.TypeScale.labelButton
-    var color: Color = SwiftlyTokens.Colors.textPrimary.color
+    var color: Color = SwiftlyTokens.Colors.textOnGlass.color
     var lines = 1
 
     var body: some View {
@@ -67,12 +67,17 @@ extension View {
 private struct MenuPress: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
+        #if os(tvOS)
+        // The player's full sheet on Apple TV draws these rows too: the remote's focus is the white surface.
+        SheetRowTVStyle(radius: SwiftlyMenuMetric.rowRadius).makeBody(configuration: configuration)
+        #else
         configuration.label
             .background(SwiftlyTokens.Colors.surfacePressed.color.opacity(configuration.isPressed ? 1 : 0))
             .clipShape(RoundedRectangle(cornerRadius: SwiftlyMenuMetric.rowRadius, style: .continuous))
             // Pressed shows at once, lets go with the press spring.
             .animation(configuration.isPressed ? nil : SwiftlyMotion.resolve(SwiftlyMotion.press, reduceMotion: reduceMotion),
                        value: configuration.isPressed)
+        #endif
     }
 }
 
@@ -193,12 +198,7 @@ private struct MenuCapsuleRow: View {
                 ForEach(items) { item in
                     let on = item.id == selected
                     Button { pick(item.id) } label: {
-                        MenuText(text: item.label, token: Self.choiceToken,
-                                 color: on ? SwiftlyTokens.Colors.onLight.color : SwiftlyTokens.Colors.textSecondary.color)
-                            .minimumScaleFactor(0.8)
-                            .frame(maxWidth: .infinity, minHeight: segmentHeight)
-                            .background(on ? SwiftlyTokens.Colors.textPrimary.color : SwiftlyTokens.Colors.surfaceControl.color, in: Capsule())
-                            .contentShape(Capsule())
+                        MenuCapsuleFace(label: item.label, on: on, height: segmentHeight)
                     }
                     .buttonStyle(.swiftlyPress(.standard))
                     .accessibilityAddTraits(on ? .isSelected : [])
@@ -207,8 +207,39 @@ private struct MenuCapsuleRow: View {
             .animation(SwiftlyMotion.resolve(SwiftlyMotion.select, reduceMotion: reduceMotion), value: selected)
         }
         .padding(.horizontal, SwiftlyMenuMetric.pad)
-        .padding(.top, compact ? SwiftlyPartsTheme.segmentInset : SwiftlyTokens.Spacing.xs + 2)
-        .padding(.bottom, compact ? SwiftlyTokens.Spacing.xs + 2 : SwiftlyTokens.Spacing.sm + 2)
+        .padding(.top, compact ? SwiftlyPartsTheme.segmentInset : SwiftlyTokens.Size.menuPadS)
+        .padding(.bottom, compact ? SwiftlyTokens.Size.menuPadS : SwiftlyTokens.Size.menuPadM)
+    }
+}
+
+/// One capsule. On Apple TV white is the focus alone; the choice keeps the lit fill of the TV's menus (`TVChoice`).
+private struct MenuCapsuleFace: View {
+    let label: String
+    let on: Bool
+    let height: CGFloat
+    #if os(tvOS)
+    @Environment(\.isFocused) private var focused
+    #endif
+
+    private var colours: (ink: Color, fill: Color) {
+        #if os(tvOS)
+        if focused { return (SwiftlyTokens.Colors.onLight.color, SwiftlyTokens.Colors.stateFocusFill.color) }
+        if on { return (SwiftlyTokens.Colors.textPrimary.color, SwiftlyTokens.Colors.glassPlayerOpen.color) }
+        #else
+        if on { return (SwiftlyTokens.Colors.onLight.color, SwiftlyTokens.Colors.textPrimary.color) }
+        #endif
+        return (SwiftlyTokens.Colors.textSecondary.color, SwiftlyTokens.Colors.surfaceControl.color)
+    }
+
+    var body: some View {
+        MenuText(text: label, token: MenuCapsuleRow.choiceToken, color: colours.ink)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity, minHeight: height)
+            .background(colours.fill, in: Capsule())
+            .contentShape(Capsule())
+            #if os(tvOS)
+            .animation(nil, value: focused)
+            #endif
     }
 }
 
@@ -224,7 +255,7 @@ extension MenuCapsuleRow {
     }
 
     /// Apple TV: every choice one slot as wide as the longest word, laid from the left, so "Größe", "Hintergrund" and
-    /// "Farbe" wear buttons of one size. Elsewhere the row's share, as before.
+    /// "Farbe" wear buttons of one size; a longer word ("Wie im System") gets a wider one. Elsewhere the row's share, as before.
     @ViewBuilder func choices<C: View>(@ViewBuilder _ content: () -> C) -> some View {
         #if os(tvOS)
         EqualSlots(gap: 4) { content() }
@@ -232,6 +263,20 @@ extension MenuCapsuleRow {
         #else
         HStack(spacing: SwiftlyPartsTheme.menuCapsuleGap) { content() }
         #endif
+    }
+}
+
+/// The widths of a row of choices on Apple TV: one `slot` each; a word that needs more takes its own width and `air`, as far
+/// as the row has room (`words`: each word at full size).
+enum MenuSlots {
+    static func widths(words: [CGFloat], slot: CGFloat, air: CGFloat, gap: CGFloat, room: CGFloat) -> [CGFloat] {
+        var free = room - gap * CGFloat(max(words.count - 1, 0)) - slot * CGFloat(words.count)
+        return words.map { word in
+            guard word > slot else { return slot }
+            let more = min(word + air - slot, max(free, 0))
+            free -= more
+            return slot + more
+        }
     }
 }
 
@@ -247,6 +292,11 @@ private struct EqualSlots: Layout {
         ((width ?? Self.fallback) - gap * (Self.slots - 1)) / Self.slots
     }
 
+    private func widths(_ width: CGFloat?, _ subviews: Subviews) -> [CGFloat] {
+        MenuSlots.widths(words: subviews.map { $0.sizeThatFits(.unspecified).width }, slot: slot(width),
+                         air: 2 * SwiftlyTokens.Spacing.md, gap: gap, room: width ?? Self.fallback)
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let w = slot(proposal.width)
         let h = subviews.map { $0.sizeThatFits(ProposedViewSize(width: w, height: nil)).height }.max() ?? 0
@@ -254,9 +304,8 @@ private struct EqualSlots: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let w = slot(bounds.width)
         var x = bounds.minX
-        for view in subviews {
+        for (view, w) in zip(subviews, widths(bounds.width, subviews)) {
             view.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: w, height: bounds.height))
             x += w + gap
         }
@@ -279,7 +328,7 @@ private struct MenuStepRow: View {
                     Text(verbatim: spec.value)
                         .partText(SwiftlyPartsTheme.menuReadout)
                         .monospacedDigit()
-                        .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
+                        .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
                         .contentTransition(.numericText())
                         .animation(SwiftlyMotion.resolve(SwiftlyMotion.toggle, reduceMotion: reduceMotion), value: spec.value)
                     MenuText(text: spec.caption, token: SwiftlyTokens.TypeScale.captionDefault, color: SwiftlyTokens.Colors.textTertiary.color)
@@ -287,9 +336,18 @@ private struct MenuStepRow: View {
                 Spacer(minLength: SwiftlyTokens.Spacing.sm)
                 Button { act(.reset) } label: {
                     MenuText(text: spec.resetLabel, token: SwiftlyTokens.TypeScale.labelGroup, color: look.accent)
-                        .padding(.vertical, SwiftlyTokens.Spacing.sm + 2)
+                        .padding(.vertical, SwiftlyTokens.Size.menuPadM)
+                        #if os(tvOS)
+                        .padding(.horizontal, SwiftlyTokens.Spacing.sm)
+                        #endif
                 }
+                #if os(tvOS)
+                .buttonStyle(MenuPress())
+                // Air for the focus surface; the word keeps its place.
+                .padding(.horizontal, -SwiftlyTokens.Spacing.sm)
+                #else
                 .buttonStyle(.swiftlyPress(.glyph))
+                #endif
                 .opacity(spec.canReset ? 1 : 0)
                 .disabled(!spec.canReset)
                 .animation(SwiftlyMotion.resolve(SwiftlyMotion.toggle, reduceMotion: reduceMotion), value: spec.canReset)
@@ -304,22 +362,30 @@ private struct MenuStepRow: View {
     }
 
     private func stepButton(_ label: String, symbol: String, ms: Int, enabled: Bool) -> some View {
-        Button { act(.step(ms: ms)) } label: {
+        let shape = RoundedRectangle(cornerRadius: SwiftlyMenuMetric.rowRadius + 2, style: .continuous)
+        return Button { act(.step(ms: ms)) } label: {
             HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 MenuGlyph(name: symbol, size: 15)
                 MenuText(text: label)
             }
             .frame(maxWidth: .infinity, minHeight: row + SwiftlyTokens.Spacing.xs)
-            .background(SwiftlyTokens.Colors.surfaceControl.color,
-                        in: RoundedRectangle(cornerRadius: SwiftlyMenuMetric.rowRadius + 2, style: .continuous))
+            #if !os(tvOS)
+            .background(SwiftlyTokens.Colors.surfaceControl.color, in: shape)
+            #endif
             .contentShape(Rectangle())
         }
+        #if os(tvOS)
+        // The quiet surface lies behind the button, so the white of the focus covers it.
+        .buttonStyle(SheetRowTVStyle(radius: SwiftlyMenuMetric.rowRadius + 2))
+        .background(SwiftlyTokens.Colors.surfaceControl.color, in: shape)
+        #else
         .buttonStyle(.swiftlyPress(.wide))
+        #endif
         // Held: the system repeats; the first repeat comes after its own delay.
         .buttonRepeatBehavior(.enabled)
         .modifier(MenuDisabled(enabled: enabled))
         .disabled(!enabled)
-        .sensoryFeedback(.selection, trigger: spec.value)
+        .swiftlySelectionTick(spec.value)
     }
 }
 
@@ -331,7 +397,7 @@ private struct MenuFooterRow: View {
         HStack(spacing: 0) {
             ForEach(Array(buttons.enumerated()), id: \.element.id) { index, button in
                 if index > 0 { Spacer(minLength: SwiftlyTokens.Spacing.sm) }
-                let ink = button.quiet ? SwiftlyTokens.Colors.textSecondary.color : SwiftlyTokens.Colors.textPrimary.color
+                let ink = button.quiet ? SwiftlyTokens.Colors.textSecondary.color : SwiftlyTokens.Colors.textOnGlass.color
                 Button { act(.footer(button.id)) } label: {
                     HStack(spacing: SwiftlyPartsTheme.menuFooterGap) {
                         MenuGlyph(name: button.symbol, size: 15)
@@ -413,14 +479,14 @@ public struct SwiftlyHairline: View {
     private let inset: CGFloat
     public init(inset: CGFloat = 0) { self.inset = inset }
     public var body: some View {
-        Rectangle().fill(SwiftlyTokens.Colors.colorSeparator.color).frame(height: 1).padding(.leading, inset)
+        Rectangle().fill(SwiftlyTokens.Colors.colorSeparator.color).frame(height: SwiftlyTokens.Size.edgeLine).padding(.leading, inset)
     }
 }
 
 private struct MenuDivider: View {
     var body: some View {
         SwiftlyHairline()
-            .padding(.horizontal, SwiftlyMenuMetric.pad).padding(.vertical, SwiftlyTokens.Spacing.xs + 2)
+            .padding(.horizontal, SwiftlyMenuMetric.pad).padding(.vertical, SwiftlyTokens.Size.menuPadS)
     }
 }
 
@@ -491,7 +557,7 @@ private struct MenuRowsView: View {
                 Button { act(.select(id)) } label: {
                     HStack(spacing: SwiftlyTokens.Spacing.sm) {
                         if let symbol { MenuGlyph(name: symbol, size: 15).frame(width: SwiftlyPartsTheme.menuCheckSlot) }
-                        MenuText(text: label, color: destructive ? SwiftlyTokens.Colors.stateWarning.color : SwiftlyTokens.Colors.textPrimary.color)
+                        MenuText(text: label, color: destructive ? SwiftlyTokens.Colors.stateWarning.color : SwiftlyTokens.Colors.textOnGlass.color)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, SwiftlyMenuMetric.pad).frame(height: unit).contentShape(Rectangle())
@@ -539,7 +605,7 @@ public struct SwiftlyMenuLevelView: View {
                 // The player sheet's own level: columns or segment groups (v2), as tall as the sheet leaves.
                 SwiftlySheetLayoutView(layout: layout, height: maxHeight, act: act)
             } else {
-                SwiftlyMenuLevel {
+                SwiftlyMenuLevel(startsAt: spec.startsAt) {
                     if let title = spec.backTitle, !backInHeader { MenuBackRow(title: title) { act(.back) } }
                     if let segments = spec.segments { MenuSegments(spec: segments, act: act) }
                 } list: {
@@ -586,7 +652,7 @@ public struct SwiftlyMenuLevelView: View {
         for (id, row) in keys { if case .value? = row { drill.insert(id) } }
         let rows = Dictionary(uniqueKeysWithValues: keys.compactMap { key in key.row.map { (key.id, $0) } })
         let footer = Set(spec.footer.map(\.id))
-        navigator?.register(keys: keys.map(\.id), drill: drill, back: spec.backTitle == nil ? nil : { act(.back) }) { id in
+        navigator?.register(keys: keys.map(\.id), drill: drill, back: spec.backTitle == nil ? nil : { act(.back) }, start: spec.startsAt) { id in
             if id == "back" { act(.back); return }
             if footer.contains(id) { act(.footer(id)); return }
             if case let .toggle(_, _, isOn)? = rows[id] { act(.toggle(id, !isOn)); return }
@@ -712,9 +778,9 @@ private struct FadeUnderHeader: ViewModifier {
             .padding(.top, top)
             .mask {
                 VStack(spacing: 0) {
-                    Rectangle().fill(.black).frame(height: lead)
-                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: top)
-                    Rectangle().fill(.black)
+                    Rectangle().fill(SwiftlyTokens.Colors.baseBlack.color).frame(height: lead)
+                    LinearGradient(colors: [.clear, SwiftlyTokens.Colors.baseBlack.color], startPoint: .top, endPoint: .bottom).frame(height: top)
+                    Rectangle().fill(SwiftlyTokens.Colors.baseBlack.color)
                 }
                 .padding(.horizontal, -SwiftlyTokens.Spacing.page)
                 .padding(.top, -lead)
@@ -746,7 +812,7 @@ public struct SwiftlyMenuPanel: View {
     private typealias TV = SwiftlyMenuMetric.TV
     private var quiet: Color { SwiftlyTokens.Colors.textTertiary.color }
     private func ink(_ lit: Bool) -> Color { lit ? SwiftlyTokens.Colors.onLight.color : SwiftlyTokens.Colors.textPrimary.color }
-    private func soft(_ lit: Bool) -> Color { lit ? SwiftlyTokens.Colors.onLight.color.opacity(0.7) : quiet }
+    private func soft(_ lit: Bool) -> Color { lit ? SwiftlyTokens.Colors.onLight.color.opacity(SwiftlyTokens.State.menuLitSoft) : quiet }
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -867,9 +933,9 @@ public struct SwiftlyMenuPanel: View {
                             .focused($focus, equals: "\(id):\(item.id)")
                     }
                 }
-                .padding(.horizontal, TV.pad / 2)
+                .padding(.horizontal, TV.padHalf)
             }
-            .padding(.vertical, SwiftlyTokens.Spacing.md + 2)
+            .padding(.vertical, SwiftlyTokens.Size.menuPadL)
             .focusSection()
         case let .device(id, name, kind, loading, enabled, symbol):
             SwiftlyMenuTVButton(enabled: enabled, action: { act(.select(id)) }) { lit in
@@ -914,7 +980,7 @@ public struct SwiftlyMenuPanel: View {
         case .sleepRemaining:
             EmptyView()  // Apple TV never showed a remaining time; its builder gets no deadline
         case .divider:
-            Rectangle().fill(SwiftlyTokens.Colors.borderEdge.color).frame(height: 2)
+            Rectangle().fill(SwiftlyTokens.Colors.borderEdge.color).frame(height: SwiftlyTokens.Size.menuDividerTv)
                 .padding(.horizontal, TV.pad).padding(.vertical, SwiftlyTokens.Spacing.sm)
         }
     }

@@ -28,7 +28,7 @@ private enum SheetLook {
 
 /// "Einstellungen": on the left a calm list that reads what is set
 /// (Geschwindigkeit Normal, Bild Original, …), on the right only the choices of the row that was tapped, each a row with a check
-/// mark, like Untertitel & Ton. Geschwindigkeit is picked when the menu opens. Below the list Gemeinsam schauen, and Problem
+/// mark, like Untertitel & Ton. The first row is picked when the menu opens (Geschwindigkeit; Schlafzeit for a channel). Below the list Gemeinsam schauen, and Problem
 /// melden small and quiet. The rows, their order, words and values are the core's (`menus.options`); nothing is listed here.
 struct PlayerSettingsContent: View {
     let menus: PlayerMenus
@@ -36,8 +36,13 @@ struct PlayerSettingsContent: View {
     /// The session whose Back this sheet answers first while its choices hold the focus (Apple TV).
     var session: PlayerMenuSession? = nil
     let press: (PlayerMenuAction) -> Void
-    /// The row whose choices stand on the right.
-    @State private var picked: PlayerMenuLevel = .speed
+    /// The row the person picked; `nil` until then.
+    @State private var chosen: PlayerMenuLevel?
+    /// The row whose choices stand on the right: the picked one, else the first the core lists (a channel has no speed row).
+    private var picked: PlayerMenuLevel {
+        get { chosen ?? rows.picks.first?.level ?? .speed }
+        nonmutating set { chosen = newValue }
+    }
     #if os(tvOS)
     /// Apple TV, as the settings page: Select on a left row moves the focus into its choices on the right and the left side
     /// steps back (dimmed, blurred, no focus) until Back returns to it.
@@ -351,6 +356,7 @@ struct PlayerTracksContent: View {
             HStack(spacing: SwiftlyPending.playerControlGap) {
                 pill("clock", page.subtitleTime.title.text, page.subtitleTime.action)
                 pill("textformat.size", page.look.title.text, page.look.action)
+                // The core offers the search only where the player has one (not on Apple TV).
                 if let search = page.subtitles.search {
                     pill("magnifyingglass", String(localized: "Untertitel suchen"), search)
                 }

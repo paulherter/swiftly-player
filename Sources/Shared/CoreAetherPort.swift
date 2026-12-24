@@ -46,6 +46,8 @@ final class CoreAetherPort: PlayerEnginePort {
     /// (`runsReported`, `startErrorReported`) from the same events the core gets.
     var tap: (@MainActor (PlayerEngineEvent) -> Void)?
 
+    private var soundKept: (@MainActor (_ playing: Int, _ listed: [Int]) -> Void)?
+
     /// The engine while a title is loaded (`nil` before the first `load` ran): the screens read position, picture
     /// and tracks from it directly, as they always did.
     var current: AetherPlayerEngine? { engine }
@@ -62,6 +64,14 @@ final class CoreAetherPort: PlayerEnginePort {
         driver.connect { event in player.engineEvent(event: event) }
         tap = { event in
             if case .firstFrame = event { vm.sendSession(intent: .firstFrame) }
+        }
+        // The menu marks the core's choice, so a sound the engine did not take is taken back there. The menu counts as the
+        // server does, the engine in its own numbers: the same place in both lists, else the same number.
+        soundKept = { playing, listed in
+            let rows = player.tracks().audio.map(\.index)
+            let place = rows.count == listed.count ? listed.firstIndex(of: playing) : nil
+            guard let row = place.map({ rows[$0] }) ?? rows.first(where: { $0 == Int64(playing) }) else { return }
+            player.send(intent: .selectAudio(index: row))
         }
     }
 
@@ -97,6 +107,7 @@ final class CoreAetherPort: PlayerEnginePort {
                     host: host, request: request, url: url, audioIndex: audio,
                     subtitleIndex: Int(load.subtitleServerIndex))
                 made.events = { [weak self] event in self?.deliver(event) }
+                made.soundKept = { [weak self] playing, listed in self?.soundKept?(playing, listed) }
                 made.subtitleDelay = subtitleDelay
                 made.audioDelay = audioDelay
                 made.picture(picture)

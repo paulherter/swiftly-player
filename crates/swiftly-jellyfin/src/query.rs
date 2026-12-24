@@ -114,6 +114,10 @@ pub fn without_secret(url: &Url) -> String {
     text
 }
 
+/// What stands in the place of the token in a Plex picture address on http, before the number of who gives the real address
+/// at the fetch. [`image_key`] leaves it out like the token.
+pub const HELD_TOKEN: &str = "held-";
+
 /// The cache key of an image address: the address without the token item
 /// (`ImageKey.of`, AddressSecret.swift:30-45), so a changed token does not make the
 /// same picture a new one.

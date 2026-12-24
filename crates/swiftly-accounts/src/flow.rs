@@ -36,14 +36,15 @@ pub fn sign_out_revoked(all: &mut ServerBundles, checked_key: &str) -> Option<Re
     all.set(rest, kind);
     if all.bundle(kind).is_none() {
         all.hold(kind, crate::bundles::Held::Revoked);
-        all.set_hint(
-            kind,
-            Some(crate::SignInHint {
-                server_url: dropped_url,
-                user_name: dropped_name.clone(),
-            }),
-        );
     }
+    // Also while another server of this kind takes over: the refused one keeps its own way back.
+    all.add_hint(
+        kind,
+        crate::SignInHint {
+            server_url: dropped_url,
+            user_name: dropped_name.clone(),
+        },
+    );
     let now = all.active().map(|b| b.active());
     Some(RevokedOutcome {
         dropped_name,

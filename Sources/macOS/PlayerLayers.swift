@@ -151,7 +151,7 @@ struct TipIconEntry: View {
 private struct LayersReason: View {
     var body: some View {
         ZStack {
-            // glass-check: allow Mac port pending (iPhone first); moves to swiftlyGlass with the port.
+            // lint-components: allow glass-check: allow Mac port pending (iPhone first); moves to swiftlyGlass with the port.
             Rectangle().fill(.ultraThinMaterial)
             Theme.reason.opacity(0.72)
         }

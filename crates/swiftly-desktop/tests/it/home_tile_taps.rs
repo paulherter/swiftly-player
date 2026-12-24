@@ -23,9 +23,13 @@ fn tap_tile(s: &mut HomeScreen, now: &mut f64, rail: &str, i: usize) {
 }
 
 fn home() -> (HomeScreen, f64) {
+    home_of(Scenario::Ready)
+}
+
+fn home_of(scenario: Scenario) -> (HomeScreen, f64) {
     // Tall enough for every rail to be on screen.
     let env = Env::new(Size::new(1280.0, 3200.0), 1.0, Idiom::Desktop);
-    let mut s = HomeScreen::new(env, Cx::deterministic(), Scenario::Ready);
+    let mut s = HomeScreen::new(env, Cx::deterministic(), scenario);
     let mut now = 0.0;
     while now < 600.0 {
         now += STEP;
@@ -73,4 +77,20 @@ fn a_continue_watching_tile_resumes_and_opens_no_page() {
     tap_tile(&mut s, &mut now, &rail.id, 0);
     assert_eq!(s.take_resumed(), vec![id]);
     assert!(s.opened().is_empty(), "no page opens beside the play");
+}
+
+/// Without the server the first row is "Geladen": a tap plays the file (`HomeView.playDownloaded`), a page could not fill.
+#[test]
+fn a_downloaded_tile_plays_at_once_while_the_server_is_away() {
+    let (mut s, mut now) = home_of(Scenario::Offline);
+    let film = serde_json::json!({"Id": "d1", "Name": "Hafenlichter", "Type": "Movie"});
+    s.vm()
+        .set_downloaded(vec![serde_json::from_value(film).unwrap()]);
+    for _ in 0..40 {
+        now += STEP;
+        let _ = s.frame(now);
+    }
+    tap_tile(&mut s, &mut now, swiftly_vm::DOWNLOADED_RAIL, 0);
+    assert_eq!(s.take_resumed(), ["d1"]);
+    assert!(s.opened().is_empty(), "no page opens");
 }

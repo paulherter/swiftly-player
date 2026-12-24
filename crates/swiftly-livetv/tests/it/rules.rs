@@ -60,7 +60,7 @@ fn g3_clip_overlap_gap_block() {
         prog("zero", o + 5, o + 5),      // zero length: dropped
         prog("out", o - 100, o - 50),    // before the window: dropped
         prog("a", o - 20, o + 30),       // clipped at the start
-        prog("overlap", o + 10, o + 40), // starts before a ends: skipped
+        prog("overlap", o + 10, o + 40), // starts before a ends: a ends there, and it ends where b starts
         prog("b", o + 30, o + 60),
         // hole o+60 .. o+90 is a gap
         prog("s1", o + 90, o + 92), // two 2-minute programs: one block at min 5
@@ -75,6 +75,7 @@ fn g3_clip_overlap_gap_block() {
         kinds,
         vec![
             CellKind::Program(id("a")),
+            CellKind::Program(id("overlap")),
             CellKind::Program(id("b")),
             CellKind::Gap,
             CellKind::Block(vec![id("s1"), id("s2")]),
@@ -84,7 +85,8 @@ fn g3_clip_overlap_gap_block() {
         ]
     );
     assert!(c[0].clipped_start && !c[0].clipped_end);
-    assert!(c[6].clipped_end);
+    assert!(c[7].clipped_end);
+    assert_eq!((c[0].end, c[1].end), (w.origin + 10 * M, w.origin + 30 * M));
     assert_eq!(c[0].start, w.origin);
     assert_eq!(c.last().map(|x| x.end), Some(w.end));
     assert!(
@@ -100,7 +102,7 @@ fn g3_clip_overlap_gap_block() {
     // neighbour and cell_at
     assert_eq!(neighbour(&c, 0, Step::Earlier), None);
     assert_eq!(neighbour(&c, 0, Step::Later), Some(1));
-    assert_eq!(cell_at(&c, w.origin + 45 * M), Some(1));
+    assert_eq!(cell_at(&c, w.origin + 45 * M), Some(2)); // "b", behind the cell "overlap" now has
     assert_eq!(cell_at(&c, w.end), Some(c.len() - 1));
     assert_eq!(cell_at(&c, w.origin - 1), None);
 }

@@ -158,8 +158,17 @@ fn gpu_layer_matches_software() {
     let _ = soft.frame(0.0);
     let list = run_to(&mut soft, 1000.0);
     let oracle = soft.render_software(&list);
-    // GPU: transparent UI area, the frame is the renderer's bottom layer.
+    // GPU: transparent UI area, the frame is the renderer's bottom layer. As in the window, the host says that it draws the
+    // picture and holds one; without that the player puts its own black ground under the area.
     let cx = Cx::deterministic();
+    {
+        let mut video = cx.video.borrow_mut();
+        video.gpu = Some(swiftly_ui::GpuVideo {
+            window: (1280, 720),
+            max_side: 8192,
+        });
+        video.shown = true;
+    }
     #[allow(clippy::arc_with_non_send_sync)]
     let surface: Arc<dyn VideoSurface> = Arc::new(GpuSurface);
     let mut gpu =

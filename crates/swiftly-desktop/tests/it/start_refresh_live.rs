@@ -81,11 +81,17 @@ fn start_refetches_after_the_grace_period_when_it_comes_back() {
             std::env::temp_dir().join(format!("swiftly-start-refresh-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let out = Command::new(std::env::current_exe().expect("exe"))
-            .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+            .args([
+                "--exact",
+                &swiftly_test_support::test_name(module_path!(), TEST),
+                "--nocapture",
+                "--test-threads=1",
+            ])
             .env("SWIFTLY_CONFIG_DIR", &dir)
             .output()
             .expect("child");
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -95,7 +101,7 @@ fn start_refetches_after_the_grace_period_when_it_comes_back() {
         assert!(out.status.success(), "{text}");
         return;
     }
-    let xtask = common::manifest_dir().join("../../target/debug/xtask");
+    let xtask = common::xtask_binary();
     if !xtask.exists() {
         swiftly_test_support::skip!("build xtask first (cargo build -p xtask)");
     }
@@ -151,11 +157,17 @@ fn start_loads_again_when_its_settings_change_while_it_runs() {
             std::env::temp_dir().join(format!("swiftly-start-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let out = Command::new(std::env::current_exe().expect("exe"))
-            .args(["--exact", TEST_SETTINGS, "--nocapture", "--test-threads=1"])
+            .args([
+                "--exact",
+                &swiftly_test_support::test_name(module_path!(), TEST_SETTINGS),
+                "--nocapture",
+                "--test-threads=1",
+            ])
             .env("SWIFTLY_CONFIG_DIR", &dir)
             .output()
             .expect("child");
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -165,7 +177,7 @@ fn start_loads_again_when_its_settings_change_while_it_runs() {
         assert!(out.status.success(), "{text}");
         return;
     }
-    let xtask = common::manifest_dir().join("../../target/debug/xtask");
+    let xtask = common::xtask_binary();
     if !xtask.exists() {
         swiftly_test_support::skip!("build xtask first (cargo build -p xtask)");
     }

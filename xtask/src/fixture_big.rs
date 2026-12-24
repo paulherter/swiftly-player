@@ -1,5 +1,5 @@
 //! Opt-in big catalogue for the fixture server (`fixture-server --big` or `SWIFTLY_FIXTURE_BIG=1`): 300 movies, 40 series with
-//! seasons and episodes, genres, eight collections, long titles, favourites and four accounts. Ids start with `bg-`, so
+//! seasons and episodes, genres, eight collections of seven titles, one of two and one of three, long titles, favourites and four accounts. Ids start with `bg-`, so
 //! nothing of the small catalogue changes; without the switch this module answers nothing. Pictures come from the
 //! normal `/Images/` route (a generated gradient per id). Deterministic and read-only.
 
@@ -11,7 +11,18 @@ static FILTER_SET: AtomicBool = AtomicBool::new(false);
 
 pub(crate) const MOVIES: usize = 300;
 pub(crate) const SERIES: usize = 40;
-const COLLECTIONS: usize = 8;
+/// `SWIFTLY_FIXTURE_BIG_MOVIES=1200`: that many films in place of 300 (a count with a thousands separator).
+fn movies() -> usize {
+    static COUNT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *COUNT.get_or_init(|| {
+        std::env::var("SWIFTLY_FIXTURE_BIG_MOVIES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map_or(MOVIES, |n: usize| n.clamp(MOVIES, 20_000))
+    })
+}
+/// Eight with seven titles each, then one with two (`bg-c8`) and one with three (`bg-c9`).
+const COLLECTIONS: usize = 10;
 pub(crate) const GENRES: [&str; 12] = [
     "Drama",
     "Komödie",
@@ -121,9 +132,18 @@ fn series_name(n: usize) -> String {
     }
 }
 
+/// `SWIFTLY_FIXTURE_ONE_GENRE=1`: every title is "Drama" too, for a genre page with more titles than one answer holds.
+fn one_genre() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SWIFTLY_FIXTURE_ONE_GENRE").is_some())
+}
+
 fn genres(n: usize, salt: usize) -> Vec<&'static str> {
     let a = GENRES[(n + salt) % GENRES.len()];
     let b = GENRES[(n * 5 + salt + 3) % GENRES.len()];
+    if one_genre() && a != "Drama" {
+        return vec!["Drama", a];
+    }
     if a == b { vec![a] } else { vec![a, b] }
 }
 
@@ -135,11 +155,26 @@ fn genre_json(n: usize, salt: usize) -> String {
         .join(",")
 }
 
+/// `SWIFTLY_FIXTURE_BIGSERIES` (the low-memory series proof) makes series 8 (`bg-s8`, "Echo Serie 8") big: `1` = 30 seasons of
+/// 40 episodes, `flat` = ONE season of 1500 episodes (a long-running anime shape). Without it the catalogue is as it was.
+fn big_series(s: usize) -> Option<String> {
+    (s == 8)
+        .then(|| std::env::var("SWIFTLY_FIXTURE_BIGSERIES").ok())
+        .flatten()
+}
 fn seasons_of(s: usize) -> usize {
-    1 + s % 4
+    match big_series(s).as_deref() {
+        Some("flat") => 1,
+        Some(_) => 30,
+        None => 1 + s % 4,
+    }
 }
 fn episodes_of(s: usize, season: usize) -> usize {
-    3 + (s + season * 3) % 8
+    match big_series(s).as_deref() {
+        Some("flat") => 1500,
+        Some(_) => 40,
+        None => 3 + (s + season * 3) % 8,
+    }
 }
 
 fn movie(n: usize) -> String {
@@ -214,11 +249,18 @@ fn episode(s: usize, k: usize, e: usize) -> String {
 fn collection(c: usize) -> String {
     format!(
         r#"{{"Id":"bg-c{c}","Name":"Sammlung {c}: {}","SortName":"sammlung {c}","Type":"BoxSet","ImageTags":{{"Primary":"pc{c}"}}}}"#,
-        WORDS[c % WORDS.len()]
+        match c {
+            8 => "Zwei Titel",
+            9 => "Drei Titel",
+            _ => WORDS[c % WORDS.len()],
+        }
     )
 }
 
 fn members(c: usize) -> Vec<String> {
+    if c >= 8 {
+        return (0..c - 6).map(|i| movie(c * 11 + i * 3)).collect();
+    }
     (0..6)
         .map(|i| movie((c * 11 + i * 3) % MOVIES))
         .chain(std::iter::once(series(c % SERIES)))
@@ -230,7 +272,7 @@ pub(crate) fn find(id: &str) -> Option<String> {
     let rest = id.strip_prefix("bg-")?;
     let num = |t: &str| t.parse::<usize>().ok();
     if let Some(n) = rest.strip_prefix('m') {
-        return num(n).filter(|n| *n < MOVIES).map(movie);
+        return num(n).filter(|n| *n < movies()).map(movie);
     }
     if let Some(r) = rest.strip_prefix('c') {
         return num(r).filter(|c| *c < COLLECTIONS).map(collection);
@@ -256,7 +298,7 @@ pub(crate) fn find(id: &str) -> Option<String> {
 }
 
 fn all_movies() -> Vec<(usize, String)> {
-    (0..MOVIES).map(|n| (n, movie(n))).collect()
+    (0..movies()).map(|n| (n, movie(n))).collect()
 }
 
 pub(crate) fn decode(v: &str) -> String {
@@ -520,7 +562,14 @@ fn answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
         if kinds.contains("Playlist") {
             return json(list(&[]));
         }
-        return json(page(narrowed(&param, true), &param));
+        let mut items = narrowed(&param, true);
+        // The sound-track titles ("Mehrspur-Film", "Mitte-Film", ...) are in no list, only a search finds them.
+        if let Some(term) = param("SearchTerm")
+            && (kinds.is_empty() || kinds.contains("Movie"))
+        {
+            items.extend(crate::fixture_multitrack::search(&term));
+        }
+        return json(page(items, &param));
     }
     if path.rsplit('/').nth(1) == Some("Items") {
         let id = path.rsplit('/').next().unwrap_or("");
@@ -595,6 +644,35 @@ mod tests {
             COLLECTIONS
         );
         assert_eq!(total(&get("/Users/u/Items?ParentId=bg-c1")), 7);
+        assert_eq!(total(&get("/Users/u/Items?ParentId=bg-c8")), 2);
+        assert_eq!(total(&get("/Users/u/Items?ParentId=bg-c9")), 3);
+    }
+
+    #[test]
+    fn a_person_has_more_titles_than_one_page_holds() {
+        // "Anna Test" (`p1`) plays in every film of this catalogue.
+        let first = get(
+            "/Users/u/Items?PersonIds=p1&Recursive=true&IncludeItemTypes=Movie,Series&Limit=60",
+        );
+        assert!(total(&first) > 60, "{}", total(&first));
+        let rest = get(
+            "/Users/u/Items?PersonIds=p1&Recursive=true&IncludeItemTypes=Movie,Series&Limit=60&StartIndex=60",
+        );
+        assert!(rest.contains(r#""StartIndex":60"#));
+        assert!(crate::fixture_server::find("p1").is_some());
+    }
+
+    #[test]
+    fn a_search_finds_the_sound_titles() {
+        let found = get("/Users/u/Items?IncludeItemTypes=Movie&SearchTerm=Mehrspur");
+        assert!(found.contains(r#""Id":"g2""#), "{found}");
+        assert_eq!(total(&found), 1);
+        assert_eq!(
+            total(&get(
+                "/Users/u/Items?IncludeItemTypes=Series&SearchTerm=Mehrspur"
+            )),
+            0
+        );
     }
 
     #[test]

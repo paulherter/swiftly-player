@@ -36,7 +36,7 @@ struct RootView: View {
             Theme.reason.ignoresSafeArea()
             switch model.phase {
             case .disconnected, .connecting:
-                MacFirstStart(model: model)
+                AccountsUnreadableGate(model: model) { MacFirstStart(model: model) }
             case let .needsLogin(serverName, version):
                 SignInView(model: model, serverName: serverName, version: version)
             case .ready:
@@ -303,11 +303,13 @@ struct InputRow: View {
             Group {
                 if secret {
                     if revealed {
+                        // lint-components: allow sign-in field with an eye button, not a search field
                         TextField("", text: $text, prompt: slot) // secure-swap-ok: the eye keeps the same binding
                     } else {
                         SecureField("", text: $text, prompt: slot) // secure-swap-ok: the eye keeps the same binding
                     }
                 } else {
+                    // lint-components: allow sign-in field with an eye button, not a search field
                     TextField("", text: $text, prompt: slot)
                 }
             }

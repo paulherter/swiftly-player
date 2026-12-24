@@ -23,6 +23,8 @@ interface StringPrefs {
     fun remove(key: String)
     /** Every key held (the settings store lists only the ones it knows). */
     fun keys(): Set<String> = emptySet()
+    /** Whether everything put and removed so far is on the disk; waits for it, so never on the main thread. */
+    fun flush(): Boolean = true
 }
 
 class SharedStringPrefs(private val prefs: SharedPreferences) : StringPrefs {
@@ -30,6 +32,8 @@ class SharedStringPrefs(private val prefs: SharedPreferences) : StringPrefs {
     override fun put(key: String, value: String) = prefs.edit().putString(key, value).apply()
     override fun remove(key: String) = prefs.edit().remove(key).apply()
     override fun keys(): Set<String> = prefs.all.keys.toSet()
+    /** `apply` never says that the disk is full. A `commit` writes what is still missing, also without a change of its own. */
+    override fun flush(): Boolean = prefs.edit().commit()
 }
 
 /**
@@ -130,6 +134,30 @@ class AndroidSecretStore(private val prefs: StringPrefs, private val sealer: Gcm
         clear[name] = null
         prefs.remove("$name.tresor")
     }
+
+    /** The names of everything stored under [prefix], also of a value set aside as unreadable. Opens nothing. */
+    fun names(prefix: String): List<String> = synchronized(clear) {
+        prefs.keys().filter { it.startsWith(prefix) }
+            .mapNotNull { key -> listOf(".tresor.defekt", ".tresor").firstOrNull(key::endsWith)?.let(key::removeSuffix) }
+            .distinct()
+    }
+
+    /** Removes [name] with what was set aside of it; unlike [remove] nothing of it is kept. Whether that is on the disk. */
+    fun erase(name: String): Boolean {
+        synchronized(clear) {
+            unreadable -= name
+            clear[name] = null
+            prefs.remove("$name.tresor")
+            prefs.remove("$name.tresor.defekt")
+        }
+        return prefs.flush()
+    }
+
+    /**
+     * Whether everything set and removed so far survives the end of the process. `set` and `remove` only start the write (they
+     * run on the main thread too), so a sign-out asks here, off the main thread, before it counts as done (F-142).
+     */
+    fun flush(): Boolean = prefs.flush()
 
     /** A sealed value this process could not open is kept as `<name>.tresor.defekt` before anything replaces it. */
     private fun keepUnreadable(name: String) {

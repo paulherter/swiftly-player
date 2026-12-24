@@ -314,7 +314,7 @@ struct DetailView: View {
                                 }
                             }
                         }
-                        .entersAfterHeader(revealed: revealed)
+                        .entersAfterHeader(revealed: revealed, rises: !entersWhole)
                         .transition(.opacity)
                     }
                 }
@@ -334,7 +334,9 @@ struct DetailView: View {
         .imageReason(url: model.landscapeImageURL(for: current, width: 1600)
                         ?? model.headerImageURL(for: current), title: .movie)
         // The tint belongs to the header: it enters with it, or stays when Home's hero already drew it.
-        .entersWhole(entersWhole, revealed: revealed)
+        // **Not `entersWhole` here**: the whole page at opacity 0 showed the black window behind it for the moment before the
+        // content was ready, so every opening flashed black and the "same place" feel was gone. The ground (tint) stands from the
+        // first frame; only the header and the rows below fade in (`entersWhole` above, `entersAfterHeader`).
         .revealsWhenReady($revealed, ready: bottom?.ready == true)
         .defaultFocus($atPrimaryButton, true, priority: .userInitiated)
         .onChange(of: moreOpen) { _, opened in if !opened { atMoreButton = true } }
@@ -351,13 +353,21 @@ struct DetailView: View {
             focusBack()
         }
         // **While a panel is open, the rest is not a focus target.**
-        .disabled(moreOpen)
+        // **So is it under the error notice**: the notice covers the rows, and the focus must not sit on one nobody sees (F-445).
+        .disabled(moreOpen || devicesOpen || page?.trouble != nil)
         // Under the More button, at its edge; see `PanelAnchor`.
         .panel(under: moreOpen ? "mehr" : nil) {
             ActionPanel(actions: moreActions, opened: $moreOpen)
                 .transition(.opacity)
         }
-        .animation(Theme.motion(.timingCurve(0.23, 1, 0.32, 1, duration: 0.22)), value: moreOpen)
+        .panel(under: devicesOpen ? "mehr" : nil) {
+            ActionPanel(actions: deviceActions, opened: $devicesOpen)
+                .transition(.opacity)
+        }
+        .onChange(of: devicesOpen) { _, opened in if !opened { atMoreButton = true } }
+        .onChange(of: page?.trouble == nil) { before, gone in if gone, !before { focusBack() } }
+        .animation(Theme.motion(SwiftlyMotion.menu), value: moreOpen)
+        .animation(Theme.motion(SwiftlyMotion.menu), value: devicesOpen)
         .overlay(alignment: .top) {
             if let message {
                 SwiftlyToast(text: message) { self.message = nil; page?.model.dismissMessage() }
@@ -368,12 +378,14 @@ struct DetailView: View {
         .overlay {
             if let trouble = page?.trouble {
                 DisturbState(model: model, trouble: trouble, retry: { page?.model.load() })
+                    .environment(\.swiftlyStatusTakesFocus, true)
                     .background(Theme.reason)
                     .transition(.opacity)
             }
         }
         .animation(Theme.motion(SwiftlyMotion.leap), value: page?.trouble)
         .onChange(of: model.pagesRefresh) { _, _ in page?.model.refresh() }
+        .asksWhenServerSilent(model, silent: page?.model.waitsForServer == true) { page?.model.askAgain() }
         // The core loads the title with its plan, then cast, extras, similar and collections, and keeps
         // the page current. Cancelled (page covered) is not a failure; the task restarts on return.
         .task { await page?.run(app: model) }
@@ -452,12 +464,16 @@ struct DetailView: View {
     @State private var descriptionCut = false
     @State private var hasTrailer = false
     @State private var descriptionOpen = false
+    /// The device picker "Woanders abspielen" opens from the "…" panel.
+    @State private var devicesOpen = false
 
     private var moreActions: [TitleAction] {
         guard let page else { return [] }
         let watched = actions?.watched ?? false
-        var actions = TitleAction.withWatched(page.model.moreMenu(), watched: watched,
-                                       toggle: { page.model.setWatched(!watched) }, trailer: hasTrailer ? { page.model.trailer() } : nil) { entry in
+        let menu = page.model.moreMenu()
+        var actions = TitleAction.withWatched(menu, watched: watched,
+                                       toggle: { page.model.setWatched(!watched) }, trailer: hasTrailer ? { page.model.trailer() } : nil,
+                                       elsewhere: devices(of: menu).isEmpty ? nil : { devicesOpen = true }) { entry in
             TitleAction(symbol: Self.symbol(of: entry.kind), wording: entry.text) {
                 switch entry.kind {
                 case .playFromStart: launch(page.model.playFromStart(), since: nil, picked: nil)
@@ -465,9 +481,23 @@ struct DetailView: View {
                 }
             }
         }
-        // The trailer stays first; a cut description comes right after it.
-        actions.insert(contentsOf: TitleAction.descriptionFirst(cut: descriptionCut, open: { descriptionOpen = true }), at: hasTrailer ? min(1, actions.count) : 0)
-        return actions
+        // The trailer stays first; a cut description comes right after it (rank order, `TitleActionRank`).
+        actions.append(contentsOf: TitleAction.descriptionFirst(cut: descriptionCut, open: { descriptionOpen = true }).map { var a = $0; a.rank = TitleActionRank.description; return a })
+        return actions.ranked()
+    }
+
+    /// The devices "Woanders abspielen" offers: one row each, by the device's own name.
+    private func devices(of menu: [MenuEntry]) -> [MenuEntry] {
+        menu.filter { if case .playOn = $0.kind { return true } else { return false } }
+    }
+
+    private var deviceActions: [TitleAction] {
+        guard let page else { return [] }
+        return devices(of: page.model.moreMenu()).map { entry in
+            var name = entry.text
+            if case .playOn(_, let device) = entry.kind { name = device }
+            return TitleAction(symbol: "tv", wording: name) { page.model.menu(entry.kind) }
+        }
     }
 
     private static func symbol(of kind: MenuKind) -> String {

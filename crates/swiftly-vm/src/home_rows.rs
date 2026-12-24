@@ -72,6 +72,18 @@ pub fn order<S: KeyValueStore>(
     seerr: bool,
     form: HomeForm,
 ) -> Vec<String> {
+    let live = crate::features::Features::read(settings).is_on(crate::features::Feature::LiveTv);
+    order_with(settings, server, seerr, form, live)
+}
+
+/// [`order`] with "Läuft gerade" in it (`live`) or not.
+fn order_with<S: KeyValueStore>(
+    settings: &Settings<S>,
+    server: &str,
+    seerr: bool,
+    form: HomeForm,
+    live: bool,
+) -> Vec<String> {
     let stored = settings.get_for_server(&keys::START_REIHENFOLGE, server);
     // Empty: the old order of the fixed rows (`HomeRowOrder.effective`), see `migrate_order`.
     let stored =
@@ -82,7 +94,7 @@ pub fn order<S: KeyValueStore>(
         &libraries(settings, server),
         seerr,
         form,
-        crate::features::Features::read(settings).is_on(crate::features::Feature::LiveTv),
+        live,
     )
 }
 
@@ -121,7 +133,26 @@ pub fn view<S: KeyValueStore>(
     view_with_libraries(settings, server, seerr, form, &[])
 }
 
-/// [`view`] with the current runtime selections resolved by `HomeLoader`.
+/// The names a chosen library can have right now: what the Home load resolved, then the server's own libraries. The
+/// store keeps only ids, so after a start nothing else knows them.
+pub fn known_names(
+    resolved: &[StartLibrary],
+    libraries: &[swiftly_model::Item],
+) -> Vec<StartLibrary> {
+    resolved
+        .iter()
+        .cloned()
+        .chain(libraries.iter().map(StartLibrary::from_item))
+        .filter(|l| has_name(&l.name))
+        .collect()
+}
+
+fn has_name(name: &str) -> bool {
+    !name.trim().is_empty()
+}
+
+/// [`view`] with the names from [`known_names`]. A chosen library without a name (gone from the server, or not loaded
+/// yet) is no row; the choice and its place stay stored ([`order`]), so it comes back with its name.
 pub fn view_with_libraries<S: KeyValueStore>(
     settings: &Settings<S>,
     server: &str,
@@ -153,10 +184,14 @@ pub fn view_with_libraries<S: KeyValueStore>(
                 let current = resolved
                     .iter()
                     .find(|current| normalized_id(&current.id) == normalized_id(&lib.id))
-                    .filter(|current| !current.name.is_empty());
+                    .filter(|current| has_name(&current.name));
+                let name = current.map_or(&lib.name, |current| &current.name);
+                if !has_name(name) {
+                    return None;
+                }
                 HomeRowKind::Library {
                     id: lib.id.clone(),
-                    name: current.map_or_else(|| lib.name.clone(), |current| current.name.clone()),
+                    name: name.clone(),
                     collection: lib.collection,
                 }
             };
@@ -165,7 +200,13 @@ pub fn view_with_libraries<S: KeyValueStore>(
         .collect();
     HomeView {
         rows,
-        genres: settings.get(&keys::START_GENRES),
+        genres: {
+            // A synced or imported list can name a genre twice; it is one row, as on Home itself.
+            let mut seen = std::collections::HashSet::new();
+            let mut genres = settings.get(&keys::START_GENRES);
+            genres.retain(|g| seen.insert(g.clone()));
+            genres
+        },
     }
 }
 
@@ -200,7 +241,8 @@ pub fn drop_row<S: KeyValueStore>(
     row: &str,
     target: &str,
 ) -> Result<bool, StoreError> {
-    let list = order(settings, server, seerr, form);
+    // With "Läuft gerade" even while Live TV is off: the row is only hidden and keeps its place in the stored order.
+    let list = order_with(settings, server, seerr, form, true);
     let (Some(from), Some(to)) = (
         list.iter().position(|r| r == row),
         list.iter().position(|r| r == target),
@@ -216,16 +258,17 @@ pub fn drop_row<S: KeyValueStore>(
 }
 
 /// Move Up / Move Down among the rows that are shown (`HomeRowOrder.moved(row:by:among:)`): swaps with the visible
-/// neighbour, nothing at the ends.
+/// neighbour, nothing at the ends. `resolved` as in [`view_with_libraries`], so both see the same rows.
 pub fn shift_row<S: KeyValueStore>(
     settings: &Settings<S>,
     server: &str,
     seerr: bool,
     form: HomeForm,
+    resolved: &[StartLibrary],
     row: &str,
     delta: i32,
 ) -> Result<bool, StoreError> {
-    let shown: Vec<String> = view(settings, server, seerr, form)
+    let shown: Vec<String> = view_with_libraries(settings, server, seerr, form, resolved)
         .rows
         .into_iter()
         .map(|r| r.id)
@@ -328,6 +371,18 @@ mod tests {
         Settings::new(MemoryStore::default())
     }
 
+    /// What the server calls the libraries the tests choose.
+    fn named() -> [StartLibrary; 2] {
+        [
+            StartLibrary::new("L1", "Kino", false),
+            StartLibrary::new("C1", "Marvel", true),
+        ]
+    }
+
+    fn view(s: &Settings<MemoryStore>, server: &str, seerr: bool, form: HomeForm) -> HomeView {
+        view_with_libraries(s, server, seerr, form, &named())
+    }
+
     #[test]
     fn old_fixed_order_moves_into_the_combined_order_once() {
         let s = settings();
@@ -369,7 +424,18 @@ mod tests {
             .collect();
         assert_eq!(&ids[ids.len() - 2..], ["library:L1", "library:C1"]);
         // Up: the collection swaps with the library above it.
-        assert!(shift_row(&s, "srv", false, HomeForm::Handheld, "library:C1", -1).unwrap());
+        assert!(
+            shift_row(
+                &s,
+                "srv",
+                false,
+                HomeForm::Handheld,
+                &named(),
+                "library:C1",
+                -1
+            )
+            .unwrap()
+        );
         let ids: Vec<String> = view(&s, "srv", false, HomeForm::Handheld)
             .rows
             .into_iter()
@@ -378,7 +444,7 @@ mod tests {
         assert_eq!(&ids[ids.len() - 2..], ["library:C1", "library:L1"]);
         // The top row cannot go up.
         let first = ids[0].clone();
-        assert!(!shift_row(&s, "srv", false, HomeForm::Handheld, &first, -1).unwrap());
+        assert!(!shift_row(&s, "srv", false, HomeForm::Handheld, &named(), &first, -1).unwrap());
         // Another server keeps its own libraries.
         assert!(
             view(&s, "other", false, HomeForm::Handheld)
@@ -482,6 +548,21 @@ mod tests {
         );
     }
 
+    /// The settings list keys on the ids: a stored genre that is there twice (synced, imported) is one row.
+    #[test]
+    fn a_genre_stored_twice_is_one_row() {
+        let s = settings();
+        s.set(
+            &keys::START_GENRES,
+            ["Drama", "Horror", "Drama"].map(str::to_owned).to_vec(),
+        )
+        .unwrap();
+        assert_eq!(
+            view(&s, "x", false, HomeForm::Handheld).genres,
+            ["Drama", "Horror"]
+        );
+    }
+
     fn ids(s: &Settings<MemoryStore>, seerr: bool) -> Vec<String> {
         view(s, "srv", seerr, HomeForm::Handheld)
             .rows
@@ -571,7 +652,18 @@ mod tests {
         // The order is stored per server and survives a read through a new view.
         assert_eq!(ids(&s, true), after);
         // Move Up swaps with the visible neighbour.
-        assert!(shift_row(&s, "srv", true, HomeForm::Handheld, "seerr:requests", -1).unwrap());
+        assert!(
+            shift_row(
+                &s,
+                "srv",
+                true,
+                HomeForm::Handheld,
+                &named(),
+                "seerr:requests",
+                -1
+            )
+            .unwrap()
+        );
         let up = ids(&s, true);
         assert_eq!(up[up.len() - 2], "seerr:requests");
         // The fixed rows' own list holds no Seerr id.

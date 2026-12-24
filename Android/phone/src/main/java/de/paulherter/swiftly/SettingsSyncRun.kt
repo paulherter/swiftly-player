@@ -4,25 +4,57 @@ import androidx.compose.runtime.mutableStateOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
-import de.paulherter.swiftly.rustcore.SettleKind
+import de.paulherter.swiftly.rustcore.ProfileSyncRan
+import de.paulherter.swiftly.rustcore.ProfileSyncSeerr
 import de.paulherter.swiftly.rustcore.SyncEventInfo
 import de.paulherter.swiftly.rustcore.SyncFailInfo
 import de.paulherter.swiftly.rustcore.SyncKind
 import de.paulherter.swiftly.rustcore.settingsSyncEntries
+import de.paulherter.swiftly.rustcore.host.AndroidSettingsStore
+import de.paulherter.swiftly.rustcore.profileSyncScope
+import de.paulherter.swiftly.rustcore.profileSyncStamp
+import de.paulherter.swiftly.rustcore.seerrSessionSlot
 import de.paulherter.swiftly.rustcore.seerrSessionTimeSlot
-import de.paulherter.swiftly.rustcore.settingsSyncAccountSwitched
-import de.paulherter.swiftly.rustcore.settingsSyncProfileSlots
-import de.paulherter.swiftly.rustcore.settingsSyncSettle
+import de.paulherter.swiftly.rustcore.SlotAccount
+import de.paulherter.swiftly.rustcore.settingsSyncInheritGroups
+import de.paulherter.swiftly.rustcore.settingsSyncInheritPlan
+import de.paulherter.swiftly.rustcore.settingsSyncSlotKeys
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
 /**
- * Mirrors `SettingsSyncRun`: **keeps the synced settings equal across devices** through the Jellyfin
- * account's display preferences. The rules (keys, encoding, who wins) are in the package
- * (`SettingsSync`, through `Kern.settingsSyncRun`); this class only watches the device and applies.
+ * The change time (ms) of a Seerr session the app gave up or moved to https by itself: below zero, which the core never writes
+ * to the server (`SettingsSync::seerr_step`). `null` without a time.
+ */
+internal fun ownDoing(time: String?): String? =
+    time?.toDoubleOrNull()?.toLong()?.takeIf { it != 0L }?.let { (-kotlin.math.abs(it)).toString() }
+
+/** The signed-in accounts of [bundle], named as the profile slots name them (`<user>|<address>`, `|` and `Settings.serverKey`). */
+internal fun slotAccounts(bundle: String): List<SlotAccount> {
+    val cards = runCatching { JSONArray(KernRules.bundleOverview(bundle)) }.getOrNull() ?: return emptyList()
+    val ids = (0 until cards.length()).flatMap { i ->
+        val accounts = cards.getJSONObject(i).getJSONArray("konten")
+        (0 until accounts.length()).map { accounts.getJSONObject(it).getString("kennung") }
+    }
+    return ids.mapNotNull { id ->
+        val session = runCatching { JSONObject(KernRules.bundleActive(KernRules.bundleSwitch(bundle, id))) }.getOrNull()
+        val address = session?.optString("serverURL").orEmpty()
+        val user = session?.optString("userID").orEmpty()
+        if (user.isEmpty() || address.isEmpty()) null
+        else SlotAccount(user + "|" + address, "|" + address.lowercase().trimEnd('/'))
+    }
+}
+
+/**
+ * **Keeps the synced settings equal across devices** through the Jellyfin account's display preferences. The rules (keys,
+ * encoding, who wins, whose times and values these are) are the core's (`StoreSync`); this class only watches the device, says
+ * whose change it was and starts the runs.
+ *
+ * **A run belongs to a profile, not to whoever is in front.** The profile whose values the settings hold ([front]) can be another
+ * one than the account the app already calls current: a sign-out waits for the server, a new account for its motion. A change
+ * is always the front's, and the one that is left gets its own run (F-405, F-408).
  *
  * Starts on every account change (launch, sign-in, switch) and when the app comes to the front,
  * never in the way; a failure (offline, old server, no right) is forgotten. After a change it waits
@@ -31,15 +63,25 @@ import org.json.JSONTokener
 class SettingsSyncRun(private val app: SwiftlyApplication, private val run: CoroutineScope) {
     private companion object {
         const val ON = "einstellungenSync"
-        const val TIME = "einstellungenSyncZeit"
         const val ACCOUNT = "einstellungenSyncKonto"
-        const val REMOTE = "einstellungenSyncServer"
+        const val SYNCED = "einstellungenSyncAbgeglichen"
+        const val SET_BY = "einstellungenSyncVorKonto"
+        const val BOOK = "einstellungenSyncStandVon"
         /** The synced settings come from the core (names, per-server, encoding): no list of our own. */
         val entries by lazy { settingsSyncEntries() }
         val names by lazy { entries.mapTo(HashSet()) { it.name } }
     }
 
+    /** A profile and what a run needs to speak for it, also when it is no longer in front. [session] carries the token: never logged. */
+    private class Profile(val key: String, val server: String, val user: String, val session: String) {
+        /** What the names of its per-server settings end in. */
+        val suffix get() = "|$server"
+    }
+
     private val store get() = app.store
+
+    /** The settings for the core's own moves and runs: what they write is no change of the user's. */
+    private fun quietStore() = AndroidSettingsStore(store.plain)
 
     /** The switch in the settings. **On by default.** */
     val on = mutableStateOf(store.rememberValue(ON) != "0")
@@ -50,6 +92,10 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
         if (value) request(null)
     }
 
+    /** The profile whose values the settings hold; `null` while nobody is signed in. */
+    @Volatile private var front: Profile? = null
+    /** Profiles that were left with a change still waiting, by key. */
+    private val left = LinkedHashMap<String, Profile>()
     private var waiting: Job? = null
     private var running = false
     private var again = false
@@ -66,11 +112,9 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
         app.seerrChanged = { seerrChanged() }
     }
 
-    /** When the Seerr connection last changed here, per server; see `SettingsSync.seerrStep`. */
-    private fun seerrTimeKey(): String = seerrSessionTimeSlot(app.seerrServer(), app.seerrUserName().orEmpty())
-
     private fun seerrChanged() {
-        store.remember(seerrTimeKey(), System.currentTimeMillis().toString())
+        // When the Seerr connection last changed here, per server and user; see `SettingsSync.seerrStep`.
+        store.remember(seerrSessionTimeSlot(app.seerrServer(), app.seerrUserName().orEmpty()), System.currentTimeMillis().toString())
         if (on.value) request(1000)
     }
 
@@ -82,18 +126,13 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
 
     private fun nowSeconds(): Double = System.currentTimeMillis() / 1000.0
 
-    private fun lastSeconds(): Double? = store.rememberValue(TIME)?.toDoubleOrNull()?.let { it / 1000.0 }
-
-    private fun number(key: String): Double = store.rememberValue(key)?.toDoubleOrNull() ?: 0.0
+    private fun lastSeconds(): Double? = store.rememberValue(SYNCED)?.toDoubleOrNull()?.let { it / 1000.0 }
 
     private fun changed() {
         val now = values()
         if (now == snapshot) return
         snapshot = now
-        val seen = number(REMOTE)
-        val nowMs = System.currentTimeMillis().toDouble()
-        // Never earlier than what the server already holds.
-        store.remember(TIME, (if (seen >= nowMs) seen + 1 else nowMs).toLong().toString())
+        profileSyncStamp(quietStore(), front?.key ?: return, nowSeconds())
         if (on.value) request(2000)
     }
 
@@ -102,7 +141,7 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
     private fun values(): Map<String, String> {
         val out = linkedMapOf<String, String>()
         for (e in entries) {
-            val key = if (e.perServer) e.name + "|" + app.settings.serverKey() else e.name
+            val key = if (e.perServer) e.name + "|" + front?.server.orEmpty() else e.name
             val raw = store.rememberValue(key) ?: continue
             when (e.kind) {
                 SyncKind.BOOL -> raw.takeIf { it == "1" || it == "0" }?.let { out[e.name] = (it == "1").toString() }
@@ -116,10 +155,66 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
         return out
     }
 
+    // MARK: Whose settings these are
+
+    /**
+     * The first start after an update from 1.1.0 or older: every signed-in profile keeps what applied to the whole device until
+     * then (F-395). Once per group; a value a profile holds already stays, and a profile added later inherits nothing.
+     */
+    private fun inheritProfileSlots(active: String) {
+        for (group in settingsSyncInheritGroups(active, slotAccounts(app.store.accounts.orEmpty()))) {
+            val keys = settingsSyncSlotKeys(group.suffix, active)
+            if (store.rememberValue(keys.kept) != null) continue
+            val plan = settingsSyncInheritPlan(group.suffix, store.rememberValue(keys.owner), group.accounts)
+            for (c in plan.copies) if (store.rememberValue(c.to) == null) store.rememberValue(c.from)?.let { store.rememberQuietly(c.to, it) }
+            plan.owner?.let { store.rememberQuietly(keys.owner, it) }
+            plan.marks.forEach { store.rememberQuietly(it, "1") }
+        }
+    }
+
+    /**
+     * Up to 1.1.1.1 one change time served all profiles and [ACCOUNT] only said who synced last. When that is not the one whose
+     * values are here, the time may be the change of either. It goes to the one whose values are here, who then takes the
+     * server's copy first: nothing old is written over anything newer. The usual case, the same profile, keeps its change.
+     */
+    private fun adoptOldTimes() {
+        if (store.rememberValue(BOOK) != null || store.rememberValue(SET_BY) != null) return
+        val synced = store.rememberValue(ACCOUNT).orEmpty()
+        val holder = store.rememberValue(settingsSyncSlotKeys("", "").owner).orEmpty()
+        if (synced.isNotEmpty() && holder.isNotEmpty() && synced != holder) store.rememberQuietly(SET_BY, holder)
+    }
+
+    /**
+     * Makes the settings the ones of the current account: the core parks those of the profile before, with its times. Before
+     * anything reads or writes a setting of the account. A change of the profile before that still waits is sent now.
+     */
+    fun scopeProfileSlots() {
+        val before = front
+        val session = store.accounts?.let { KernRules.bundleActive(it) }?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if (app.accountId().isEmpty() || session == null) { front = null; return }
+        val next = Profile(app.accountId() + "|" + app.activeServer().orEmpty(), app.settings.serverKey(), app.seerrUserName().orEmpty(), session.toString())
+        inheritProfileSlots(next.key)
+        val moves = store.rememberValue(settingsSyncSlotKeys("", next.key).owner) != next.key ||
+            store.rememberValue(settingsSyncSlotKeys(next.suffix, next.key).owner) != next.key
+        adoptOldTimes()
+        profileSyncScope(quietStore(), next.suffix, next.key)
+        front = next
+        left.remove(next.key)
+        // The switches the core holds itself (hollow series, delete lock) are this profile's from now on too.
+        if (moves) { app.settings.reloadAll(); app.settings.coreSwitchesTell(); snapshot = values() }
+        if (before != null && before.key != next.key && (waiting != null || again)) {
+            left[before.key] = before
+            request(null)
+        }
+    }
+
+    /** Whether the settings hold this account's values already (they follow a switch a moment after the account did). */
+    fun isFront(accountId: String): Boolean = front?.key?.substringBefore('|') == accountId
+
     // MARK: Talking to the server
 
     fun request(delayMs: Long?) {
-        if (!on.value || app.accountId().isEmpty()) return
+        if (!on.value || front == null) return
         waiting?.cancel()
         waiting = run.launch {
             if (delayMs != null) delay(delayMs)
@@ -136,92 +231,64 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
             do {
                 again = false
                 if (!on.value) break
+                val who = left.values.toList().also { left.clear() } + listOfNotNull(front)
                 // A bad answer must not stop syncing for the rest of the process.
-                try { runOnce() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
+                for (one in who) try { runOnce(one) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
             } while (again)
         } finally {
             running = false
         }
     }
 
-    /** The chosen home libraries belong to the profile, not to the server: the core says what moves (parked per profile). */
-    fun scopeProfileSlots(account: String = app.accountId() + "|" + app.activeServer().orEmpty()) {
-        if (app.accountId().isEmpty()) return
-        // Two groups: the device-wide profile settings (empty suffix) and the server's own.
-        var moved = false
-        for (suffix in listOf("", "|" + app.settings.serverKey()).distinct()) {
-            val ownerKey = "profileSlotsOwner$suffix"
-            val plan = settingsSyncProfileSlots(suffix, store.rememberValue(ownerKey), account)
-            if (plan.moves.isEmpty() && plan.owner == null) continue
-            moved = true
-            for (m in plan.moves) {
-                val v = store.rememberValue(m.from)
-                if (v != null) { store.rememberQuietly(m.to, v); store.forget(m.from) } else store.forget(m.to)
-            }
-            plan.owner?.let { store.rememberQuietly(ownerKey, it) }
-        }
-        if (!moved) return
-        app.settings.reloadAll()
-    }
-
-    private suspend fun runOnce() {
+    private suspend fun runOnce(who: Profile) {
         lastRun = System.currentTimeMillis()
-        val account = app.accountId() + "|" + app.activeServer().orEmpty()
-        // The change stamp belongs to the account that left: this account's first run starts without one (the core's rule).
-        if (settingsSyncAccountSwitched(store.rememberValue(ACCOUNT), account)) { store.forget(TIME); app.settings.reloadAll() }
-        scopeProfileSlots(account)
-        val started = store.rememberValue(TIME)
-        val other = store.rememberValue(ACCOUNT) != account
-        val seerrKey = seerrTimeKey()
-        val seerrStarted = store.rememberValue(seerrKey)
-        val raw = runCatching {
-            app.rk.settingsSyncRun(JSONObject(values()).toString(), number(TIME), number(REMOTE), other,
-                                     app.seerrStored().orEmpty(), number(seerrKey)).await()
-        }.getOrNull() ?: run { report(SyncEventInfo.Failed(nowSeconds(), SyncFailInfo.NET)); return }
-        // The account changed while the answer was on its way: that answer belongs to the one that left.
-        if (app.accountId() + "|" + app.activeServer().orEmpty() != account) return
-        val o = JSONObject(raw)
-        when (o.optString("seerr")) {
-            "adopt" -> if (store.rememberValue(seerrKey) == seerrStarted) {
-                app.seerrAdopt(o.optString("seerrAccess"))
-                store.remember(seerrKey, o.optDouble("seerrStamp").toLong().toString())
-                AppLog.writeOut("[Abgleich] Seerr vom Server übernommen")
-            } else again = true
-            "push" -> store.remember(seerrKey, o.optDouble("seerrStamp").toLong().toString())
+        // The access is only in the vault: it goes into the run and comes back from it, never through the settings or the log.
+        val slot = if (who.key == app.accountId() + "|" + app.activeServer().orEmpty()) app.seerrKey() else seerrSessionSlot(who.server, who.user)
+        val timeKey = seerrSessionTimeSlot(who.server, who.user)
+        val timeBefore = store.rememberValue(timeKey)
+        val round = runCatching {
+            app.rk.profileSyncRun(who.session, quietStore(), who.suffix, who.key,
+                ProfileSyncSeerr(store.vaultRead(slot), timeBefore?.toDoubleOrNull()?.takeIf { it != 0.0 }), nowSeconds())
+        }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; null }
+        val isFront = front?.key == who.key
+        round?.seerr?.let { kept ->
+            // Connected or disconnected here while the answer was on its way: that stays, and the next run sends it.
+            if (store.rememberValue(timeKey) != timeBefore) { again = true; return@let }
+            app.seerrAdopt(kept.access.orEmpty(), slot)
+            kept.changedMs?.let { store.remember(timeKey, it.toLong().toString()) }
         }
-        val remote = o.optDouble("remote", 0.0)
-        if (remote > 0) store.remember(REMOTE, remote.toLong().toString())
-        when (o.optString("decision")) {
-            "apply" -> {
-                // Changed here while the answer was on its way: that change must not be overwritten.
-                val step = settingsSyncSettle(SettleKind.APPLIED, o.optDouble("stamp") / 1000.0, started?.toDoubleOrNull(), store.rememberValue(TIME)?.toDoubleOrNull())
-                if (!step.applyValues) { again = step.again; return }
-                val v = o.getJSONObject("values")
-                apply(v.keys().asSequence().associateWith { v.getString(it) })
-                store.remember(TIME, o.optDouble("stamp").toLong().toString())
-                store.remember(ACCOUNT, account)
+        when (round?.ran) {
+            ProfileSyncRan.APPLIED -> {
+                if (isFront) taken()
                 AppLog.writeOut("[Abgleich] Einstellungen vom Server übernommen")
-                report(SyncEventInfo.Pulled(nowSeconds(), false))
+                if (isFront) report(SyncEventInfo.Pulled(nowSeconds(), false))
             }
-            "push" -> {
-                // Changed here while the push was on its way: its stamp stays, and the next run sends it.
-                val step = settingsSyncSettle(SettleKind.PUSHED, o.optDouble("stamp") / 1000.0, started?.toDoubleOrNull(), store.rememberValue(TIME)?.toDoubleOrNull())
-                step.writeTime?.let { store.remember(TIME, it.toLong().toString()) }
-                if (step.again) again = true
-                store.remember(ACCOUNT, account)
+            ProfileSyncRan.PUSHED -> {
                 AppLog.writeOut("[Abgleich] Einstellungen zum Server geschrieben")
-                report(SyncEventInfo.Pushed(nowSeconds()))
+                if (isFront) report(SyncEventInfo.Pushed(nowSeconds()))
             }
-            "nothing", "empty" -> { store.remember(ACCOUNT, account); report(SyncEventInfo.Agreed(nowSeconds())) }
-            else -> { AppLog.writeOut("[Abgleich] übersprungen"); report(SyncEventInfo.Failed(nowSeconds(), SyncFailInfo.NET)) }
+            ProfileSyncRan.NOTHING, ProfileSyncRan.READ_ONLY, ProfileSyncRan.NO_CAPABILITY -> if (isFront) report(SyncEventInfo.Agreed(nowSeconds()))
+            ProfileSyncRan.OFF -> {}
+            ProfileSyncRan.UNREACHABLE, null -> {
+                AppLog.writeOut("[Abgleich] übersprungen")
+                if (isFront) report(SyncEventInfo.Failed(nowSeconds(), SyncFailInfo.NET))
+            }
         }
     }
 
-    private suspend fun apply(values: Map<String, String>) {
+    /** The core wrote the server's values into the store: the app reads them again. None of that is a change of the user's. */
+    private fun taken() {
         applying = true
-        try { app.settings.applySynced(values, entries.filter { it.perServer }.mapTo(HashSet()) { it.name }, entries.filter { it.kind == SyncKind.BOOL }.mapTo(HashSet()) { it.name }) } finally { applying = false }
-        // What was just written is not a change of the user's.
+        try {
+            app.settings.reloadAll()
+            app.settings.subtitleLook.takeIf { it.isNotEmpty() }?.let { raw ->
+                val clean = KernRules.subtitleLookNormalise(raw)
+                if (clean != raw) app.settings.subtitleLook = clean
+            }
+            app.settings.coreSwitchesTell()
+        } finally { applying = false }
         snapshot = values()
+        app.hiddenChannelsTaken()
     }
 
     /** App to the front: at most once a minute. */

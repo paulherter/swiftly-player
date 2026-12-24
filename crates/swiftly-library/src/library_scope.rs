@@ -20,7 +20,7 @@ pub enum ScopeKind {
     Movies,
     /// `tvshows`.
     Shows,
-    /// `mixed`: counts for both kinds.
+    /// `mixed`, or no collection type (how a server sends a mixed library): counts for both kinds.
     Mixed,
 }
 
@@ -41,11 +41,17 @@ pub fn eligible(views: &[Item]) -> Vec<ScopeLibrary> {
     views
         .iter()
         .filter_map(|v| {
-            let kind = match v.collection_type.as_deref()?.to_lowercase().as_str() {
-                "movies" => ScopeKind::Movies,
-                "tvshows" => ScopeKind::Shows,
-                "mixed" => ScopeKind::Mixed,
-                _ => return None,
+            // A real mixed library comes without a collection type at all.
+            let kind = match v
+                .collection_type
+                .as_deref()
+                .map(str::to_lowercase)
+                .as_deref()
+            {
+                Some("movies") => ScopeKind::Movies,
+                Some("tvshows") => ScopeKind::Shows,
+                Some("mixed") | None => ScopeKind::Mixed,
+                Some(_) => return None,
             };
             Some(ScopeLibrary {
                 id: v.id.clone(),
@@ -539,6 +545,31 @@ mod tests {
             date_created: Some(created.into()),
             ..Item::default()
         }
+    }
+
+    /// F-277: a real mixed library has no collection type. It has its switch, and it is still asked for when another
+    /// library is off.
+    #[test]
+    fn a_library_without_a_collection_type_is_mixed() {
+        let mut all = views();
+        all.push(Item {
+            id: "x1".into(),
+            name: "Name x1".into(),
+            ..Item::default()
+        });
+        let sections = toggle_sections(&all, &[]);
+        let mixed: Vec<&str> = sections
+            .iter()
+            .filter(|s| s.kind == ScopeKind::Mixed)
+            .flat_map(|s| s.rows.iter().map(|r| r.id.as_str()))
+            .collect();
+        assert_eq!(mixed, ["x1"]);
+        assert_eq!(
+            LibraryScope::from_off(&all, &off(&["f1"])).only_ids(),
+            Some(off(&["f2", "s1", "x1"]))
+        );
+        assert!(!LibraryScope::from_off(&all, &off(&["x1"])).shows("x1"));
+        assert!(!eligible(&all).iter().any(|l| l.id == "m1"));
     }
 
     /// Answers with one title per library and writes every request down.

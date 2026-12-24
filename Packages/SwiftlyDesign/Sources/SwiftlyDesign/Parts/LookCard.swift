@@ -158,7 +158,7 @@ public struct SwiftlyLookGlow: View {
                 .foregroundStyle(colors.accent)
                 .frame(width: size, height: size)
                 .background(
-                    RadialGradient(colors: [colors.accent.opacity(0.28), colors.accent.opacity(0.06)],
+                    RadialGradient(colors: [colors.accent.opacity(SwiftlyTokens.State.lookGlyphHaloInner), colors.accent.opacity(SwiftlyTokens.State.lookGlyphHaloOuter)],
                                    center: UnitPoint(x: 0.5, y: 0.4), startRadius: 0, endRadius: size * 0.6),
                     in: Circle())
                 .accessibilityHidden(true)
@@ -314,7 +314,7 @@ public struct SwiftlyLookCard: View {
                     .opacity(locked ? 0.6 : 1)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                    .padding(.horizontal, SwiftlyTokens.Spacing.xs / 2)
+                    .padding(.horizontal, SwiftlyTokens.Size.insetFine)
             }
             .frame(width: SwiftlyLookMetric.column(scaled: column))
             .contentShape(Rectangle())
@@ -340,7 +340,7 @@ public struct SwiftlyLookCard: View {
                 lookIf(actionTitle) {
                     $0.partText(SwiftlyLookType.bodyStrong)
                         .foregroundStyle(colors.accent)
-                        .padding(.trailing, reserve ? SwiftlyLookMetric.currentWebRoom : 0)
+                        .padding(.trailing, reserve ? SwiftlyLookMetric.currentWebRoom : .zero)
                 }
             }
             .padding(.horizontal, SwiftlyLookMetric.currentPadH)
@@ -420,8 +420,8 @@ extension View {
     /// The design's pill: a dark, slightly lighter capsule with a thin light edge. No material: a live blur over a whole
     /// page cost frames in the looks preview.
     public func swiftlyGlassPill(_ colors: SwiftlyLookColors) -> some View {
-        background(Color(.sRGB, white: 0.16, opacity: 0.92), in: Capsule())
-            .overlay { Capsule().strokeBorder(colors.text.opacity(0.14), lineWidth: 1) }
+        background(Color.swiftlySRGBGrey(SwiftlyTokens.State.lookPillGrey, opacity: SwiftlyTokens.State.lookPillFill), in: Capsule())
+            .overlay { Capsule().strokeBorder(colors.text.opacity(SwiftlyTokens.State.lookPillEdge), lineWidth: SwiftlyTokens.Size.edgeLine) }
     }
 
     /// A group of settings rows on the raised surface; greyed and inert while the look may not be worn yet.
@@ -448,8 +448,20 @@ public struct SwiftlyLookRow<Trailing: View>: View {
     public var body: some View {
         Group {
             if let isOn {
+                #if os(tvOS)
                 Toggle(isOn: isOn) { label }
                     .disabled(!enabled)
+                #else
+                // Text at the start, the switch at the end, on every platform: a bare `Toggle` on the Mac sets label and
+                // switch together in the middle.
+                HStack(spacing: SwiftlyLookMetric.rowGap) {
+                    label.frame(maxWidth: .infinity, alignment: .leading).accessibilityHidden(true)
+                    Toggle(isOn: isOn) { label }
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .disabled(!enabled)
+                }
+                #endif
             } else {
                 HStack(spacing: SwiftlyLookMetric.rowGap) {
                     label.frame(maxWidth: .infinity, alignment: .leading)
@@ -489,7 +501,7 @@ public struct SwiftlyLookDivider: View {
     private let colors: SwiftlyLookColors
     public init(colors: SwiftlyLookColors) { self.colors = colors }
     public var body: some View {
-        Rectangle().fill(colors.line).frame(height: 1).padding(.leading, SwiftlyLookMetric.rowPadH)
+        Rectangle().fill(colors.line).frame(height: SwiftlyTokens.Size.edgeLine).padding(.leading, SwiftlyLookMetric.rowPadH)
     }
 }
 
@@ -505,8 +517,8 @@ public struct SwiftlyLookMiniature: View {
     private let heart: Image
     private let corner: CGFloat
 
-    private static let size = CGSize(width: 104, height: 208)
-    private static let pad: CGFloat = 9
+    private static let size = CGSize(width: SwiftlyTokens.Size.lookMiniW, height: SwiftlyTokens.Size.lookMiniH)
+    private static let pad: CGFloat = SwiftlyTokens.Size.lookMiniPad
 
     /// - Parameters:
     ///   - colors: the look's colours (page, accent, text).
@@ -520,27 +532,27 @@ public struct SwiftlyLookMiniature: View {
         let accent = glowColor
         ZStack(alignment: .topLeading) {
             colors.page
-            EllipticalGradient(colors: [accent.opacity(0.34), accent.opacity(0)],
+            EllipticalGradient(colors: [accent.opacity(SwiftlyTokens.State.lookMiniGlow), accent.opacity(0)],
                                center: .top, startRadiusFraction: 0, endRadiusFraction: 0.75)
-                .frame(height: 64)
+                .frame(height: SwiftlyTokens.Size.lookGlowHeight)
             // The title the Start page has instead of a logo, at the scale of this picture.
             title.partDrawnText(11, weight: .bold).foregroundStyle(colors.text)
-                .offset(x: Self.pad, y: 14)
+                .offset(x: Self.pad, y: SwiftlyTokens.Size.lookMiniTitleY)
             heart.partDrawnText(10, weight: .regular).foregroundStyle(colors.text)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.trailing, Self.pad)
-                .offset(y: 16)
+                .offset(y: SwiftlyTokens.Size.lookMiniTagY)
             row.partDrawnText(7.5, weight: .semibold).foregroundStyle(colors.text)
                 .lineLimit(1)
-                .offset(x: Self.pad, y: 34)
-            poster(width: 86, height: 48, corner: 5, progress: 0.44, accent: accent).offset(x: Self.pad, y: 47)
-            poster(width: 40, height: 60, corner: 4).offset(x: Self.pad, y: 104)
-            poster(width: 40, height: 60, corner: 4).offset(x: 55, y: 104)
+                .offset(x: Self.pad, y: SwiftlyTokens.Size.lookMiniRowY)
+            poster(width: SwiftlyTokens.Size.lookMiniHeroW, height: SwiftlyTokens.Size.lookMiniHeroH, corner: SwiftlyTokens.Size.lookMiniHeroCorner, progress: 0.44, accent: accent).offset(x: Self.pad, y: SwiftlyTokens.Size.lookMiniHeroY)
+            poster(width: SwiftlyTokens.Size.lookMiniThumbW, height: SwiftlyTokens.Size.lookMiniThumbH, corner: SwiftlyTokens.Size.lookMiniThumbCorner).offset(x: Self.pad, y: SwiftlyTokens.Size.lookMiniThumbY)
+            poster(width: SwiftlyTokens.Size.lookMiniThumbW, height: SwiftlyTokens.Size.lookMiniThumbH, corner: SwiftlyTokens.Size.lookMiniThumbCorner).offset(x: SwiftlyTokens.Size.lookMiniThumbX, y: SwiftlyTokens.Size.lookMiniThumbY)
             tabBar(accent: accent).frame(maxHeight: .infinity, alignment: .bottom)
         }
         .frame(width: Self.size.width, height: Self.size.height)
         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: corner, style: .continuous).strokeBorder(colors.text.opacity(0.1), lineWidth: 1) }
+        .overlay { RoundedRectangle(cornerRadius: corner, style: .continuous).strokeBorder(colors.text.opacity(SwiftlyTokens.State.lookMiniEdge), lineWidth: SwiftlyTokens.Size.edgeLine) }
         .accessibilityHidden(true)
     }
 
@@ -551,10 +563,10 @@ public struct SwiftlyLookMiniature: View {
             .overlay(alignment: .bottomLeading) {
                 if let progress {
                     ZStack(alignment: .leading) {
-                        Rectangle().fill(colors.text.opacity(0.3))
+                        Rectangle().fill(colors.text.opacity(SwiftlyTokens.State.lookMiniProgressAlpha))
                         Rectangle().fill(accent).frame(width: width * progress)
                     }
-                    .frame(height: 2.5)
+                    .frame(height: SwiftlyTokens.Size.lookMiniProgress)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
@@ -564,14 +576,14 @@ public struct SwiftlyLookMiniature: View {
     private func tabBar(accent: Color) -> some View {
         HStack {
             ForEach(0..<4, id: \.self) { index in
-                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                    .fill(index == 0 ? accent : Color(.sRGB, white: 0.333, opacity: 1))
-                    .frame(width: 8, height: 8)
+                RoundedRectangle(cornerRadius: SwiftlyTokens.Size.lookMiniBarRadius, style: .continuous)
+                    .fill(index == 0 ? accent : Color.swiftlySRGBGrey(SwiftlyTokens.State.lookMiniBarGrey, opacity: 1))
+                    .frame(width: SwiftlyTokens.Size.lookMiniDot, height: SwiftlyTokens.Size.lookMiniDot)
                     .frame(maxWidth: .infinity)
             }
         }
-        .frame(height: 24)
-        .overlay(alignment: .top) { Rectangle().fill(colors.line).frame(height: 1) }
+        .frame(height: SwiftlyTokens.Size.lookMiniFootH)
+        .overlay(alignment: .top) { Rectangle().fill(colors.line).frame(height: SwiftlyTokens.Size.edgeLine) }
     }
 }
 
@@ -610,8 +622,8 @@ public struct SwiftlyLookFan: View {
                     .zIndex(index == icons.count / 2 ? 2 : 0)
             }
         }
-        .padding(.top, 22)
-        .frame(height: 104, alignment: .top)
+        .padding(.top, SwiftlyTokens.Size.lookFanTop)
+        .frame(height: SwiftlyTokens.Size.lookFanHeight, alignment: .top)
         .accessibilityHidden(true)
     }
 
@@ -632,7 +644,7 @@ public struct SwiftlyLookFan: View {
                 .frame(width: icon.size, height: icon.size)
                 .clipShape(shape)
                 // No blinking pick ring: it showed a selection nobody made, endlessly, on a page people visit often.
-                .shadow(color: .black.opacity(0.25), radius: 6, y: 4)
+                .shadow(color: SwiftlyTokens.Shadows.small.color.color, radius: SwiftlyTokens.Shadows.small.blur, y: SwiftlyTokens.Shadows.small.y)
                 .rotationEffect(.degrees(icon.turn))
                 .modifier(Bob(loops: loops, delay: icon.delay))
         }
@@ -665,6 +677,11 @@ public struct SwiftlyLookStack: View {
 
     public init(icons: [Image]) { self.icons = icons }
 
+    /// How wide the stack is, for a row that gives it its room.
+    public var width: CGFloat {
+        icons.indices.map(size).reduce(0, +) - SwiftlyLookMetric.stackOverlap * CGFloat(max(icons.count - 1, 0))
+    }
+
     private func size(_ index: Int) -> CGFloat { index == icons.count / 2 ? SwiftlyLookMetric.stackMiddle : SwiftlyLookMetric.stackSide }
 
     public var body: some View {
@@ -674,7 +691,7 @@ public struct SwiftlyLookStack: View {
                     .resizable()
                     .frame(width: size(index), height: size(index))
                     .clipShape(RoundedRectangle(cornerRadius: size(index) * SwiftlyLookMetric.tileCorner, style: .continuous))
-                    .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                    .shadow(color: SwiftlyTokens.Shadows.knob.color.color, radius: SwiftlyTokens.Shadows.knob.blur, y: SwiftlyTokens.Shadows.knob.y)
                     .zIndex(index == icons.count / 2 ? 1 : 0)
             }
         }

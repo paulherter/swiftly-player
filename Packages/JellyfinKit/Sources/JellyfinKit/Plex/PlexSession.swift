@@ -42,6 +42,10 @@ public struct PlexSessionDetails: Codable, Sendable, Equatable {
         self.userImage = userImage
     }
 
+    /// Whether a stored `address` should be chosen anew before it is used: http and not on the home network. The server
+    /// may have https by now; every request carries the token.
+    func onPublicHTTP(_ address: URL) -> Bool { !isLocal && address.scheme?.lowercased() == "http" }
+
     /// The same details after the client moved to another address.
     func moved(to connection: PlexChosenConnection) -> PlexSessionDetails {
         PlexSessionDetails(machineIdentifier: machineIdentifier, serverName: serverName,

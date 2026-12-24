@@ -47,6 +47,7 @@ struct WatchlistView: View {
             await state.load(model)
         }
         .catchUp(at: model.listenRefresh) { refreshState = model.listenRefresh }
+        .asksWhenServerSilent(model, silent: state.waitsForServer) { await state.askAgain(model) }
     }
 
     @ViewBuilder
@@ -148,6 +149,7 @@ struct WatchlistView: View {
         #else
         TabPage(Text("Merkliste"), model: model, bottom: 24, order: state.identifier,
                 pushed: wide ? nil : PushedTitle(title: String(localized: "Merkliste"), back: { back() }, opensPlace: true),
+                glowImage: state.items.first.flatMap { model.gridTileImageURL($0) },
                 trailing: { if wide, state.total > 0 { CountMark(count: state.total) } }, below: { distance in pillsRow(distance: distance) }) {
             body()
         }

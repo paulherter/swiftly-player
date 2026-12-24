@@ -25,6 +25,190 @@ pub fn color(c: swiftly_design::Colour) -> Color {
     Color::new(c.r, c.g, c.b, c.a)
 }
 
+/// A glass tint token (`glass.button` ...) as a render colour: its `#RRGGBB` with its alpha.
+pub fn glass_color(c: swiftly_design::look_generated::GlassColour) -> Color {
+    let ch = |v: u8| f32::from(v) / 255.0;
+    Color::new(ch(c.rgb[0]), ch(c.rgb[1]), ch(c.rgb[2]), c.alpha as f32)
+}
+
+/// The tone layers every glass shares (`glass.multiply`, `glass.bright-scale`, `glass.bright-knee`, `glass.darken-cap`,
+/// `glass.lift`), from the tokens.
+pub fn glass_tone() -> swiftly_render::GlassTone {
+    use swiftly_design::look_generated::glass_colour as g;
+    let grey = |c: swiftly_design::look_generated::GlassColour| f32::from(c.rgb[0]) / 255.0;
+    swiftly_render::GlassTone {
+        multiply: grey(g::MULTIPLY),
+        bright_scale: grey(g::BRIGHT_SCALE),
+        bright_knee: grey(g::BRIGHT_KNEE),
+        cap: g::DARKEN_CAP.rgb.map(|v| f32::from(v) / 255.0),
+        lift: g::LIFT.alpha as f32,
+    }
+}
+
+/// The tone layers of glass that has none, only blur and tint: at the screen's edge (`.vollbild`, `Level.shared`) and over a
+/// film ([`video_glass`]).
+fn no_tone() -> swiftly_render::GlassTone {
+    swiftly_render::GlassTone {
+        multiply: 1.0,
+        bright_scale: 0.0,
+        bright_knee: 0.5,
+        cap: [1.0; 3],
+        lift: 0.0,
+    }
+}
+
+/// Text and symbols on glass (`text.on-glass`): pure white, never dimmed.
+pub const ON_GLASS: swiftly_design::Colour = swiftly_design::Colour {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: 1.0,
+    rgba8: 0xFFFF_FFFF,
+};
+
+/// The one glass of the app for a recipe (`glass::KNOPF`, `glass::CHIP`, `glass::MENUE`, `glass::BLATT`,
+/// `glass::VOLLBILD`), without its rim: the recipe's blur token under its tint token and the shared tone layers, as
+/// Apple's `swiftlyGlass` (the full-screen glass has no tone layers there either). The renderer's blur counts twice the
+/// sigma, the token is the sigma. A recipe whose tokens are unknown draws nothing.
+pub fn shared_glass(recipe: &swiftly_design::look_generated::GlassRecipe, radius: f32) -> Node {
+    use swiftly_design::look_generated::{blur_by_name, glass_tint};
+    let n = Node::rect(Color::new(0.0, 0.0, 0.0, 0.0), radius);
+    match (glass_tint(recipe.tint), blur_by_name(recipe.blur)) {
+        (Some(tint), Some(blur)) => n.paint(Paint::Glass {
+            blur: 2.0 * blur.sigma as f32,
+            tint: glass_color(tint),
+            tone: if recipe.edge_to_edge {
+                no_tone()
+            } else {
+                glass_tone()
+            },
+            radius,
+        }),
+        _ => n,
+    }
+}
+
+/// [`shared_glass`] of a surface `height` high with its rim ([`glass_rim`]).
+pub fn glass_surface(
+    recipe: &swiftly_design::look_generated::GlassRecipe,
+    height: f32,
+    radius: f32,
+) -> Node {
+    shared_glass(recipe, radius).overlay(glass_rim(recipe, height, radius), Alignment::CENTER)
+}
+
+/// [`glass_surface`] of a button (`swiftlyGlass(_:in:pressed:)`): while the button is held, white 16 % (`glass.player-pressed`)
+/// lies over the glass, under its rim.
+pub fn glass_button(
+    recipe: &swiftly_design::look_generated::GlassRecipe,
+    height: f32,
+    radius: f32,
+) -> Node {
+    shared_glass(recipe, radius)
+        .overlay(press_veil(GLASS_PRESSED_ALPHA, radius), Alignment::CENTER)
+        .overlay(glass_rim(recipe, height, radius), Alignment::CENTER)
+}
+
+/// The tint of the glass over a film (`SwiftlyVideoGlass.tint`): one dark tone in place of the tone layers, denser where no
+/// blur lies under it.
+fn video_tint(blurred: bool) -> Color {
+    let ch = |v: u8| f32::from(v) / 255.0;
+    Color::new(
+        ch(0x29),
+        ch(0x29),
+        ch(0x2B),
+        if blurred { 0.675 } else { 0.82 },
+    )
+}
+
+/// The one glass over a playing film or channel (F-241), without its rim: the recipe's blur under one dark tint and no tone
+/// layers, so blur, tint, rim and symbols fade by the one opacity of their group. Everywhere else [`shared_glass`] stays.
+pub fn video_glass(recipe: &swiftly_design::look_generated::GlassRecipe, radius: f32) -> Node {
+    match swiftly_design::look_generated::blur_by_name(recipe.blur) {
+        Some(blur) => Node::rect(Color::new(0.0, 0.0, 0.0, 0.0), radius).paint(Paint::Glass {
+            blur: 2.0 * blur.sigma as f32,
+            tint: video_tint(true),
+            tone: no_tone(),
+            radius,
+        }),
+        None => Node::rect(video_tint(false), radius),
+    }
+}
+
+/// [`glass_surface`] over a film ([`video_glass`]).
+pub fn video_glass_surface(
+    recipe: &swiftly_design::look_generated::GlassRecipe,
+    height: f32,
+    radius: f32,
+) -> Node {
+    video_glass(recipe, radius).overlay(glass_rim(recipe, height, radius), Alignment::CENTER)
+}
+
+/// [`glass_button`] over a film ([`video_glass`]).
+pub fn video_glass_button(
+    recipe: &swiftly_design::look_generated::GlassRecipe,
+    height: f32,
+    radius: f32,
+) -> Node {
+    video_glass(recipe, radius)
+        .overlay(press_veil(GLASS_PRESSED_ALPHA, radius), Alignment::CENTER)
+        .overlay(glass_rim(recipe, height, radius), Alignment::CENTER)
+}
+
+/// `glass.player-pressed`.
+const GLASS_PRESSED_ALPHA: f32 = 0.16;
+
+/// White of `alpha` that is there only while the button around it is held.
+pub fn press_veil(alpha: f32, radius: f32) -> Node {
+    let white = Color::new(1.0, 1.0, 1.0, alpha);
+    Node::rect(white, radius).toned(crate::interact::Tones::veil(white))
+}
+
+/// The hairline of a glass surface `height` high (`glassRimWidth` 0.5), lighter along the top edge than along the bottom one:
+/// small glass white 14 % to 5 % (`backdrop.glass.rim`), large glass 9 % to 4 % (`backdrop.glass.rim-large`), glass that ends
+/// at the screen's edge none. `Paint` has no gradient stroke, so the fall-off is a ring at the bottom's alpha plus five
+/// rings that share the rise, each clipped to a shorter top part of the height.
+pub fn glass_rim(
+    recipe: &swiftly_design::look_generated::GlassRecipe,
+    height: f32,
+    radius: f32,
+) -> Node {
+    const STEPS: usize = 5;
+    use swiftly_design::look_generated::glass_fit as fit;
+    if recipe.edge_to_edge {
+        return Node::rect(Color::new(0.0, 0.0, 0.0, 0.0), radius);
+    }
+    let (bottom, fall) = if recipe.large {
+        (
+            fit::GLASS_FIT_RIM_LARGE_BOTTOM,
+            fit::GLASS_FIT_RIM_LARGE_FALL,
+        )
+    } else {
+        (fit::GLASS_FIT_RIM_BOTTOM, fit::GLASS_FIT_RIM_FALL)
+    };
+    let ring = |alpha: f32| {
+        Node::rect(Color::new(0.0, 0.0, 0.0, 0.0), radius)
+            .paint(Paint::Stroke {
+                color: Color::new(1.0, 1.0, 1.0, alpha),
+                width: fit::GLASS_FIT_RIM_WIDTH as f32,
+                radius,
+            })
+            .frame(None, Some(height), Alignment::TOP)
+    };
+    let mut node = ring(bottom as f32);
+    for k in 1..=STEPS {
+        let part = height * (1.0 - k as f32 / (STEPS as f32 + 1.0));
+        node = node.overlay(
+            ring(fall as f32 / STEPS as f32)
+                .frame(None, Some(part), Alignment::TOP)
+                .clipped()
+                .frame(None, Some(height), Alignment::TOP),
+            Alignment::TOP,
+        );
+    }
+    node
+}
+
 /// Where a line of text sits in a frame wider than the text: the start edge of its own direction, like SwiftUI's
 /// natural alignment (Latin on the left, Arabic and Hebrew on the right).
 pub fn natural_edge(s: &str) -> Alignment {
@@ -389,6 +573,103 @@ pub fn tv_rail(
     )
     .key(key)
     .focus_scope(ScopeSpec::section(focus_id(key)))
+}
+
+/// How long a toast stays, in ms (`SwiftlyToastRules.seconds`): three seconds, a longer text one per 18 characters, at most six.
+pub fn toast_ms(text: &str) -> f64 {
+    (text.chars().count() as f64 / 18.0).clamp(3.0, 6.0) * 1000.0
+}
+
+/// A short message that goes away by itself (`SwiftlyToast`): a capsule on the control surface that fades in and out. `key`
+/// names it; the caller withdraws it after [`toast_ms`] and places it with [`toast_layer`].
+pub fn toast(cx: &Cx, text: &str, key: &str) -> Node {
+    // `PartsTheme.toastText`.
+    let style = swiftly_design::TextStyle {
+        size: 13.0,
+        weight: 500,
+        tracking: 0.0,
+        uppercase: false,
+    };
+    Node::text(
+        cx,
+        text,
+        &TextStyle::from(style).onest(),
+        color(color::TEXT_PRIMARY),
+        Some(2),
+        swiftly_text::Align::Center,
+    )
+    // `toastPadH`, `toastPadV`.
+    .padding(EdgeInsets::symmetric(18.0, 12.0))
+    // More than half the height of two lines: a capsule.
+    .background(
+        Node::rect(color(color::SURFACE_CONTROL), 40.0),
+        Alignment::CENTER,
+    )
+    .a11y_label(crate::a11y::Role::Status, text)
+    .key(key)
+    .opacity(1.0, crate::feel::change())
+    .appear_from(1.0, 0.0)
+    .exit_to(1.0, 0.0)
+}
+
+/// The layer over a page its toasts stand in: at the top, in the middle, 34 from the edge (`Size.toastEdgeTop`), 24 from the sides
+/// (`toastSide`). It is there without a toast as well, so the page under it keeps its identity.
+pub fn toast_layer(toasts: Vec<Node>) -> Node {
+    Node::vstack(Align::Center, Some(10.0), toasts)
+        .padding(EdgeInsets {
+            top: 34.0,
+            leading: 24.0,
+            bottom: 0.0,
+            trailing: 24.0,
+        })
+        .flex_frame(FlexFrame {
+            max_w: Some(f32::INFINITY),
+            max_h: Some(f32::INFINITY),
+            align: Some(Alignment::TOP),
+            ..FlexFrame::default()
+        })
+}
+
+#[cfg(test)]
+mod video_glass_tests {
+    use super::*;
+    use swiftly_design::look_generated::glass;
+
+    /// F-241: the glass over a film is the recipe's blur and one dark tint; its tone layers change nothing. The glass of the
+    /// pages keeps its layers.
+    #[test]
+    fn the_glass_over_a_film_is_blur_and_one_tint() {
+        for recipe in [&glass::KNOPF, &glass::MENUE] {
+            let parts = |n: Node| {
+                n.paint.iter().find_map(|p| match p {
+                    Paint::Glass {
+                        blur, tint, tone, ..
+                    } => Some((*blur, *tint, *tone)),
+                    _ => None,
+                })
+            };
+            let film = parts(video_glass(recipe, 20.0)).expect("glass");
+            let page = parts(shared_glass(recipe, 20.0)).expect("glass");
+            assert_eq!(film.0, page.0, "the same blur");
+            assert_eq!(film.1, video_tint(true));
+            assert_eq!(film.2, no_tone());
+            assert_eq!(page.2, glass_tone());
+        }
+        assert_eq!((video_tint(true).a, video_tint(false).a), (0.675, 0.82));
+    }
+}
+
+#[cfg(test)]
+mod toast_tests {
+    use super::*;
+
+    #[test]
+    fn a_toast_stays_three_to_six_seconds_by_its_length() {
+        assert_eq!(toast_ms("Kurz"), 3000.0);
+        assert_eq!(toast_ms(&"a".repeat(72)), 4000.0);
+        assert_eq!(toast_ms(&"ä".repeat(72)), 4000.0, "characters, not bytes");
+        assert_eq!(toast_ms(&"a".repeat(500)), 6000.0);
+    }
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use swiftly_settings::{KeyValueStore, MemoryStore, Value};
+use swiftly_support::Look;
 use swiftly_support::gift::{
     BatBlock, EffectContext, EffectPage, GiftContext, LookEffects, LookGift, LookProfileEntry,
 };
@@ -12,7 +13,6 @@ use swiftly_support::look_store::{IconStep, LookStore, dock_icon_name, look_icon
 use swiftly_support::season::LookSeason;
 use swiftly_support::time::{Calendar, MonthDay};
 use swiftly_support::try_on::{KeepResult, LookTryOn};
-use swiftly_support::{Look, SupporterIcon};
 
 fn cal() -> Calendar {
     Calendar::fixed(3600)
@@ -565,7 +565,7 @@ fn claim_and_choose_free() {
         ..LookSelection::of("halloween")
     }));
     assert_eq!(state.shown(), LookSelection::original());
-    // The colour glow is for supporters only: Aus and Dynamisch are free, the look's colour is not.
+    // The original still keeps its fixed glow color for supporters.
     assert!(!state.choose(LookSelection {
         glow: Some(LookGlow::Soft),
         ..LookSelection::original()
@@ -574,7 +574,7 @@ fn claim_and_choose_free() {
         glow: Some(LookGlow::None),
         ..LookSelection::original()
     }));
-    assert!(!state.choose(LookSelection {
+    assert!(state.choose(LookSelection {
         glow: Some(LookGlow::Bright),
         uses_look_icon: Some(false),
         ..LookSelection::of("halloween")
@@ -586,6 +586,20 @@ fn claim_and_choose_free() {
     }));
     let mut stranger = LookTryOn::default();
     assert!(!stranger.choose(LookSelection::of("halloween")));
+    let winter = LookSelection {
+        glow: Some(LookGlow::Soft),
+        ..LookSelection::of("winter")
+    };
+    assert!(
+        !stranger.choose(winter.clone()),
+        "an unclaimed gift cannot be worn"
+    );
+    stranger.claim(&Look::WINTER).expect("winter gift");
+    assert!(
+        stranger.choose(winter),
+        "a claimed seasonal look can keep its own color"
+    );
+    assert_eq!(stranger.shown().palette().glow, LookGlow::Soft);
 
     let state = LookTryOn::new(LookSelection::of("halloween"), false, set(&[]));
     assert_eq!(state.shown(), LookSelection::original());
@@ -887,8 +901,11 @@ fn look_store_reads_what_swift_stored() {
 #[test]
 fn icons_follow_the_look() {
     assert_eq!(look_icon_step(None, None), IconStep::Keep);
-    // A supporter icon stays when a look without an icon is chosen.
-    assert_eq!(look_icon_step(Some("AppIcon-Heart"), None), IconStep::Keep);
+    // An alternate icon this version no longer has goes back to the regular one.
+    assert_eq!(
+        look_icon_step(Some("AppIcon-Gone"), None),
+        IconStep::Set(None)
+    );
     assert_eq!(
         look_icon_step(Some("AppIcon-Halloween"), None),
         IconStep::Set(None)
@@ -902,27 +919,6 @@ fn icons_follow_the_look() {
         IconStep::Keep
     );
     assert_eq!(dock_icon_name("AppIcon-LookGold"), "DockIcon-LookGold");
-
-    assert_eq!(
-        SupporterIcon::ALL.map(SupporterIcon::raw),
-        [
-            "AppIcon-Heart",
-            "AppIcon-Aurora",
-            "AppIcon-Gold",
-            "AppIcon-Light",
-            "AppIcon-Night",
-            "AppIcon-Coffee"
-        ]
-    );
-    assert_eq!(
-        SupporterIcon::ALL.map(SupporterIcon::name_key),
-        ["Herz", "Aurora", "Gold", "Hell", "Nacht", "Kaffee"]
-    );
-    assert_eq!(
-        SupporterIcon::from_raw("AppIcon-Night"),
-        Some(SupporterIcon::Night)
-    );
-    assert_eq!(SupporterIcon::from_raw("AppIcon-Halloween"), None);
 }
 
 /// Winter: free 20 Dec to 15 Jan over New Year, snowfall as its extra; when the

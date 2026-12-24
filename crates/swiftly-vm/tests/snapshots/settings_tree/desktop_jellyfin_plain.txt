@@ -7,14 +7,14 @@
 - quickConnect | "Quick Connect" | under=None | action None None
 - abmelden | "Abmelden" | under=None | action Some(SignOut) None | destructive
 ## "Funktionen" footer=None badge=None
-- downloadsAn | "Downloads" | under=Some("Titel offline schauen") | switch false
+- downloadsAn | "Downloads" | under=None | switch false
 - liveAktiv | "Live TV (Beta)" | under=Some("Dieser Server hat kein Live TV.") | switch false | dimmed
 ## "" footer=None badge=None
 - look | "Dein Look" | under=None | LookCard(NoLook)
 ## "" footer=None badge=None
 - verwaltung | "Verwaltung" | under=None | link Management None None
 ## "" footer=None badge=None
-- startseite | "Startseite" | under=None | link Home Some("5 Reihen") None
+- startseite | "Startseite" | under=None | link Home Some("4 Reihen") None
 - wiedergabe | "Wiedergabe" | under=None | link Playback Some("Original") None
 - kachelnUndListen | "Kacheln und Listen" | under=None | link Tiles None None
 - serverUndAbgleich | "Server und Abgleich" | under=Some("Heimserver") | link ServerSync None None
@@ -29,11 +29,11 @@
 - version | "Version" | under=None | Version { text: "Swiftly Player 1.1.2", supporter: false }
 # Home "Startseite" sub=None load=Ready
 ## "Reihen" footer=None badge=None
-- reihen | "Reihen" | under=None | reorder [weiterschauen:Weiterschauen+, naechsteFolge:Nächste Folge+, live:now:Läuft gerade+, neueFilme:Neue Filme+, neueSerien:Neue Serien+]
+- reihen | "Reihen" | under=None | reorder [weiterschauen:Weiterschauen+, naechsteFolge:Nächste Folge+, neueFilme:Neue Filme+, neueSerien:Neue Serien+]
 - reiheHinzufuegen | "Reihe hinzufügen" | under=None | link HomeAddRow None None
 ## "Anzeige" footer=None badge=None
 - neuGetrennt | "Neuzugänge trennen" | under=None | switch true
-- weiterschauenEineReihe | "Weiterschauen und Nächste Folge in einer Reihe" | under=Some("Erst, was du angefangen hast, dann die nächste Folge anderer Serien") | switch false
+- weiterschauenEineReihe | "Weiterschauen und Nächste Folge in einer Reihe" | under=None | switch false
 - genreChips | "Genres zeigen als" | under=None | choice rails (Reihen) [rails=Reihen, chips=Chips]
 ## "Nächste Folge" footer=None badge=None
 - naechsteWiederschauen | "Wiederholungen" | under=None | switch false
@@ -49,20 +49,20 @@
 - utAussehen | "Untertitel-Aussehen" | under=None | link SubtitleLook Some("Standard") None
 ## "Ablauf" footer=None badge=None
 - naechsteAuto | "Nächste Folge automatisch" | under=None | switch true
-- introAbspannAuto | "Intro und Abspann überspringen" | under=Some("Auch Werbung, wenn der Server sie kennt") | switch false
-- naechsteKnopfAus | "Nächste-Folge-Knopf ausblenden" | under=Some("Automatisch weiter bleibt, wie du es eingestellt hast") | switch false
+- introAbspannAuto | "Intro und Abspann überspringen" | under=None | switch false
+- naechsteKnopfAus | "Nächste-Folge-Knopf ausblenden" | under=None | switch false
 - skip | "Sprungweite" | under=None | choice 10/10 (10 / 10 s) [10/10=10 / 10 s, 15/15=15 / 15 s, 5/15=5 / 15 s]
 ## "Im Player" footer=None badge=None
-- technikschild | "Technische Daten" | under=Some("Zeigt Format und Bitrate") | switch false
-- endzeitImPlayer | "Endzeit im Player" | under=Some("Zeigt, wann der Titel endet") | switch false
+- technikschild | "Technische Daten" | under=None | switch false
+- endzeitImPlayer | "Endzeit im Player" | under=None | switch false
 # SubtitleLook "Untertitel-Aussehen" sub=None load=Ready
 ## "Aussehen" footer=None badge=None
 - utGroesse | "Größe" | under=None | choice normal (Normal) [small=Klein, normal=Normal, large=Groß, huge=Sehr groß]
 - utFarbe | "Farbe" | under=None | choice white (Weiß) [white=Weiß, yellow=Gelb, grey=Grau]
 - utRand | "Rand" | under=None | choice normal (Normal) [off=Aus, thin=Dünn, normal=Normal]
 - utSchatten | "Schatten" | under=None | switch false
-- utHintergrund | "Dunkler Hintergrund" | under=None | switch false
-- utHintergrundStaerke | "Deckkraft" | under=None | choice medium (Mittel) [light=Leicht, medium=Mittel, strong=Stark] | dimmed
+- utHintergrund | "Dunkler Hintergrund" | under=None | switch true
+- utHintergrundStaerke | "Deckkraft" | under=None | choice medium (Mittel) [light=Leicht, medium=Mittel, strong=Stark]
 - utPosition | "Position" | under=None | choice bottom (Unten) [bottom=Unten, raised=Höher]
 ## "Aufwendige Untertitel" footer=None badge=None
 - utDateiStil | "Gestaltung aus der Datei übernehmen" | under=None | switch true
@@ -71,12 +71,13 @@
 ## "Kacheln" footer=None badge=None
 - fortschritt | "Fortschritt auf Kacheln" | under=None | switch true
 - merklisteAn | "Merkliste" | under=None | switch true
-- gesehenVonAn | "Gesehen von" | under=Some("Wer es auf deinem Server schon gesehen hat") | switch true
+- gesehenVonAn | "Gesehen von" | under=None | switch true
+- titelAlsLogo | "Titel als Logo" | under=None | switch false
 ## "Listen" footer=None badge=None
 - alphabetAn | "Alphabet in Listen" | under=None | switch true
 - leereSerienAusblenden | "Leere Serien ausblenden" | under=None | switch true
-- fehlendeFolgenAn | "Fehlende Folgen zeigen" | under=Some("Folgen, die der Server kennt, die aber nicht da sind, bleiben ausgegraut") | switch false
-- folgenbildInListen | "Folgenbild in Listen" | under=Some("Folgen zeigen ihr eigenes Bild statt des Serienposters") | switch false
+- fehlendeFolgenAn | "Fehlende Folgen zeigen" | under=None | switch false
+- folgenbildInListen | "Folgenbild in Listen" | under=None | switch false
 - sammlungenQuer | "Sammlungen im Querformat" | under=None | switch false
 # Downloads "Downloads" sub=None load=Ready
 # ServerSync "Server und Abgleich" sub=None load=Ready
@@ -86,11 +87,11 @@
 ## "Abgleich" footer=None badge=None
 - einstellungenSync | "Auf allen Geräten gleich" | under=None | switch true
 ## "" footer=None badge=None
-- seerr | "Seerr" | under=Some("Anfragen, was noch nicht da ist") | link Seerr None None
-- erweitert | "Erweitert" | under=Some("Netzwerk, Header, Löschen") | link Advanced None None
+- seerr | "Seerr" | under=None | link Seerr None None
+- erweitert | "Erweitert" | under=None | link Advanced None None
 # Advanced "Erweitert" sub=None load=Ready
 ## "" footer=None badge=None
-- eigeneHeader | "Eigene Header" | under=Some("Für einen Dienst vor dem Server") | link Headers Some("Keine") None
+- eigeneHeader | "Eigene Header" | under=None | link Headers Some("Keine") None
 - loeschenSperren | "Löschen vom Server sperren" | under=None | switch false
 ## "Netzwerk" footer=None badge=None
 - pufferstufe | "Netzwerk" | under=None | choice normal (Normal) [normal=Normal, schlecht=Schlecht]

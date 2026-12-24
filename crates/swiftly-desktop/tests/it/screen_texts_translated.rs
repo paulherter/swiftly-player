@@ -10,6 +10,21 @@
 use std::path::Path;
 use swiftly_l10n::{Catalog, Text};
 
+/// Every Rust file below `dir`, sub folders included.
+fn sources(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(sources(&p));
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+    out
+}
+
 fn unescape(raw: &str) -> String {
     let mut out = String::new();
     let mut chars = raw.chars().peekable();
@@ -143,13 +158,9 @@ fn fixed_screen_texts_go_through_the_catalogue() {
         .collect();
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut bad = Vec::new();
-    for entry in std::fs::read_dir(&src).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_none_or(|e| e != "rs") {
-            continue;
-        }
+    for path in sources(&src) {
         let text = std::fs::read_to_string(&path).unwrap();
-        let body = text.split("#[cfg(test)]").next().unwrap();
+        let body = &swiftly_l10n::lint::scan::without_test_items(&text);
         let lines: Vec<&str> = body.lines().collect();
         for (n, line) in lines.iter().enumerate() {
             let t = line.trim_start();
@@ -187,6 +198,21 @@ fn fixed_screen_texts_go_through_the_catalogue() {
     );
 }
 
+/// The keys of the texts that are only in builds with the switch for connecting devices.
+#[allow(clippy::unwrap_used)]
+fn share_keys() -> std::collections::HashSet<String> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../translations/de");
+    ["share.json", "share-receive.json"]
+        .iter()
+        .flat_map(|name| {
+            let text = std::fs::read_to_string(dir.join(name)).unwrap();
+            let all: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(&text).unwrap();
+            all.into_iter().map(|(key, _)| key)
+        })
+        .collect()
+}
+
 /// The other way round: a literal handed to `swiftly_l10n::tr` / `t` / `t_args` / `plural` must be a catalogue key. A
 /// typo or a reworded German sentence would otherwise come back as the key itself, in German, under every language
 /// (`tr` and `t` fall back to the key without a sound).
@@ -194,15 +220,19 @@ fn fixed_screen_texts_go_through_the_catalogue() {
 fn translated_literals_are_catalogue_keys() {
     let keys: std::collections::HashSet<&str> =
         Catalog::builtin().entries().iter().map(|e| e.key).collect();
+    let share = share_keys();
+    assert!(
+        share.len() > 20,
+        "the texts of connecting devices: {share:?}"
+    );
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut bad = Vec::new();
-    for entry in std::fs::read_dir(&src).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_none_or(|e| e != "rs") {
-            continue;
-        }
+    for path in sources(&src) {
         let text = std::fs::read_to_string(&path).unwrap();
-        let body = text.split("#[cfg(test)]").next().unwrap();
+        let body = &swiftly_l10n::lint::scan::without_test_items(&text);
+        let share_file = path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("share_"));
         for call in [
             "swiftly_l10n::tr(",
             "swiftly_l10n::t(",
@@ -225,7 +255,12 @@ fn translated_literals_are_catalogue_keys() {
                     .map(|(i, _)| i + 1);
                 let Some(end) = end else { continue };
                 let lit = unescape(&rest[1..end]);
-                if !keys.contains(lit.as_str()) {
+                // Texts of connecting devices are only in builds with that switch, and only its own code may ask for them.
+                let item = body[..at].rfind("\n}\n").unwrap_or(0);
+                let share_code =
+                    share_file || body[item..at].contains("#[cfg(feature = \"share\")]");
+                let known = keys.contains(lit.as_str()) || (share_code && share.contains(&lit));
+                if !known {
                     let line = body[..at].matches('\n').count() + 1;
                     bad.push(format!(
                         "{}:{line}: {lit:?}",
@@ -257,23 +292,8 @@ fn no_german_literal_on_an_english_screen() {
         &std::fs::read_to_string(root.join("crates/swiftly-l10n/lint-allow.txt")).unwrap(),
     )
     .unwrap();
-    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                walk(&p, out);
-            } else if p.extension().is_some_and(|x| x == "rs") {
-                out.push(p);
-            }
-        }
-    }
-    let mut files = Vec::new();
-    walk(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
     let mut bad = Vec::new();
-    for path in files {
+    for path in sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src")) {
         let text = std::fs::read_to_string(&path).unwrap();
         let name = format!(
             "crates/swiftly-desktop/src/{}",

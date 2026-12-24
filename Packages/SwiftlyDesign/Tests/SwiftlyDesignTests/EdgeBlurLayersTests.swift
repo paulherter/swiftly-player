@@ -30,6 +30,19 @@ import UIKit
 
 @MainActor
 final class EdgeBlurRearmTests: XCTestCase {
+    /// A paused blur keeps XCUITest from ever finding the app idle: every run against a stand-in draws the finished one,
+    /// the app itself and a run that takes design pictures keep the real one.
+    func testRunsAgainstAStandInHoldNoPausedAnimator() {
+        func finished(_ arguments: String...) -> Bool {
+            SwiftlyBlurPass.drawsFinishedBlur(environment: [:], arguments: ["app"] + arguments)
+        }
+        XCTAssertFalse(finished())
+        XCTAssertTrue(finished("-SwiftlyFixture", "http://127.0.0.1:1"))
+        XCTAssertTrue(finished("-SwiftlyPlexPinFixture", "1234"))
+        XCTAssertFalse(finished("-SwiftlyPlexPinFixture", "1234", "-SwiftlyRealBlur"))
+        XCTAssertTrue(SwiftlyBlurPass.drawsFinishedBlur(environment: ["GATES_OUT": "/tmp"], arguments: []))
+    }
+
     /// ("unten alles komplett dunkel"): a pass whose paused animator was dropped draws no blur. After the app
     /// becomes active again every pass must hold a live animator at the fraction it had.
     func testPassesComeBackAfterTheAnimatorIsLost() throws {

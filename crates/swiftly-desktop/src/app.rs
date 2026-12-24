@@ -42,13 +42,11 @@ impl From<accesskit_winit::Event> for UserEvent {
 /// The ground colour behind everything (`surface.base`, from the design tokens).
 const CLEAR: Color = swiftly_ui::components::GROUND;
 
-/// The ground behind the player: the film's own black.
-const PLAYER_GROUND: Color = Color {
-    r: 0.0,
-    g: 0.0,
-    b: 0.0,
-    a: 1.0,
-};
+/// The ground of the window while `player` (0 to 1) of the player shows: behind it the film's own black.
+fn window_ground(player: f32) -> Color {
+    let page = 1.0 - player.clamp(0.0, 1.0);
+    Color::new(CLEAR.r * page, CLEAR.g * page, CLEAR.b * page, 1.0)
+}
 
 enum Acquired {
     /// An image to draw into; `true`: the surface no longer fits the window, fit it again AFTER this image is presented
@@ -62,10 +60,6 @@ enum Acquired {
 }
 
 /// How long to wait before asking a covered window or a failing surface for an image again.
-/// How old the held picture of the interface may get while a film plays and only its engine wakes the window: the pace
-/// of the idle poll, so a clock, a progress bar or an end of file never wait longer than that.
-const VIDEO_UI_PERIOD_MS: f64 = 250.0;
-
 const RETRY_MS: f64 = 100.0;
 
 /// The wgpu side of the window.
@@ -118,6 +112,7 @@ impl Gpu {
             | wgpu::Backends::GL;
         // Vulkan first only when the Windows video GPU way is asked for (it shares images with the engine through Vulkan's
         // Win32 memory export); DX12 and the rest stay as the way out. Every other case tries all backends, as before.
+        let t_gpu = Instant::now();
         let (instance, surface, ctx) = if swiftly_render::vulkan_first() {
             build(wgpu::Backends::VULKAN).or_else(|e| {
                 eprintln!(
@@ -128,6 +123,8 @@ impl Gpu {
         } else {
             build(all)?
         };
+        crate::stats::phase("graphics instance, adapter, device", t_gpu);
+        let t_renderer = Instant::now();
         let size = window.inner_size();
         let mut config = ctx
             .surface_config(&surface, size.width.max(1), size.height.max(1))
@@ -146,19 +143,10 @@ impl Gpu {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         config.present_mode = wgpu::PresentMode::Fifo;
-        config.desired_maximum_frame_latency = 1;
-        if cfg!(target_os = "linux") {
-            // Rounded window corners need an alpha channel the compositor reads (premultiplied, what the renderer writes).
-            if surface
-                .get_capabilities(ctx.adapter())
-                .alpha_modes
-                .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
-            {
-                config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
-            }
-        }
+        config.desired_maximum_frame_latency = if cfg!(windows) { 2 } else { 1 };
         surface.configure(ctx.device(), &config);
         let renderer = WgpuRenderer::new(&ctx, config.format).map_err(|e| e.to_string())?;
+        crate::stats::phase("swap chain + renderer pipelines", t_renderer);
         // wgpu panics on an error nobody caught (that ended the app without a word); log it and carry on instead.
         let seen = Arc::new(std::sync::atomic::AtomicU32::new(0));
         ctx.device()
@@ -243,32 +231,18 @@ impl Gpu {
         dump: Option<&std::path::Path>,
     ) -> Result<(), String> {
         let draw_began = Instant::now();
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let size = (frame.texture.width(), frame.texture.height());
+        self.renderer.set_video_top(shell.strip_px());
         if let Some(host) = &self.video {
             host.sync(&shell.video(), &mut self.renderer);
         }
-        let round = self.config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
-        self.renderer.set_window_corner(if round {
-            crate::window_rules::window_corner_px(
-                self.window.scale_factor() as f32,
-                self.window.fullscreen().is_some(),
-                self.window.is_maximized(),
-            )
-        } else {
-            0.0
-        });
-        // The player's ground is black like the Mac's: the letterbox, and the whole window once the controls are gone.
-        let ground = if shell.player_open() {
-            PLAYER_GROUND
-        } else {
-            CLEAR
-        };
+        // The player's ground is black like the Mac's: the letterbox, and the whole window once the controls are gone. It
+        // comes and goes with the player's fade.
+        let ground = window_ground(shell.player_shown());
         let render_began = Instant::now();
         self.last_prelude_ms = render_began.duration_since(draw_began).as_secs_f64() * 1000.0;
-        shell.with_sources(|src| self.renderer.draw(list, &view, size, ground, src));
+        // The texture entry point, not the view one: a view cannot be copied from, so frosted glass would show its tint only
+        // (no blur, no saturation). `draw_to` blurs on the GPU when the swapchain image allows a copy, else it draws as `draw`.
+        shell.with_sources(|src| self.renderer.draw_to(list, &frame.texture, ground, src));
         self.last_render_ms = render_began.elapsed().as_secs_f64() * 1000.0;
         if self.probe_gpu {
             let gpu_began = Instant::now();
@@ -311,6 +285,8 @@ struct Running {
     other: bool,
     /// The last built picture of the interface while a film plays and nothing animates, and when it was built (ms).
     held: Option<(DrawList, f64)>,
+    /// The build a reused draw still owes, so that the engine's last wake is read too.
+    owed: crate::window_rules::OwedBuild,
     /// Fingerprint of the last picture an idle poll looked at.
     last_fp: Option<u64>,
     size_px: (u32, u32),
@@ -422,12 +398,10 @@ struct App {
     /// The `anchor` step's point (window points) for `move-from`.
     script_anchor: Option<(f64, f64)>,
     shot: Option<std::path::PathBuf>,
+    /// A `wait-images` gave up: the next shot is saved as `<name>.FAILED.png`.
+    images_failed: bool,
     /// Single instance, launches, input-to-present timer.
     extras: crate::window_extras::Extras,
-    /// The window edge the pointer is on (drag to resize), `None` inside or when maximised / fullscreen.
-    edge: Option<winit::window::ResizeDirection>,
-    /// The last press on the toolbar row, for the double click that maximises.
-    last_drag_press: Option<Instant>,
     /// A script step is running: its presses are not the real button, so no window drag may follow them (the system
     /// would wait in its move/size loop for a release that never comes, and the window could not close).
     synthetic: bool,
@@ -435,6 +409,8 @@ struct App {
     quit_noted: bool,
     /// The pointer in physical pixels.
     cursor_px: (f64, f64),
+    /// The window edge the pointer is on (a press there starts a resize; the caption strip's window has no system frame).
+    edge: Option<crate::window_strip::Edge>,
     /// No surface image could be had: draw again at this time (ms).
     retry_at: Option<f64>,
     /// The next toggle of a focused field's caret (ms): the page draws once then, not at every vsync.
@@ -546,13 +522,34 @@ impl App {
             crate::script::trace("fullscreen toggle");
             crate::window_rules::set_fullscreen(&run.window, run.window.fullscreen().is_none());
         }
-        let hide = run.shell.cursor_hidden();
+        // At a window edge the cursor shows the resize, whatever the player's controls do.
+        let hide = run.shell.cursor_hidden() && self.edge.is_none();
         if hide != run.cursor_hidden {
             run.cursor_hidden = hide;
+            crate::script::trace(if hide {
+                "cursor hidden"
+            } else {
+                "cursor shown"
+            });
             run.window.set_cursor_visible(!hide);
         }
+        // The subtitle page sizes its sample text against the screen the window is on now.
+        crate::window_extras::note_screen(&run.window);
         let scale = run.window.scale_factor() as f32;
-        let ui_factor = crate::desk::ui_factor();
+        // The caption strip is there unless the window is fullscreen (the player's fullscreen hides it).
+        run.shell.set_strip(
+            crate::window_strip::wanted(self.opts.form) && run.window.fullscreen().is_none(),
+            scale,
+        );
+        run.shell
+            .set_window_state(run.window.is_maximized(), run.window.has_focus());
+        // The player is a full-screen cover outside `MacScale` on Catalyst (`playerCover`, `catalyst-player.png`: the circles are 40 pt
+        // in a 1280 pt window), so it is drawn 1:1 and not at the pages' 0.88.
+        let ui_factor = if run.shell.player_open() {
+            crate::desk::ui_factor()
+        } else {
+            crate::desk::render_factor()
+        };
         let size_changed = (size.width, size.height) != run.size_px;
         // Where the milliseconds of this frame go (printed with `SWIFTLY_DESKTOP_TRACE=1`).
         let (mut t_refit, mut t_shell) = (0.0f64, 0.0f64);
@@ -579,13 +576,20 @@ impl App {
         // (acquiring and presenting a swap-chain image four times a second cost 4.7 % of a core on a Windows machine).
         let announce_began = Instant::now();
         if let Some(host) = &run.gpu.video {
-            host.announce(&run.shell.video(), run.size_px);
+            host.announce(
+                &run.shell.video(),
+                (
+                    run.size_px.0,
+                    run.size_px.1.saturating_sub(run.shell.strip_px()),
+                ),
+            );
         }
         let t_announce = announce_began.elapsed().as_secs_f64() * 1000.0;
         let mut pre: Option<(DrawList, bool)> = None;
         if std::mem::take(&mut run.idle_poll) && self.shot.is_none() {
             // The same clock as every other frame: a wall-clock time here ran ahead of it by the shots' pause.
             let (list, more) = run.shell.frame(now_ms);
+            run.owed.built(now_ms);
             let fp = fingerprint(&list);
             if !more && run.last_fp == Some(fp) {
                 return;
@@ -642,10 +646,9 @@ impl App {
             && self.shot.is_none()
             && self.opts.dump_frame.is_none()
             && self.resize_bench.is_none()
-            && run
-                .held
-                .as_ref()
-                .is_some_and(|(_, at)| now - *at < VIDEO_UI_PERIOD_MS && now >= *at);
+            && run.held.as_ref().is_some_and(|(_, at)| {
+                now - *at < crate::window_rules::VIDEO_UI_PERIOD_MS && now >= *at
+            });
         let mut built_at = now;
         let (list, more) = match pre.take() {
             Some(p) => p,
@@ -655,13 +658,21 @@ impl App {
                     // The interface is the old one, the video picture must not be: without this the host drops the
                     // video layer in this draw (no live player seen) and the picture stands still.
                     run.shell.player_video_step();
+                    run.owed.reused(built_at);
                     (list, false)
                 }
-                None => run.shell.frame(now),
+                None => {
+                    run.owed.built(now);
+                    run.shell.frame(now)
+                }
             },
             None => {
+                run.owed.built(now);
                 crate::stats::UI_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                run.shell.frame(now)
+                // A frame can open the player itself (the film finished loading): `frame_settled` builds it at its own size.
+                let out = run.shell.frame_settled(now, scale);
+                run.ui_factor = run.shell.wanted_factor();
+                out
             }
         };
         run.video_wake = false;
@@ -785,7 +796,6 @@ impl App {
         run.continuous = more;
         // The input method opens only over a text field, and its candidate window follows the caret.
         run.ime.sync(&run.window, run.shell.ime_state());
-        run.shell.set_maximized(run.window.is_maximized());
         if run.shell.quit_asked() {
             run.leave(event_loop, now);
         }
@@ -815,50 +825,25 @@ impl App {
         }
     }
 
-    /// Carries out what the last click asked of the window: move (a double click maximises), minimise, maximise, close.
-    fn window_actions(&mut self, event_loop: &ActiveEventLoop) {
-        use crate::desk::WinAction as W;
-        let now_ms = self.now();
-        let Some(run) = self.run.as_mut() else { return };
-        let Some(action) = run.shell.take_window_action() else {
-            return;
-        };
-        let toggle = |w: &Window| w.set_maximized(!w.is_maximized());
-        match action {
-            W::Minimize => run.window.set_minimized(true),
-            W::ToggleMaximize => toggle(&run.window),
-            W::Close => run.leave(event_loop, now_ms),
-            W::MoveWindow => {
-                if crate::window_rules::system_drag_allowed(self.synthetic) {
-                    let _ = run.window.drag_window();
-                }
-                run.shell.release_stale(now_ms);
-            }
-            W::DragMove => {
-                let double = self
-                    .last_drag_press
-                    .is_some_and(|t| t.elapsed() < Duration::from_millis(400));
-                if double {
-                    self.last_drag_press = None;
-                    toggle(&run.window);
-                } else {
-                    self.last_drag_press = Some(Instant::now());
-                    if crate::window_rules::system_drag_allowed(self.synthetic) {
-                        let _ = run.window.drag_window();
-                    }
-                    // Windows runs the move in its own loop and eats the button release.
-                    run.shell.release_stale(now_ms);
-                }
-            }
-        }
-    }
-
     fn input_changed(&mut self) {
         if let Some(run) = self.run.as_mut() {
             run.other = true;
             run.window.request_redraw();
         }
     }
+}
+
+/// Opens the live core and, when asked, says how long it took.
+fn open_core(verbose: bool) -> Result<crate::live::Core, String> {
+    let t = Instant::now();
+    let opened = crate::live::Core::open();
+    if verbose {
+        eprintln!(
+            "swiftly-desktop: core opened in {:.1} ms (settings, cache file, runtime, sign-in import)",
+            t.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    opened
 }
 
 impl ApplicationHandler<UserEvent> for App {
@@ -870,7 +855,11 @@ impl ApplicationHandler<UserEvent> for App {
         let attrs = Window::default_attributes()
             .with_title(crate::window_extras::PRODUCT_NAME)
             .with_window_icon(crate::window_extras::window_icon(false))
-            .with_decorations(self.opts.form != swiftly_ui::Idiom::Desktop)
+            // The window manager owns the caption, resize edges and their DPI metrics.
+            // On Wayland this requests server decorations (winit supplies the fallback).
+            // inner_size and all pointer coordinates are already client-relative.
+            // Windows and Linux in the desktop layout draw their own caption strip (`window_strip`); the Mac keeps its bar.
+            .with_decorations(!crate::window_strip::wanted(self.opts.form))
             .with_inner_size(LogicalSize::new(
                 f64::from(self.opts.size.0),
                 f64::from(self.opts.size.1),
@@ -883,10 +872,6 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 LogicalSize::new(m.0, m.1)
             })
-            // Linux: the rounded corners are cut by the renderer, so the window must be allowed to be transparent.
-            .with_transparent(
-                cfg!(target_os = "linux") && self.opts.form == swiftly_ui::Idiom::Desktop,
-            )
             // The screen-reader adapter must exist before the window is shown.
             .with_visible(false);
         // The shell matches the window to its launcher by this id: the taskbar then shows the app's icon and its name
@@ -902,7 +887,10 @@ impl ApplicationHandler<UserEvent> for App {
         #[cfg(target_os = "windows")]
         let attrs = {
             use winit::platform::windows::WindowAttributesExtWindows;
-            attrs.with_taskbar_icon(crate::window_extras::window_icon(true))
+            attrs
+                .with_taskbar_icon(crate::window_extras::window_icon(true))
+                .with_undecorated_shadow(true)
+                .with_corner_preference(winit::platform::windows::CornerPreference::Round)
         };
         let attrs = if self.opts.offscreen {
             attrs
@@ -911,6 +899,7 @@ impl ApplicationHandler<UserEvent> for App {
         } else {
             attrs
         };
+        let t_resumed = self.now();
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
@@ -926,8 +915,11 @@ impl ApplicationHandler<UserEvent> for App {
             not(any(target_os = "macos", target_os = "ios", target_os = "android"))
         ))]
         {
-            self.toplevel_icon =
-                crate::toplevel_icon::apply(&window, &crate::window_extras::toplevel_pictures());
+            let t = Instant::now();
+            let pictures = crate::window_extras::toplevel_pictures();
+            crate::stats::phase("window icon pictures", t);
+            self.toplevel_icon = crate::toplevel_icon::apply(&window, &pictures);
+            crate::stats::phase("window icon pictures + protocol", t);
             if std::env::var_os("SWIFTLY_TRACE").is_some() {
                 eprintln!(
                     "swiftly-desktop: toplevel icon set: {}",
@@ -948,23 +940,16 @@ impl ApplicationHandler<UserEvent> for App {
             );
             crate::win_shell::set_taskbar_identity(&window);
         }
-        #[cfg(target_os = "windows")]
-        if self.opts.form == swiftly_ui::Idiom::Desktop {
-            // winit always keeps WS_CAPTION (needed for Aero Snap and the shadow); the look is frameless because
-            // WM_NCCALCSIZE gives the whole window to the client area. The thick frame and the drop shadow stay.
-            use winit::platform::windows::{CornerPreference, WindowExtWindows};
-            window.set_undecorated_shadow(true);
-            // A frameless popup-style window is not rounded by Windows 11 on its own (the Mac window is): ask for it.
-            window.set_corner_preference(CornerPreference::Round);
-        }
         // A strip that opens while the window is dragged larger shows the theme's ground, never white.
         #[cfg(target_os = "windows")]
         crate::win_backdrop::set(&window, crate::window_rules::GROUND_RGB);
+        let t_access = Instant::now();
         let adapter = accesskit_winit::Adapter::with_event_loop_proxy(
             event_loop,
             &window,
             self.proxy.clone(),
         );
+        crate::stats::phase("accessibility adapter", t_access);
         // Windows: the window stays hidden until the first frame is on the swap chain (below, after the shell exists), so
         // the first thing the screen ever shows is the finished Start, not an empty window. Elsewhere it is shown here:
         // Wayland maps a window only with its first buffer anyway, so it never shows an empty frame.
@@ -980,6 +965,7 @@ impl ApplicationHandler<UserEvent> for App {
                 proxy.send_event(UserEvent::Extra(e)).is_ok()
             });
         }
+        let t_window = self.now();
         let gpu = match Gpu::new(
             event_loop,
             Arc::clone(&window),
@@ -1015,15 +1001,24 @@ impl ApplicationHandler<UserEvent> for App {
         if self.opts.stats {
             self.stats = Some(FrameStats::new(period_ms, self.now()));
         }
+        let t_gpu = self.now();
         let mut shell = match self.opts.home {
-            _ if self.opts.live => match crate::live::Core::open() {
-                Ok(core) => Shell::new_live(
-                    (size.width, size.height),
-                    scale * crate::desk::ui_factor(),
-                    crate::frame_surface::app_cx(),
-                    self.opts.form,
-                    std::sync::Arc::new(core),
-                ),
+            _ if self.opts.live => match open_core(self.verbose_events) {
+                Ok(core) => {
+                    let t = Instant::now();
+                    let cx = crate::frame_surface::app_cx();
+                    crate::stats::phase("fonts and image page (app_cx)", t);
+                    let t = Instant::now();
+                    let shell = Shell::new_live(
+                        (size.width, size.height),
+                        scale * crate::desk::render_factor(),
+                        cx,
+                        self.opts.form,
+                        std::sync::Arc::new(core),
+                    );
+                    crate::stats::phase("shell and suite", t);
+                    shell
+                }
                 Err(e) => {
                     self.failure = Some(e);
                     event_loop.exit();
@@ -1032,7 +1027,7 @@ impl ApplicationHandler<UserEvent> for App {
             },
             _ if self.opts.app => Shell::new_suite_state(
                 (size.width, size.height),
-                scale * crate::desk::ui_factor(),
+                scale * crate::desk::render_factor(),
                 crate::frame_surface::app_cx(),
                 self.opts.form,
                 self.opts
@@ -1041,13 +1036,13 @@ impl ApplicationHandler<UserEvent> for App {
             ),
             Some(scenario) => Shell::new_home(
                 (size.width, size.height),
-                scale * crate::desk::ui_factor(),
+                scale * crate::desk::render_factor(),
                 crate::frame_surface::app_cx(),
                 scenario,
             ),
             None => Shell::new(
                 (size.width, size.height),
-                scale * crate::desk::ui_factor(),
+                scale * crate::desk::render_factor(),
                 crate::frame_surface::app_cx(),
             ),
         };
@@ -1055,6 +1050,14 @@ impl ApplicationHandler<UserEvent> for App {
             shell.enable_autoplay();
         }
         let now = self.now();
+        if self.verbose_events {
+            eprintln!(
+                "swiftly-desktop: start-up ms: before window {t_resumed:.1}, window + accessibility + icon {:.1}, graphics {:.1}, core + shell {:.1}",
+                t_window - t_resumed,
+                t_gpu - t_window,
+                now - t_gpu
+            );
+        }
         self.extras.deliver_start(&mut shell, now);
         window.request_redraw();
         // A picture that finishes while the app is idle asks for a frame (the idle poll only looks four times a second,
@@ -1089,7 +1092,7 @@ impl ApplicationHandler<UserEvent> for App {
             last_fp: None,
             size_px: (size.width, size.height),
             scale,
-            ui_factor: crate::desk::ui_factor(),
+            ui_factor: crate::desk::render_factor(),
             adapter,
             a11y_active: false,
             a11y_centres: std::collections::HashMap::new(),
@@ -1111,6 +1114,7 @@ impl ApplicationHandler<UserEvent> for App {
             discord_at: 0.0,
             opening: crate::browser_open::Waiting::default(),
             video_wake: false,
+            owed: crate::window_rules::OwedBuild::default(),
             other: false,
             held: None,
         });
@@ -1337,8 +1341,16 @@ impl ApplicationHandler<UserEvent> for App {
                     crate::win_dark::ensure(&run.window);
                     run.shell.window_activated();
                 }
+                self.input_changed();
             }
             WindowEvent::Focused(false) => {
+                self.input_changed();
+                if let Some(s) = self.run.as_mut().and_then(|r| r.shell.suite_mut()) {
+                    s.window_inactive();
+                    if s.cancel_top_search() {
+                        self.input_changed();
+                    }
+                }
                 // Focus lost with a button down (alt-tab, a dialog): its release goes elsewhere.
                 if let Some(run) = self.run.as_mut() {
                     run.shell.release_stale(now);
@@ -1351,9 +1363,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.input_changed();
             }
             WindowEvent::MouseInput { state, button, .. } => match button {
-                MouseButton::Left => {
-                    self.primary_pressed(event_loop, state == ElementState::Pressed, now)
-                }
+                MouseButton::Left => self.primary_pressed(state == ElementState::Pressed, now),
                 MouseButton::Right if state == ElementState::Pressed => {
                     if let Some(run) = self.run.as_mut() {
                         run.shell.secondary_button(now);
@@ -1423,6 +1433,27 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = self.now();
+        // The caption strip's buttons and its double click.
+        if let Some(run) = self.run.as_mut() {
+            use crate::desk::WinAction as A;
+            match run.shell.peek_window_action() {
+                Some(A::Minimize) => {
+                    run.shell.take_window_action();
+                    run.window.set_minimized(true);
+                }
+                Some(A::ToggleMaximize) => {
+                    run.shell.take_window_action();
+                    if run.window.fullscreen().is_none() {
+                        run.window.set_maximized(!run.window.is_maximized());
+                    }
+                }
+                Some(A::Close) => {
+                    run.shell.take_window_action();
+                    run.leave(event_loop, now);
+                }
+                _ => {}
+            }
+        }
         self.note_quit(event_loop);
         // This runs even when minimised, when there is no drawable surface. Pausing or closing must still release
         // the request, and audio/video that continues in the background must still prevent idle sleep.
@@ -1516,6 +1547,38 @@ impl ApplicationHandler<UserEvent> for App {
             }
             wake = Some(wake.map_or(at, |w| w.min(at)));
         }
+        // The engine's last wake may have been spent on a reused draw: read it, no further one will come.
+        if let Some(run) = self.run.as_mut() {
+            if run.owed.take_due(now) {
+                run.other = true;
+                run.window.request_redraw();
+            }
+            if let Some(at) = run.owed.wake_at() {
+                wake = Some(wake.map_or(at, |w| w.min(at)));
+            }
+            // The media keys also count while the window draws nothing, a paused film included.
+            if let Some(m) = run.media.as_mut() {
+                for intent in m.intents() {
+                    run.shell.player_intent(intent, now);
+                    run.other = true;
+                    run.window.request_redraw();
+                }
+            }
+            // A window that draws nothing builds nothing: its player is stepped here (progress, media keys, the next episode).
+            let busy = run.shell.player_open()
+                && (run.shell.wants_frame() || run.shell.now_playing().is_some_and(|p| p.playing));
+            if run.owed.unseen_at(busy).is_some_and(|at| now >= at) {
+                if let Some(m) = run.media.as_mut() {
+                    m.update(run.shell.now_playing().as_ref(), now);
+                }
+                let _ = run.shell.frame(now);
+                run.owed.built(now);
+                run.window.request_redraw();
+            }
+            if let Some(at) = run.owed.unseen_at(busy) {
+                wake = Some(wake.map_or(at, |w| w.min(at)));
+            }
+        }
         // A blinking caret: one frame when it toggles, instead of a frame at every vsync while the field has the focus.
         if self.caret_at.is_some_and(|at| now >= at) {
             self.caret_at = None;
@@ -1591,22 +1654,43 @@ fn fingerprint(list: &DrawList) -> u64 {
 impl App {
     /// The pointer is at `(x, y)` physical pixels (a window event or a script step).
     fn pointer_moved(&mut self, x: f64, y: f64, now: f64) {
+        // Without a system frame the window's edges are ours: the cursor shows the resize and the pages do not see the pointer.
+        if let Some(run) = self.run.as_mut()
+            && run.shell.strip_on()
+        {
+            let s = run.window.scale_factor();
+            let size = run.window.inner_size();
+            let edge = (!run.window.is_maximized() && run.window.fullscreen().is_none())
+                .then(|| {
+                    crate::window_strip::resize_edge(
+                        (x / s) as f32,
+                        (y / s) as f32,
+                        (f64::from(size.width) / s) as f32,
+                        (f64::from(size.height) / s) as f32,
+                    )
+                })
+                .flatten();
+            if edge != self.edge {
+                self.edge = edge;
+                run.shell.cursor_left(now);
+            }
+            if let Some(e) = edge {
+                use crate::window_strip::Edge as E;
+                use winit::window::CursorIcon as I;
+                run.window.set_cursor(match e {
+                    E::North | E::South => I::NsResize,
+                    E::East | E::West => I::EwResize,
+                    E::NorthWest | E::SouthEast => I::NwseResize,
+                    E::NorthEast | E::SouthWest => I::NeswResize,
+                });
+                self.cursor_px = (x, y);
+                return;
+            }
+        }
         let over_player = self.run.as_mut().is_some_and(|run| {
             run.shell.cursor_moved((x, y), now);
-            let size = run.window.inner_size();
-            let frameless = self.opts.form == swiftly_ui::Idiom::Desktop
-                && run.window.fullscreen().is_none()
-                && !run.window.is_maximized();
             self.cursor_px = (x, y);
-            self.edge = if frameless {
-                resize_edge(x, y, size.width, size.height, 6.0 * f64::from(run.scale))
-            } else {
-                None
-            };
-            let icon = match self.edge {
-                Some(d) => resize_icon(d),
-                None => crate::window_extras::cursor_icon(run.shell.cursor_kind()),
-            };
+            let icon = crate::window_extras::cursor_icon(run.shell.cursor_kind());
             run.window.set_cursor(icon);
             run.shell.player_open()
         });
@@ -1668,6 +1752,15 @@ impl App {
                 self.input_changed();
                 return;
             }
+        }
+        // Without a field, copy and select all go to the text of the page in front.
+        if pressed
+            && let Some(ev) = edit_event(key, self.mods).filter(is_page_edit)
+            && let Some(run) = self.run.as_mut()
+            && run.shell.page_text_event(&ev)
+        {
+            self.input_changed();
+            return;
         }
         // Window rules: F11 and Alt+Enter fullscreen, Esc out of fullscreen, Ctrl shortcuts of the Mac app,
         // the player's own keys (Space, arrows, M, F, G/H/J/K) and the media keys.
@@ -1751,23 +1844,30 @@ impl App {
     }
 
     /// The primary button went down or up (a window event or a script step).
-    fn primary_pressed(&mut self, event_loop: &ActiveEventLoop, pressed: bool, now: f64) {
-        crate::script::trace(&format!(
-            "primary {pressed} at {:?} edge {:?}",
-            self.cursor_px, self.edge
-        ));
-        // The window edge starts the system's resize, except for a script's press: it has no real button to follow.
+    fn primary_pressed(&mut self, pressed: bool, now: f64) {
+        crate::script::trace(&format!("primary {pressed} at {:?}", self.cursor_px));
         if pressed
+            && let Some(edge) = self.edge
             && crate::window_rules::system_drag_allowed(self.synthetic)
-            && let (Some(d), Some(run)) = (self.edge, self.run.as_ref())
+            && let Some(run) = self.run.as_mut()
         {
-            let _ = run.window.drag_resize_window(d);
+            use crate::window_strip::Edge as E;
+            use winit::window::ResizeDirection as D;
+            let _ = run.window.drag_resize_window(match edge {
+                E::North => D::North,
+                E::South => D::South,
+                E::East => D::East,
+                E::West => D::West,
+                E::NorthWest => D::NorthWest,
+                E::NorthEast => D::NorthEast,
+                E::SouthWest => D::SouthWest,
+                E::SouthEast => D::SouthEast,
+            });
             return;
         }
         if let Some(run) = self.run.as_mut() {
             run.shell.primary_button(pressed, now);
         }
-        self.window_actions(event_loop);
         self.input_changed();
     }
 
@@ -1804,7 +1904,9 @@ impl App {
                 .as_ref()
                 .is_some_and(|n| find_label(n, text).is_some())
         };
-        let due = script.due_with(now, open, &has);
+        let counts = self.run.as_ref().map(|r| r.shell.image_counts());
+        let images = || counts.unwrap_or((0, 0));
+        let due = script.due_full(now, open, &has, &images);
         self.synthetic = true;
         let ran = !due.is_empty();
         for step in due {
@@ -1837,6 +1939,15 @@ impl App {
                             fy * f64::from(size.height),
                             now,
                         );
+                    }
+                }
+                Step::MoveRight(dx, dy) => {
+                    if let Some((size, scale)) = self
+                        .run
+                        .as_ref()
+                        .map(|r| (r.window.inner_size(), r.window.scale_factor()))
+                    {
+                        self.pointer_moved(f64::from(size.width) - dx * scale, dy * scale, now);
                     }
                 }
                 Step::MoveLabel(text) => {
@@ -1888,7 +1999,7 @@ impl App {
                         self.input_changed();
                     }
                 }
-                Step::Down => self.primary_pressed(event_loop, true, now),
+                Step::Down => self.primary_pressed(true, now),
                 Step::RightClick => {
                     crate::script::trace("script right click");
                     if let Some(run) = self.run.as_mut() {
@@ -1898,7 +2009,7 @@ impl App {
                 }
                 Step::Up => {
                     crate::script::trace("script click");
-                    self.primary_pressed(event_loop, false, now);
+                    self.primary_pressed(false, now);
                 }
                 Step::Wheel(dy) => {
                     if let Some(run) = self.run.as_mut() {
@@ -1935,7 +2046,22 @@ impl App {
                     let n = self.run.as_ref().map_or(0, |r| r.shell.fill_image_page());
                     crate::script::trace(&format!("fill-images: {n} blocks"));
                 }
-                Step::Shot(path) => self.shot = Some(std::path::PathBuf::from(path)),
+                Step::ImagesFailed(pending, failed) => {
+                    eprintln!(
+                        "swiftly-desktop: IMAGES NOT LOADED: {pending} pending, {failed} failed"
+                    );
+                    self.images_failed = true;
+                }
+                Step::Shot(path) => {
+                    // A picture taken while pictures are missing is not a valid picture: it is saved as `<name>.FAILED.png`.
+                    let path = if std::mem::take(&mut self.images_failed) {
+                        path.strip_suffix(".png")
+                            .map_or_else(|| format!("{path}.FAILED"), |b| format!("{b}.FAILED.png"))
+                    } else {
+                        path
+                    };
+                    self.shot = Some(std::path::PathBuf::from(path));
+                }
                 Step::Mark(tag) => crate::script::trace(&format!("mark {tag}")),
                 Step::WindowState(tag) => {
                     if let Some(run) = self.run.as_ref() {
@@ -1966,7 +2092,10 @@ impl App {
                     Some(run) => run.leave(event_loop, now),
                     None => event_loop.exit(),
                 },
-                Step::Wait(_) | Step::UntilPlayer(_) | Step::UntilLabel(..) => {}
+                Step::Wait(_)
+                | Step::UntilPlayer(_)
+                | Step::UntilLabel(..)
+                | Step::UntilImages(_) => {}
             }
         }
         self.synthetic = false;
@@ -2057,6 +2186,12 @@ impl App {
     }
 }
 
+/// The two edits a page's own text knows; everything else belongs to a field.
+fn is_page_edit(ev: &swiftly_text::TextInputEvent) -> bool {
+    use swiftly_text::TextInputEvent as E;
+    matches!(ev, E::Copy | E::SelectAll)
+}
+
 /// Maps a key (with modifiers) to a text-input event: caret keys, Delete, select all, clipboard, undo. Backspace, Return
 /// and typed text go through `Shell::text_key`. On macOS Cmd is the shortcut key and Alt moves by word; elsewhere Ctrl.
 fn edit_event(key: &Key, mods: ModifiersState) -> Option<swiftly_text::TextInputEvent> {
@@ -2077,6 +2212,11 @@ fn edit_event(key: &Key, mods: ModifiersState) -> Option<swiftly_text::TextInput
         line: mac && mods.super_key(),
     };
     match key {
+        Key::Character(c)
+            if !mac && mods.super_key() && !mods.alt_key() && c.eq_ignore_ascii_case("v") =>
+        {
+            Some(E::Paste)
+        }
         Key::Character(c) if shortcut && !mods.alt_key() => match c.to_lowercase().as_str() {
             "a" => Some(E::SelectAll),
             "c" => Some(E::Copy),
@@ -2124,11 +2264,10 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut app = App {
         proxy: event_loop.create_proxy(),
         extras,
-        edge: None,
-        last_drag_press: None,
         synthetic: false,
         quit_noted: false,
         cursor_px: (0.0, 0.0),
+        edge: None,
         opts,
         start: Instant::now(),
         shot_pause: Duration::ZERO,
@@ -2144,6 +2283,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         script,
         script_anchor: None,
         shot: None,
+        images_failed: false,
         retry_at: None,
         caret_at: None,
         retries: 0,
@@ -2170,42 +2310,6 @@ pub fn run(opts: Options) -> Result<(), String> {
     match app.failure.take() {
         Some(f) => Err(f),
         None => Ok(()),
-    }
-}
-
-/// Which edge or corner of a `w` x `h` window `(x, y)` is on, within `grab` pixels.
-fn resize_edge(
-    x: f64,
-    y: f64,
-    w: u32,
-    h: u32,
-    grab: f64,
-) -> Option<winit::window::ResizeDirection> {
-    use winit::window::ResizeDirection as D;
-    let (w, h) = (f64::from(w), f64::from(h));
-    let (l, r, t, b) = (x < grab, x >= w - grab, y < grab, y >= h - grab);
-    match (l, r, t, b) {
-        (true, _, true, _) => Some(D::NorthWest),
-        (_, true, true, _) => Some(D::NorthEast),
-        (true, _, _, true) => Some(D::SouthWest),
-        (_, true, _, true) => Some(D::SouthEast),
-        (true, ..) => Some(D::West),
-        (_, true, ..) => Some(D::East),
-        (_, _, true, _) => Some(D::North),
-        (.., true) => Some(D::South),
-        _ => None,
-    }
-}
-
-/// The cursor of a resize edge.
-fn resize_icon(d: winit::window::ResizeDirection) -> winit::window::CursorIcon {
-    use winit::window::CursorIcon as I;
-    use winit::window::ResizeDirection as D;
-    match d {
-        D::North | D::South => I::NsResize,
-        D::East | D::West => I::EwResize,
-        D::NorthWest | D::SouthEast => I::NwseResize,
-        D::NorthEast | D::SouthWest => I::NeswResize,
     }
 }
 
@@ -2239,10 +2343,9 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     use super::edit_event;
-    use super::{find_label, resize_edge, resize_icon};
+    use super::find_label;
     #[cfg(not(target_os = "macos"))]
     use winit::keyboard::{Key, ModifiersState, NamedKey};
-    use winit::window::{CursorIcon, ResizeDirection as D};
 
     /// A script's `move-label Anfragen` means the button of that exact name, not the smaller link "Meine Anfragen" whose
     /// name contains it; a partial name still finds the smallest control that holds it.
@@ -2291,24 +2394,40 @@ mod tests {
         assert!(edit_event(&Key::Named(NamedKey::Tab), ModifiersState::SHIFT).is_none());
     }
 
+    /// Of all shortcuts only copy and select all may reach a page's own text (Ctrl here, Cmd in the Mac window).
     #[test]
-    fn edges_and_corners_resize_the_inside_does_not() {
-        let (w, h, g) = (1440, 900, 6.0);
-        assert_eq!(resize_edge(0.0, 450.0, w, h, g), Some(D::West));
-        assert_eq!(resize_edge(1439.0, 450.0, w, h, g), Some(D::East));
-        assert_eq!(resize_edge(700.0, 2.0, w, h, g), Some(D::North));
-        assert_eq!(resize_edge(700.0, 898.0, w, h, g), Some(D::South));
-        assert_eq!(resize_edge(1.0, 1.0, w, h, g), Some(D::NorthWest));
-        assert_eq!(resize_edge(1438.0, 1.0, w, h, g), Some(D::NorthEast));
-        assert_eq!(resize_edge(1.0, 899.0, w, h, g), Some(D::SouthWest));
-        assert_eq!(resize_edge(1438.0, 899.0, w, h, g), Some(D::SouthEast));
-        assert_eq!(resize_edge(700.0, 450.0, w, h, g), None);
-        assert_eq!(
-            resize_edge(7.0, 450.0, w, h, g),
-            None,
-            "just inside the grab zone"
-        );
-        assert_eq!(resize_icon(D::NorthWest), CursorIcon::NwseResize);
-        assert_eq!(resize_icon(D::East), CursorIcon::EwResize);
+    fn a_page_text_knows_only_copy_and_select_all() {
+        use super::is_page_edit;
+        use winit::keyboard::{Key, ModifiersState};
+        let (own, other) = if cfg!(target_os = "macos") {
+            (ModifiersState::SUPER, ModifiersState::CONTROL)
+        } else {
+            (ModifiersState::CONTROL, ModifiersState::SUPER)
+        };
+        let page = |c: &str, mods| {
+            super::edit_event(&Key::Character(c.into()), mods)
+                .filter(is_page_edit)
+                .is_some()
+        };
+        assert!(page("a", own) && page("c", own));
+        assert!(!page("a", other) && !page("c", other));
+        assert!(!page("a", ModifiersState::empty()) && !page("c", ModifiersState::empty()));
+        assert!(!page("v", own) && !page("x", own) && !page("z", own));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn both_desktop_paste_shortcuts_work_in_text_fields() {
+        use swiftly_text::TextInputEvent as E;
+        let letter = Key::Character("v".into());
+        assert!(matches!(
+            edit_event(&letter, ModifiersState::CONTROL),
+            Some(E::Paste)
+        ));
+        assert!(matches!(
+            edit_event(&letter, ModifiersState::SUPER),
+            Some(E::Paste)
+        ));
+        assert!(edit_event(&letter, ModifiersState::empty()).is_none());
     }
 }

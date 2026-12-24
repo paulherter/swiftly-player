@@ -77,35 +77,37 @@ pub fn legacy_support_profile_intro_due(
     )
 }
 
+/// What decides about the support notice (`legacy_support_decide`): the three stored records and the moment.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct LegacySupportContext {
+    pub status: String,
+    pub usage: String,
+    pub history: String,
+    pub is_playing: bool,
+    pub seconds_since_launch: f64,
+    pub tv: bool,
+    pub now_ms: i64,
+}
+
 /// `Kern.supportDecide`: `{"showsHeart","showsCard","watchedHours","isSupporter"}`.
 #[uniffi::export]
-#[allow(clippy::too_many_arguments)]
-pub fn legacy_support_decide(
-    status: String,
-    usage: String,
-    history: String,
-    is_playing: bool,
-    seconds_since_launch: f64,
-    tv: bool,
-    now_ms: i64,
-    utc_offset: i64,
-) -> String {
-    let s = store(&status, &usage, &history);
+pub fn legacy_support_decide(context: LegacySupportContext, utc_offset: i64) -> String {
+    let s = store(&context.status, &context.usage, &context.history);
     let (st, us, hi) = (s.status(), s.usage(), s.prompt_history());
-    let context = PromptContext {
-        now: secs(now_ms),
+    let prompt = PromptContext {
+        now: secs(context.now_ms),
         status: st,
         usage: us,
         history: &hi,
-        is_playing,
-        seconds_since_launch,
-        platform: if tv {
+        is_playing: context.is_playing,
+        seconds_since_launch: context.seconds_since_launch,
+        platform: if context.tv {
             SupportPlatform::AndroidTv
         } else {
             SupportPlatform::Android
         },
     };
-    let d = SupportPrompt::decide(&context, Calendar::fixed(utc_offset));
+    let d = SupportPrompt::decide(&prompt, Calendar::fixed(utc_offset));
     json!({
         "showsHeart": d.shows_heart, "showsCard": d.shows_card,
         "watchedHours": WatchTimeCounter::new(us.watched_seconds).watched_hours(), "isSupporter": st.is_supporter(),
@@ -125,7 +127,7 @@ pub fn legacy_support_history_after(history: String, answer: String, now_ms: i64
     text(&s, storage_key::PROMPT_HISTORY)
 }
 
-fn status_record(source: Source, since: Option<f64>) -> String {
+pub(crate) fn status_record(source: Source, since: Option<f64>) -> String {
     let s = store("", "", "");
     let _ = s.set_status(SupportStatus::Supporter { source, since });
     text(&s, storage_key::STATUS)

@@ -225,3 +225,96 @@ fn a_page_opened_while_the_warm_up_runs_waits_for_it_instead_of_reading_again() 
         "{urls:?}: the queue was read by the warm-up only, not by the page too"
     );
 }
+
+/// Answers like the mock, only the very first `settings/public` (the warm-up's) never comes back.
+struct FirstReadHangs {
+    inner: Arc<MockTransport>,
+    hung: std::sync::atomic::AtomicBool,
+}
+
+impl HttpTransport for FirstReadHangs {
+    fn send(
+        &self,
+        request: HttpRequest,
+    ) -> impl Future<Output = Result<HttpResponse, ErrorKind>> + Send {
+        let inner = Arc::clone(&self.inner);
+        let hangs = request.url.as_str().contains("settings/public")
+            && !self.hung.swap(true, std::sync::atomic::Ordering::SeqCst);
+        async move {
+            if hangs {
+                std::future::pending::<()>().await;
+            }
+            inner.send(request).await
+        }
+    }
+}
+
+/// F-254: "Verwaltung" stood blank for as long as the warm-up behind it got no answer, although Seerr answered the page.
+#[test]
+fn a_warm_up_that_gets_no_answer_does_not_hold_the_admin_page_back() {
+    let w = world(ADMIN);
+    let client = SeerrClient::new(
+        SeerrAccess::new("https://seerr.test", "connect.sid=x", &[]),
+        FirstReadHangs {
+            inner: Arc::clone(&w),
+            hung: std::sync::atomic::AtomicBool::new(false),
+        },
+    )
+    .with_stash(fresh().0 as Arc<dyn BodyStash>);
+    let h = SeerrHub::new(Some(client), "de".into());
+    let page = SeerrAdminScreen::new(Arc::clone(&h));
+    let shown = run(async {
+        let open = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(!page.restore_all().await, "nothing is stored yet");
+            page.load_all().await;
+            page.requests()
+        };
+        let warm = std::pin::pin!(h.warm_up());
+        let open = std::pin::pin!(tokio::time::timeout(Duration::from_secs(6), open));
+        match futures_util::future::select(warm, open).await {
+            futures_util::future::Either::Left(_) => panic!("the warm-up cannot end"),
+            futures_util::future::Either::Right((shown, _)) => shown,
+        }
+    });
+    let shown = shown.expect("the page waited for the warm-up without an end");
+    assert_eq!(shown.load, ListLoad::Content);
+    assert!(!shown.rows.is_empty());
+}
+
+/// F-297: a library page (a film, a collection, a person) may ask with a hub nobody has read yet. The list waits for the
+/// account instead of answering "nothing", and an account Seerr refuses is asked for no list at all.
+#[test]
+fn the_titles_around_a_library_page_wait_for_the_account() {
+    let found = r#"{"id":1000,"results":[{"id":2001,"mediaType":"movie","title":"Nordstern","releaseDate":"2024-01-01"}],
+        "parts":[{"id":2001,"mediaType":"movie","title":"Nordstern","releaseDate":"2024-01-01"}],
+        "cast":[{"id":2001,"mediaType":"movie","title":"Nordstern","releaseDate":"2024-01-01"}]}"#;
+    let around = |me: u16| {
+        let w = Arc::new(
+            MockTransport::new()
+                .route(
+                    "auth/me",
+                    me,
+                    r#"{"id":2,"displayName":"demo","permissions":32}"#,
+                )
+                .route("movie/1000/recommendations", 200, found)
+                .route("collection/7", 200, found)
+                .route("person/7/combined_credits", 200, found),
+        );
+        let (stash, log) = fresh();
+        let lists = || SeerrListsScreen::new(hub(&w, &stash, &log));
+        let titles = [
+            run(lists().similar("movie".into(), 1000)),
+            run(lists().collection_parts(7)),
+            run(lists().person_credits(7)),
+        ];
+        let titles = titles.map(|t| t.into_iter().map(|c| c.title).collect::<Vec<_>>());
+        let lists_read = asked(&w, "1000") + asked(&w, "collection") + asked(&w, "person");
+        (titles, lists_read)
+    };
+    let (titles, _) = around(200);
+    assert_eq!(titles, [["Nordstern"], ["Nordstern"], ["Nordstern"]]);
+    let (titles, lists_read) = around(403);
+    assert!(titles.iter().all(Vec::is_empty));
+    assert_eq!(lists_read, 0);
+}

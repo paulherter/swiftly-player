@@ -148,7 +148,7 @@ fn detail(cx: &Cx, env: &Env, art: &Rc<Art>, r: usize, i: usize) -> Node {
                     ButtonStyle::Secondary,
                     back_action(),
                 ),
-                Node::spacer(),
+                Node::rest(),
             ],
         )),
         inset(hero),

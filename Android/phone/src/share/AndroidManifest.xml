@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Merged only with `-Pshare=true` (build.gradle.kts). The QR code of a device that waits for the support is a link; scanned with the
+     camera it opens the app here. The https link needs `/.well-known/assetlinks.json` on the same host; until that answers, Android opens
+     the page in the browser, and its button comes back through the app's own scheme. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name=".share.ShareLinkActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="swiftlyplayer.com" android:path="/t" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="swiftly" android:host="t" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

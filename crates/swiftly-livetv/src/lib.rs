@@ -15,6 +15,7 @@ pub mod provider;
 pub mod provider_types;
 pub mod search;
 pub mod time;
+pub mod timeline;
 pub mod window;
 
 pub use guide_scope::GuideScope;

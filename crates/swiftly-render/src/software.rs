@@ -8,7 +8,7 @@
 //! The painter's-order idea and the float buffer come from the Sequence Studio `SoftwareRenderer`; the shapes are new.
 
 use crate::atlas::{Atlas, AtlasFormat};
-use crate::draw_list::{DrawList, DrawQuad, QuadKind};
+use crate::draw_list::{DrawList, DrawQuad, QuadKind, blur_saturation, glass_tone};
 use crate::geometry::{CORNER_REACH as SMOOTH_REACH, Color};
 use crate::image::RgbaImage;
 
@@ -304,6 +304,13 @@ fn shade_unmasked(q: &DrawQuad, x: f32, y: f32, s: f32, src: &Sources) -> Option
         let ring = premul(q.border_color.to_array()).map(|v| v * ring_cov);
         result = [0, 1, 2, 3].map(|i| ring[i] + result[i] * (1.0 - ring[3]));
     }
+    if q.corner_fade {
+        let [dx, dy, sx, sy] = q.gradient;
+        let d = (dx + (x - ox) / w * sx).hypot(dy + (y - oy) / h * sy);
+        let t = ((d - 0.4) / 0.6).clamp(0.0, 1.0);
+        let mask = 1.0 - t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+        result = result.map(|v| v * mask);
+    }
     let mut result = result.map(|v| v * q.opacity);
     if q.kind == QuadKind::Gradient || q.kind == QuadKind::Radial || q.dither {
         let n = dither_noise(x, y) - 0.5;
@@ -364,6 +371,33 @@ impl SoftwareRenderer {
 
 /// One box-blur pass over `w x h` RGB texels of `data` along x (`horizontal`) or y, half-width `b`, edges clamped.
 fn box_pass(data: &mut [f32], w: usize, h: usize, b: usize, horizontal: bool) {
+    if !horizontal {
+        // Down the columns all at once: running sums for every column, read row by row (a column-by-column walk strides
+        // through memory and cost three times as much).
+        let src = data.to_vec();
+        let row = w * 3;
+        let at = |i: isize| -> &[f32] {
+            let r = i.clamp(0, h as isize - 1) as usize;
+            &src[r * row..(r + 1) * row]
+        };
+        let mut acc = vec![0.0_f32; row];
+        for i in -(b as isize)..=b as isize {
+            for (a, v) in acc.iter_mut().zip(at(i)) {
+                *a += v;
+            }
+        }
+        let n = (2 * b + 1) as f32;
+        for i in 0..h {
+            for (o, a) in data[i * row..(i + 1) * row].iter_mut().zip(&acc) {
+                *o = a / n;
+            }
+            let (add, sub) = (at(i as isize + b as isize + 1), at(i as isize - b as isize));
+            for ((a, p), q) in acc.iter_mut().zip(add).zip(sub) {
+                *a += p - q;
+            }
+        }
+        return;
+    }
     let (lines, len, step, stride) = if horizontal {
         (h, w, 3, w * 3)
     } else {
@@ -405,7 +439,7 @@ fn blur_backdrop(q: &DrawQuad, buf: &mut [f32], width: usize, height: usize, s: 
         .ceil()
         .min(height as f32)
         .max(0.0) as usize;
-    if b == 0 || x1 <= x0 || y1 <= y0 {
+    if b == 0 || q.blur_share <= 0.0 || x1 <= x0 || y1 <= y0 {
         return;
     }
     let (w, h) = (x1 - x0, y1 - y0);
@@ -418,6 +452,39 @@ fn blur_backdrop(q: &DrawQuad, buf: &mut [f32], width: usize, height: usize, s: 
         box_pass(&mut region, w, h, b, true);
         box_pass(&mut region, w, h, b, false);
     }
+    // A fading glass: the sharp backdrop comes through by what is missing of the blur (`DrawQuad::blur_share`), below the tint
+    // and the tone layers, which fade on their own.
+    let share = q.blur_share.min(1.0);
+    if share < 1.0 {
+        for y in 0..h {
+            let from = ((y0 + y) * width + x0) * 3;
+            let sharp = &buf[from..from + w * 3];
+            for (v, s) in region[y * w * 3..(y + 1) * w * 3].iter_mut().zip(sharp) {
+                *v = *s * (1.0 - share) + *v * share;
+            }
+        }
+    }
+    // Saturated glass (`backdrop_blur_saturated`): the colour is scaled away from the Rec.709 luma and the tint of `color2` laid
+    // over it before anything is clamped (twin of `fs_composite`).
+    let sat = (q.uv[3] > 0.0).then(|| (blur_saturation(q), q.color2.to_array()));
+    if let Some((sat, t)) = sat {
+        for px in region.as_chunks_mut::<3>().0 {
+            let luma = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
+            for (k, v) in px.iter_mut().enumerate() {
+                let s = luma + (*v - luma) * sat;
+                *v = (s + (t[k] - s) * t[3]).clamp(0.0, 1.0);
+            }
+        }
+    }
+    // The shared glass (`backdrop_glass`): its tone layers over the tinted blur.
+    if q.gradient[0] > 0.0 {
+        let cap = q.border_color.to_array();
+        for px in region.as_chunks_mut::<3>().0 {
+            for (k, v) in px.iter_mut().enumerate() {
+                *v = glass_tone(*v, q.gradient, cap[k]);
+            }
+        }
+    }
     let (ox, oy) = (r.x * s, r.y * s);
     let (hx, hy) = (r.w * s * 0.5, r.h * s * 0.5);
     for y in 0..h {
@@ -427,7 +494,22 @@ fn blur_backdrop(q: &DrawQuad, buf: &mut [f32], width: usize, height: usize, s: 
                 (y0 + y) as f32 + 0.5 - oy - hy,
             );
             let corner = (radius_at(rx, ry, q.radii.to_array()) * s).min(hx.min(hy));
+            // `backdrop_blur_fade`: the share of the quad's height from its top steers the mask (`uv[2]` marks it).
+            let fade = if q.uv[2] > 0.0 {
+                let t = (ry + hy) / (2.0 * hy);
+                let (full, end) = (q.uv[0], q.uv[1]);
+                if t <= full {
+                    1.0
+                } else if t >= end {
+                    0.0
+                } else {
+                    (end - t) / (end - full)
+                }
+            } else {
+                1.0
+            };
             let cov = (0.5 - sd_round_box(rx, ry, hx, hy, corner)).clamp(0.0, 1.0)
+                * fade
                 * round_clip_mask(q, (x0 + x) as f32 + 0.5, (y0 + y) as f32 + 0.5, s);
             let i = ((y0 + y) * width + x0 + x) * 3;
             for k in 0..3 {
@@ -742,6 +824,103 @@ mod tests {
         assert!(b > 60 && b < 200, "the edge is soft: {b}");
     }
 
+    /// F-241: a glass that fades gives way to what is behind it evenly, at every scale: no step where a shrinking radius
+    /// falls under a whole pixel.
+    #[test]
+    fn a_fading_backdrop_blur_gives_way_evenly() {
+        for scale in [1.0, 1.5, 2.0] {
+            let mut l = DrawList::new(400.0, 40.0, scale);
+            for i in 0..100 {
+                let bar = Rect::new(i as f32 * 4.0, 0.0, 2.0, 40.0);
+                l.fill(bar, Color::WHITE, 0.0);
+            }
+            l.backdrop_blur(Rect::new(0.0, 0.0, 400.0, 40.0), 28.0, Color::CLEAR, 0.0);
+            for step in 0..=50 {
+                let k = 1.0 - step as f32 / 50.0;
+                let mut faded = l.clone();
+                // The glass alone: stripes that fade with it lose contrast of their own.
+                let glass = faded.quads_mut().last_mut().expect("the glass");
+                glass.fade(k);
+                let img = render(&faded, Color::BLACK);
+                let row = (img.width / 4..img.width * 3 / 4).map(|x| img.pixel(x, 5)[0]);
+                let seen = f32::from(row.clone().max().unwrap_or(0) - row.min().unwrap_or(0));
+                assert!(
+                    (seen / 255.0 - (1.0 - k)).abs() < 0.05,
+                    "scale {scale}: glass {k}, stripes {}",
+                    seen / 255.0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn backdrop_blur_saturation_pushes_colour_away_from_grey() {
+        let mut l = DrawList::new(40.0, 10.0, 1.0);
+        l.fill(
+            Rect::new(0.0, 0.0, 40.0, 10.0),
+            Color::new(0.6, 0.4, 0.4, 1.0),
+            0.0,
+        );
+        let clear = Color::new(0.0, 0.0, 0.0, 0.0);
+        l.backdrop_blur_saturated(Rect::new(0.0, 0.0, 20.0, 10.0), 8.0, 1.6, clear, 0.0);
+        l.backdrop_blur(Rect::new(20.0, 0.0, 20.0, 10.0), 8.0, clear, 0.0);
+        let img = render(&l, Color::BLACK);
+        let (hot, plain) = (img.pixel(5, 5), img.pixel(35, 5));
+        assert!(
+            hot[0] > plain[0] + 10 && hot[1] < plain[1] - 5,
+            "{hot:?} vs {plain:?}"
+        );
+        assert_eq!(plain[0], 153, "saturation 1 is the plain blur");
+    }
+
+    #[test]
+    fn backdrop_glass_leaves_dark_alone_lets_bright_through_and_stops_at_the_cap() {
+        let tone = crate::GlassTone {
+            multiply: 224.0 / 255.0,
+            bright_scale: 133.0 / 255.0,
+            bright_knee: 61.0 / 255.0,
+            cap: [107.0 / 255.0; 3],
+            lift: 0.075,
+        };
+        let tint = Color::new(18.0 / 255.0, 18.0 / 255.0, 20.0 / 255.0, 0.6);
+        let glass = |level: f32| {
+            let mut l = DrawList::new(20.0, 20.0, 1.0);
+            let r = Rect::new(0.0, 0.0, 20.0, 20.0);
+            l.fill(r, Color::new(level, level, level, 1.0), 0.0);
+            l.backdrop_glass(r, 8.0, 1.0, tint, &tone, 0.0);
+            render(&l, Color::BLACK).pixel(10, 10)[0]
+        };
+        // Below the knee the two bright layers cancel out: only tint, multiply and lift are left.
+        let plain = |level: f32| {
+            let v = (level * 0.4 + 0.6 * 18.0 / 255.0) * 224.0 / 255.0;
+            ((v + (1.0 - v) * 0.075) * 255.0).round() as i32
+        };
+        for level in [0.04, 0.2, 0.4] {
+            assert!(
+                (i32::from(glass(level)) - plain(level)).abs() <= 1,
+                "dark {level}"
+            );
+        }
+        // Over a bright header (233) the glass gets light too (114 measured on Apple, where the blur also mixes in darker parts).
+        let bright = glass(233.0 / 255.0);
+        assert!((110..=119).contains(&bright), "bright header: {bright}");
+        // Never brighter than cap plus lift, so white text keeps 4.5:1.
+        assert!(glass(1.0) <= 119, "white: {}", glass(1.0));
+    }
+
+    #[test]
+    fn backdrop_blur_fade_runs_out_downwards() {
+        // A white bar on black, blurred under a mask that is full at the top and gone by 60 %: the bar's edge is soft at the
+        // top and still sharp at the foot.
+        let mut l = DrawList::new(40.0, 40.0, 1.0);
+        l.fill(Rect::new(0.0, 0.0, 20.0, 40.0), Color::WHITE, 0.0);
+        l.backdrop_blur_fade(Rect::new(0.0, 0.0, 40.0, 40.0), 8.0, 0.0, 0.6);
+        let img = render(&l, Color::BLACK);
+        let (top, foot) = (img.pixel(19, 1)[0], img.pixel(19, 38)[0]);
+        assert!(top < 200, "soft at the top: {top}");
+        assert!(foot > 250, "sharp at the foot: {foot}");
+    }
+
     #[test]
     fn integer_rects_fill_exactly() {
         let mut l = DrawList::new(4.0, 4.0, 1.0);
@@ -860,6 +1039,36 @@ mod tests {
             at(60, 5).abs_diff(at(5, 60)) <= 2,
             "symmetric within the integration error"
         );
+    }
+
+    #[test]
+    fn corner_fade_keeps_a_cropped_picture_seamless_at_half_opacity() {
+        let mut images = PixelPage::new(2, 2, AtlasFormat::Rgba8);
+        images.put(0, 0, 2, 2, &[255; 16]);
+        let src = Sources {
+            images: Some(&images),
+            glyphs: None,
+        };
+        let frame = Rect::new(20.0, 0.0, 100.0, 60.0);
+        for alpha in [0.25, 0.5, 0.75, 1.0] {
+            let mut list = DrawList::new(120.0, 61.0, 1.0);
+            list.push_opacity(alpha);
+            list.push_clip(frame);
+            list.fill(frame, Color::WHITE, 0.0);
+            list.image(
+                Rect::new(0.0, 0.0, 140.0, 60.0),
+                [0.0, 0.0, 1.0, 1.0],
+                Color::WHITE,
+                0.0,
+            );
+            list.fade_top_right(0, frame);
+            list.pop_clip();
+            list.pop_opacity();
+            let out = SoftwareRenderer::render(&list, Color::BLACK, &src);
+            assert_eq!(out.pixel(19, 0), out.pixel(20, 0));
+            assert_eq!(out.pixel(119, 60), out.pixel(119, 59));
+            assert!(out.pixel(119, 0)[0] >= (255.0 * alpha) as u8);
+        }
     }
 
     #[test]

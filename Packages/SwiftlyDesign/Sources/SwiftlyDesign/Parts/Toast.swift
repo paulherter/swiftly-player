@@ -31,6 +31,16 @@ enum SwiftlyToastRules {
         if device == .tv { return SwiftlyPartsTheme.toastMax }
         return min(SwiftlyPartsTheme.toastMax, max(SwiftlyPartsTheme.toastMin, Double(text.count) / SwiftlyPartsTheme.toastCharsPerSecond))
     }
+
+    /// Closes after `time`, again and again until the toast is gone (its task ends then). Once was not enough: the same text
+    /// set anew in the moment of closing keeps the toast on screen, no new time began, and it stood for good (F-367).
+    @MainActor static func close(every time: Duration, _ close: () -> Void) async {
+        while true {
+            try? await Task.sleep(for: time)
+            guard !Task.isCancelled else { return }
+            close()
+        }
+    }
 }
 
 /// Where a touch toast floats.
@@ -87,9 +97,7 @@ public struct SwiftlyToast: View {
             AccessibilityNotification.Announcement(text).post()
             #endif
             guard let close else { return }
-            try? await Task.sleep(for: .seconds(SwiftlyToastRules.seconds(for: text, device: device)))
-            guard !Task.isCancelled else { return }
-            close()
+            await SwiftlyToastRules.close(every: .seconds(SwiftlyToastRules.seconds(for: text, device: device)), close)
         }
     }
 

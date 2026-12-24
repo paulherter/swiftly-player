@@ -1,5 +1,5 @@
 //! Play on the Detail page opens the player over the app (fake engine) and closing it returns to the page.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use swiftly_desktop::suite::Suite;
 use swiftly_layout::Size;
@@ -28,6 +28,10 @@ fn flow(idiom: Idiom, size: (f32, f32)) {
                 size.0 * (0.12 + 0.06 * xi as f32),
                 size.1 * (0.25 + 0.05 * yi as f32),
             );
+            // The first desktop sample lands on Downloads, which also sets title_open().
+            if idiom == Idiom::Desktop && x < swiftly_desktop::sidebar_width::width() {
+                continue;
+            }
             s.touch_down(x, y, now);
             s.touch_up(x, y, now + 40.0);
             now += 80.0;
@@ -70,7 +74,11 @@ fn flow(idiom: Idiom, size: (f32, f32)) {
             run_for(&mut s, &mut now, 300.0);
         }
     }
-    assert!(s.title_open());
+    assert!(
+        matches!(s.top_kind(), Some("detail" | "series")),
+        "{idiom:?}: expected a title, opened {}",
+        s.a11y_nodes().0
+    );
     run_for(&mut s, &mut now, 1300.0);
     // Press Play: Enter on the default focus (tv) or a scan of taps over the hero buttons.
     if tv {
@@ -83,20 +91,23 @@ fn flow(idiom: Idiom, size: (f32, f32)) {
             }
         }
     } else {
-        'play: for yi in 0..40 {
-            for xi in 0..24 {
-                let (x, y) = (
-                    size.0 * (0.20 + 0.03 * xi as f32),
-                    size.1 * (0.08 + 0.022 * yi as f32),
-                );
-                s.touch_down(x, y, now);
-                s.touch_up(x, y, now + 40.0);
-                now += 80.0;
-                if s.player_open() {
-                    break 'play;
+        // reference is now Catalyst build 61: the title page has the "Zurück" button at the top left (catalyst-film.png); the
+        // old blind scan tapped it first and left the page. Tap the play button itself.
+        let (_, ns) = s.a11y_nodes();
+        fn find(ns: &[swiftly_ui::a11y::A11yNode]) -> Option<[f32; 4]> {
+            ns.iter().find_map(|n| {
+                if n.label.starts_with("Fortsetzen") || n.label.starts_with("Abspielen") {
+                    n.bounds
+                } else {
+                    find(&n.children)
                 }
-            }
+            })
         }
+        let b = find(&ns).expect("the play button");
+        let (x, y) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
+        s.touch_down(x, y, now);
+        s.touch_up(x, y, now + 40.0);
+        now += 80.0;
     }
     assert!(s.player_open(), "{idiom:?}: Play did not open the player");
     run_for(&mut s, &mut now, 600.0);

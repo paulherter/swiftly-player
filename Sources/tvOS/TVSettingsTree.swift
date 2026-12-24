@@ -4,7 +4,7 @@ import SwiftlyDesign
 import SwiftlyCore
 
 /// **Apple TV settings, drawn from the core's `SettingsTree`** (the same `SettingsVm.page` the iPhone's
-/// `SettingsTreeView` reads). Left: the areas (the links of the core's profile page); right: the page of the
+/// the core settings tree reads). Left: the areas (the links of the core's profile page); right: the page of the
 /// focused area. Focus on the left only previews; OK enters (focus lands on the first row of the right side),
 /// Menu steps back one level. One row per entry, no sub-lines; a choice opens under its row.
 /// The core decides which rows exist (`showsOn.tv`), their titles, dimming and the questions; this view only draws
@@ -48,7 +48,7 @@ struct TVSettingsTree: View {
             kind: kind, liveTv: model.liveTvOffered, look: look, accountName: session?.userName ?? "",
             isAdministrator: admin, hub: hub,
             downloadsRunning: 0,
-            version: VersionNumber.outBundle, supporter: LookStore.shared.isSupporter, cloudAvailable: kind == .plex,
+            version: VersionNumber.outBundle, supporter: LookStore.shared.isSupporter, cloudAvailable: false,
             addable: addable, seerr: seerrInfo,
             diskTotalBytes: 0, severalServers: model.accounts.count > 1)
         return AppCore.shared.raw.settingsTreeInputNow(facts: facts, locale: AppCore.language)
@@ -103,10 +103,12 @@ struct TVSettingsTree: View {
         .onChange(of: feed.facts(model), initial: true) { _, new in feed.apply(new, model) }
         .onChange(of: current) { _, id in Task { await loadFacts(for: id) } }
         .onExitCommand { if !stack.isEmpty { stack.removeLast(); opened = nil } else if focus?.hasPrefix("r:") == true { focus = group.map { "l:g\($0)" } ?? "l:\(area)" } else { dismiss() } }
-        .alert(askTitle, isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } })) {
-            Button(String(localized: "Abbrechen"), role: .cancel) { answer(false) }
-            Button(askButton, role: .destructive) { answer(true) }
-        } message: { if let note = askNote { Text(note) } }
+        .swiftlyDialogHost {
+            $0.alert(askTitle, isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } })) {
+                Button(String(localized: "Abbrechen"), role: .cancel) { answer(false) }
+                Button(askButton, role: .destructive) { answer(true) }
+            } message: { if let note = askNote { Text(note) } }
+        }
         .swiftlyActionList(Text(verbatim: String(localized: "Konto wechseln")), isPresented: $accountPick) {
             ForEach(model.accounts, id: \.accountKey) { account in
                 Button(account.userName) { model.switchAccount(toward: account.accountKey) }
@@ -303,8 +305,7 @@ struct TVSettingsTree: View {
         ask = nil
         for effect in feed.core.takeEffects() {
             switch effect {
-            case .signOut: model.signOut()
-            case .removeAccount: if let key = model.session?.accountKey { AccountsHost.shared.removeAndSignOff(key: key); model.signOut() }
+            case .signOut, .removeAccount: model.signOut()
             case .disconnectSeerr: model.seerr.disconnect()
             default: break
             }

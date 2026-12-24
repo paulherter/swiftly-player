@@ -3,6 +3,7 @@ package de.paulherter.swiftly.rustcore.host
 import de.paulherter.swiftly.rustcore.AccountRef
 import de.paulherter.swiftly.rustcore.Core
 import de.paulherter.swiftly.rustcore.LegacyPlayback
+import de.paulherter.swiftly.rustcore.LegacyTickReading
 import de.paulherter.swiftly.rustcore.LegacyTracksSelect
 import de.paulherter.swiftly.rustcore.ServerKind
 import kotlinx.coroutines.runBlocking
@@ -61,7 +62,7 @@ class LegacyPlaybackRunParityTest {
             File("/tmp/andplay-new-$name.json").writeText(new)
             // The shared rename of German identifiers made the Swift enum print `switched` where the Compose code reads
             // `gewechselt` (it never matched); the core answers what the Compose code reads.
-            val old = File(golden!!, "$name.json").readText()
+            val old = GoldenSince.old(name, File(golden!!, "$name.json").readText(), url!!)
                 .replace("\"ergebnis\":\"switched\"", "\"ergebnis\":\"gewechselt\"")
                 .replace("\"ergebnis\":\"failed\"", "\"ergebnis\":\"gescheitert\"")
                 .replace("\"ergebnis\":\"locked\"", "\"ergebnis\":\"gesperrt\"")
@@ -103,14 +104,14 @@ class LegacyPlaybackRunParityTest {
             File("/tmp/andplay-new-$name.json").writeText(newText)
             fun keep(t: String) = t.lines().filter { it.isNotBlank() && !it.startsWith("Progress ") && !it.startsWith("Start ") }
                 .map { it.replace("switched", "gewechselt").replace("failed", "gescheitert") }
-            val old = keep(File(golden!!, "$name.json").readText())
+            val old = keep(GoldenSince.old(name, File(golden!!, "$name.json").readText(), url!!))
             val new = keep(newText)
             if (old.sorted() != new.sorted()) failures += "$name: old $old new $new"
         }
         fun fresh(): LegacyPlayback = core.legacyPlayback(account, "en").also { it.playbackSelection(true, 0) }
         fun tick(p: LegacyPlayback, name: String, d: Double, pos: Double, image: Boolean = true, running: Boolean = true,
                  audio: Boolean = true, push: Boolean = false, auto: Boolean = false) =
-            same("pl-run-$name", p.playbackTick(d, pos, image, running, audio, push, auto))
+            same("pl-run-$name", p.playbackTick(LegacyTickReading(d, pos, image, running, audio, push, auto)))
 
         run {
             val p = fresh()

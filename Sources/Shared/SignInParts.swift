@@ -36,7 +36,7 @@ final class PlexBrowser: NSObject, ASWebAuthenticationPresentationContextProvidi
         generation += 1
         let mine = generation
         let handler = completion(generation: mine, ended: ended)
-        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { url, error in handler(url, error) }
+        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { @Sendable url, error in handler(url, error) }
         session.presentationContextProvider = self
         session.prefersEphemeralWebBrowserSession = false
         self.session = session
@@ -65,7 +65,7 @@ final class PlexBrowser: NSObject, ASWebAuthenticationPresentationContextProvidi
     func proofFireOffMain(report: @escaping @MainActor @Sendable (String) -> Void) {
         generation += 1
         let mine = generation
-        session = ASWebAuthenticationSession(url: URL(string: "https://example.invalid/")!, callbackURLScheme: nil) { _, _ in }
+        session = ASWebAuthenticationSession(url: URL(string: "https://example.invalid/")!, callbackURLScheme: nil) { @Sendable _, _ in }
         let handler = completion(generation: mine) { error in report("ended on main, error=\(String(describing: error))") }
         DispatchQueue.global(qos: .userInitiated).async {
             handler(nil, nil)   // off the main thread, as the XPC callback

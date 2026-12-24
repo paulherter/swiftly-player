@@ -574,7 +574,7 @@ public actor SeerrClient {
 
         let (data, answer) = try await session.data(for: req)
         guard let http = answer as? HTTPURLResponse else {
-            throw JellyfinError.transport("Keine Antwort von Seerr.")
+            throw JellyfinError.transport(translated("Seerr antwortet gerade nicht."))
         }
         // **Before any other interpretation.** A login page in front looked like “Seerr did
         // not return a session” (200 after redirect) or like a wrong password (403): both
@@ -586,9 +586,9 @@ public actor SeerrClient {
         switch http.statusCode {
         case 200, 201: break
         case 401, 403:
-            throw JellyfinError.transport("Name oder Passwort stimmen nicht.")
+            throw JellyfinError.transport(translated("Name oder Passwort stimmen nicht."))
         case 404:
-            throw JellyfinError.transport("Unter dieser Adresse antwortet kein Seerr.")
+            throw JellyfinError.transport(translated("Unter dieser Adresse antwortet kein Seerr."))
         default:
             throw JellyfinError.http(status: http.statusCode,
                                      body: String(data: data.prefix(200), encoding: .utf8))
@@ -603,7 +603,7 @@ public actor SeerrClient {
         let cookie = http.value(forHTTPHeaderField: "Set-Cookie").flatMap(Seerr.cookie(fromHeader:))
             ?? Seerr.cookieOutCache(for: address, session: session)
         guard let cookie else {
-            throw JellyfinError.transport("Seerr hat keine Sitzung mitgegeben.")
+            throw JellyfinError.transport(translated("Seerr hat keine Sitzung mitgegeben."))
         }
         return SeerrAccess(address: address, cookie: cookie, headers: headers)
     }
@@ -614,7 +614,7 @@ public actor SeerrClient {
         var parts = URLComponents(url: access.address.appendingPathComponent("api/v1/" + path),
                                   resolvingAgainstBaseURL: false)
         if !query.isEmpty { parts?.queryItems = query }
-        guard let url = parts?.url else { throw JellyfinError.transport("Adresse unbrauchbar.") }
+        guard let url = parts?.url else { throw JellyfinError.transport(translated("Die Adresse konnte nicht gelesen werden.")) }
         var req = URLRequest(url: url)
         req.httpMethod = method
         // The custom headers first: `Cookie` is blocked there, so the cookie stays the
@@ -648,12 +648,12 @@ public actor SeerrClient {
         let req = try petition("request", method: "POST", shell: shell)
         let (data, answer) = try await session.data(for: req)
         guard let http = answer as? HTTPURLResponse else {
-            throw JellyfinError.transport("Keine Antwort von Seerr.")
+            throw JellyfinError.transport(translated("Seerr antwortet gerade nicht."))
         }
         switch http.statusCode {
         case 200, 201: return
         case 401, 403:
-            throw JellyfinError.transport("Deine Seerr-Anmeldung gilt nicht mehr.")
+            throw JellyfinError.transport(translated("Deine Seerr-Anmeldung gilt nicht mehr."))
         case 409:
             // Not an error: someone was faster. The state says so on the next load by itself.
             return

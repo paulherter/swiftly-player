@@ -25,7 +25,6 @@ Den Schlüssel bekommst du, nachdem du uns auf der Website unterstützt hast: au
 Dieser Kauf wurde erstattet. Dafür gibt es keinen Schlüssel.
 Dieser Schlüssel passt nicht. Prüf ihn auf Tippfehler und versuch es noch einmal.
 Einfügen: In Swiftly für Windows, Linux oder Android unter Swiftly unterstützen › Ich habe einen Unterstützer-Schlüssel.
-Gilt bis %@.
 Gilt für immer.
 Ich habe einen Unterstützer-Schlüssel
 Im TestFlight-Test gibt es keinen Schlüssel.
@@ -43,3 +42,4 @@ Dieser Schlüssel gehört zu einer anderen App.
 Dieser Schlüssel ist abgelaufen. Mit dem Monatsabo auf der Website bekommst du einen neuen.
 Schlüssel angenommen. Danke, du bist dabei.
 Öffnet swiftlyplayer.com/supporter im Browser.
+Swiftly aus dem Play Store kann diesen Kauf nicht übernehmen.

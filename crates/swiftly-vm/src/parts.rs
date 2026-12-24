@@ -10,8 +10,8 @@ pub enum ImageKind {
 }
 
 /// A picture a view loads itself: the address (with everything the server needs) and the
-/// size it wants it in. Contains the access token in the query, so never log it.
-#[derive(Debug, Clone, PartialEq)]
+/// size it wants it in. Contains the access token in the query, so never log the address; `Debug` masks it.
+#[derive(Clone, PartialEq)]
 pub struct ImageRef {
     /// Where to load it.
     pub address: String,
@@ -21,6 +21,17 @@ pub struct ImageRef {
     pub wanted_width: u32,
     /// Wanted height in points.
     pub wanted_height: u32,
+}
+
+impl std::fmt::Debug for ImageRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageRef")
+            .field("address", &swiftly_net::redact::url_text(&self.address))
+            .field("kind", &self.kind)
+            .field("wanted_width", &self.wanted_width)
+            .field("wanted_height", &self.wanted_height)
+            .finish()
+    }
 }
 
 /// A small mark on a tile.

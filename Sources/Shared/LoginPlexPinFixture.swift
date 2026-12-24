@@ -29,11 +29,6 @@ enum LoginPlexPinFixture {
                 LoginPlexProfile(id: "p2", name: "Papa", image: nil, protected: false)])))
         case .checkPlexPinDigits(let digits):
             send(.plexPinAnswered(answer: digits == pin ? .ok : .wrong))
-            // Like the real run: after an accepted PIN the host looks up the servers by itself.
-            if digits == pin {
-                send(.plexAnswered(answer: .servers(account: "Fixture", servers: [
-                    LoginPlexServer(id: "s1", name: "Fixture server", sharedBy: nil, local: true, online: true)])))
-            }
         case .searchPlexServers:
             send(.plexAnswered(answer: .servers(account: "Fixture", servers: [
                 LoginPlexServer(id: "s1", name: "Fixture server", sharedBy: nil, local: true, online: true)])))

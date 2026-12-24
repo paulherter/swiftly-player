@@ -92,7 +92,8 @@ final class AccountSwitchTransition {
     }
     static let symbolText = OSSignposter(subsystem: "de.paulherter.swiftly", category: "kontowechsel")
     /// The old profile steps back: from 80 ms, linear over 0.2 s.
-    static var lift: Animation { .linear(duration: SwiftlyTokens.Motion.select.response).delay(0.08) }
+    // lint-motion: allow account switch choreography (AccountSwitchCurve spec in JellyfinKit, linear by design)
+    static var lift: Animation { .linear(duration: SwiftlyTokens.Motion.select.response).delay(SwiftlyTokens.Motion.pressHoldOff.response) }
 
     /// **When the account really switches**: 0.3 s before the image rests. The
     /// switch and everything hanging off it costs the main thread time; shortly
@@ -323,12 +324,14 @@ struct RailsEntrance: ViewModifier {
             : launch ? LaunchTiming.rowMove(lag) : SwiftlyMotion.sheet.delay(lag)
         let fade: Animation = calm ? Theme.fadeReduced
             : !present ? SwiftlyMotion.quick
+            // lint-motion: allow account switch choreography (AccountSwitchCurve spec in JellyfinKit, linear by design)
             : launch ? LaunchTiming.rowFade(lag) : .linear(duration: AccountSwitchCurve.railsFade).delay(lag)
         return content
             .scaleEffect(present || calm || launch ? 1 : AccountSwitchCurve.railsMass, anchor: .top)
             .offset(y: present || calm ? 0 : launch ? LaunchTiming.rowRise : AccountSwitchCurve.railsOffset)
             .animation(move, value: present)
-            .opacity(present ? 1 : 0)
+            // The genre chips among the rows are glass.
+            .swiftlyFadeAsOne(present ? 1 : 0)
             .animation(fade, value: present)
     }
 }
@@ -353,7 +356,8 @@ struct AccountSwitchPart: ViewModifier {
         content
             .scaleEffect(present || calm ? 1 : AccountSwitchCurve.railsMass, anchor: .top)
             .offset(y: present || calm ? 0 : AccountSwitchCurve.railsOffset)
-            .opacity(present ? 1 : 0)
+            // The library's pills are glass.
+            .swiftlyFadeAsOne(present ? 1 : 0)
             .animation(present ? (calm ? Theme.fadeReduced
                                    : SwiftlyMotion.sheet.delay(lag))
                           : nil, value: present)

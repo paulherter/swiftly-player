@@ -292,7 +292,7 @@ mod keeper {
     use std::sync::Arc;
     use swiftly_settings::{KeyValueStore, MemoryStore, StoreError, Value};
     use swiftly_support::support::{Source, SupportPlan, SupportStatus, SupportStore};
-    use swiftly_support::supporter_keeper::KeyKeeper;
+    use swiftly_support::supporter_keeper::{CHECKED, KEY, KeyKeeper, Refresh, question};
 
     #[derive(Clone, Default)]
     struct Shared(Arc<MemoryStore>);
@@ -363,6 +363,62 @@ mod keeper {
         assert!(!SupportStore::new(store).status().is_supporter());
     }
 
+    /// A settings file on a full disk: the values are kept for this run, every write says no while `full` is set.
+    #[derive(Clone, Default)]
+    struct FullDisk {
+        values: Arc<MemoryStore>,
+        full: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl FullDisk {
+        fn written(&self) -> Result<(), StoreError> {
+            if self.full.load(std::sync::atomic::Ordering::SeqCst) {
+                Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+    impl KeyValueStore for FullDisk {
+        fn get(&self, key: &str) -> Option<Value> {
+            self.values.get(key)
+        }
+        fn set(&self, key: &str, value: Value) -> Result<(), StoreError> {
+            self.values.set(key, value)?;
+            self.written()
+        }
+        fn remove(&self, key: &str) -> Result<(), StoreError> {
+            self.values.remove(key)?;
+            self.written()
+        }
+        fn keys(&self) -> Vec<String> {
+            self.values.keys()
+        }
+    }
+
+    #[test]
+    fn a_key_on_a_full_disk_makes_no_supporter_and_leaves_the_one_before() {
+        let store = FullDisk::default();
+        let keeper = KeyKeeper::with_public_key(store.clone(), test_key().to_vec(), false);
+        let full = |on| store.full.store(on, std::sync::atomic::Ordering::SeqCst);
+        full(true);
+        assert_eq!(
+            keeper.activate(v2("lifetime"), ISSUED).unwrap_err(),
+            Failure::DiskFull
+        );
+        assert!(keeper.stored_key().is_none());
+        assert!(!SupportStore::new(store.clone()).status().is_supporter());
+        full(false);
+        keeper.activate(v2("monthly"), ISSUED).unwrap();
+        full(true);
+        assert_eq!(
+            keeper.activate(v2("lifetime"), ISSUED).unwrap_err(),
+            Failure::DiskFull
+        );
+        assert_eq!(keeper.stored_key().as_deref(), Some(v2("monthly")));
+        let support = SupportStore::new(store.clone());
+        assert_eq!(support.plan(), Some(SupportPlan::Monthly));
+    }
+
     #[test]
     fn a_monthly_key_that_ran_out_withdraws_only_a_key_status() {
         let store = Shared::default();
@@ -383,5 +439,206 @@ mod keeper {
             .unwrap();
         keeper(&store).apply_expiry(EXPIRES + 10_000_000_000);
         assert!(support.status().is_supporter());
+    }
+
+    const DAY: i64 = 86_400_000;
+    const HOUR: i64 = 3_600_000;
+    const LATER: i64 = 1_797_638_400_000;
+    const MONTHLY_ID: &str = "00112233445566778899aabbccddeeff";
+
+    /// Asks when it is time, with the shop's `answer` (`None`: no network), as a host does.
+    fn refresh(store: &Shared, now: i64, answer: Option<(u16, &str)>) -> Refresh {
+        let Some(id) = keeper(store).due(now) else {
+            return Refresh::NotDue;
+        };
+        match answer {
+            Some((status, body)) => keeper(store).answered(&id, status, body, now),
+            None => Refresh::Failed,
+        }
+    }
+    fn active(key: &str) -> String {
+        format!(r#"{{"state":"active","key":"{}"}}"#, v2(key))
+    }
+    fn with(key: &str) -> Shared {
+        let store = Shared::default();
+        keeper(&store).activate(v2(key), ISSUED).unwrap();
+        store
+    }
+    fn supporter(store: &Shared) -> bool {
+        SupportStore::new(store.clone()).status().is_supporter()
+    }
+    fn holds(store: &Shared, key: &str) -> bool {
+        keeper(store).stored_key().as_deref() == Some(v2(key))
+    }
+
+    #[test]
+    fn a_renewal_near_the_last_day_replaces_the_key() {
+        let store = with("monthly");
+        assert_eq!(keeper(&store).due(ISSUED + HOUR), None, "just pasted");
+        assert_eq!(
+            keeper(&store).due(ISSUED + 5 * DAY),
+            None,
+            "far from the day"
+        );
+        let soon = EXPIRES - 5 * DAY;
+        assert_eq!(keeper(&store).due(soon).as_deref(), Some(MONTHLY_ID));
+        assert_eq!(question(MONTHLY_ID), format!("id={MONTHLY_ID}"));
+        let answer = active("monthlyLater");
+        assert_eq!(
+            refresh(&store, soon, Some((200, answer.as_str()))),
+            Refresh::Renewed
+        );
+        assert!(holds(&store, "monthlyLater"));
+        assert_eq!(keeper(&store).license().unwrap().expires_at_ms, Some(LATER));
+        assert_eq!(keeper(&store).due(soon + HOUR), None);
+        // The day the first key ran out passes without a word.
+        keeper(&store).apply_expiry(EXPIRES + DAY);
+        assert!(supporter(&store));
+    }
+
+    #[test]
+    fn a_clock_that_was_wrong_once_does_not_stop_the_renewal() {
+        let store = with("monthly");
+        let wrong = (EXPIRES + 60 * DAY) / 1000;
+        store.set(CHECKED, Value::Str(wrong.to_string())).unwrap();
+        let answer = active("monthlyLater");
+        assert_eq!(
+            refresh(&store, EXPIRES - 5 * DAY, Some((200, answer.as_str()))),
+            Refresh::Renewed
+        );
+    }
+
+    #[test]
+    fn a_late_renewal_brings_the_status_back() {
+        let store = with("monthly");
+        keeper(&store).apply_expiry(EXPIRES);
+        assert!(!supporter(&store));
+        assert_eq!(refresh(&store, EXPIRES, None), Refresh::Failed);
+        assert!(holds(&store, "monthly") && !supporter(&store));
+        let answer = active("monthlyLater");
+        assert_eq!(
+            refresh(&store, EXPIRES + DAY, Some((200, answer.as_str()))),
+            Refresh::Renewed
+        );
+        assert!(supporter(&store));
+        assert_eq!(SupportStore::new(store).plan(), Some(SupportPlan::Monthly));
+    }
+
+    #[test]
+    fn a_refund_removes_the_key_and_a_cancelled_one_runs_to_its_day() {
+        let store = with("lifetime");
+        let revoked = Some((200, r#"{"state":"revoked"}"#));
+        assert_eq!(refresh(&store, ISSUED + 10 * DAY, revoked), Refresh::NotDue);
+        assert_eq!(
+            refresh(&store, ISSUED + 31 * DAY, revoked),
+            Refresh::Revoked
+        );
+        assert!(store.get(KEY).is_none() && !supporter(&store));
+
+        let store = with("monthly");
+        let ended = Some((200, r#"{"state":"ended"}"#));
+        assert_eq!(refresh(&store, EXPIRES - DAY, ended), Refresh::Ended);
+        assert!(holds(&store, "monthly") && supporter(&store));
+        assert_eq!(refresh(&store, EXPIRES, ended), Refresh::Ended);
+        assert!(!supporter(&store));
+    }
+
+    /// The desktop lost the looks at every start and every hour, until the connection was asked again.
+    #[test]
+    fn a_support_from_another_device_is_not_the_keys_to_end() {
+        fn received(store: &Shared) -> bool {
+            store.get("held").is_some()
+        }
+        let beside = |store: &Shared| keeper(store).beside(received);
+        for state in ["ended", "revoked", "active"] {
+            let store = with("monthly");
+            store.set("held", Value::Bool(true)).unwrap();
+            let own = SupportStore::new(store.clone());
+            own.set_plan(Some(SupportPlan::Lifetime)).unwrap();
+            let untouched = || supporter(&store) && own.plan() == Some(SupportPlan::Lifetime);
+            beside(&store).apply_expiry(EXPIRES + DAY);
+            assert!(untouched(), "{state}: at start");
+            let body = match state {
+                "active" => active("monthly"),
+                _ => format!(r#"{{"state":"{state}"}}"#),
+            };
+            let id = beside(&store).due(EXPIRES + DAY).unwrap();
+            beside(&store).answered(&id, 200, &body, EXPIRES + DAY);
+            assert!(untouched(), "{state}: after the answer");
+            // The key itself follows the shop all the same.
+            assert_eq!(store.get(KEY).is_none(), state == "revoked");
+            // Without the other device the key that ran out ends its support as ever.
+            store.remove("held").unwrap();
+            if state != "revoked" {
+                beside(&store).apply_expiry(EXPIRES + DAY);
+                assert!(!supporter(&store), "{state}: alone again");
+            }
+        }
+    }
+
+    #[test]
+    fn foreign_older_and_damaged_keys_are_ignored() {
+        for (own, end, answer) in [
+            ("monthly", EXPIRES, active("lifetime")),
+            ("monthlyLater", LATER, active("monthly")),
+            ("monthly", EXPIRES, active("monthly")),
+            (
+                "monthly",
+                EXPIRES,
+                r#"{"state":"active","key":"SS2-AAAA"}"#.into(),
+            ),
+            ("monthly", EXPIRES, r#"{"state":"active"}"#.into()),
+        ] {
+            let store = with(own);
+            assert_eq!(
+                refresh(&store, end - DAY, Some((200, answer.as_str()))),
+                Refresh::Unchanged
+            );
+            assert!(holds(&store, own) && supporter(&store));
+        }
+    }
+
+    #[test]
+    fn errors_and_unknown_answers_change_nothing() {
+        let now = ISSUED + 40 * DAY;
+        for (status, body, asked_again) in [
+            (500, r#"{"state":"revoked"}"#, true),
+            (200, "not json", true),
+            (200, r#"{"key":"x"}"#, true),
+            (200, r#"{"state":"unknown"}"#, false),
+        ] {
+            let store = with("lifetime");
+            refresh(&store, now, Some((status, body)));
+            assert!(holds(&store, "lifetime") && supporter(&store));
+            assert_eq!(keeper(&store).due(now + HOUR).is_some(), asked_again);
+        }
+    }
+
+    #[test]
+    fn an_answer_about_a_key_that_was_replaced_meanwhile_is_dropped() {
+        let store = with("monthly");
+        let id = keeper(&store).due(EXPIRES - DAY).unwrap();
+        keeper(&store)
+            .activate(v2("lifetime"), EXPIRES - DAY)
+            .unwrap();
+        assert_eq!(
+            keeper(&store).answered(&id, 200, r#"{"state":"revoked"}"#, EXPIRES - DAY),
+            Refresh::Unchanged
+        );
+        assert!(holds(&store, "lifetime") && supporter(&store));
+    }
+
+    #[test]
+    fn a_key_of_another_app_never_replaces_a_stored_one() {
+        let store = Shared::default();
+        assert!(!keeper(&store).adopt("SS2-AAAA", ISSUED));
+        assert!(!keeper(&store).adopt(v2("otherApp"), ISSUED));
+        assert!(store.get(KEY).is_none());
+        // One that has run out comes along and can be renewed at once.
+        assert!(keeper(&store).adopt(v2("monthly"), EXPIRES + DAY));
+        assert!(!supporter(&store));
+        assert!(keeper(&store).due(EXPIRES + DAY).is_some());
+        assert!(!keeper(&store).adopt(v2("lifetime"), EXPIRES + DAY));
+        assert!(holds(&store, "monthly"));
     }
 }

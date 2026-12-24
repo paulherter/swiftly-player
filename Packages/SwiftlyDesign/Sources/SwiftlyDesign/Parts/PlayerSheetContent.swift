@@ -1,6 +1,6 @@
 import SwiftUI
 
-// What the player sheet draws inside (v2 Design-Chat, Design-Arbeit/player/MENUE-VARIANTEN/v2.html): the header with its
+// What the player sheet draws inside (the player menu design): the header with its
 // title and round close button, the two columns of "Untertitel & Ton", and the segment groups of "Einstellungen".
 // Rows are 44, segments 32, every colour a white on the glass. The data comes as `SwiftlySheetLayout` from the host;
 // nothing here knows what a row means.
@@ -36,7 +36,7 @@ struct SwiftlyPlayerSheetHeader: View {
             #endif
         }
         .id(levelKey)
-        .transition(.opacity)
+        .transition(.swiftlyFadeAsOne)
         .animation(SwiftlyMenuMotion.level, value: levelKey)
         .frame(height: SwiftlyPending.playerSheetHeaderHeight)
         .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
@@ -63,8 +63,8 @@ private struct SheetCaption: View {
         Text(verbatim: text).partFont(SwiftlyPending.playerSheetLabel)
             .foregroundStyle(SwiftlyPending.playerSheetCaption.color)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 16)
-            .padding(.bottom, 4)
+            .frame(height: SwiftlyTokens.Size.sheetLabelHeight)
+            .padding(.bottom, SwiftlyTokens.Spacing.xs)
     }
 }
 
@@ -81,7 +81,7 @@ private struct SheetRow: View {
             case let .check(id, label, _, selected, _, enabled):
                 Button { act(.select(id)) } label: {
                     HStack(spacing: SwiftlyPending.playerControlGap) {
-                        look.icon("checkmark", 16 * SwiftlyPending.sheetTV).font(.system(size: 14 * SwiftlyPending.sheetTV, weight: .bold))
+                        look.icon("checkmark", 16 * SwiftlyPending.sheetTV).font(.system(size: SwiftlyTokens.Size.sheetCheckFont * SwiftlyPending.sheetTV, weight: .bold))
                             .opacity(selected ? 1 : 0)
                             .frame(width: SwiftlyPending.playerSheetCheckColumn)
                             .accessibilityHidden(true)
@@ -104,7 +104,7 @@ private struct SheetRow: View {
                             Text(verbatim: value).partFont(SwiftlyPending.playerSheetRowText)
                                 .foregroundStyle(SwiftlyPending.playerSheetDim.color).lineLimit(1)
                         }
-                        look.icon("chevron.right", 16 * SwiftlyPending.sheetTV).font(.system(size: 13 * SwiftlyPending.sheetTV, weight: .semibold))
+                        look.icon("chevron.right", 16 * SwiftlyPending.sheetTV).font(.system(size: SwiftlyTokens.Size.sheetChevronFont * SwiftlyPending.sheetTV, weight: .semibold))
                             .foregroundStyle(SwiftlyPending.playerSheetDim.color).accessibilityHidden(true)
                     }
                     .frame(height: SwiftlyPending.playerSheetRow)
@@ -116,14 +116,14 @@ private struct SheetRow: View {
                 Button { act(.select(id)) } label: {
                     HStack(spacing: SwiftlyPending.playerControlGap) {
                         if let symbol {
-                            look.icon(symbol, 16).font(.system(size: 15, weight: .medium))
+                            look.icon(symbol, 16).font(.system(size: SwiftlyTokens.Size.sheetSymbolFont, weight: .medium))
                                 .foregroundStyle(SwiftlyPending.playerSheetDim.color)
                                 .frame(width: SwiftlyPending.playerSheetCheckColumn)
                         }
                         Text(verbatim: label).partFont(SwiftlyPending.playerSheetRowText).lineLimit(1)
                             .foregroundStyle(destructive ? SwiftlyTokens.Colors.stateWarning.color : SwiftlyTokens.Colors.textPrimary.color)
                         Spacer(minLength: 0)
-                        look.icon("chevron.right", 16 * SwiftlyPending.sheetTV).font(.system(size: 13 * SwiftlyPending.sheetTV, weight: .semibold))
+                        look.icon("chevron.right", 16 * SwiftlyPending.sheetTV).font(.system(size: SwiftlyTokens.Size.sheetChevronFont * SwiftlyPending.sheetTV, weight: .semibold))
                             .foregroundStyle(SwiftlyPending.playerSheetDim.color).accessibilityHidden(true)
                     }
                     .frame(height: SwiftlyPending.playerSheetRow)
@@ -141,7 +141,7 @@ private struct SheetRow: View {
         }
         .overlay(alignment: .bottom) {
             if !last, row.isSheetLine {
-                Rectangle().fill(SwiftlyTokens.Colors.colorSeparator.color).frame(height: 1)
+                Rectangle().fill(SwiftlyTokens.Colors.colorSeparator.color).frame(height: SwiftlyTokens.Size.edgeLine)
             }
         }
     }
@@ -186,7 +186,7 @@ public struct SwiftlyPlayerSheetListRow: View {
         case let .pick(symbol, value, opens):
             Button(action: action) {
                 HStack(spacing: SwiftlyTokens.Spacing.md) {
-                    look.icon(symbol, 18 * SwiftlyPending.sheetTV).font(.system(size: 17 * SwiftlyPending.sheetTV, weight: .medium))
+                    look.icon(symbol, 18 * SwiftlyPending.sheetTV).font(.system(size: SwiftlyTokens.Size.sheetRowSymbolFont * SwiftlyPending.sheetTV, weight: .medium))
                         .frame(width: SwiftlyPending.playerSheetCheckColumn)
                         .foregroundStyle(on ? SwiftlyTokens.Colors.textPrimary.color : SwiftlyPending.playerSheetSegmentInk.color)
                         .accessibilityHidden(true)
@@ -197,7 +197,7 @@ public struct SwiftlyPlayerSheetListRow: View {
                             .foregroundStyle(on ? SwiftlyTokens.Colors.textPrimary.color : SwiftlyPending.playerSheetDim.color)
                     }
                     if opens {
-                        look.icon("chevron.right", 16 * SwiftlyPending.sheetTV).font(.system(size: 13 * SwiftlyPending.sheetTV, weight: .semibold))
+                        look.icon("chevron.right", 16 * SwiftlyPending.sheetTV).font(.system(size: SwiftlyTokens.Size.sheetChevronFont * SwiftlyPending.sheetTV, weight: .semibold))
                             .foregroundStyle(SwiftlyPending.playerSheetDim.color).accessibilityHidden(true)
                     }
                 }
@@ -208,7 +208,7 @@ public struct SwiftlyPlayerSheetListRow: View {
         case let .choice(detail):
             Button(action: action) {
                 HStack(spacing: SwiftlyTokens.Spacing.md) {
-                    look.icon("checkmark", 16 * SwiftlyPending.sheetTV).font(.system(size: 15 * SwiftlyPending.sheetTV, weight: .bold))
+                    look.icon("checkmark", 16 * SwiftlyPending.sheetTV).font(.system(size: SwiftlyTokens.Size.sheetCheckFontLarge * SwiftlyPending.sheetTV, weight: .bold))
                         .foregroundStyle(look.accent)
                         .opacity(on ? 1 : 0)
                         .frame(width: SwiftlyPending.playerSheetCheckColumn)
@@ -228,13 +228,13 @@ public struct SwiftlyPlayerSheetListRow: View {
         case let .quiet(symbol):
             Button(action: action) {
                 HStack(spacing: SwiftlyTokens.Spacing.sm) {
-                    look.icon(symbol, 14).font(.system(size: 13, weight: .medium)).accessibilityHidden(true)
+                    look.icon(symbol, 14).font(.system(size: SwiftlyTokens.Size.sheetSmallSymbolFont, weight: .medium)).accessibilityHidden(true)
                     Text(verbatim: label).partFont(SwiftlyPending.playerSheetHint).lineLimit(1)
                     Spacer(minLength: 0)
                 }
                 .foregroundStyle(SwiftlyPending.playerSheetDim.color)
-                .padding(.horizontal, metrics.pad + 2)
-                .frame(height: 36)
+                .padding(.horizontal, metrics.pad + SwiftlyTokens.Size.insetFine)
+                .frame(height: SwiftlyTokens.Size.sheetRowHeight)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.swiftlyPress(.standard))
@@ -311,7 +311,7 @@ private struct SheetSegment: View {
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(2)
+        .padding(SwiftlyTokens.Size.insetFine)
         .frame(height: SwiftlyPending.playerSegmentHeight)
         .background(SwiftlyPending.playerSheetFillQuiet.color, in: Capsule())
         .animation(SwiftlyMotion.resolve(SwiftlyMotion.select, reduceMotion: reduceMotion), value: selected)
@@ -375,7 +375,7 @@ struct SwiftlySheetLayoutView: View {
                                 VStack(spacing: 0) {
                                     Rectangle()
                                     if room != nil, !listAtEnd.contains(column.id), listFits(column) == false {
-                                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 14)
+                                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: SwiftlyTokens.Size.sheetFadeHeight)
                                     }
                                 }
                             }
@@ -384,7 +384,7 @@ struct SwiftlySheetLayoutView: View {
                             })
                             if !column.fixedRows.isEmpty {
                                 VStack(spacing: 0) {
-                                    Rectangle().fill(SwiftlyTokens.Colors.colorSeparator.color).frame(height: 1)
+                                    Rectangle().fill(SwiftlyTokens.Colors.colorSeparator.color).frame(height: SwiftlyTokens.Size.edgeLine)
                                     columnFixedRows(column)
                                 }
                                 .padding(.bottom, bottomInset)
@@ -400,7 +400,7 @@ struct SwiftlySheetLayoutView: View {
                 .frame(height: height, alignment: centred ? .center : .top)
                 // Portrait: the first two columns side by side (Ton left, Untertitel right; "Warum sind die so
                 // übereinander?"), the rest under them; all under each other only when even two do not fit.
-                columnStack(columns, perRow: 2).frame(minWidth: 2 * SwiftlyPending.playerMenuColumnMin + SwiftlyPending.playerSheetColumnGap)
+                columnStack(columns, perRow: 2).frame(minWidth: SwiftlyPending.playerMenuColumnMin * 2 + SwiftlyPending.playerSheetColumnGap)
                 columnStack(columns, perRow: 1)
             }
         case let .groups(groups, rows, buttons):
@@ -420,7 +420,7 @@ struct SwiftlySheetLayoutView: View {
                             Spacer(minLength: 0)
                         }
                         .padding(.top, SwiftlyPending.playerSheetGroupGap)
-                        .padding(.bottom, SwiftlyPending.playerSheetGroupGap - 4)
+                        .padding(.bottom, SwiftlyPending.playerSheetGroupGap - SwiftlyTokens.Spacing.xs)
                     }
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                         SheetRow(row: row, last: true, act: act)
@@ -484,7 +484,7 @@ struct SwiftlySheetLayoutView: View {
                                 SheetCaption(text: column.title)
                                 columnRows(column)
                                 if !column.fixedRows.isEmpty {
-                                    Rectangle().fill(SwiftlyTokens.Colors.colorSeparator.color).frame(height: 1)
+                                    Rectangle().fill(SwiftlyTokens.Colors.colorSeparator.color).frame(height: SwiftlyTokens.Size.edgeLine)
                                     columnFixedRows(column)
                                 }
                             }
@@ -511,7 +511,7 @@ struct SwiftlySheetLayoutView: View {
     /// The groups in lines, each line as many as fit by their content width (never stretched to fill a line).
     ///
     /// The lines form columns: the n-th group of every line stands at one shared left edge, the widest n-th group's (
-    /// 08.12.: BILD and QUALITÄT in the second column started at different x). A slot is as wide as the widest group in
+    ///: BILD and QUALITÄT in the second column started at different x). A slot is as wide as the widest group in
     /// its column, so the packing counts that width, not the group's own; the segments inside keep hugging their labels.
     private func groupStack(_ groups: [SwiftlySheetGroup]) -> some View {
         let (lines, slots) = packed(groups)
@@ -526,7 +526,7 @@ struct SwiftlySheetLayoutView: View {
                             if let hint = group.hint {
                                 Text(verbatim: hint).partFont(SwiftlyPending.playerSheetHint)
                                     .foregroundStyle(SwiftlyPending.playerSheetCaption.color)
-                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, SwiftlyTokens.Spacing.sm)
                             }
                         }
                         .frame(width: slots[slot], alignment: .topLeading)
@@ -588,7 +588,7 @@ private struct ListEndWatch: ViewModifier {
 #if os(tvOS)
 /// **A sheet row under the remote's focus**: the white surface of the TV's menus behind it and its words dark (the light
 /// scheme turns the primary ink dark); the text switches at once, only the surface fades.
-private struct SheetRowTVStyle: ButtonStyle {
+struct SheetRowTVStyle: ButtonStyle {
     let radius: CGFloat
     func makeBody(configuration: Configuration) -> some View { Face(configuration: configuration, radius: radius) }
 
@@ -600,9 +600,9 @@ private struct SheetRowTVStyle: ButtonStyle {
         var body: some View {
             // The words dark on the white: every ink of the row multiplied down (the rows set their own white ink).
             configuration.label
-                .colorMultiply(focused ? Color(white: 0.08) : .white)
+                .colorMultiply(focused ? Color.swiftlyGrey(SwiftlyTokens.State.focusInkGrey) : .white)
                 .background {
-                    RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Color.white)
+                    RoundedRectangle(cornerRadius: radius, style: .continuous).fill(SwiftlyTokens.Colors.baseWhite.color)
                         .opacity(focused ? 1 : 0)
                 }
                 // Focus lands at once, words and surface together: an inherited focus animation let the words' colour arrive

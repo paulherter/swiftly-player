@@ -8,19 +8,28 @@
 //! (`swiftly_support::gift_flow`); this file draws and reports the taps.
 
 use crate::browse::wide;
-use crate::home::{fill_frame, ins, rgba, text};
+use crate::forms::{self, mac};
+use crate::home::{fill_frame, ins, text};
 use swiftly_design::TextStyle;
-use swiftly_design::tokens_generated::{color, desktop as dtok};
+use swiftly_design::tokens_generated::color;
 use swiftly_l10n::whats_new::WhatsNewEntry;
 use swiftly_layout::{Align, Alignment};
 use swiftly_render::{Color, DrawList};
 use swiftly_support::look::Look;
 use swiftly_ui::components::color;
 use swiftly_ui::icons::Icons;
-use swiftly_ui::{Action, Cx, Env, Node, Paint, Ui, UiEvent};
+use swiftly_ui::{Action, Cx, Env, Node, Paint, Tones, Ui, UiEvent};
 
-/// The card's width in points.
-const CARD_W: f32 = 440.0;
+/// The card's width in points (`sheetWidthRegular`).
+const CARD_W: f32 = 600.0;
+
+/// `Theme.sheetInset`: the side margin of everything on the card.
+const INSET: f32 = 20.0;
+
+/// [`CARD_W`], in a narrow window what it leaves with 12 on both sides.
+fn card_w(env: &Env) -> f32 {
+    CARD_W.min(env.size.w - 24.0)
+}
 
 /// One line as drawn: the Lucide asset, the headline and the optional second line, in the UI language.
 #[derive(Clone, PartialEq)]
@@ -81,9 +90,6 @@ pub enum SheetTap {
     Skip,
 }
 
-/// The height of the offer and of the claim step, so the card does not jump between them (`offerHeight`).
-const GIFT_H: f32 = 400.0;
-
 /// The Lucide asset for an SF Symbol name of a shipped file (`IconMap.swift`); `sparkle` for one this app does not know.
 fn asset(symbol: &str) -> &'static str {
     match symbol {
@@ -139,14 +145,14 @@ fn row(cx: &Cx, icons: &Icons, l: &Line) -> Node {
     };
     Node::hstack(
         Align::Center,
-        Some(14.0),
+        Some(12.0),
         vec![
             icons
                 .node(l.asset, 19.0, true, color(color::TEXT_PRIMARY))
                 .frame(Some(28.0), Some(28.0), Alignment::CENTER)
                 .a11y_hidden(),
             wide(
-                Node::vstack(Align::Start, Some(3.0), texts),
+                Node::vstack(Align::Start, Some(0.0), texts),
                 Alignment::LEADING,
             ),
         ],
@@ -158,10 +164,28 @@ fn row(cx: &Cx, icons: &Icons, l: &Line) -> Node {
     ))
 }
 
+/// How long a gift stays: its season's last day, else the words `permanent` (`LookClock.giftNote`).
+fn gift_note(look: &Look, permanent: &str) -> String {
+    if let Some(season) = &look.availability {
+        let until = crate::looks_panel::season_end(
+            season,
+            crate::looks_panel::now_seconds(),
+            swiftly_support::time::Calendar::UTC,
+        );
+        let t = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
+        crate::looks_panel::season_note(&t, &until)
+    } else {
+        permanent.to_owned()
+    }
+}
+
 /// A look's tile and name on a card row, the gift of "Was ist neu".
-fn gift_card(cx: &Cx, look: &Look) -> Node {
+fn gift_card(cx: &Cx, icons: &Icons, look: &Look) -> Node {
     let name = swiftly_l10n::t(look.name_key);
-    let note = swiftly_l10n::t("Geschenk, bleibt für immer in deiner Sammlung");
+    let note = gift_note(
+        look,
+        swiftly_l10n::tr("Geschenk, bleibt für immer in deiner Sammlung"),
+    );
     let line = |s: &str, size: f32, weight: u16, c, lines| {
         wide(
             text(
@@ -177,13 +201,13 @@ fn gift_card(cx: &Cx, look: &Look) -> Node {
     };
     Node::hstack(
         Align::Center,
-        Some(14.0),
+        Some(12.0),
         vec![
-            crate::looks_panel::tile(look, 44.0),
+            crate::looks_panel::picture_tile(icons, look, 44.0),
             wide(
                 Node::vstack(
                     Align::Start,
-                    Some(2.0),
+                    Some(0.0),
                     vec![
                         line(&name, 15.0, 600, color::TEXT_PRIMARY, 1),
                         line(&note, 13.0, 400, color::TEXT_TERTIARY, 2),
@@ -193,9 +217,9 @@ fn gift_card(cx: &Cx, look: &Look) -> Node {
             ),
         ],
     )
-    .padding(ins(14.0, 14.0, 14.0, 14.0))
+    .padding(ins(12.0, 12.0, 12.0, 12.0))
     .background(
-        Node::rect(color(color::SURFACE_CONTROL), 12.0),
+        Node::rect(color(color::SURFACE_RAISED), 26.0),
         Alignment::CENTER,
     )
     .a11y(swiftly_ui::a11y::A11yNode::new(
@@ -205,110 +229,91 @@ fn gift_card(cx: &Cx, look: &Look) -> Node {
     ))
 }
 
-/// A wide button: the light one is the main button, the quiet one "Nicht jetzt".
-fn button(cx: &Cx, label: &str, key: &'static str, main: bool) -> Node {
+/// The white main button of a card.
+fn main_button(cx: &Cx, icons: &Icons, env: &Env, label: &str, key: &'static str) -> Node {
+    crate::load_panel::sheet_button(cx, icons, &forms::fm(env), key, label, true)
+}
+
+/// "Nicht jetzt" under it (`.secondary(area: Theme.raised)`): the measures of the grey button, on the raised surface.
+fn later_button(cx: &Cx) -> Node {
+    let label = swiftly_l10n::t("Nicht jetzt");
+    let (h, corner) = mac::SECONDARY;
+    let surface = color(color::SURFACE_RAISED);
+    let pressed = color(color::SURFACE_PRESSED);
     wide(
         text(
             cx,
-            label,
-            st(17.0, 600),
-            if main {
-                color::SURFACE_BASE
-            } else {
-                color::TEXT_PRIMARY
-            },
+            &label,
+            mac::style(mac::BUTTON),
+            color::TEXT_PRIMARY,
             Some(1),
             swiftly_text::Align::Center,
         ),
         Alignment::CENTER,
     )
-    .frame(None, Some(48.0), Alignment::CENTER)
+    .frame(None, Some(h), Alignment::CENTER)
     .background(
-        Node::rect(
-            color(if main {
-                color::TEXT_PRIMARY
-            } else {
-                color::SURFACE_CONTROL
-            }),
-            10.0,
-        ),
+        Node::rect(surface, corner).toned(Tones::new(surface, surface).held(pressed, pressed)),
         Alignment::CENTER,
     )
-    .hover_surface(
-        if main {
-            Color::new(0.0, 0.0, 0.0, 0.12)
-        } else {
-            Color::new(1.0, 1.0, 1.0, swiftly_ui::feel::HOVER_SURFACE_ALPHA)
-        },
-        10.0,
-    )
+    .hover_surface(color(color::SURFACE_HOVER), corner)
     .a11y(swiftly_ui::a11y::A11yNode::new(
         "",
         swiftly_ui::a11y::Role::Button,
         label,
     ))
-    .key(key)
-    .on_tap(Action::from(key))
+    .key("wn:later")
+    .on_tap(Action::from("wn:later"))
 }
 
-/// The X in the corner of a card.
-fn x_button(icons: &Icons) -> Node {
-    icons
-        .node("x", 12.0, true, color(color::TEXT_SECONDARY))
-        .frame(Some(28.0), Some(28.0), Alignment::CENTER)
-        .hover_surface(
-            Color::new(1.0, 1.0, 1.0, swiftly_ui::feel::HOVER_SURFACE_ALPHA),
-            8.0,
+/// `closeCorner`: `content` with the X on its raised disc in the top right corner.
+fn close_corner(content: Node, icons: &Icons) -> Node {
+    let x = icons
+        .node("x", 13.0, true, color(color::TEXT_PRIMARY))
+        .frame(Some(36.0), Some(36.0), Alignment::CENTER)
+        .background(
+            Node::rect(color(color::SURFACE_RAISED), 18.0),
+            Alignment::CENTER,
         )
+        .hover_surface(color(color::SURFACE_HOVER), 18.0)
         .a11y(swiftly_ui::a11y::A11yNode::new(
             "",
             swiftly_ui::a11y::Role::Button,
             swiftly_l10n::t("Schließen"),
         ))
         .key("wn:x")
-        .on_tap(Action::from("wn:x"))
-}
-
-/// The card on its scrim, in the middle of the window.
-fn on_scrim(card: Node, env: &Env) -> Node {
-    let card = card
-        .background(
-            Node::rect(color(color::SURFACE_RAISED), 16.0).paint(Paint::Stroke {
-                color: color(color::SURFACE_FOCUS),
-                width: 1.0,
-                radius: dtok::RADIUS_BUTTON,
-            }),
-            Alignment::CENTER,
-        )
-        .appear_from(0.97, 0.0)
-        .exit_to(0.97, 0.0)
-        .opacity(1.0, swiftly_ui::feel::leap())
-        .key("wn:card");
-    let scrim = Node::rect(rgba(color::SURFACE_BASE, 0.62), 0.0)
-        .opacity(1.0, swiftly_ui::feel::leap())
-        .key("wn:scrim");
+        .on_tap(Action::from("wn:x"));
     Node::zstack(
-        Alignment::CENTER,
-        vec![
-            fill_frame(scrim, Alignment::CENTER),
-            fill_frame(card, Alignment::CENTER),
-        ],
+        Alignment::TOP_TRAILING,
+        vec![content, x.padding(ins(16.0, 0.0, 0.0, 12.0))],
     )
-    .frame(Some(env.size.w), Some(env.size.h), Alignment::CENTER)
-    .key("wn:panel")
 }
 
-/// "Ein Look für dich" (`GiftOffer`): the look's tile, thanks, the promise, "Hol ihn dir" and "Nicht jetzt".
-fn offer(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
-    let Some(look) = p.gift else {
-        return fill_frame(Node::spacer(), Alignment::CENTER);
+/// The card in the middle of the window (`centeredOnMac`), in the box all sheets have; the page behind it stays as bright as
+/// it was. A click beside it reports `beside`.
+fn in_middle(content: Node, title: &str, env: &Env, beside: &'static str) -> Node {
+    let w = card_w(env);
+    let h = content.fitted_height(w);
+    let card = crate::load_panel::raised_card(content, w, title);
+    crate::load_panel::in_middle(card, (w, h), env, beside)
+}
+
+/// "Ein Look für dich" (`GiftOffer`): the look's tile, thanks, the promise, "Hol ihn dir" and "Nicht jetzt";
+/// the content of its card, without the X.
+fn offer(look: Look, env: &Env, cx: &Cx, icons: &Icons) -> Node {
+    let title = if look == Look::WINTER {
+        swiftly_l10n::tr("Ein Look für dich ❄️")
+    } else {
+        swiftly_l10n::tr("Ein Look für dich 🎃")
     };
-    let title = swiftly_l10n::t("Ein Look für dich 🎃");
     let thanks = swiftly_l10n::t_args(
         swiftly_l10n::tr("Danke, dass du Swiftly benutzt. %@ ist ein Geschenk an alle."),
         &[swiftly_l10n::Arg::Str(swiftly_l10n::t(look.name_key))],
     );
-    let promise = swiftly_l10n::t("Bleibt für immer in deiner Sammlung.");
+    let promise = gift_note(
+        &look,
+        swiftly_l10n::tr("Bleibt für immer in deiner Sammlung."),
+    );
     let line = |s: &str, size: f32, weight: u16, c, lines| {
         wide(
             text(
@@ -322,43 +327,37 @@ fn offer(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
             Alignment::LEADING,
         )
     };
-    let inner = Node::vstack(
+    Node::vstack(
         Align::Start,
         Some(0.0),
         vec![
-            wide(crate::looks_panel::tile(&look, 76.0), Alignment::LEADING),
-            line(&title, 24.0, 600, color::TEXT_PRIMARY, 2)
+            wide(
+                crate::looks_panel::picture_tile(icons, &look, 76.0),
+                Alignment::LEADING,
+            ),
+            line(title, 24.0, 600, color::TEXT_PRIMARY, 2)
                 .a11y(swiftly_ui::a11y::A11yNode::new(
                     "",
                     swiftly_ui::a11y::Role::Heading,
-                    &title,
+                    title,
                 ))
                 .padding(ins(20.0, 0.0, 0.0, 0.0)),
             line(&thanks, 15.0, 400, color::TEXT_SECONDARY, 4).padding(ins(8.0, 0.0, 0.0, 0.0)),
             line(&promise, 13.0, 400, color::TEXT_TERTIARY, 2).padding(ins(6.0, 0.0, 0.0, 0.0)),
-            Node::spacer(),
-            button(cx, &swiftly_l10n::t("Hol ihn dir"), "wn:grab", true),
-            button(cx, &swiftly_l10n::t("Nicht jetzt"), "wn:later", false)
-                .padding(ins(10.0, 0.0, 0.0, 0.0)),
+            main_button(cx, icons, env, &swiftly_l10n::t("Hol ihn dir"), "wn:grab")
+                .padding(ins(20.0, 0.0, 0.0, 0.0)),
+            later_button(cx).padding(ins(10.0, 0.0, 0.0, 0.0)),
         ],
     )
-    .padding(ins(36.0, 28.0, 28.0, 28.0))
-    .frame(Some(CARD_W), Some(GIFT_H), Alignment::TOP_LEADING);
-    on_scrim(
-        Node::zstack(
-            Alignment::TOP_TRAILING,
-            vec![inner, x_button(icons).padding(ins(26.0, 28.0, 0.0, 0.0))],
-        ),
-        env,
-    )
+    .padding(ins(36.0, INSET, 16.0, INSET))
+    .frame(Some(card_w(env)), None, Alignment::TOP_LEADING)
 }
 
 /// The pick-up (`GiftClaiming`): a thin ring runs out in the look's accent while its tile lands, 0.9 s; transform and
 /// opacity only. A tap goes straight to the end.
-fn claiming(p: &Parts, env: &Env) -> Node {
-    let Some(look) = p.gift else {
-        return fill_frame(Node::spacer(), Alignment::CENTER);
-    };
+fn claiming(p: &Parts, look: Look, env: &Env, cx: &Cx, icons: &Icons) -> Node {
+    // As tall as the offer was, so the card does not jump between the steps (`offerHeight`).
+    let h = offer(look, env, cx, icons).fitted_height(card_w(env));
     let ring_motion = swiftly_ui::Motion::of(swiftly_motion::catalogue::Id::SupportRing);
     let accent = look.accent.main;
     let ring = Node::spacer()
@@ -380,7 +379,7 @@ fn claiming(p: &Parts, env: &Env) -> Node {
         .opacity(0.0, ring_motion)
         .appear_from(0.8, 0.8)
         .key("wn:ring");
-    let tile = crate::looks_panel::tile(&look, 114.0)
+    let tile = crate::looks_panel::picture_tile(icons, &look, 114.0)
         .scaled(1.0, swiftly_ui::feel::land())
         .appear_from(0.67, 0.0)
         .key("wn:tile");
@@ -396,15 +395,15 @@ fn claiming(p: &Parts, env: &Env) -> Node {
             vec![ring, tile]
         },
     )
-    .frame(Some(CARD_W), Some(GIFT_H), Alignment::CENTER)
+    .frame(Some(card_w(env)), Some(h), Alignment::CENTER)
     .key("wn:skip")
     .on_tap(Action::from("wn:skip"))
     .a11y(swiftly_ui::a11y::A11yNode::new(
         "",
         swiftly_ui::a11y::Role::Button,
-        name,
+        name.clone(),
     ));
-    on_scrim(body, env)
+    in_middle(body, &name, env, "wn:skip")
 }
 
 fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
@@ -414,32 +413,29 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
             Alignment::CENTER,
         );
     }
-    match p.step {
-        Step::Offer => return offer(p, env, cx, icons),
-        Step::Claiming => return claiming(p, env),
-        Step::News => {}
+    match (p.step, p.gift) {
+        (Step::Offer, Some(look)) => {
+            let content = close_corner(offer(look, env, cx, icons), icons);
+            let name = swiftly_l10n::t(look.name_key);
+            return in_middle(content, &name, env, "wn:later");
+        }
+        (Step::Claiming, Some(look)) => return claiming(p, look, env, cx, icons),
+        _ => {}
     }
     let version = swiftly_l10n::t_args(
         swiftly_l10n::tr("Neu in Version %@"),
         &[swiftly_l10n::Arg::Str(p.version.clone())],
     );
-    let head = Node::hstack(
-        Align::Start,
-        Some(8.0),
-        vec![
-            wide(
-                text(
-                    cx,
-                    &version,
-                    st(13.0, 600),
-                    color::TEXT_TERTIARY,
-                    Some(1),
-                    swiftly_text::Align::Start,
-                ),
-                Alignment::LEADING,
-            ),
-            x_button(icons),
-        ],
+    let head = wide(
+        text(
+            cx,
+            &version,
+            st(13.0, 600),
+            color::TEXT_TERTIARY,
+            Some(1),
+            swiftly_text::Align::Start,
+        ),
+        Alignment::LEADING,
     );
     let title = wide(
         text(
@@ -464,28 +460,23 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
     );
     let mut parts = vec![
         head,
-        title.padding(ins(6.0, 0.0, 0.0, 0.0)),
-        rows.padding(ins(26.0, 0.0, 0.0, 0.0)),
+        title.padding(ins(4.0, 0.0, 0.0, 0.0)),
+        rows.padding(ins(24.0, 0.0, 0.0, 0.0)),
     ];
     if let Some(look) = &p.gift {
-        parts.push(gift_card(cx, look).padding(ins(24.0, 0.0, 0.0, 0.0)));
+        parts.push(gift_card(cx, icons, look).padding(ins(24.0, 0.0, 0.0, 0.0)));
     }
     parts.push(
-        button(cx, &swiftly_l10n::t(p.primary_label), "wn:ok", true)
-            .padding(ins(28.0, 0.0, 0.0, 0.0)),
+        main_button(cx, icons, env, &swiftly_l10n::t(p.primary_label), "wn:ok")
+            .padding(ins(16.0, 0.0, 0.0, 0.0)),
     );
     if p.gift.is_some() {
-        parts.push(
-            button(cx, &swiftly_l10n::t("Nicht jetzt"), "wn:later", false)
-                .padding(ins(10.0, 0.0, 0.0, 0.0)),
-        );
+        parts.push(later_button(cx).padding(ins(8.0, 0.0, 0.0, 0.0)));
     }
-    on_scrim(
-        Node::vstack(Align::Start, Some(0.0), parts)
-            .padding(ins(26.0, 28.0, 28.0, 28.0))
-            .frame(Some(CARD_W), None, Alignment::TOP_LEADING),
-        env,
-    )
+    let content = Node::vstack(Align::Start, Some(0.0), parts)
+        .padding(ins(32.0, INSET, 16.0, INSET))
+        .frame(Some(card_w(env)), None, Alignment::TOP_LEADING);
+    in_middle(close_corner(content, icons), &p.title, env, "wn:later")
 }
 
 /// The sheet: open or closed, it takes every click and key while it is open.
@@ -679,6 +670,11 @@ impl WhatsNewSheet {
     /// The pointer moves without a button.
     pub fn pointer_move(&mut self, x: f32, y: f32, now: f64) {
         self.ui.pointer_move(x, y, now);
+    }
+
+    /// Whether the sheet has pending drawing work.
+    pub fn wants_frame(&self) -> bool {
+        self.ui.needs_frame()
     }
 
     /// One frame; the second value asks for another.

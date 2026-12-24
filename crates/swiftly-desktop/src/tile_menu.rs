@@ -1,8 +1,10 @@
-//! The tile menu of Swift (`Shared/TileMenu.swift`, Mac: `macOS/TileMenuMac.swift`) as the list of entries a long press
-//! or right click opens, for Home, Library and the rails of the Detail page. The sheet itself is `browse::sheet`.
+//! The tile menu of Swift (`Shared/TileMenu.swift`, the same on every device) as the list of entries a long press or
+//! right click opens, for Home, Library and the rails of the Detail page. The sheet itself is `browse::sheet`.
 
 use crate::browse::SheetRow;
 use crate::home::Form;
+use swiftly_ui::Action;
+use swiftly_ui::popover::{self, MenuItem};
 use swiftly_vm::{Badge, MenuContext, Tile};
 
 /// One entry of the menu.
@@ -10,11 +12,9 @@ use swiftly_vm::{Badge, MenuContext, Tile};
 pub enum Entry {
     /// "Abspielen" / "Fortsetzen".
     Play,
-    /// Mac: "Von vorn".
-    FromStart,
     /// "Zur Übersicht" (Continue Watching only).
     Overview,
-    /// Mac: "Merken" / "Nicht mehr merken".
+    /// "Merken" / "Gemerkt".
     Remember,
     /// "Als gesehen markieren".
     Watched,
@@ -26,14 +26,6 @@ pub enum Entry {
     PlayOn,
     /// "Gemeinsam schauen".
     Together,
-    /// Mac: "Problem melden" (what Seerr adds for an account that may report; the core decides who sees it).
-    Report,
-    /// Mac: "Vom Server löschen" (Seerr, for an account that manages requests and a device without the delete lock).
-    Delete,
-    /// Mac: "Zur Serie" (episodes).
-    ToSeries,
-    /// Mac: "Info".
-    Info,
     /// "Aus Weiterschauen entfernen".
     Remove,
 }
@@ -43,8 +35,6 @@ pub enum Entry {
 pub struct Cx {
     /// The host's facts (download button, devices, SyncPlay, Continue Watching).
     pub host: MenuContext,
-    /// The watchlist is switched on (`watchlistShown`, Mac).
-    pub watchlist_shown: bool,
     /// The title is on the watchlist.
     pub favourite: bool,
 }
@@ -70,37 +60,32 @@ fn begun(tile: Option<&Tile>) -> bool {
     tile.is_some_and(|t| t.progress.is_some_and(|p| p > 0.0))
 }
 
-/// The entries in Swift order for `form`: touch and tv share the list (tv has no "Laden"), the Mac adds "Von vorn",
-/// "Merken", "Zur Serie" and "Info". The Mac has no "Laden" here (its confirmation hangs at the page's download
-/// button); Windows and Linux have no such button on a tile, so their menu carries "Laden" like the touch one: for a
-/// film or an episode (not a series), when the download button is offered at all, and not for a title that is on the
-/// device already or queued.
+/// The entries in the order of `TileMenu.entries`. Windows and Linux show the list of the app on the Mac; the tv has no
+/// "Laden". Only an entry that has an effect is listed, except for a series (partly watched) and a begun title.
 pub fn entries(form: Form, cx: &Cx, tile: Option<&Tile>) -> Vec<Entry> {
     if !carries(tile) {
         return Vec::new();
     }
     let (series, begun) = (is_series(tile), begun(tile));
+    let episode = kind(tile).is_some_and(|k| k.eq_ignore_ascii_case("episode"));
     let watched = tile.is_some_and(|t| t.badges.contains(&Badge::Watched));
-    let mac = form == Form::Desktop;
     let player = cx.host.in_player;
     let mut v = Vec::new();
     if !player {
         v.push(Entry::Play);
-        if mac && !series && begun {
-            v.push(Entry::FromStart);
-        }
     }
     if cx.host.continue_watching {
         v.push(Entry::Overview);
-    }
-    if mac && !player && cx.watchlist_shown {
-        v.push(Entry::Remember);
     }
     if series || !watched {
         v.push(Entry::Watched);
     }
     if series || watched || begun {
         v.push(Entry::Unwatched);
+    }
+    // An episode is not kept on the watchlist, its series is.
+    if !player && !episode {
+        v.push(Entry::Remember);
     }
     if form != Form::Tv
         && !series
@@ -117,42 +102,25 @@ pub fn entries(form: Form, cx: &Cx, tile: Option<&Tile>) -> Vec<Entry> {
     if !series && !player && cx.host.together {
         v.push(Entry::Together);
     }
-    if mac && !player && crate::desk::report_offered() {
-        v.push(Entry::Report);
-    }
-    if mac && !player && crate::desk::delete_offered() {
-        v.push(Entry::Delete);
-    }
-    if mac && !player {
-        if kind(tile).is_some_and(|k| k.eq_ignore_ascii_case("episode"))
-            && tile.is_some_and(|t| t.facts.series_id.is_some())
-        {
-            v.push(Entry::ToSeries);
-        }
-        v.push(Entry::Info);
-    }
     if cx.host.continue_watching {
         v.push(Entry::Remove);
     }
     v
 }
 
-/// The symbol in front of one entry on the Mac (`TileMenuMac.swift:59-140`): play, back to the start, info circle,
-/// bookmark (filled when kept), check circle, crossed eye, TV, two people, minus circle.
+/// The symbol in front of one entry (`TileMenu.entries`): play, info circle, check circle, crossed eye, bookmark (filled
+/// when kept), the download arrow, TV, two people, minus circle.
 pub fn icon(e: &Entry, cx: &Cx) -> &'static str {
     match e {
         Entry::Play => "play.fill",
-        Entry::FromStart => "arrow-counter-clockwise",
-        Entry::Overview | Entry::Info => "info",
+        Entry::Overview => "info",
         Entry::Remember if cx.favourite => "bookmark-simple.fill",
         Entry::Remember => "bookmark-simple",
         Entry::Watched => "check-circle",
         Entry::Unwatched => "eye-slash",
         Entry::Load => "arrow-circle-down",
-        Entry::PlayOn | Entry::ToSeries => "television",
+        Entry::PlayOn => "television",
         Entry::Together => "users",
-        Entry::Report => "warning",
-        Entry::Delete => "trash",
         Entry::Remove => "minus-circle",
     }
 }
@@ -164,8 +132,8 @@ pub fn more_icon(kind: &swiftly_vm::MenuKind) -> &'static str {
     use swiftly_vm::MenuKind as K;
     match kind {
         K::PlayOn { .. } => "television",
-        K::PlayFromStart | K::PlayEpisodeFromStart => "arrow-counter-clockwise",
-        K::ResetProgress => "clock-counter-clockwise",
+        // The Mac draws `gobackward` and `arrow.counterclockwise.circle` with the same symbol (`IconMap.swift`).
+        K::PlayFromStart | K::PlayEpisodeFromStart | K::ResetProgress => "arrow-counter-clockwise",
         K::Together => "users",
         K::RefreshMetadata => "arrow-clockwise",
         K::Trailer => "film-strip",
@@ -180,24 +148,50 @@ pub fn more_icon(kind: &swiftly_vm::MenuKind) -> &'static str {
     }
 }
 
+/// The rows of a title page's More box (`moreActions` of `BrowseViews.swift` and `SeriesView.swift`): the trailer first, then
+/// the core's entries (`menu:{i}`), then what Seerr offers (`SeerrTitleMenu.actions`). "Laden" is a field of the row, never
+/// an entry here.
+pub(crate) fn more_rows(core: &[swiftly_vm::MenuEntry]) -> Vec<popover::MenuEntry> {
+    use swiftly_vm::MenuKind;
+    let row = |action: &str, label: String, icon: &'static str| {
+        MenuItem::new(Action::from(action), label).icon(icon)
+    };
+    let mut rows = Vec::new();
+    // The core lists a series' trailer only while downloads are on; the page adds it otherwise.
+    if !core.iter().any(|e| matches!(e.kind, MenuKind::Trailer)) {
+        let icon = more_icon(&MenuKind::Trailer);
+        rows.push(row("trailer", swiftly_l10n::t("Trailer"), icon));
+    }
+    rows.extend(
+        core.iter()
+            .enumerate()
+            .map(|(i, e)| row(&format!("menu:{i}"), e.text.clone(), more_icon(&e.kind))),
+    );
+    // The core's title menu rule, told to the suite.
+    if crate::desk::report_offered() {
+        let label = swiftly_l10n::t("Problem melden");
+        rows.push(row("report", label, "message-square-warning"));
+    }
+    if crate::desk::delete_offered() {
+        let label = swiftly_l10n::t("Vom Server löschen");
+        rows.push(row("delete", label, "trash").destructive());
+    }
+    rows.into_iter().map(popover::MenuEntry::Item).collect()
+}
+
 /// The wording of one entry (Swift catalog keys).
 pub fn label(e: &Entry, cx: &Cx, tile: Option<&Tile>) -> &'static str {
     match e {
         Entry::Play if !is_series(tile) && begun(tile) => swiftly_l10n::tr("Fortsetzen"),
         Entry::Play => swiftly_l10n::tr("Abspielen"),
-        Entry::FromStart => swiftly_l10n::tr("Von vorn"),
         Entry::Overview => swiftly_l10n::tr("Zur Übersicht"),
-        Entry::Remember if cx.favourite => swiftly_l10n::tr("Nicht mehr merken"),
+        Entry::Remember if cx.favourite => swiftly_l10n::tr("Gemerkt"),
         Entry::Remember => swiftly_l10n::tr("Merken"),
         Entry::Watched => swiftly_l10n::tr("Als gesehen markieren"),
         Entry::Unwatched => swiftly_l10n::tr("Als ungesehen markieren"),
         Entry::Load => swiftly_l10n::tr("Laden"),
         Entry::PlayOn => swiftly_l10n::tr("Abspielen auf \u{2026}"),
         Entry::Together => swiftly_l10n::tr("Gemeinsam schauen"),
-        Entry::Report => swiftly_l10n::tr("Problem melden"),
-        Entry::Delete => swiftly_l10n::tr("Vom Server löschen"),
-        Entry::ToSeries => swiftly_l10n::tr("Zur Serie"),
-        Entry::Info => swiftly_l10n::tr("Info"),
         Entry::Remove => swiftly_l10n::tr("Aus Weiterschauen entfernen"),
     }
 }
@@ -220,7 +214,7 @@ pub fn rows_of(entries: &[Entry], cx: &Cx, tile: Option<&Tile>) -> Vec<SheetRow>
 }
 
 /// What a Home request "Remember:<id>:<on|off>" asks for as the menu context's `favourite`: `off` is what the row
-/// "Nicht mehr merken" sends (the title is on the watchlist), `on` what "Merken" sends. A request without the flag falls
+/// "Gemerkt" sends (the title is on the watchlist), `on` what "Merken" sends. A request without the flag falls
 /// back to the tile as it is now.
 pub fn favourite_of_request(flag: Option<&str>, tile: &Tile) -> bool {
     match flag {
@@ -253,20 +247,18 @@ pub fn demo_cx(continue_watching: bool) -> Cx {
             continue_watching,
             in_player: false,
         },
-        watchlist_shown: true,
         favourite: false,
     }
 }
 
-/// The menu context of a tile on a title page: the real one when the app is signed in (the watchlist setting, the
-/// tile's own favourite mark, the devices in reach and watching together), the demo host's otherwise.
+/// The menu context of a tile on a title page: the real one when the app is signed in (the tile's own favourite mark,
+/// the devices in reach and watching together), the demo host's otherwise.
 pub fn context_for(tile: Option<&Tile>) -> Cx {
     let Some(w) = crate::live::current() else {
         return demo_cx(false);
     };
     Cx {
         host: live_host(&w, false),
-        watchlist_shown: w.watchlist_shown(),
         favourite: tile.is_some_and(|t| t.badges.contains(&Badge::Favorite)),
     }
 }
@@ -298,12 +290,11 @@ pub fn rail_cx(continue_watching: bool, favourite: bool) -> Cx {
     };
     Cx {
         host: live_host(&w, continue_watching),
-        watchlist_shown: w.watchlist_shown(),
         favourite,
     }
 }
 
-/// What the host does after a pick of the tile menu on a title page (`TileMenuMac`).
+/// What the host does after a pick of the tile menu on a title page (`TileMenu`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     /// Start this title (`controls.launch`): from the resume point (`since` < 0) or from the start.
@@ -316,33 +307,46 @@ pub enum Outcome {
     Nothing,
 }
 
-/// Drops the view models of the writes that have finished (the list holds the ones in flight, nothing else).
-pub fn prune(keep: &mut Vec<swiftly_vm::DetailVm<crate::net::AppTransport>>) {
+type Writers = Vec<swiftly_vm::DetailVm<crate::net::AppTransport>>;
+
+thread_local! {
+    /// The view models of the writes the server has not answered yet, from whichever menu they came.
+    static WRITERS: std::cell::RefCell<Writers> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Drops the view models of the writes that have finished (the list holds the ones in flight, nothing else) and says how
+/// many those were.
+fn prune(keep: &mut Writers) -> usize {
+    let before = keep.len();
     keep.retain(swiftly_vm::DetailVm::busy);
+    before - keep.len()
+}
+
+/// Once a frame: the pages load again for the writes the server has answered since. Not when the write goes out: the
+/// answer of that load could be older than the write, and the page kept the old mark (F-129).
+pub fn pump_writes() {
+    if WRITERS.with(|w| prune(&mut w.borrow_mut())) > 0 {
+        crate::desk::note_list_change();
+    }
+}
+
+/// Whether a write is still waiting for its answer.
+pub fn writing() -> bool {
+    WRITERS.with(|w| !w.borrow().is_empty())
+}
+
+fn hold(vm: swiftly_vm::DetailVm<crate::net::AppTransport>) {
+    WRITERS.with(|w| w.borrow_mut().push(vm));
 }
 
 /// Carries out one entry for `tile`. The writes are the core's: a `DetailVm` over the tile sends the same
-/// `SetWatched` / `SetWatchlist` the Mac's `model.setWatched` / `setWatchlist` run; the view model is kept in `keep`
-/// until the write has gone out.
-pub fn run(
-    e: &Entry,
-    tile: &Tile,
-    cx: &Cx,
-    keep: &mut Vec<swiftly_vm::DetailVm<crate::net::AppTransport>>,
-) -> Outcome {
-    let play = |since: f64| {
-        Outcome::Play(crate::live_play::PlayRequest {
-            item_id: tile.id.clone(),
-            since,
-            source_id: None,
-        })
-    };
-    let write = |keep: &mut Vec<_>, intent: swiftly_vm::DetailIntent| {
+/// `SetWatched` / `SetWatchlist` the Mac's `model.setWatched` / `setWatchlist` run; the view model is kept until the
+/// server has answered ([`pump_writes`]).
+pub fn run(e: &Entry, tile: &Tile, cx: &Cx) -> Outcome {
+    let write = |intent: swiftly_vm::DetailIntent| {
         let Some(w) = crate::live::current() else {
             return Outcome::Nothing;
         };
-        // The writes that have been answered no longer need their view model: only the ones in flight stay.
-        prune(keep);
         if let Ok(vm) = swiftly_vm::DetailVm::new(
             std::sync::Arc::clone(&w.core.net),
             w.core.host(),
@@ -350,46 +354,33 @@ pub fn run(
             Some(w.account.clone()),
         ) {
             vm.send(intent);
-            keep.push(vm);
-            crate::desk::note_list_change();
+            hold(vm);
             Outcome::Wrote
         } else {
             Outcome::Nothing
         }
     };
     match e {
-        // A series has no single file: its page decides the next episode.
-        Entry::Play if is_series(Some(tile)) => Outcome::Open,
-        Entry::Play => play(-1.0),
-        Entry::FromStart => play(0.0),
-        Entry::Info | Entry::ToSeries | Entry::Overview => Outcome::Open,
-        Entry::Watched => write(keep, swiftly_vm::DetailIntent::SetWatched { on: true }),
-        Entry::Unwatched => write(keep, swiftly_vm::DetailIntent::SetWatched { on: false }),
-        Entry::Remember => write(
-            keep,
-            swiftly_vm::DetailIntent::SetWatchlist { on: !cx.favourite },
-        ),
-        // The suite reads the title's place and opens the report sheet over the page.
-        Entry::Report => {
-            crate::desk::request_report(&tile.id, None);
-            Outcome::Nothing
-        }
-        // The suite reads the title and opens the confirm sheet over the page.
-        Entry::Delete => {
-            crate::desk::request_delete(&tile.id, false);
-            Outcome::Nothing
-        }
+        // A series starts at its next episode (`live_play::episode_of_series`).
+        Entry::Play => Outcome::Play(crate::live_play::PlayRequest {
+            item_id: tile.id.clone(),
+            since: -1.0,
+            source_id: None,
+        }),
+        Entry::Overview => Outcome::Open,
+        Entry::Watched => write(swiftly_vm::DetailIntent::SetWatched { on: true }),
+        Entry::Unwatched => write(swiftly_vm::DetailIntent::SetWatched { on: false }),
+        Entry::Remember => write(swiftly_vm::DetailIntent::SetWatchlist { on: !cx.favourite }),
         Entry::Load | Entry::PlayOn | Entry::Together | Entry::Remove => Outcome::Nothing,
     }
 }
 
-/// The entry a shortcut command of an open tile menu stands for (the Mac's `keyboardShortcut` on its rows: Cmd+D,
-/// Cmd+Shift+G, Cmd+I; Ctrl instead of Cmd on Windows and Linux).
+/// The entry a shortcut command of an open tile menu stands for: Ctrl+D and Ctrl+Shift+G work while the menu is open,
+/// the rows do not name them.
 pub fn shortcut_entry(command: &str) -> Option<Entry> {
     match command {
         "tile.remember" => Some(Entry::Remember),
         "tile.watched" => Some(Entry::Watched),
-        "tile.info" => Some(Entry::Info),
         _ => None,
     }
 }
@@ -398,7 +389,6 @@ pub fn shortcut_entry(command: &str) -> Option<Entry> {
 pub fn pop_items(form: Form, cx: &Cx, tile: Option<&Tile>) -> Vec<swiftly_ui::popover::MenuEntry> {
     let entries = entries(form, cx, tile);
     match tile {
-        // The rows with the Mac's shortcuts (Return, Cmd-D, Cmd-Shift-G, Cmd-I), as the Home and Library menus have them.
         Some(t) => crate::desk::tile_rows(&entries, t, cx, "tmenu:"),
         None => entries
             .iter()
@@ -422,7 +412,7 @@ mod round2_tests {
     use swiftly_ui::popover::MenuEntry;
 
     #[test]
-    fn the_menu_of_a_title_page_rail_carries_the_macs_shortcuts() {
+    fn the_rows_name_no_shortcuts_and_none_is_red() {
         let tile = Tile {
             id: "m1".into(),
             row_key: "m1".into(),
@@ -437,19 +427,16 @@ mod round2_tests {
                 ..swiftly_vm::TileFacts::default()
             },
         };
-        let rows = pop_items(Form::Desktop, &demo_cx(false), Some(&tile));
-        let shortcut_of = |label: &str| {
-            rows.iter().find_map(|r| match r {
-                MenuEntry::Item(i) if i.label == label => Some(i.shortcut.clone()),
-                _ => None,
-            })
-        };
-        assert_eq!(shortcut_of("Abspielen"), Some(Some("\u{21B5}".to_owned())));
-        assert_eq!(shortcut_of("Info"), Some(Some(crate::desk::hint("I"))));
-        assert_eq!(
-            shortcut_of("Als gesehen markieren"),
-            Some(Some(crate::desk::hint_shift("G")))
-        );
+        // `TileMenu.entries`: plain buttons with a symbol, no `keyboardShortcut`, no `role: .destructive`.
+        let rows = pop_items(Form::Desktop, &demo_cx(true), Some(&tile));
+        assert!(rows.len() > 5);
+        for r in rows {
+            let MenuEntry::Item(i) = r else {
+                panic!("a line between the rows");
+            };
+            assert_eq!(i.shortcut, None, "{}", i.label);
+            assert!(!i.destructive, "{}", i.label);
+        }
     }
 
     pub(super) fn tile_for_test() -> Tile {
@@ -473,12 +460,10 @@ mod round2_tests {
     fn every_tile_menu_row_and_more_menu_entry_carries_a_symbol_that_exists() {
         use swiftly_vm::MenuKind as K;
         let mut cx = demo_cx(true);
-        cx.watchlist_shown = true;
         for favourite in [false, true] {
             cx.favourite = favourite;
             for e in [
                 Entry::Play,
-                Entry::FromStart,
                 Entry::Overview,
                 Entry::Remember,
                 Entry::Watched,
@@ -486,8 +471,6 @@ mod round2_tests {
                 Entry::Load,
                 Entry::PlayOn,
                 Entry::Together,
-                Entry::ToSeries,
-                Entry::Info,
                 Entry::Remove,
             ] {
                 assert!(
@@ -665,18 +648,26 @@ mod writers_tests {
         )
         .unwrap();
         vm.send(DetailIntent::SetWatched { on: true });
-        let mut keep = vec![vm];
+        hold(vm);
+        let before = crate::desk::list_changes();
         std::thread::sleep(std::time::Duration::from_millis(100));
-        prune(&mut keep);
-        assert_eq!(keep.len(), 1, "a request in flight keeps its view model");
+        pump_writes();
+        assert!(writing(), "a request in flight keeps its view model");
+        // F-129: a page that loaded again now would get the answer from before the write.
+        assert_eq!(crate::desk::list_changes(), before, "nothing to load yet");
         *gate.0.lock().unwrap() = true;
         gate.1.notify_all();
         let began = std::time::Instant::now();
-        while keep.iter().any(DetailVm::busy) && began.elapsed().as_secs() < 10 {
+        while writing() && began.elapsed().as_secs() < 10 {
             std::thread::sleep(std::time::Duration::from_millis(2));
+            pump_writes();
         }
-        prune(&mut keep);
-        assert!(keep.is_empty());
+        assert!(!writing());
+        assert_eq!(
+            crate::desk::list_changes(),
+            before + 1,
+            "the pages load once"
+        );
         runtime.shutdown_background();
     }
 
@@ -701,53 +692,69 @@ mod writers_tests {
         assert!(!favourite_of_request(None, &tile));
     }
 
+    /// The More box of a title page against the Mac's `moreActions`: order, words, symbols, no "Laden".
     #[test]
-    fn the_report_entry_comes_only_where_seerr_offers_it_and_only_on_the_desktop_form() {
-        let tile = super::round2_tests::tile_for_test();
-        let cx = demo_cx(false);
-        crate::desk::set_report_offered(false);
-        assert!(!entries(Form::Desktop, &cx, Some(&tile)).contains(&Entry::Report));
+    fn the_more_box_lists_what_the_mac_lists() {
+        use swiftly_vm::{MenuEntry, MenuKind};
+        let entry = |kind: MenuKind, text: &str| MenuEntry {
+            kind,
+            text: text.into(),
+        };
+        let seen = |core: &[MenuEntry]| -> Vec<(String, &'static str, bool)> {
+            more_rows(core)
+                .into_iter()
+                .filter_map(|r| match r {
+                    popover::MenuEntry::Item(i) => Some((i.label, i.icon?, i.destructive)),
+                    popover::MenuEntry::Separator => None,
+                })
+                .collect()
+        };
+        let film = [
+            entry(MenuKind::PlayFromStart, "Von vorn abspielen"),
+            entry(MenuKind::ResetProgress, "Fortschritt zurücksetzen"),
+            entry(MenuKind::Together, "Gemeinsam schauen"),
+            entry(MenuKind::RefreshMetadata, "Metadaten neu einlesen"),
+        ];
         crate::desk::set_report_offered(true);
-        let with = entries(Form::Desktop, &cx, Some(&tile));
-        assert!(with.contains(&Entry::Report));
-        assert!(!entries(Form::Touch, &cx, Some(&tile)).contains(&Entry::Report));
-        assert_eq!(label(&Entry::Report, &cx, Some(&tile)), "Problem melden");
-        // Picking it asks the suite to open the sheet for the tile's title, without a position.
-        let mut keep = Vec::new();
-        assert_eq!(run(&Entry::Report, &tile, &cx, &mut keep), Outcome::Nothing);
-        assert_eq!(
-            crate::desk::take_report_requests(),
-            vec![("m1".to_owned(), None)]
-        );
+        crate::desk::set_delete_offered(true);
+        let rows = seen(&film);
         crate::desk::set_report_offered(false);
+        crate::desk::set_delete_offered(false);
+        let want = [
+            ("Trailer", "film-strip", false),
+            ("Von vorn abspielen", "arrow-counter-clockwise", false),
+            ("Fortschritt zurücksetzen", "arrow-counter-clockwise", false),
+            ("Gemeinsam schauen", "users", false),
+            ("Metadaten neu einlesen", "arrow-clockwise", false),
+            ("Problem melden", "message-square-warning", false),
+            ("Vom Server löschen", "trash", true),
+        ];
+        assert_eq!(rows, want.map(|(l, i, d)| (l.to_owned(), i, d)));
+        // A series: the trailer stands once, whether the core lists it (downloads on) or not.
+        let shuffle = entry(MenuKind::Shuffle, "Zufällig abspielen");
+        let with = [entry(MenuKind::Trailer, "Trailer"), shuffle.clone()];
+        assert_eq!(seen(&with), seen(&[shuffle]));
     }
 
     #[test]
-    fn the_delete_entry_comes_only_where_the_core_offers_it_and_picks_ask_the_suite() {
+    fn report_and_delete_stay_out_of_the_tile_menu_also_where_seerr_offers_them() {
+        // They live in the More menu of the title's page; `TileMenu.entries` has neither.
         let tile = super::round2_tests::tile_for_test();
-        let cx = demo_cx(false);
-        crate::desk::set_delete_offered(false);
-        assert!(!entries(Form::Desktop, &cx, Some(&tile)).contains(&Entry::Delete));
+        crate::desk::set_report_offered(true);
         crate::desk::set_delete_offered(true);
-        assert!(entries(Form::Desktop, &cx, Some(&tile)).contains(&Entry::Delete));
-        assert!(!entries(Form::Touch, &cx, Some(&tile)).contains(&Entry::Delete));
-        assert_eq!(
-            label(&Entry::Delete, &cx, Some(&tile)),
-            "Vom Server löschen"
-        );
-        assert_eq!(icon(&Entry::Delete, &cx), "trash");
-        // A tile menu does not send the page back; the sheet is the only thing that opens.
-        let mut keep = Vec::new();
-        assert_eq!(run(&Entry::Delete, &tile, &cx, &mut keep), Outcome::Nothing);
-        assert_eq!(
-            crate::desk::take_delete_requests(),
-            vec![("m1".to_owned(), false)]
-        );
+        let c = demo_cx(true);
+        let labels: Vec<&str> = entries(Form::Desktop, &c, Some(&tile))
+            .iter()
+            .map(|e| label(e, &c, Some(&tile)))
+            .collect();
+        crate::desk::set_report_offered(false);
         crate::desk::set_delete_offered(false);
+        assert!(!labels.contains(&"Problem melden"), "{labels:?}");
+        assert!(!labels.contains(&"Vom Server löschen"), "{labels:?}");
     }
 }
 
-/// One rule per entry, against `TileMenuMac.swift`: the entries, their order and their conditions on the desktop form.
+/// One rule per entry, against `Shared/TileMenu.swift`: the entries, their order and their conditions on the desktop form.
 #[cfg(test)]
 mod mac_rule_tests {
     use super::*;
@@ -774,12 +781,8 @@ mod mac_rule_tests {
         }
     }
 
-    /// The entries without the two that depend on a process-wide Seerr flag other tests set.
     fn list(cx: &Cx, t: &Tile) -> Vec<Entry> {
         entries(Form::Desktop, cx, Some(t))
-            .into_iter()
-            .filter(|e| !matches!(e, Entry::Report | Entry::Delete))
-            .collect()
     }
 
     fn cx(cw: bool) -> Cx {
@@ -795,14 +798,12 @@ mod mac_rule_tests {
             list(&cx(true), &t),
             vec![
                 Entry::Play,
-                Entry::FromStart,
                 Entry::Overview,
-                Entry::Remember,
                 Entry::Watched,
                 Entry::Unwatched,
+                Entry::Remember,
                 Entry::PlayOn,
                 Entry::Together,
-                Entry::Info,
                 Entry::Remove,
             ]
         );
@@ -822,18 +823,6 @@ mod mac_rule_tests {
     }
 
     #[test]
-    fn from_start_needs_a_begun_title_that_is_no_series() {
-        assert!(!list(&cx(false), &tile("Movie", None, false, None)).contains(&Entry::FromStart));
-        assert!(
-            list(&cx(false), &tile("Episode", Some(0.2), false, Some("s")))
-                .contains(&Entry::FromStart)
-        );
-        assert!(
-            !list(&cx(false), &tile("Series", Some(0.2), false, None)).contains(&Entry::FromStart)
-        );
-    }
-
-    #[test]
     fn watched_and_unwatched_are_offered_only_where_they_have_an_effect() {
         let fresh = list(&cx(false), &tile("Movie", None, false, None));
         assert!(fresh.contains(&Entry::Watched) && !fresh.contains(&Entry::Unwatched));
@@ -847,15 +836,15 @@ mod mac_rule_tests {
     }
 
     #[test]
-    fn remember_needs_the_watchlist_and_flips_its_wording() {
+    fn remember_is_for_films_and_series_and_flips_its_wording() {
         let t = tile("Movie", None, false, None);
         let mut c = cx(false);
         assert!(list(&c, &t).contains(&Entry::Remember));
         assert_eq!(label(&Entry::Remember, &c, Some(&t)), "Merken");
         c.favourite = true;
-        assert_eq!(label(&Entry::Remember, &c, Some(&t)), "Nicht mehr merken");
-        c.watchlist_shown = false;
-        assert!(!list(&c, &t).contains(&Entry::Remember));
+        assert_eq!(label(&Entry::Remember, &c, Some(&t)), "Gemerkt");
+        assert!(list(&c, &tile("Series", None, false, None)).contains(&Entry::Remember));
+        assert!(!list(&c, &tile("Episode", None, false, Some("s"))).contains(&Entry::Remember));
     }
 
     #[test]
@@ -876,18 +865,6 @@ mod mac_rule_tests {
         assert!(!list(&c, &tile("Series", None, false, None)).contains(&Entry::Together));
         c.host.together = false;
         assert!(!list(&c, &t).contains(&Entry::Together));
-    }
-
-    #[test]
-    fn to_series_is_for_an_episode_with_a_series_and_comes_before_info() {
-        let ep = list(&cx(false), &tile("Episode", None, false, Some("s")));
-        let at = |e: Entry| ep.iter().position(|x| *x == e).unwrap();
-        assert_eq!(at(Entry::ToSeries) + 1, at(Entry::Info));
-        assert!(!list(&cx(false), &tile("Episode", None, false, None)).contains(&Entry::ToSeries));
-        assert!(
-            !list(&cx(false), &tile("Movie", None, false, Some("s"))).contains(&Entry::ToSeries)
-        );
-        assert!(!list(&cx(false), &tile("Series", None, false, None)).contains(&Entry::ToSeries));
     }
 
     #[test]
@@ -914,40 +891,19 @@ mod mac_rule_tests {
     fn the_picks_navigate_remove_or_hand_off() {
         let t = tile("Episode", None, false, Some("s"));
         let c = cx(true);
-        let mut keep = Vec::new();
-        // "Zur Serie", "Zur Übersicht" and "Info" open the page (an episode leads to its series).
-        for e in [Entry::ToSeries, Entry::Overview, Entry::Info] {
-            assert_eq!(run(&e, &t, &c, &mut keep), Outcome::Open);
-        }
-        // "Abspielen" starts from the resume point.
-        assert!(matches!(run(&Entry::Play, &t, &c, &mut keep), Outcome::Play(r) if r.since < 0.0));
-    }
-
-    #[test]
-    fn the_shortcuts_are_the_macs_with_ctrl() {
-        let t = tile("Movie", Some(0.3), false, None);
-        let c = cx(true);
-        let rows = crate::desk::tile_rows(&list(&c, &t), &t, &c, "x");
-        let shortcut = |label: &str| {
-            rows.iter().find_map(|r| match r {
-                swiftly_ui::popover::MenuEntry::Item(i) if i.label == label => {
-                    Some(i.shortcut.clone())
-                }
-                _ => None,
-            })
-        };
-        assert!(shortcut("Fortsetzen").flatten().is_some());
-        assert!(shortcut("Merken").flatten().is_some());
-        assert!(shortcut("Als gesehen markieren").flatten().is_some());
-        assert!(shortcut("Info").flatten().is_some());
-        assert_eq!(shortcut("Zur Übersicht"), Some(None));
+        // "Zur Übersicht" opens the page (an episode leads to its series).
+        assert_eq!(run(&Entry::Overview, &t, &c), Outcome::Open);
+        // "Abspielen" starts from the resume point, a series at its next episode.
+        assert!(matches!(run(&Entry::Play, &t, &c), Outcome::Play(r) if r.since < 0.0));
+        let series = tile("Series", None, false, None);
+        assert!(matches!(run(&Entry::Play, &series, &c), Outcome::Play(r) if r.item_id == "t1"));
     }
 
     #[test]
     fn the_shortcut_commands_stand_for_the_macs_rows() {
         assert_eq!(shortcut_entry("tile.remember"), Some(Entry::Remember));
         assert_eq!(shortcut_entry("tile.watched"), Some(Entry::Watched));
-        assert_eq!(shortcut_entry("tile.info"), Some(Entry::Info));
+        assert_eq!(shortcut_entry("tile.info"), None);
         assert_eq!(shortcut_entry("cmd.back"), None);
     }
 
@@ -958,19 +914,19 @@ mod mac_rule_tests {
         let c = cx(false);
         let mut menu = crate::desk::TileMenu::default();
         // Closed: nothing happens.
-        assert_eq!(menu.pick_entry(&Entry::Info), None);
+        assert_eq!(menu.pick_entry(&Entry::Watched), None);
         assert!(menu.open(&t, &c, Point::new(10.0, 10.0), false));
         let want = entries(Form::Desktop, &c, Some(&t))
             .iter()
-            .position(|e| *e == Entry::Info)
+            .position(|e| *e == Entry::Watched)
             .unwrap();
         assert_eq!(
-            menu.pick_entry(&Entry::Info),
+            menu.pick_entry(&Entry::Watched),
             Some(crate::desk::Pick::Row("t1".into(), want))
         );
         // The pick closed it; a second press does nothing.
         assert!(!menu.is_open());
-        assert_eq!(menu.pick_entry(&Entry::Info), None);
+        assert_eq!(menu.pick_entry(&Entry::Watched), None);
         // A row the menu does not have: no pick, the menu stays.
         assert!(menu.open(&t, &c, Point::new(10.0, 10.0), false));
         assert_eq!(menu.pick_entry(&Entry::Remove), None);

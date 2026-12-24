@@ -1,187 +1,137 @@
 package de.paulherter.swiftly.tv
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.*
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.paulherter.swiftly.SwiftlyApplication
+import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.shared.*
 import de.paulherter.swiftly.design.smoothRoundedShape
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
-/**
- * Profile → Swiftly → Open-source licences (TV). Mirrors iPhone `LicensesView`, with the paths
- * of tvOS: list, one component with full text, the written offer.
- * Everything is **one** page with its own back rule: Back leads from the text to the list, and
- * there to the row it came from. Long texts sit in a focusable surface; Up and Down page through
- * it, and at the end focus passes on.
- */
-private sealed interface LicensePage {
-    data object ListKind : LicensePage
-    data class Component(val id: String) : LicensePage
-    data object Offering : LicensePage
+/** The row of the written offer; every other row is a component by its id. */
+private const val OFFERING = "angebot"
+
+/** One paragraph of the right column. */
+internal class LicenseBlock(val text: String, val title: Boolean = false)
+
+/** What stands on the right for the row [choice]: details, note and full text of a component, or the written offer. [text] reads a license file. */
+internal fun licenseBlocks(inventory: LicenseState?, choice: String, text: (String) -> String?): List<LicenseBlock> {
+    if (inventory == null) return listOf(LicenseBlock(translated("Die Lizenzliste fehlt in dieser Fassung. Du findest sie auf GitHub in THIRD-PARTY-NOTICES.md.")))
+    val b = inventory.components.firstOrNull { it.id == choice }
+    return buildList {
+        if (b == null) {
+            add(LicenseBlock(inventory.offeringTitle, title = true))
+            for (section in inventory.offering) {
+                add(LicenseBlock(section.title, title = true))
+                section.paragraphs.forEach { add(LicenseBlock(it)) }
+            }
+            // The page's own sentence and the addresses to type in: a TV usually has no browser.
+            add(LicenseBlock(licenseInLine()))
+            add(LicenseBlock(licenseSources(inventory).joinToString("\n")))
+            return@buildList
+        }
+        add(LicenseBlock(b.name, title = true))
+        add(LicenseBlock(listOf("Fassung" to b.version, "Lizenz" to b.spdx, "Urheber" to b.author, "Quelle" to b.source)
+            .joinToString("\n") { (name, value) -> "${translated(name)}: $value" }))
+        b.note?.let { add(LicenseBlock(it)) }
+        for (file in b.texts) {
+            val full = text(file)
+            if (full == null) { add(LicenseBlock(translated("Der Text fehlt in dieser Fassung."))); continue }
+            add(LicenseBlock(translated("Lizenztext"), title = true))
+            licenseParagraphs(full).forEach { add(LicenseBlock(it)) }
+        }
+    }
 }
 
+/**
+ * Profile → Swiftly → Open-source licences. Mirrors `TVLicensesView`: **left the components, right what belongs to the focused one**, details,
+ * source and full text. Every paragraph on the right takes focus, so the remote scrolls by moving on. OK goes to the text, Back from the text
+ * to its row, a second Back leaves the page.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvLicenses(app: SwiftlyApplication, close: () -> Unit) {
-    val context = LocalContext.current
+    val context: Context = LocalContext.current
     val inventory = remember { LicenseState.load(context) }
-    var page by remember { mutableStateOf<LicensePage>(LicensePage.ListKind) }
-    // The row it came from; focus returns there.
-    var last by rememberSaveable { mutableStateOf("angebot") }
-    BackHandler { if (page == LicensePage.ListKind) close() else page = LicensePage.ListKind }
-    Box(Modifier.fillMaxSize().background(Theme.reason)) {
-        when (val s = page) {
-            LicensePage.ListKind -> TvLicenseList(inventory, app, last) { identifier, target -> last = identifier; page = target }
-            is LicensePage.Component -> {
-                val b = inventory?.components?.firstOrNull { it.id == s.id }
-                if (b == null) TvReadArea(translated("Open-Source-Lizenzen")) { Text(translated("Der Text fehlt in dieser Fassung."), style = TvTheme.body, color = Theme.fontQuiet) }
-                else TvReadArea(b.name) {
-                    Detail(translated("Fassung"), b.version)
-                    Detail(translated("Lizenz"), b.spdx)
-                    Detail(translated("Urheber"), b.author)
-                    Detail(translated("Quelle"), b.source)
-                    b.note?.let { Text(it, style = TvTheme.small, color = Theme.fontQuiet) }
-                    if (b.texts.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(translated("Lizenztext"), style = TvTheme.rail, color = Theme.fontQuiet)
-                        val text = remember(b.id) {
-                            b.texts.mapNotNull { LicenseState.text(context, it) }.joinToString("\n\n————————\n\n").ifEmpty { null }
-                        }
-                        Text(text ?: translated("Der Text fehlt in dieser Fassung."),
-                             style = TvTheme.small.copy(fontFamily = FontFamily.Monospace, lineHeight = 17.sp), color = Theme.fontQuiet)
-                    }
-                }
-            }
-            LicensePage.Offering -> TvReadArea(translated("Quelltext und schriftliches Angebot")) {
-                if (inventory == null) {
-                    Text(translated("Der Text fehlt in dieser Fassung."), style = TvTheme.body, color = Theme.fontQuiet)
-                } else {
-                    Text(inventory.offeringTitle, style = TvTheme.rail, color = Theme.font)
-                    for (a in inventory.offering) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(a.title, style = TvTheme.rail, color = Theme.fontQuiet)
-                        a.paragraphs.forEach { Text(it, style = TvTheme.body, color = Theme.font) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Detail(name: String, value: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(name, style = TvTheme.small, color = Theme.fontVeryQuiet)
-        Text(value, style = TvTheme.body, color = Theme.font)
-    }
-}
-
-@Composable
-private fun TvLicenseList(inventory: LicenseState?, app: SwiftlyApplication, last: String,
-                          select: (String, LicensePage) -> Unit) {
-    val anchor = remember { mutableMapOf<String, FocusRequester>() }
-    fun focus(k: String) = anchor.getOrPut(k) { FocusRequester() }
-    // Back from the text: focus returns to the row it came from, the first one on first entry.
-    LaunchedEffect(Unit) { delay(2 * TvTheme.focusDeadline); runCatching { focus(last).requestFocus() } }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(horizontal = TvTheme.edgePage, vertical = TvTheme.edgeTop).widthIn(max = 1000.dp)) {
-        Text(translated("Open-Source-Lizenzen"), style = TvTheme.titleLarge, color = Theme.font)
-        Spacer(Modifier.height(14.dp))
-        Text(licenseInLine(), style = TvTheme.body, color = Theme.font)
-        if (inventory == null) {
-            Spacer(Modifier.height(14.dp))
-            Text(translated("Die Lizenzliste fehlt in dieser Fassung. Du findest sie auf GitHub in THIRD-PARTY-NOTICES.md."),
-                 style = TvTheme.body, color = Theme.fontQuiet)
-            return@Column
-        }
-        // URLs to type in: a TV usually has no browser.
-        Spacer(Modifier.height(10.dp))
-        licenseSources(inventory).forEach { Text(it, style = TvTheme.tile, color = Theme.fontQuiet) }
-        Spacer(Modifier.height(10.dp))
-        Text(licenseEarlierLine(), style = TvTheme.tile, color = Theme.fontQuiet)
-        Spacer(Modifier.height(18.dp))
-        Column(Modifier.clip(smoothRoundedShape(TvTheme.cornerTile)).background(Theme.area).padding(5.dp)) {
-            LicenseRow(translated("Quelltext und schriftliches Angebot"), null, Modifier.focusRequester(focus("angebot"))) {
-                select("angebot", LicensePage.Offering)
-            }
-            for (b in inventory.group("player") + inventory.group("app")) {
-                LicenseRow(b.name, "${b.spdx} · ${b.version}", Modifier.focusRequester(focus(b.id))) {
-                    select(b.id, LicensePage.Component(b.id))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LicenseRow(title: String, under: String?, modifier: Modifier, perform: () -> Unit) {
-    FocusArea(modifier.fillMaxWidth(), magnifier = 1f, perform = perform) { focus ->
-        Row(Modifier.fillMaxWidth().heightIn(min = TvTheme.rowsHeight).clip(smoothRoundedShape(TvTheme.corner))
-                .background(if (focus) TvTheme.focusArea else androidx.compose.ui.graphics.Color.Transparent)
-                .padding(horizontal = 13.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, style = TvTheme.body, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis,
+    val players = inventory?.group("player").orEmpty()
+    val others = inventory?.group("app").orEmpty()
+    var choice by remember { mutableStateOf(OFFERING) }
+    var reading by remember { mutableStateOf(false) }
+    val rows = remember { HashMap<String, FocusRequester>() }
+    fun row(id: String) = rows.getOrPut(id) { FocusRequester() }
+    val text = remember { FocusRequester() }
+    BackHandler { if (reading) runCatching { row(choice).requestFocus() } else close() }
+    LaunchedEffect(Unit) { delay(2 * TvTheme.focusDeadline); runCatching { row(OFFERING).requestFocus() } }
+    val space = SwiftlyTokens.TV.Spacing
+    val entry: @Composable (String, String) -> Unit = { id, name ->
+        TvSettingsRow(Modifier.focusRequester(row(id)), focusChanged = { if (it) choice = id }, perform = { runCatching { text.requestFocus() } }) { focus ->
+            Text(name, style = SettingsLook.rowText, color = if (focus) Theme.reason else Theme.fontText, maxLines = 1, overflow = TextOverflow.Ellipsis,
                  modifier = Modifier.weight(1f))
-            under?.let { Text(it, style = TvTheme.tile, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                              modifier = Modifier.widthIn(max = 460.dp)) }
+        }
+    }
+    val offer = translated("Quelltext und schriftliches Angebot")
+    Row(Modifier.fillMaxSize().background(Theme.reason).padding(horizontal = TvTheme.edgePage),
+        horizontalArrangement = Arrangement.spacedBy(tvDp(space.xl + space.md))) {
+        Column(Modifier.width(tvDp(560f)).fillMaxHeight().padding(top = TvTheme.edgeTop)
+                   .focusProperties { enter = { row(choice) } }.focusGroup()) {
+            Text(translated("Open-Source-Lizenzen"), style = TvTheme.titleLarge, color = Theme.fontText, modifier = Modifier.padding(start = tvDp(space.md)))
+            // The list starts below the title and fades out in that strip, so a scrolled row never runs over it.
+            Column(Modifier.weight(1f).tvFadeUnderBar(tvDp(24f), tvDp(24f)).verticalScroll(rememberScrollState())
+                       .padding(start = 13.dp, end = 13.dp, top = tvDp(24f), bottom = TvTheme.edgeTop)) {
+                if (inventory != null) LicenseGroup(translated("Wiedergabe"))
+                players.forEach { entry(it.id, it.name) }
+                entry(OFFERING, offer)
+                if (inventory != null) Text(licenseEarlierLine(), style = TvTheme.body, color = Theme.fontQuiet, modifier = Modifier.padding(top = tvDp(space.xs)))
+                if (others.isNotEmpty()) {
+                    Spacer(Modifier.height(tvDp(space.lg)))
+                    LicenseGroup(translated("Weitere Bausteine"))
+                    others.forEach { entry(it.id, it.name) }
+                }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxHeight().onFocusChanged { reading = it.hasFocus }.focusGroup()) {
+            // Another row starts its text at the top again.
+            key(choice) {
+                val blocks = remember { licenseBlocks(inventory, choice) { LicenseState.text(context, it) } }
+                LazyColumn(Modifier.fillMaxSize(), state = rememberLazyListState(), verticalArrangement = Arrangement.spacedBy(tvDp(space.xs)),
+                           contentPadding = PaddingValues(vertical = TvTheme.edgeTop)) {
+                    itemsIndexed(blocks) { i, block ->
+                        FocusArea((if (i == 0) Modifier.focusRequester(text) else Modifier).fillMaxWidth(), magnifier = 1f, perform = {}) { focus ->
+                            Text(block.text, style = if (block.title) TvTheme.rail else TvTheme.body.copy(lineHeight = 20.5.sp),
+                                 color = if (block.title || focus) Theme.fontText else Theme.fontQuiet,
+                                 modifier = Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.corner)).background(if (focus) TvTheme.focusArea else Color.Transparent)
+                                     .padding(horizontal = tvDp(space.md), vertical = tvDp(space.sm)))
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
-/**
- * A page to read: title fixed, the text below in a **focusable** surface. Down and Up page by 80
- * percent of the height; only at the end (or start) is the key no longer consumed. The focus
- * light shows that the surface takes the keys.
- */
 @Composable
-private fun TvReadArea(title: String, content: @Composable ColumnScope.() -> Unit) {
-    val role = rememberScrollState()
-    val run = rememberCoroutineScope()
-    val focus = remember { FocusRequester() }
-    var has by remember { mutableStateOf(false) }
-    var height by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) { delay(2 * TvTheme.focusDeadline); runCatching { focus.requestFocus() } }
-    Column(Modifier.fillMaxSize().padding(horizontal = TvTheme.edgePage, vertical = TvTheme.edgeTop).widthIn(max = 1000.dp)) {
-        Text(title, style = TvTheme.titleLarge, color = Theme.font, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.height(16.dp))
-        Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { height = it.height }
-                .clip(smoothRoundedShape(TvTheme.cornerTile))
-                // The shared focus look (calm fill + edge of light, tvOS `Theme.focusArea` + `focusRim`), no plain border.
-                .background(tvFocusSurface(has), smoothRoundedShape(TvTheme.cornerTile))
-                .tvFocusLight(has, smoothRoundedShape(TvTheme.cornerTile))
-                .focusRequester(focus).onFocusChanged { has = it.isFocused }
-                .onPreviewKeyEvent { e ->
-                    val down = e.key == Key.DirectionDown || e.key == Key.PageDown
-                    val up = e.key == Key.DirectionUp || e.key == Key.PageUp
-                    val free = (down && role.value < role.maxValue) || (up && role.value > 0)
-                    if (!free) return@onPreviewKeyEvent false
-                    if (e.type == KeyEventType.KeyDown) run.launch { role.animateScrollBy((if (down) 1 else -1) * height * 0.8f) }
-                    true
-                }
-                .focusable()
-                .verticalScroll(role, enabled = false)) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
-        }
-    }
+private fun LicenseGroup(title: String) {
+    Text(title, style = TvTheme.groupTitle, color = Theme.fontText, modifier = Modifier.padding(bottom = tvDp(SwiftlyTokens.TV.Spacing.sm)))
 }

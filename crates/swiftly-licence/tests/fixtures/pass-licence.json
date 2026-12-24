@@ -1,0 +1,67 @@
+{
+    "note": "SS3 licences as the sharing server makes them: key number 1. public_keys: number => base64. A release app knows only number 1 for SS3 and refuses test licences. Test seed 0x02 x32.",
+    "public_keys": {
+        "1": "gTl3Dqh9F19Wo1Rmw0x+zMuNipG07jeiXfYPW4/Js5Q="
+    },
+    "licence_id": "000102030405060708090a0b0c0d0e0f",
+    "monthly_period_end": 1801728000,
+    "monthly_expires": 1802649600,
+    "cases": [
+        {
+            "name": "apple lifetime",
+            "key": "SS3-AMIACAQCKFQQAAAAAEBAGBAFAYDQQCIKBMGA2DQP72ASYEXTVNGONLC5W2NMGUXZA2WJGBXVKQ5OFKHXCTPXUNFD5PJFWBQBLPHMEGWN52ILKR4IG2S555F7EBREPKHGAKIY37DEUNPCUV3NMUCBM3AS7HOJEJQRK3V5OVYC",
+            "device_id": "fe812c12f3ab4ce6ac5db69ac352f906",
+            "now": 1800000000,
+            "error": null
+        },
+        {
+            "name": "google monthly",
+            "key": "SS3-AMIACAIDKFQVDAAAAEBAGBAFAYDQQCIKBMGA2DQP72ASYEXTVNGONLC5W2NMGUXZAZDBDCZB7EMB2VXV5KKBPSK3IVFNBWT4SRQKODUFWSM36K3DVW34DR3AI6ATF5KRYFT47DMHDBAVXT3EMKYRATS2MSZC7CIKW4GTAQIO",
+            "device_id": "fe812c12f3ab4ce6ac5db69ac352f906",
+            "now": 1800000000,
+            "error": null
+        },
+        {
+            "name": "monthly, last second",
+            "key": "SS3-AMIACAIDKFQVDAAAAEBAGBAFAYDQQCIKBMGA2DQP72ASYEXTVNGONLC5W2NMGUXZAZDBDCZB7EMB2VXV5KKBPSK3IVFNBWT4SRQKODUFWSM36K3DVW34DR3AI6ATF5KRYFT47DMHDBAVXT3EMKYRATS2MSZC7CIKW4GTAQIO",
+            "device_id": "fe812c12f3ab4ce6ac5db69ac352f906",
+            "now": 1802649599,
+            "error": null
+        },
+        {
+            "name": "monthly, over",
+            "key": "SS3-AMIACAIDKFQVDAAAAEBAGBAFAYDQQCIKBMGA2DQP72ASYEXTVNGONLC5W2NMGUXZAZDBDCZB7EMB2VXV5KKBPSK3IVFNBWT4SRQKODUFWSM36K3DVW34DR3AI6ATF5KRYFT47DMHDBAVXT3EMKYRATS2MSZC7CIKW4GTAQIO",
+            "device_id": "fe812c12f3ab4ce6ac5db69ac352f906",
+            "now": 1802649600,
+            "error": "expired"
+        },
+        {
+            "name": "copied to another device",
+            "key": "SS3-AMIACAQCKFQQAAAAAEBAGBAFAYDQQCIKBMGA2DQP72ASYEXTVNGONLC5W2NMGUXZA2WJGBXVKQ5OFKHXCTPXUNFD5PJFWBQBLPHMEGWN52ILKR4IG2S555F7EBREPKHGAKIY37DEUNPCUV3NMUCBM3AS7HOJEJQRK3V5OVYC",
+            "device_id": "abababababababababababababababab",
+            "now": 1800000000,
+            "error": "device"
+        },
+        {
+            "name": "old key number 0",
+            "key": "SS3-AMAACAQCKFQQAAAAAEBAGBAFAYDQQCIKBMGA2DQP72ASYEXTVNGONLC5W2NMGUXZAYXDEQ2XQMUGNBWM2DYC6QN4BM7Y5CMXPFDTIWBTQAGZHBVKWNGBAVW2K6F4EQTP7SRCAMTVPT3IVZ53TL2MOT4WZ4FDTNGI43U765IO",
+            "device_id": "fe812c12f3ab4ce6ac5db69ac352f906",
+            "now": 1800000000,
+            "error": "unknown_key"
+        },
+        {
+            "name": "signed with the old key",
+            "key": "SS3-AMIACAQCKFQQAAAAAEBAGBAFAYDQQCIKBMGA2DQP72ASYEXTVNGONLC5W2NMGUXZAZDYNSU2NOHAP24GZNZ57GSL2LJI6DQAL763JSNEANMZSIWDKTUZMJGKDPEWNZRZUIPHGYSHTM5RHGVS7VYMY2QT23SPGLH2J7ZC27AC",
+            "device_id": "fe812c12f3ab4ce6ac5db69ac352f906",
+            "now": 1800000000,
+            "error": "bad_signature"
+        },
+        {
+            "name": "test purchase",
+            "key": "SS3-AMIQCAQCKFQQAAAAAEBAGBAFAYDQQCIKBMGA2DQP72ASYEXTVNGONLC5W2NMGUXZAZ3QKI7KPKKGT5PCG4RMNCUEZ2SFI72XCYW2OYYBQGQZPHN7YYTC6S4LGYEYMSS4VCV67UMLJMKUGEDEBOQRAEZQX6WTNIAZ54VZ3TYN",
+            "device_id": "fe812c12f3ab4ce6ac5db69ac352f906",
+            "now": 1800000000,
+            "error": "test"
+        }
+    ]
+}

@@ -12,7 +12,6 @@
   "Dieser Schlüssel ist abgelaufen. Mit dem Monatsabo auf der Website bekommst du einen neuen.": "Срок действия ключа истёк. С месячной подпиской на сайте вы получите новый.",
   "Dieser Schlüssel passt nicht. Prüf ihn auf Tippfehler und versuch es noch einmal.": "Этот ключ не подходит. Проверь, нет ли опечаток, и попробуй ещё раз.",
   "Einfügen: In Swiftly für Windows, Linux oder Android unter Swiftly unterstützen › Ich habe einen Unterstützer-Schlüssel.": "Вставь его в Swiftly для Windows, Linux или Android: Поддержать Swiftly › У меня есть ключ поддержки.",
-  "Gilt bis %@.": "Действует до %@.",
   "Gilt für immer.": "Действует навсегда.",
   "Ich habe einen Unterstützer-Schlüssel": "У меня есть ключ спонсора",
   "Im TestFlight-Test gibt es keinen Schlüssel.": "В тесте TestFlight ключа нет.",
@@ -23,6 +22,7 @@
   "Schlüssel für Windows, Linux und Android": "Ключ для Windows, Linux и Android",
   "Schlüssel verloren? Schreib uns an": "Потерял ключ? Напиши нам:",
   "Schlüssel wird geholt …": "Получаем ключ …",
+  "Swiftly aus dem Play Store kann diesen Kauf nicht übernehmen.": "Swiftly из Play Маркета не может принять эту покупку.",
   "Unterstützer-Schlüssel": "Ключ спонсора",
   "Zu viele Versuche. Probier es in ein paar Minuten noch mal.": "Слишком много попыток. Попробуй через пару минут.",
   "Öffnet swiftlyplayer.com/supporter im Browser.": "Открывает swiftlyplayer.com/supporter в браузере."

@@ -1,6 +1,8 @@
 //! Subtitles on the desktop player (Windows + Linux),  through the real path:
-//! libmpv plays a generated file inside the live `PlayerScreen`, the picture libmpv rendered (with libass' subtitles in
-//! it) is read back and measured. Formats (embedded/external SRT, ASS with styles, VTT, PGS, a header-less MKV), the
+//! libmpv plays a generated file inside the live `PlayerScreen`, and the SCREEN is read back and measured: the picture
+//! libmpv rendered (with the bitmap and native ASS tracks libass draws into it) and over it the lines the app draws
+//! itself (SRT, VTT, ASS without the file's style; `translate::app_draws`), as a viewer sees them with the controls
+//! away. Formats (embedded/external SRT, ASS with styles, VTT, PGS, a header-less MKV), the
 //! file-style switch, the look against the Apple overlay's reference PNGs, the look following the saved setting, the
 //! subtitle delay, full screen, and the transcode reload with the real engine. Skips without libmpv, ffmpeg or python3.
 //! `SWIFTLY_TEST_PNG_DIR` keeps the readbacks. Files made once per run in the temp dir.
@@ -31,7 +33,7 @@ use swiftly_playback::player_state::EngineRequest;
 use swiftly_playback::track_mapping::SubtitleFile;
 use swiftly_player_surface::mpv::MpvEngine;
 use swiftly_player_surface::{FrameBuffer, FrameStatus, SurfaceEngine, VideoSurface};
-use swiftly_render::RgbaImage;
+use swiftly_render::{DrawList, RgbaImage};
 use swiftly_rules::buffer_level::BufferLevel;
 use swiftly_rules::delay::Delay;
 use swiftly_settings::{JsonFileStore, KeyValueStore, Value};
@@ -298,7 +300,6 @@ fn ink_of_reference(name: &str) -> (Ink, f64) {
 struct Tee {
     engine: Arc<MpvEngine>,
     buf: Mutex<FrameBuffer>,
-    last: Mutex<Frame>,
     tracks: Mutex<usize>,
     /// (number of frames handed over, the engine's clock read in the same call as the last frame): the media time of
     /// the picture, not the polled position of the screen (which is about half a second older).
@@ -322,11 +323,6 @@ impl LiveEngine for Tee {
     fn frame(&self, max_w: u32, max_h: u32, sink: &mut dyn FnMut(u32, u32, &[u8])) {
         let mut buf = self.buf.lock().unwrap();
         if self.engine.acquire_frame(max_w, max_h, &mut buf) == FrameStatus::New {
-            *self.last.lock().unwrap() = Frame {
-                w: buf.width as usize,
-                h: buf.height as usize,
-                rgba: buf.rgba.clone(),
-            };
             let mut stamp = self.stamp.lock().unwrap();
             *stamp = (stamp.0 + 1, self.engine.clock_now().unwrap_or(-1.0));
             drop(stamp);
@@ -439,7 +435,16 @@ struct Run {
     picked: bool,
     select: i64,
     store: Arc<JsonFileStore>,
+    /// The window in points.
+    points: Size,
+    /// What the screen drew last.
+    list: Option<DrawList>,
+    /// Since when (seconds of `t0`) the controls are away.
+    away: Option<f64>,
 }
+
+/// The controls have faded out completely after this many seconds.
+const FADED: f64 = 0.5;
 
 /// Upper bound (wall clock) of every media-clock wait; reaching it is a hang, not a slow machine.
 const HANG_GUARD_SECS: f64 = 150.0;
@@ -480,7 +485,6 @@ fn start_scaled(
     let tee = Arc::new(Tee {
         engine: Arc::clone(&engine),
         buf: Mutex::new(FrameBuffer::default()),
-        last: Mutex::new(Frame::default()),
         tracks: Mutex::new(0),
         stamp: Mutex::new((0, -1.0)),
     });
@@ -515,6 +519,9 @@ fn start_scaled(
         picked: false,
         select,
         store,
+        points: env.size,
+        list: None,
+        away: None,
     }
 }
 
@@ -522,15 +529,32 @@ impl Run {
     fn now(&self) -> f64 {
         self.t0.elapsed().as_secs_f64() * 1000.0
     }
-    /// Drives the screen until `secs` after the start. Picks the subtitle once the tracks are known.
+    /// Whether the controls are gone and no longer fading: only then is everything light in the lower third a subtitle.
+    fn clear(&self) -> bool {
+        self.away
+            .is_some_and(|since| self.t0.elapsed().as_secs_f64() - since >= FADED)
+    }
+    /// Drives the screen until `secs` after the start, and on until the controls are gone (a seek or a pause may bring
+    /// them up; they are put away like a tap on the picture does). Picks the subtitle once the tracks are known and the
+    /// controls are away, so that from its first picture on the line is judged.
     fn until(&mut self, secs: f64) {
         // Every pass reports a step, so the hang watchdog covers every test (not only `shown`): a call into libmpv that
         // never returns leaves the last step standing and the watchdog names the stuck threads.
-        while self.t0.elapsed().as_secs_f64() < secs {
+        while self.t0.elapsed().as_secs_f64() < secs || !self.clear() {
+            assert!(
+                self.t0.elapsed().as_secs_f64() < secs + HANG_GUARD_SECS,
+                "the controls never went away"
+            );
             step("until: driving the screen");
             let now = self.now();
-            let _ = self.screen.frame(now);
-            if !self.picked && *self.tee.tracks.lock().unwrap() > 0 {
+            self.list = Some(self.screen.frame(now).0);
+            if self.screen.vm().controls().visible {
+                self.away = None;
+                self.screen.send_intent(PlayerIntent::ToggleControls, now);
+            } else if self.away.is_none() {
+                self.away = Some(self.t0.elapsed().as_secs_f64());
+            }
+            if !self.picked && self.clear() && *self.tee.tracks.lock().unwrap() > 0 {
                 self.picked = true;
                 if self.select >= 0 {
                     self.screen
@@ -576,32 +600,28 @@ impl Run {
                 && pos <= target + 2.5
         });
     }
+    /// The screen as it was drawn last: the picture and the lines the app draws over it.
     fn frame(&self) -> Frame {
-        self.tee.last.lock().unwrap().clone()
+        let image = self
+            .screen
+            .render_software(self.list.as_ref().expect("a drawn frame"));
+        Frame {
+            w: image.width,
+            h: image.height,
+            rgba: image.pixels,
+        }
     }
     /// (frame count, media time of the last frame).
     fn stamp(&self) -> (u64, f64) {
         *self.tee.stamp.lock().unwrap()
     }
-    /// The picture libmpv renders at exactly `w` x `h` (what the host's GPU path asks for in a big or full-screen
-    /// window; the software path of these tests is capped at 1280 px).
-    fn frame_at(&self, w: u32, h: u32) -> Frame {
-        step("frame_at: pausing and rendering");
-        let mut buf = FrameBuffer::default();
-        let mut got = Frame::default();
-        // A paused picture: the cue stays up while the big frames (slow in a debug build) are rendered.
-        self.engine.pause();
-        for _ in 0..8 {
-            if self.engine.acquire_frame(w, h, &mut buf) == FrameStatus::New {
-                got = Frame {
-                    w: buf.width as usize,
-                    h: buf.height as usize,
-                    rgba: buf.rgba.clone(),
-                };
-            }
-            std::thread::sleep(Duration::from_millis(60));
-        }
-        got
+    /// The same window on a screen of another pixel density: `h` pixels for the window's own height in points.
+    fn at_height(&mut self, h: u32) -> Frame {
+        let points = self.points;
+        self.screen
+            .set_env(Env::new(points, h as f32 / points.h, Idiom::Desktop));
+        self.until(self.t0.elapsed().as_secs_f64() + 0.3);
+        self.frame()
     }
 }
 
@@ -666,12 +686,17 @@ fn step(what: &str) {
 }
 
 fn shown(name: &str, t: &Title<'_>, look: Option<SubtitleLook>) -> (Ink, Frame) {
+    shown_at(1.0, name, t, look)
+}
+
+/// [`shown`] on a screen with `scale` pixels per point; the picture is 1920 x 1080 pixels at every scale.
+fn shown_at(scale: f64, name: &str, t: &Title<'_>, look: Option<SubtitleLook>) -> (Ink, Frame) {
     step(&format!("{name}: start"));
-    let mut r = start(t, look, (1920.0, 1080.0));
+    let mut r = start_scaled(spec_of(t), t.select, look, (1920.0, 1080.0), scale);
     step(&format!("{name}: until 2.4 s"));
     r.until(2.4);
     step(&format!("{name}: frame_at"));
-    let f = r.frame_at(1920, 1080);
+    let f = r.frame();
     step(&format!(
         "{name}: frame done, dropping the player at the end of the next test step"
     ));
@@ -831,10 +856,19 @@ fn a_pgs_bitmap_subtitle_is_drawn_into_the_picture() {
 
 // ---- lines 8-10: the look against the Apple reference --------------------------------------------------------------
 
+/// The Apple pictures are drawn at two pixels per point (`SubtitleRenderTests.scale`): 540 points on 1080 lines.
+const APPLE_SCALE: f64 = 2.0;
+
 fn like_reference(name: &str, reference: &str, look: SubtitleLook) {
     let fx = need_fx();
     let t = title(fx.dir.join("emb_srt.mkv"), Some("subrip"), None, 2);
-    let (ink, f) = shown(name, &t, Some(look));
+    // The reference PNGs show the line without the box: size, outline and place are compared without it. The box itself
+    // must then change nothing about the letters (below).
+    let bare = SubtitleLook {
+        background: false,
+        ..look
+    };
+    let (ink, f) = shown_at(APPLE_SCALE, name, &t, Some(bare));
     let (want, want_gap) = ink_of_reference(reference);
     let gap = (f.h - 1 - ink.bbox.expect("ink").3) as f64;
     let close = |a: f64, b: f64, tol: f64, what: &str| {
@@ -851,11 +885,30 @@ fn like_reference(name: &str, reference: &str, look: SubtitleLook) {
         0.08,
         "text height (outline included)",
     );
-    // 16 points at scale 1 on a 1080 line picture: the same place as the Apple overlay's ink, to 2 px.
+    // 16 points are 32 px here: the same place as the Apple overlay's ink, to 2 px.
     assert!(
         (gap - want_gap).abs() <= 2.0,
         "{name}: bottom gap {gap} px vs reference {want_gap} px"
     );
+    if look.background {
+        let (boxed, b) = shown_at(APPLE_SCALE, &format!("{name}-box"), &t, Some(look));
+        let (with, without) = (Lit::of(&b), Lit::of(&f));
+        for (what, a, b) in [
+            ("left", with.x0, without.x0),
+            ("right", with.x1, without.x1),
+            ("top", with.y0, without.y0),
+            ("bottom", with.y1, without.y1),
+        ] {
+            assert!(
+                a.abs_diff(b) <= 1,
+                "{name}: the box moves the letters: {what} {a} vs {b}"
+            );
+        }
+        assert!(
+            boxed.dark > ink.dark + 8000,
+            "{name}: the look's dark box {boxed:?}"
+        );
+    }
 }
 
 fn need_fx() -> &'static Fx {
@@ -877,8 +930,10 @@ fn pauls_look_has_the_size_and_outline_of_the_apple_reference() {
         outline: Outline::Thin,
         shadow: true,
         background: false,
+        box_opacity: swiftly_support::subtitle::BoxOpacity::Medium,
         position: Position::Bottom,
         keep_file_style: true,
+        style: swiftly_support::subtitle::Style::Own,
     };
     like_reference("look-custom", "look-custom.png", look);
 }
@@ -905,8 +960,10 @@ fn the_background_box_is_dark_behind_the_text() {
         outline: Outline::Off,
         shadow: false,
         background: true,
+        box_opacity: swiftly_support::subtitle::BoxOpacity::Medium,
         position: Position::Bottom,
         keep_file_style: true,
+        style: swiftly_support::subtitle::Style::Own,
     };
     let (ink, f) = shown(
         "look-box",
@@ -1005,6 +1062,26 @@ fn the_subtitle_delay_moves_the_text_later() {
     let t1 = r.t0.elapsed().as_secs_f64();
     r.until(t1 + 0.8);
     assert!(ink_of(&r.frame()).any(), "and it is back with 0");
+}
+
+/// The delay counts once. libmpv already holds the line back; when the core held it back again, a line shorter than the
+/// delay never came up at all.
+#[test]
+fn a_line_shorter_than_the_delay_still_comes_up_once_delayed() {
+    let fx = need!();
+    let t = title(fx.dir.join("timing.mkv"), Some("subrip"), None, 2);
+    let mut r = start(&t, None, (1280.0, 720.0));
+    r.drive_until("the track is picked", |r| r.picked);
+    let now = r.now();
+    r.screen.send_intent(
+        PlayerIntent::SubtitleDelay(Delay::from_milliseconds(2000)),
+        now,
+    );
+    // The cue of 1 to 2 s stands from 3 to 4 s now.
+    r.play_to(2.4);
+    assert!(!ink_of(&r.frame()).any(), "not yet at {:.2} s", r.stamp().1);
+    r.play_to(3.4);
+    assert!(ink_of(&r.frame()).any(), "no line at {:.2} s", r.stamp().1);
 }
 
 // ---- line 13: choose, switch, off, remembered ---------------------------------------------------------------------
@@ -1239,9 +1316,13 @@ fn the_text_keeps_its_share_of_the_picture_in_a_big_full_screen_window() {
     let t = title(fx.dir.join("emb_srt.mkv"), Some("subrip"), None, 2);
     let mut r = start(&t, None, (1280.0, 720.0));
     r.until(2.2);
+    // Paused: the cue stays up while the big pictures (slow in a debug build) are drawn.
+    let now = r.now();
+    r.screen.send_intent(PlayerIntent::TogglePlay, now);
     let mut seen = Vec::new();
     for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (1920, 1080)] {
-        let f = r.frame_at(w, h);
+        let f = r.at_height(h);
+        assert_eq!((f.w, f.h), (w as usize, h as usize));
         keep(&format!("size-{h}"), &f);
         let i = ink_of(&f);
         assert!(i.any() && i.white > 100, "text at {h} lines {i:?}");
@@ -1542,7 +1623,11 @@ fn the_default_look_has_a_full_stem_and_a_thinner_outline() {
     let (_, f) = shown(
         "stem",
         &title(fx.dir.join("c_ill.mkv"), Some("subrip"), None, 2),
-        None,
+        // Without the box: its dark ground would count as outline.
+        Some(SubtitleLook {
+            background: false,
+            ..SubtitleLook::STANDARD
+        }),
     );
     let lum =
         |x: usize, y: usize| -> u32 { f.px(x, y).iter().map(|v| u32::from(*v)).sum::<u32>() / 3 };
@@ -1603,9 +1688,31 @@ fn the_default_look_has_a_full_stem_and_a_thinner_outline() {
 
 // ---- line 8a: the bottom margin is 16 points, measured above the picture's bottom edge --------------------------
 
-/// Gap in frame pixels between the lowest ink and the bottom of the picture the engine rendered, for a window of
-/// `window` physical pixels at `scale`, playing `file`; the frame is what the GPU path asks for (the picture fitted into
-/// the window).
+/// The picture alone, without the black bars above and below it; nothing may be drawn into the bars.
+fn picture_of(screen: &Frame) -> Frame {
+    let rows: Vec<usize> = (0..screen.h)
+        .filter(|y| screen.px(4, *y)[0] > BG / 2)
+        .collect();
+    let (top, end) = (rows[0], rows[rows.len() - 1] + 1);
+    assert_eq!(rows.len(), end - top, "one picture, in one piece");
+    for y in (0..top).chain(end..screen.h) {
+        for x in 0..screen.w {
+            let p = screen.px(x, y);
+            assert!(
+                p.iter().all(|c| *c < BG),
+                "something is drawn in the black bar at {x},{y}: {p:?}"
+            );
+        }
+    }
+    Frame {
+        w: screen.w,
+        h: end - top,
+        rgba: screen.rgba[top * screen.w * 4..end * screen.w * 4].to_vec(),
+    }
+}
+
+/// Gap in pixels between the lowest ink and the bottom of the picture on screen, for a window of `window` physical pixels
+/// at `scale`, playing `file`; and the height of that picture.
 fn gap_in(file: &str, look: SubtitleLook, window: (u32, u32), scale: f64) -> (f64, usize) {
     let fx = need_fx();
     let t = title(fx.dir.join(file), Some("subrip"), None, 2);
@@ -1617,8 +1724,9 @@ fn gap_in(file: &str, look: SubtitleLook, window: (u32, u32), scale: f64) -> (f6
         scale,
     );
     r.until(2.4);
-    let f = r.frame_at(window.0, window.1);
-    keep(&format!("gap-{file}-{scale}"), &f);
+    let screen = r.frame();
+    keep(&format!("gap-{file}-{scale}"), &screen);
+    let f = picture_of(&screen);
     let i = ink_of(&f);
     assert!(i.any(), "{file} at scale {scale}: no text {i:?}");
     let gap = (f.h - 1 - i.bbox.unwrap().3) as f64;

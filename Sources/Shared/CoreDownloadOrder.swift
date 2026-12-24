@@ -10,7 +10,7 @@ import struct SwiftlyCore.EpisodeOrderEntry
 /// Offline episode order and the play button's pick come from the core (`DownloadRules::episode_order`,
 /// `DownloadRules::next_episode`), the same rule as Android and the desktop. No sort of our own.
 enum CoreDownloadOrder {
-    private static func listJSON(_ items: [DownloadItem]) -> String? {
+    static func listJSON(_ items: [DownloadItem]) -> String? {
         (try? JSONEncoder().encode(items)).flatMap { String(data: $0, encoding: .utf8) }
     }
 

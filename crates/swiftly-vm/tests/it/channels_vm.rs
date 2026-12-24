@@ -274,6 +274,63 @@ fn hidden_channels_never_show() {
 }
 
 #[test]
+fn search_rows_find_channels_outside_the_chosen_group() {
+    let found = |s: &ChannelsState| -> Vec<String> {
+        s.search_rows()
+            .into_iter()
+            .map(|r| r.channel.id.0)
+            .collect()
+    };
+    let mut s = ready(FavouriteMode::Local);
+    assert!(found(&s).is_empty(), "no query, no rows");
+    send(&mut s, Do::Search("beta".into()));
+    assert_eq!(found(&s), vec!["2".to_owned()]);
+    send(&mut s, Do::Group("kids".into()));
+    assert!(
+        s.search_hits().channels.is_empty(),
+        "the group's own rows do not hold it"
+    );
+    assert_eq!(found(&s), vec!["2".to_owned()], "the group changes nothing");
+    send(&mut s, Do::Search("hidden".into()));
+    assert!(found(&s).is_empty(), "hidden channels are not found");
+}
+
+#[test]
+fn search_finds_programmes_of_channels_outside_the_chosen_group() {
+    let mut s = ready(FavouriteMode::Local);
+    apply(
+        &mut s,
+        In::NowNext(vec![now_next(
+            "2",
+            Some(("Cup Final", -10, 50)),
+            Some(("Cup Talk", 50, 80)),
+        )]),
+    );
+    send(&mut s, Do::Group("kids".into()));
+    send(&mut s, Do::Search("cup".into()));
+    let hits = s.search_hits();
+    assert_eq!(hits.airing.len(), 1);
+    assert_eq!(hits.later.len(), 1);
+}
+
+#[test]
+fn a_found_channel_outside_the_rows_on_screen_gets_its_programme() {
+    let mut s = ready(FavouriteMode::Local);
+    send(&mut s, Do::Group("kids".into()));
+    let fx = send(&mut s, Do::Search("beta".into()));
+    assert_eq!(fx, vec![Effect::FetchNowNext(vec![id("2")])]);
+    assert!(
+        send(&mut s, Do::Search("beta s".into())).is_empty(),
+        "asked once"
+    );
+    apply(
+        &mut s,
+        In::NowNext(vec![now_next("2", Some(("Cup Final", -10, 50)), None)]),
+    );
+    assert_eq!(s.search_rows()[0].now.as_ref().unwrap().title, "Cup Final");
+}
+
+#[test]
 fn search_by_name_and_number() {
     let mut s = ready(FavouriteMode::Local);
     send(&mut s, Do::Search("beta".into()));
@@ -464,6 +521,109 @@ fn rows_carry_now_next_progress_and_shift_when_a_program_ends() {
     let row = &s.rows(0, 1)[0];
     assert_eq!(row.now.as_ref().unwrap().title, "Weather");
     assert!(row.next.is_none());
+}
+
+#[test]
+fn a_row_is_found_by_its_channel_in_a_long_list_and_outside_the_group() {
+    let mut s = ChannelsState::new(FavouriteMode::Local);
+    send(&mut s, Do::Open);
+    apply(&mut s, In::Clock(NOW));
+    let list = (1..=1000).map(|n: u32| {
+        let group = if n == 1 { "news" } else { "sports" };
+        channel(
+            &n.to_string(),
+            &n.to_string(),
+            &format!("Channel {n}"),
+            &[group],
+        )
+    });
+    apply(&mut s, In::Loaded(list.collect()));
+    apply(
+        &mut s,
+        In::NowNext(vec![now_next("900", Some(("Match", -30, 30)), None)]),
+    );
+    assert_eq!(s.rows(0, u32::MAX).len(), 1000);
+    let row = s.row_of(&id("900")).unwrap();
+    assert_eq!(row.channel.name, "Channel 900");
+    assert_eq!(row.now.unwrap().title, "Match");
+
+    send(&mut s, Do::Group("favourites".into()));
+    assert!(s.rows(0, u32::MAX).is_empty());
+    assert_eq!(s.row_of(&id("900")).unwrap().channel.number, "900");
+    assert!(s.row_of(&id("1001")).is_none());
+}
+
+/// F-444: the player shows what airs on the channel it plays, also when the chosen group does not list it.
+#[test]
+fn the_playing_channel_outside_the_group_gets_its_programme_and_is_asked_for_once() {
+    let mut s = ready(FavouriteMode::Local);
+    apply(&mut s, In::NowNextFailed);
+    send(&mut s, Do::ToggleFavourite(id("1")));
+    send(&mut s, Do::Group("favourites".into()));
+    let on_now = |s: &ChannelsState| s.row_of(&id("2")).unwrap().now.map(|p| p.title);
+
+    let fx = apply(&mut s, In::Tuned(id("2")));
+    assert_eq!(fx, vec![Effect::FetchNowNext(vec![id("2")])]);
+    assert!(apply(&mut s, In::Tuned(id("2"))).is_empty(), "in flight");
+    apply(
+        &mut s,
+        In::NowNext(vec![now_next("2", Some(("Match", -30, 30)), None)]),
+    );
+    assert_eq!(on_now(&s).as_deref(), Some("Match"));
+    let asked = |fx: &[Effect]| {
+        fx.iter()
+            .filter(|e| matches!(e, Effect::FetchNowNext(ids) if ids.contains(&id("2"))))
+            .count()
+    };
+    assert_eq!(
+        asked(&apply(&mut s, In::Clock(NOW + MIN))),
+        0,
+        "still fresh"
+    );
+
+    // The programme ends: what follows is asked for once.
+    assert_eq!(asked(&apply(&mut s, In::Clock(NOW + 30 * MIN))), 1);
+    assert_eq!(asked(&apply(&mut s, In::Clock(NOW + 31 * MIN))), 0);
+    // The server has nothing for it: no question every minute.
+    apply(&mut s, In::NowNext(vec![now_next("2", None, None)]));
+    for minute in 32..40 {
+        assert_eq!(asked(&apply(&mut s, In::Clock(NOW + minute * MIN))), 0);
+    }
+}
+
+/// The channel watched last is told before the list is there; one the server no longer lists is never asked for.
+#[test]
+fn a_tuned_channel_is_asked_for_with_the_list_and_only_if_listed() {
+    for (tuned, want) in [("2", 1), ("gone", 0)] {
+        let mut s = ChannelsState::new(FavouriteMode::Local);
+        send(&mut s, Do::Open);
+        apply(&mut s, In::Clock(NOW));
+        assert!(apply(&mut s, In::Tuned(id(tuned))).is_empty());
+        let fx = apply(&mut s, In::Loaded(lineup()));
+        let asked = fx
+            .iter()
+            .filter(|e| **e == Effect::FetchNowNext(vec![id(tuned)]))
+            .count();
+        assert_eq!(asked, want, "{tuned}: {fx:?}");
+    }
+}
+
+/// The progress of the playing channel moves with the clock although no list shows the channel.
+#[test]
+fn the_clock_rings_for_the_playing_channel_no_list_shows() {
+    let vm = ChannelsVm::new(LocalFavourites::default(), FavouriteMode::Local);
+    vm.apply(In::Clock(NOW));
+    vm.apply(In::Loaded(lineup()));
+    // Hidden: neither in a group nor on the shelf.
+    vm.apply(In::Tuned(id("20")));
+    vm.apply(In::NowNext(vec![now_next(
+        "20",
+        Some(("Match", -30, 30)),
+        None,
+    )]));
+    let seen = vm.version();
+    vm.apply(In::Clock(NOW + MIN));
+    assert!(vm.version() > seen);
 }
 
 #[test]
@@ -699,6 +859,29 @@ fn the_shelf_fetch_neither_hides_nor_replaces_the_rows_next_program() {
         send(&mut s, Do::Window { first: 0, count: 1 }),
         vec![Effect::FetchNowNext(vec![id("1")])]
     );
+}
+
+/// F-214: the shelf brings the running program with its own end, but the next one takes over earlier.
+#[test]
+fn the_shelf_does_not_stretch_a_program_over_the_next_one() {
+    let mut s = ready(FavouriteMode::Local);
+    send(&mut s, Do::Window { first: 0, count: 2 });
+    apply(
+        &mut s,
+        In::NowNext(vec![now_next(
+            "1",
+            Some(("Match 13", -10, 10)),
+            Some(("Match 14", 10, 50)),
+        )]),
+    );
+    apply(
+        &mut s,
+        In::OnNow(vec![now_next("1", Some(("Match 13", -10, 20)), None)]),
+    );
+    let row = &s.rows(0, 1)[0];
+    let (now, next) = (row.now.as_ref().unwrap(), row.next.as_ref().unwrap());
+    assert_eq!((now.title.as_str(), now.end), ("Match 13", NOW + 10 * MIN));
+    assert_eq!(next.title, "Match 14");
 }
 
 #[test]

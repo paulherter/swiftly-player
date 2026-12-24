@@ -32,6 +32,7 @@ fn account() -> AccountRef {
         device_id: "dev-1".into(),
         plex_machine_id: None,
         plex_account_token: None,
+        plex_is_local: None,
     }
 }
 
@@ -234,4 +235,39 @@ fn the_new_rail_stays_on_jellyfin_when_v1_has_no_latest_call() {
     .unwrap();
     let asked = paths(&m);
     assert!(asked.iter().any(|p| p.ends_with("/Items")), "{asked:?}");
+}
+
+#[test]
+fn a_genre_is_asked_page_by_page_and_says_the_servers_total() {
+    let answer = r#"{"Items":[{"Id":"a","Name":"A","Type":"Movie"},{"Id":"b","Name":"B","Type":"Series"}],"TotalRecordCount":250}"#;
+    let m = Arc::new(MockTransport::new().route("/Items", 200, answer));
+    let jellyfin = AccountRef {
+        server_kind: ServerKind::Jellyfin,
+        ..account()
+    };
+    let args = LegacyPageArgs {
+        since: 60,
+        count: 60,
+        ..LegacyPageArgs::default()
+    };
+    let json = block_on(legacy_library_json(
+        &m,
+        &host(),
+        &jellyfin,
+        LegacyLibraryCall::GenrePage("Drama".into()),
+        &args,
+    ))
+    .unwrap();
+    assert!(json.contains(r#""gesamt":250"#), "{json}");
+    let requests = m.requests();
+    let query = requests[0].url.query().unwrap_or_default();
+    for part in [
+        "StartIndex=60",
+        "Limit=60",
+        "Genres=Drama",
+        "SortBy=DateCreated",
+        "SortOrder=Descending",
+    ] {
+        assert!(query.contains(part), "{part} in {query}");
+    }
 }

@@ -33,7 +33,7 @@ fn main() {
     // The Settings row as one finished text, so it sits in the binary as a literal (`build_info.rs`): the packaging
     // script greps for it, and a row composed at run time would never be found there.
     let row = match &build {
-        Some(b) => format!("Swiftly Player {version} (Build {b})"),
+        Some(b) => format!("Swiftly Player {version} ({b})"),
         None => format!("Swiftly Player {version}"),
     };
     println!("cargo:rustc-env=SWIFTLY_VERSION_ROW={row}");

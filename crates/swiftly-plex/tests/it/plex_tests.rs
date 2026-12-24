@@ -2,7 +2,7 @@
 //! Translation of `PlexTests.swift` (43 tests). Each test names its Swift counterpart.
 use crate::common;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -725,6 +725,74 @@ fn none_answers() {
     );
 }
 
+/// The addresses `choose` asks (each with the token), in order of their name; none answers.
+fn asked(
+    connections: Vec<PlexConnectionInfo>,
+    https_required: bool,
+    remembered: Option<&str>,
+) -> Vec<String> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    let probe: Probe = Arc::new(move |c: PlexConnectionInfo| {
+        log.lock().expect("lock").push(c.uri);
+        Box::pin(async { false })
+    });
+    let mut server = server(connections);
+    server.https_required = https_required;
+    let memory = remembered.map(|uri| PlexChosenConnection {
+        machine_identifier: "M".into(),
+        uri: uri.into(),
+        is_local: false,
+        is_relay: false,
+    });
+    let c = PlexConnector::new(PlexConnector::GRACE, sleeper(), probe);
+    assert_eq!(
+        block_on(c.choose(&server, memory.as_ref())),
+        Err(PlexError::ServerUnreachable)
+    );
+    let mut all = seen.lock().expect("lock").clone();
+    all.sort();
+    all.dedup();
+    all
+}
+
+#[test]
+fn a_public_http_address_is_not_asked_when_there_is_https() {
+    let public = || conn("http://remote", false, false, false, false);
+    let local = || conn("http://local", true, false, false, false);
+    let relay = || conn("https://relay", false, true, true, false);
+    // The relay alone is enough; an address on the LAN stays.
+    let list = || vec![public(), local(), relay()];
+    assert_eq!(
+        asked(list(), false, None),
+        ["http://local", "https://relay"]
+    );
+    // Nor when it is the one from last time.
+    assert_eq!(
+        asked(list(), false, Some("http://remote")),
+        ["http://local", "https://relay"]
+    );
+    // Without any https it stays in use: there is no other way to this server.
+    assert_eq!(
+        asked(vec![public(), local()], false, None),
+        ["http://local", "http://remote"]
+    );
+}
+
+#[test]
+fn a_server_that_requires_https_is_never_asked_over_http() {
+    let https = [
+        "https://local-6",
+        "https://local-s",
+        "https://relay",
+        "https://remote",
+    ];
+    assert_eq!(asked(set(), true, None), https);
+    assert_eq!(asked(set(), true, Some("http://local")), https);
+    let only = vec![conn("http://remote", false, false, false, false)];
+    assert_eq!(asked(only, true, None), Vec::<String>::new());
+}
+
 #[test] // rememberedFirst, :561
 fn remembered_first() {
     let asked = counter();
@@ -754,13 +822,20 @@ fn probe_checks_machine() {
             stub.as_ref(),
             &base,
             &identity(),
-            "t",
             machine,
             Duration::from_secs(2),
         ))
     };
     assert!(ask("MACHINE1"));
     assert!(!ask("OTHER"));
+    // Who answers is not known yet: the question goes out without the token. Red:
+    // `perl -pi -e 's/identity\.headers\(None, None\)/identity.headers(Some("t"), None)/' crates/swiftly-plex/src/connections.rs`
+    assert_eq!(stub.requests().len(), 2);
+    assert!(
+        stub.requests()
+            .iter()
+            .all(|r| header(r, "X-Plex-Token").is_none())
+    );
 }
 
 // MARK: Client against a stub server (PlexClientTests, :589)

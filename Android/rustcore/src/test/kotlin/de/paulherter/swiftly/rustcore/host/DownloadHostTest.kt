@@ -156,6 +156,19 @@ class DownloadHostTest {
         assertFalse(File(folder, "anna-e.jpg.neu").exists())
     }
 
+    /** The row is drawn before its image is there; without this word it stayed empty until the page was opened again. */
+    @Test fun anImageIsAnnouncedOnceItsFileIsInPlaceAndAFailedOneIsNot() {
+        val arrived = LinkedBlockingQueue<Pair<String, Boolean>>()
+        host.onImage = { arrived.add(it to File(folder, it).exists()) }
+        server.enqueue(MockResponse().setBody("jpg"))
+        host.fetchImage("anna-e.jpg", server.url("/i").toString())
+        assertEquals("anna-e.jpg" to true, arrived.poll(5, TimeUnit.SECONDS))
+        server.enqueue(MockResponse().setResponseCode(404))
+        host.fetchImage("anna-f.jpg", server.url("/j").toString())
+        assertNull(arrived.poll(500, TimeUnit.MILLISECONDS))
+        assertFalse(File(folder, "anna-f.jpg").exists())
+    }
+
     @Test fun indexKeyGoesToTheOldListFileAndOthersToTheStore() {
         val other = object : KeyValueStore {
             val map = HashMap<String, ByteArray>()

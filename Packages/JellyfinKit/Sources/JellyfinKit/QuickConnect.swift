@@ -28,7 +28,7 @@ extension JellyfinClient {
     public func quickConnectShare(code: String) async throws {
         let session = try requireSessionForReporting()
         let clean = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard clean.count >= 4 else { throw JellyfinError.transport("Der Code ist zu kurz.") }
+        guard clean.count >= 4 else { throw JellyfinError.transport(translated("Der Code ist zu kurz.")) }
 
         // **No `userId`.** The parameter is optional, and setting it asks the server for access
         // to *that* user; for the 403 the 10.11.11 spec literally says “Unknown user id”.
@@ -43,7 +43,7 @@ extension JellyfinClient {
 
         let (data, answer) = try await rawSession.data(for: req)
         guard let http = answer as? HTTPURLResponse else {
-            throw JellyfinError.transport("Keine Antwort vom Server.")
+            throw JellyfinError.transport(translated("Der Server hat nicht geantwortet."))
         }
         switch http.statusCode {
         case 200:
@@ -53,7 +53,7 @@ extension JellyfinClient {
                 throw JellyfinError.transport(translated("Der Code ist abgelaufen oder falsch."))
             }
         case 403:
-            throw JellyfinError.transport("Der Server hat die Freigabe abgelehnt.")
+            throw JellyfinError.transport(translated("Der Server hat die Anfrage abgelehnt"))
         case 503:
             throw JellyfinError.transport(translated("Der Server hat Quick Connect abgeschaltet."))
         default:

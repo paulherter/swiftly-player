@@ -18,12 +18,14 @@ struct SeerrRequestsPlace: View {
     var body: some View {
         // No big title: the top
         // row's search stands right over the content, as on Start.
-        TabPage(Text(Region.requests.name), model: model, titleless: true) {
+        // The glow like every root page: the first picture of the discover rows, else the start page's (the page had none).
+        TabPage(Text(Region.requests.name), model: model, titleless: true,
+                glowImage: discover.rails?.rails.first?.tiles.first?.poster.flatMap { URL(string: $0) } ?? StartGlow.image) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Theme.railsSpacing) {
                     SeerrDiscoverView(model: model, flow: discover)
+                    // It brings the page margin itself, as in Verwaltung; a second one here set it 56 in under rails at 28 (F-113).
                     RequestsView(model: model, embedded: true)
-                        .padding(.horizontal, Theme.margin(wide: true))
                 }
             }
         }

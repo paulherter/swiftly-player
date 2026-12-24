@@ -15,6 +15,8 @@ struct ProfileGroups<Management: View>: View {
     @State private var pictureBytes: Int64?
     /// The one switch for requests; the Engine web holds every other request setting.
     @AppStorage("anfragenAn") private var requestsOn = true
+    @AppStorage(SeerrArrival.hintKey) private var arrivalOn = true
+    @AppStorage(SeerrArrival.requestsKey) private var requestsRailOn = false
     private let feed = SettingsRowsFeed.shared
 
     var body: some View {
@@ -30,13 +32,11 @@ struct ProfileGroups<Management: View>: View {
         }
     }
 
-    /// "7 Reihen": how many rows the home page shows.
+    /// "6 Reihen": how many rows the home page shows, counted by the core like on the other platforms.
     private var railsValue: String? {
-        let shown = model.rowOrder.filter { id in
-            guard let rail = StartRail(rawValue: id) else { return true }
-            return rail.fits(disconnected: model.newAccessDisconnected) && !model.startOut.contains(rail)
-        }
-        return String(localized: "\(shown.count) Reihen")
+        // The core counts from the store; these make the row draw again when a row is switched on or off beside it.
+        _ = (model.rowOrder, model.startOut, model.startGenres, arrivalOn, requestsRailOn)
+        return feed.profileLinkValue("startseite", model)
     }
 
     /// "Funktionen": Live TV and Downloads switches, then "Anfragen" when Seerr is offered.
@@ -56,7 +56,7 @@ struct ProfileGroups<Management: View>: View {
                 }
             }
             if model.can(.seerr), model.seerr.requestsEnabled {
-                SwiftlyRow(.toggle, symbol: SettingsRowsFeed.symbol("seerr"), title: Text("Anfragen (Bereich)"), isOn: $requestsOn)
+                SwiftlyRow(.toggle, symbol: SettingsRowsFeed.requestsSymbol, title: Text("Anfragen (Bereich)"), isOn: $requestsOn)
             }
         }
     }
@@ -110,7 +110,8 @@ struct ProfileLink<Value: Hashable, Label: View>: View {
 
     var body: some View {
         if let drive {
-            Button(action: { drive(value) }, label: label)
+            Button(action: { if !SwiftlyScrollGate.swallowsTap { drive(value) } }, label: label)
+                .swiftlyListensForScroll()
                 // The row whose page stands in the right column is marked, like the sidebar's chosen area. The whole row, cut by the
                 // group's corners (`CardView` clips): rounded at the group's ends, square inside it, and the pointer's
                 // highlight the same row, not a capsule of its own.
@@ -119,8 +120,46 @@ struct ProfileLink<Value: Hashable, Label: View>: View {
                 .contentShape(.hoverEffect, Rectangle())
                 #endif
         } else {
+            PlacePushLink(value: value, label: label)
+        }
+    }
+}
+
+/// **A row that pushes a page inside the profile's sheet.** On iOS 18 a `NavigationLink` there also opened while the finger only scrolled
+/// (F-455: 7 of 8 scrolls), and asking in the stack's path did not stop it; the rows that are a `Button` and ask
+/// `SwiftlyScrollGate` themselves stayed shut (5 of 5). So on iOS 18 this row is such a button. From iOS 26 on, on the Mac and
+/// outside the sheet (`placePush` is `nil`) it is the plain `NavigationLink`.
+struct PlacePushLink<Value: Hashable, Label: View>: View {
+    let value: Value
+    @ViewBuilder var label: () -> Label
+    @Environment(\.placePush) private var push
+
+    var body: some View {
+        if let push {
+            Button(action: { if !SwiftlyScrollGate.swallowsTap { push(value) } }, label: label).swiftlyListensForScroll()
+        } else {
             NavigationLink(value: value, label: label)
         }
+    }
+}
+
+/// **A button inside the profile's sheet.** On iOS 18 a finger that only scrolls the sheet also pressed the button under it (F-459, seen on
+/// "Wiedergabe stoppen"); this one stays still until the scroll is over. From iOS 26 on, on the Mac and the TV it is a plain `Button`.
+struct PlaceButton<Label: View>: View {
+    let action: () -> Void
+    @ViewBuilder var label: () -> Label
+
+    var body: some View {
+        Button(action: { if !SwiftlyScrollGate.swallowsTap { action() } }, label: label).swiftlyListensForScroll()
+    }
+}
+
+private struct PlacePushKey: EnvironmentKey { nonisolated(unsafe) static var defaultValue: ((any Hashable) -> Void)? = nil }
+extension EnvironmentValues {
+    /// Pushes a page onto the sheet's own stack; set by `PlaceStack` before iOS 26 only.
+    var placePush: ((any Hashable) -> Void)? {
+        get { self[PlacePushKey.self] }
+        set { self[PlacePushKey.self] = newValue }
     }
 }
 

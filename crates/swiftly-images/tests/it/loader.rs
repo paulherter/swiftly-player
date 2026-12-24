@@ -327,3 +327,118 @@ impl RedProbe for swiftly_images::Decoded {
         self.rgba[i] > 200 && self.rgba[i + 2] < 60
     }
 }
+
+/// A server that is away, busy, back, or without the picture.
+struct Away {
+    /// `Err`: no connection, `Ok(200)`: the picture, else the status.
+    says: Mutex<Result<u16, ()>>,
+    gate: Arc<Gate>,
+}
+impl Away {
+    fn new(says: Result<u16, ()>) -> Arc<Self> {
+        Arc::new(Self {
+            says: Mutex::new(says),
+            gate: Gate::new(true),
+        })
+    }
+    fn say(&self, says: Result<u16, ()>) {
+        *self.says.lock().unwrap() = says;
+    }
+}
+impl HttpTransport for Away {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        // What the server is when the request leaves decides, also when the answer is held back.
+        let says = *self.says.lock().unwrap();
+        self.gate
+            .order
+            .lock()
+            .unwrap()
+            .push(request.url.path().to_owned());
+        {
+            let mut open = self.gate.open.lock().unwrap();
+            while !*open {
+                open = self.gate.cv.wait(open).unwrap();
+            }
+        }
+        match says {
+            Err(()) => Err(ErrorKind::Network { code: -1005 }),
+            Ok(200) => FixtureImages.send(request).await,
+            Ok(status) => Ok(HttpResponse::new(status, Vec::new())),
+        }
+    }
+}
+
+/// F-355: a picture that failed while the server was away kept its symbol for as long as the app ran.
+#[test]
+fn a_return_of_the_server_fetches_each_missing_picture_once_more() {
+    let ask = |l: &ImageLoader<Away>| {
+        l.request(&url("a"), 400, Priority::Visible);
+        l.settle();
+        l.poll();
+        l.request(&url("a"), 400, Priority::Visible)
+    };
+    for gone in [Err(()), Ok(500), Ok(503), Ok(408), Ok(429)] {
+        let server = Away::new(gone);
+        let l = ImageLoader::new(Arc::clone(&server), None, Device::Mac);
+        assert!(matches!(ask(&l), Slot::Failed(_)), "{gone:?}");
+        // Still away: one attempt for the return, no schedule of its own.
+        assert_eq!(l.server_back().len(), 1);
+        assert!(matches!(ask(&l), Slot::Failed(_)));
+        assert!(matches!(ask(&l), Slot::Failed(_)));
+        assert_eq!(l.stats().fetches, 2, "{gone:?}: once");
+        server.say(Ok(200));
+        assert!(matches!(ask(&l), Slot::Failed(_)), "not without a return");
+        assert_eq!(l.server_back().len(), 1);
+        assert!(matches!(ask(&l), Slot::Ready(_)), "{gone:?}: it came");
+        assert!(l.server_back().is_empty(), "nothing is missing any more");
+        assert!(matches!(ask(&l), Slot::Ready(_)));
+        assert_eq!(l.stats().fetches, 3, "{gone:?}");
+    }
+    for refused in [Ok(404), Ok(401), Ok(403), Ok(410)] {
+        let server = Away::new(refused);
+        let l = ImageLoader::new(Arc::clone(&server), None, Device::Mac);
+        assert!(matches!(ask(&l), Slot::Failed(_)));
+        server.say(Ok(200));
+        assert!(l.server_back().is_empty(), "{refused:?}");
+        assert!(matches!(ask(&l), Slot::Failed(_)));
+        assert_eq!(l.stats().fetches, 1, "{refused:?} stays missing");
+    }
+}
+
+#[test]
+fn an_attempt_from_before_the_return_that_fails_after_it_runs_again() {
+    let server = Away::new(Err(()));
+    *server.gate.open.lock().unwrap() = false;
+    let l = ImageLoader::new(Arc::clone(&server), None, Device::Mac);
+    l.request(&url("a"), 400, Priority::Visible);
+    while server.gate.order.lock().unwrap().is_empty() {
+        std::thread::yield_now();
+    }
+    server.say(Ok(200));
+    assert!(l.server_back().is_empty(), "nothing has failed yet");
+    server.gate.open();
+    l.settle();
+    assert_eq!(l.stats().fetches, 2);
+    l.poll();
+    assert!(matches!(
+        l.request(&url("a"), 400, Priority::Visible),
+        Slot::Ready(_)
+    ));
+    // One that failed but was not taken over by `poll` yet.
+    server.say(Err(()));
+    l.request(&url("b"), 400, Priority::Visible);
+    l.settle();
+    server.say(Ok(200));
+    assert_eq!(l.server_back().len(), 1);
+    assert!(l.poll().is_empty());
+    assert!(matches!(
+        l.request(&url("b"), 400, Priority::Visible),
+        Slot::Loading
+    ));
+    l.settle();
+    l.poll();
+    assert!(matches!(
+        l.request(&url("b"), 400, Priority::Visible),
+        Slot::Ready(_)
+    ));
+}

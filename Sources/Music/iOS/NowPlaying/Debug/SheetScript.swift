@@ -4,8 +4,7 @@ import UIKit
 
 /// **Headless driver for the sheet, DEBUG only** (launch argument `-SheetScript <output folder>`, probes to
 /// `-SheetProbeFile <file>`). It feeds the same events the gestures send (`SheetState.send`) with timed,
-/// finger-like input, takes two screenshots (closed, open) and exits. The analysis of the probe log is
-/// `Notizen/proof/musik-a3/analyse.py`.
+/// finger-like input, takes two screenshots (closed, open) and exits.
 ///
 /// Scenarios (each starts with a `mark scenario …` line in the probe log):
 /// 1. `tap-open`, `tap-close`: the plain spring.
@@ -36,7 +35,7 @@ enum SheetScript {
         FrameMeter.shared.install()
         SheetProbe.mark("launch script-start")
         // `-SheetFirstDelay <ms>`: how long after the script starts the first open comes (default 900), `-SheetFirstOnly 1`:
-        // stop after the first open and close (the first-open statistics, `Notizen/proof/musik-erstes-oeffnen`).
+        // stop after the first open and close (the first-open statistics).
         let firstDelay = UserDefaults.standard.object(forKey: "SheetFirstDelay") != nil ? UserDefaults.standard.integer(forKey: "SheetFirstDelay") : 900
         await wait(firstDelay)
         // A screenshot is one 200 ms main-thread pass of its own: no pictures in the statistics run.
@@ -50,7 +49,7 @@ enum SheetScript {
             exit(0)
         }
 
-        // `-SheetGestures 1`: the motion statistics in one run, no pictures (`Notizen/proof/musik-erstes-oeffnen`): first
+        // `-SheetGestures 1`: the motion statistics in one run, no pictures: first
         // open, close, warm open, drag close, drag open, an interrupted grab, then 2 s of a closed sheet (body counters).
         if UserDefaults.standard.bool(forKey: "SheetGestures") {
             // The player's position clock: the real source writes the position ten times a second while a song plays, and

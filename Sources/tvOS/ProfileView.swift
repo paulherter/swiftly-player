@@ -43,6 +43,9 @@ struct ProfileView: View {
     @State private var managementRoute: ManagementHubRoute?
     @State private var communityTarget: CommunityTarget?
     @State private var logLinkOpen = false
+    #if SWIFTLY_SHARE
+    @State private var devicesOpen = false
+    #endif
     /// Open-source licenses: full page, building blocks on the left, text on the right.
     @State private var licensesOpen = false
     /// Subtitle look: full page, picture on the left, rows on the right.
@@ -64,9 +67,27 @@ struct ProfileView: View {
     /// Focus is somewhere in the right column (read from the focus system, so Right, OK, Left and Back agree).
     @FocusState private var inside: Bool
     @FocusState private var right: RightTarget?
-    /// Only the top row on the right is jumped to deliberately; all others carry
-    /// `.proceed` so they have the same binding.
-    private enum RightTarget { case top, proceed }
+    /// The top row, where a step in lands, and every other row by its own name. **Never one value for several rows**: when a
+    /// chosen option folds away with the focus on it, the system goes to the first view with the bound value, and with a shared
+    /// one that was "Reihe hinzufügen" at the top of the page instead of the row that was open.
+    private enum RightTarget: Hashable {
+        case top, row(String)
+        /// A row that can be taken off its list: a rail of the home list by its id, a genre by its name.
+        case rail(String), genre(String)
+        /// The row of `valueRow` with this title.
+        static func value(_ title: LocalizedStringKey) -> RightTarget { .row(String(describing: title)) }
+    }
+
+    /// **Where the focus goes when the row under it is taken away**: the next one, else what stands below the list (its
+    /// "hinzufügen" row). Set before the row is gone, as with a folded choice; without it the system took any row, far up.
+    private func neighbour<ID: Equatable>(of id: ID, in ids: [ID], _ target: (ID) -> RightTarget, below: RightTarget) -> RightTarget {
+        guard let at = ids.firstIndex(of: id), at + 1 < ids.count else { return below }
+        return target(ids[at + 1])
+    }
+
+    private func railTarget(_ id: String) -> RightTarget {
+        !showsLiveTv && id == visibleRows.first ? .top : .rail(id)
+    }
 
     /// The Seerr sections of the Startseite list: the same keys the core and the Start page read.
     @AppStorage(SeerrArrival.hintKey) private var arrivalOn = true
@@ -95,7 +116,8 @@ struct ProfileView: View {
         let ids = model.rowOrder.filter { id in
             // The core lists the Seerr sections only while Seerr is connected; each has its own switch.
             if id == HomeRowOrder.seerrArrival || id == HomeRowOrder.seerrRequests { return true }
-            guard let rail = StartRail(rawValue: id) else { return true }
+            // A row this page has no words for is not listed: it left a move button without a name.
+            guard let rail = StartRail(rawValue: id) else { return HomeRowOrder.library(of: id) != nil && model.rowNamed(id) }
             return rail.fits(disconnected: model.newAccessDisconnected)
         }
         return mover.movingRow == nil ? ids : mover.order.filter(ids.contains)
@@ -124,7 +146,12 @@ struct ProfileView: View {
             if let library = HomeRowOrder.library(of: id) {
                 let entry = model.startLibraries.first { $0.id == library }
                 SwiftlyRow(.choice, name: entry?.name ?? "", value: String(localized: "Entfernen")) {
+                    let next = neighbour(of: id, in: visibleRows, RightTarget.rail, below: .value("Reihe hinzufügen"))
+                    // The row after the first one becomes the top row itself, once this one is gone.
+                    let becomesTop = railTarget(id) == .top && visibleRows.count > 1
+                    if !becomesTop { right = next }
                     model.startLibraries.removeAll { $0.id == library }
+                    if becomesTop { Task { @MainActor in right = .top } }
                 }
                 .disabled(mover.movingRow != nil)
             } else if id == HomeRowOrder.seerrArrival || id == HomeRowOrder.seerrRequests {
@@ -303,12 +330,20 @@ struct ProfileView: View {
                             SettingGroup { accountCard }
                             // The iPad's card under the account: "Swiftly unterstützen".
                             SettingGroup { supportCard }
+                            #if SWIFTLY_SHARE
+                            // Only for someone who bought a plan: tips connect nothing, family sharing neither.
+                            if SupportModel.shared.connectsDevices {
+                                SettingGroup {
+                                    SwiftlyRow(.navigation, symbol: "laptopcomputer", title: Text(verbatim: ShareWords.devices)) { devicesOpen = true }
+                                }
+                            }
+                            #endif
                             // The iPad's "Funktionen": the switches that turn an area on (`ProfileGroups.features`).
                             if model.liveTvOffered || requestsOffered {
                                 SettingGroup(title: "Funktionen") {
                                     if model.liveTvOffered { liveSwitchRow() }
                                     if requestsOffered {
-                                        SwiftlyRow(.toggle, symbol: SettingsRowsFeed.symbol("seerr"),
+                                        SwiftlyRow(.toggle, symbol: SettingsRowsFeed.requestsSymbol,
                                                    title: Text("Anfragen (Bereich)"), isOn: $requestsArea)
                                     }
                                 }
@@ -372,7 +407,7 @@ struct ProfileView: View {
                         guard let new else { return }
                         // Same curve and duration as the expansion, otherwise two motions run against
                         // each other.
-                        withAnimation(Theme.motion(.easeInOut(duration: TVSpec.valueExpandDuration))) {
+                        withAnimation(Theme.motion(SwiftlyMotion.standard)) {
                             reader.scrollTo(new, anchor: .top)
                         }
                     }
@@ -384,7 +419,7 @@ struct ProfileView: View {
                 .defaultFocus($right, .top, priority: .userInitiated)
                 .onExitCommand { leaveColumn() }
             }
-            .animation(Theme.motion(.easeInOut(duration: TVSpec.valueDimDuration)), value: inside)
+            .animation(Theme.motion(SwiftlyMotion.select), value: inside)
         }
         .padding(.horizontal, Theme.edgePage)
         .padding(.vertical, Theme.edgeTop)
@@ -404,7 +439,7 @@ struct ProfileView: View {
         // an imposition. The code exists anyway, and `sessionAdopt` adds the
         // session to the existing account instead of replacing it.
         .fullScreenCover(isPresented: $editingChannels) {
-            if let liveTv { TVLiveEditPage(live: liveTv) { editingChannels = false } }
+            if let liveTv { TVLiveEditPage(live: liveTv, model: model) { editingChannels = false } }
         }
         .fullScreenCover(isPresented: $accountRecord) {
             QuickConnectView(model: model) { accountRecord = false }
@@ -433,6 +468,11 @@ struct ProfileView: View {
         .fullScreenCover(isPresented: $licensesOpen) {
             TVLicensesView { licensesOpen = false }
         }
+        #if SWIFTLY_SHARE
+        .fullScreenCover(isPresented: $devicesOpen) {
+            TVConnectedDevicesView { devicesOpen = false }
+        }
+        #endif
     }
 
     /// Go in on the right, focus on the top row.
@@ -464,7 +504,8 @@ struct ProfileView: View {
     /// supporter "Dein Look" with the look's name. It opens the TV's support page.
     private var supportCard: some View {
         let supporter = SupportModel.shared.isSupporter
-        return SwiftlyRow(.navigation, symbol: "heart.fill", title: Text(supporter ? "Dein Look" : "Swiftly unterstützen"),
+        return SwiftlyRow(.navigation, mark: TVSupportMark(), markWidth: TVSupportMark.width,
+                          title: Text(supporter ? "Dein Look" : "Swiftly unterstützen"),
                           under: Text(verbatim: supporter ? LookStore.shared.palette.look.name : String(localized: "Looks als Dankeschön"))) {
             GiftFlow.shared.openLooks()
         }
@@ -473,7 +514,7 @@ struct ProfileView: View {
     /// The iPad's row "Bilder: … · Leeren" (`ProfileGroups`): a press empties the stored posters and backgrounds.
     private var picturesRow: some View {
         SwiftlyRow(.action, symbol: "trash", title: Text("Bilder"),
-                   value: pictureBytes.map { "\(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)) · \(String(localized: "Leeren"))" },
+                   value: pictureBytes.map { "\(DownloadRules.size($0)) · \(String(localized: "Leeren"))" },
                    action: {
                        Task {
                            await ImageStore.clear()
@@ -497,15 +538,13 @@ struct ProfileView: View {
         .focused($left, equals: .account)
     }
 
-    /// The value the iPad's list shows beside an area: "7 Reihen", the playback summary, the server's name.
+    /// The value the iPad's list shows beside an area: "6 Reihen", the playback summary, the server's name.
     private func areaValue(_ b: SectionSelection) -> String? {
         switch b {
         case .home:
-            let shown = model.rowOrder.filter { id in
-                guard let rail = StartRail(rawValue: id) else { return true }
-                return rail.fits(disconnected: model.newAccessDisconnected) && !model.startOut.contains(rail)
-            }
-            return String(localized: "\(shown.count) Reihen")
+            // The core counts from the store; these make the row draw again when a row is switched on or off beside it.
+            _ = (model.rowOrder, model.startOut, model.startGenres, arrivalOn, requestsOn)
+            return feed.profileLinkValue("startseite", model)
         case .playback: return feed.profileLinkValue("wiedergabe", model)
         case .server: return model.serverName
         default: return nil
@@ -518,15 +557,15 @@ struct ProfileView: View {
                    mark: ProfileCharacter(name: account.userName, image: model.userImageURL(for: account),
                                           size: TVSpec.accountStripCircle),
                    title: Text(verbatim: account.userName),
-                   under: Text(verbatim: current ? serverRow : (account.serverURL.host() ?? "")),
+                   under: Text(verbatim: onActiveServer(account) ? serverRow : (account.serverURL.host() ?? "")),
                    // The active account carries the tick, as on the Mac's "Konto" page.
                    trailingIcon: current ? Image(icon: "checkmark") : nil) {
             if !current { model.switchAccount(toward: account.accountKey) }
         }
     }
 
-    /// Another account on the connected server, by its kind: Jellyfin through Quick Connect, Emby and Plex on their
-    /// own sign-in pages.
+    /// Another account on the connected server, by its kind: Jellyfin through Quick Connect, Emby and Plex in the
+    /// shared sign-in (`TVAddServerFlow`).
     private func addAccount() {
         switch model.session?.kind {
         case .plex?, .emby?:
@@ -534,6 +573,12 @@ struct ProfileView: View {
         default:
             accountRecord = true
         }
+    }
+
+    /// Name and version are known of the connected server only, for every account on it (as on the iPhone and the Mac, F-362).
+    private func onActiveServer(_ account: Session) -> Bool {
+        account.accountKey == model.session?.accountKey
+            || model.sessionServer.map { model.accounts(on: $0).contains { $0.accountKey == account.accountKey } } ?? false
     }
 
     private var serverRow: String {
@@ -572,9 +617,9 @@ struct ProfileView: View {
             SettingGroup(title: corePage(.home)) {
                 ForEach(visibleRows, id: \.self) { id in
                     // Without the Live TV group the first home row is where a press on the area lands.
-                    homeRow(id).focused($right, equals: !showsLiveTv && id == visibleRows.first ? .top : nil)
+                    homeRow(id).focused($right, equals: railTarget(id))
                 }
-                valueRow("Bibliothek hinzufügen",
+                valueRow("Reihe hinzufügen",
                           value: freeLibraries.isEmpty ? String(localized: "Keins offen") : "",
                           entries: freeLibraries,
                           label: \.name,
@@ -593,10 +638,12 @@ struct ProfileView: View {
             SettingGroup(title: "Genres") {
                 ForEach(model.startGenres, id: \.self) { name in
                     SwiftlyRow(.choice, name: name, value: String(localized: "Entfernen")) {
+                        right = neighbour(of: name, in: model.startGenres, RightTarget.genre, below: .value("Genre hinzufügen"))
                         withAnimation(Theme.reveal) {
                             model.startGenres.removeAll { $0 == name }
                         }
                     }
+                    .focused($right, equals: .genre(name))
                 }
                 valueRow("Genre hinzufügen",
                           value: genresDisturbed && allGenres.isEmpty
@@ -715,7 +762,11 @@ struct ProfileView: View {
                     }
                 }
             }
-            UnreadableAccountsTVEntries { serverRoute = UnreadableAccounts.route(for: $0) }
+            // Asked here, not only in the entries: an empty entry block would still take its gap between the groups.
+            .task { UnreadableAccounts.shared.refresh() }
+            if !UnreadableAccounts.shared.rows.isEmpty {
+                UnreadableAccountsTVEntries { serverRoute = UnreadableAccounts.route(for: $0) }
+            }
             SettingGroup(title: "Hinzufügen") {
                 SwiftlyRow(.navigation, symbol: "plus", title: "Konto hinzufügen") { addAccount() }
                 SwiftlyRow(.navigation, symbol: "externaldrive.connected.to.line.below", title: "Server hinzufügen") { serverRoute = ServerRoute() }
@@ -826,7 +877,7 @@ struct ProfileView: View {
                 try? feed.core.setSwitch(row.key, !on); treeTick += 1
             })() }))
             .disabled(!row.enabled)
-            .focused($right, equals: top ? .top : .proceed)
+            .focused($right, equals: top ? .top : .row(row.key))
         case .choice(let current, let shown, let options):
             valueRow(named: row.title, icon: icon, value: shown,
                      entries: options.map { CoreOption(value: $0.value, label: $0.label, selected: $0.value == current) },
@@ -882,7 +933,7 @@ struct ProfileView: View {
     /// **One transaction for the whole list, not one per row**: a `withAnimation` on the change itself puts every row
     /// in one movement; per-row animations made the rows below jump or lag behind each other.
     private func toggleChoice(_ key: String) {
-        withAnimation(Theme.motion(.easeInOut(duration: TVSpec.valueExpandDuration))) {
+        withAnimation(Theme.motion(SwiftlyMotion.standard)) {
             opened = opened == key ? nil : key
         }
     }
@@ -896,6 +947,7 @@ struct ProfileView: View {
                                             select: @escaping (E) -> Void,
                                             top: Bool = false) -> some View {
         let key = named ?? String(describing: title)
+        let place: RightTarget = top ? .top : .row(key)
         return VStack(alignment: .leading, spacing: 0) {
             Group {
                 if let named {
@@ -904,7 +956,7 @@ struct ProfileView: View {
                     SwiftlyRow(.choice, symbol: icon, title: title, value: value, expanded: opened == key) { toggleChoice(key) }
                 }
             }
-            .focused($right, equals: top ? .top : .proceed)
+            .focused($right, equals: place)
 
             if opened == key {
                 // **The same row shape, just indented.** A choice in a settings list looks like
@@ -915,6 +967,8 @@ struct ProfileView: View {
                         // gap in the catalog.
                         SwiftlyRow(.listEntry, title: Text("\(label(entryRecord))"), selected: an(entryRecord)) {
                             select(entryRecord)
+                            // Back to the row that opened the list, before the option under the focus is gone.
+                            right = place
                             opened = nil
                         }
                     }
@@ -965,7 +1019,6 @@ struct SectionStyle: ButtonStyle {  // lint-components: allow tv focus style, pa
                 .frame(height: Theme.rowsHeight)
                 .background(reason, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
                 .settingsLift(focus)
-                .scaleEffect(focus ? Theme.focusMagnifierWide : 1)
                 .animation(Theme.focusAnimation, value: focus)
         }
 
@@ -1212,19 +1265,20 @@ private struct SettingsHeading: View {
 
 /// u7-1b (UNBUILT): the notice and one focusable `ActionRow` per account the core could not read.
 struct UnreadableAccountsTVEntries: View {
-    let signIn: (JellyfinKit.ServerKind) -> Void
+    let signIn: (UnreadableAccounts.Row) -> Void
     @State private var state = UnreadableAccounts.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
-            if !state.kinds.isEmpty {
+            if !state.rows.isEmpty {
                 if let notice = state.notice {
                     Text(verbatim: notice)
                         .font(Theme.small)
                         .foregroundStyle(Theme.fontQuiet)
                 }
-                ForEach(state.kinds, id: \.self) { kind in
-                    SwiftlyRow(.choice, symbol: "person.crop.circle.badge.exclamationmark", name: UnreadableAccounts.name(kind), value: state.label) { signIn(kind) }
+                ForEach(state.rows) { row in
+                    SwiftlyRow(.choice, mark: Image(UnreadableAccounts.brand(row.kind)).resizable().scaledToFit(),
+                               title: Text(verbatim: UnreadableAccounts.name(row.kind)), value: row.under) { signIn(row) }
                     SeparatorLine()
                 }
             }

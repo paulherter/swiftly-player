@@ -40,8 +40,10 @@ pub fn language(raw: Option<&str>, text: &dyn LabelText) -> Option<String> {
 pub fn bitrate(bit_per_second: Option<f64>) -> Option<String> {
     let b = bit_per_second.filter(|b| *b > 0.0)?;
     Some(if b >= 1_000_000.0 {
+        // l10n:keep (unit of the measuring model; the app shows `swiftly_vm::rate_text`)
         format!("{:.1} Mbit/s", b / 1_000_000.0)
     } else {
+        // l10n:keep (unit of the measuring model; the app shows `swiftly_vm::rate_text`)
         format!("{:.0} kbit/s", b / 1_000.0)
     })
 }
@@ -443,6 +445,7 @@ impl MeasuredBadge {
     fn buffer_row(values: &PlayValues, measure: bool, l: &dyn Localizer) -> BadgeLine {
         let mut parts: Vec<String> = Vec::new();
         if let Some(seconds) = values.reserve_seconds {
+            // l10n:keep (unit of the measuring model, drawn by no app)
             parts.push(format!("{} s", Self::comma(seconds, l.decimal_mark())));
         }
         if measure {

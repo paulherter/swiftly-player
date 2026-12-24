@@ -29,11 +29,16 @@ use crate::support_card::Shared;
 pub enum LookTap {
     /// "Verwenden", the X or Esc: the panel closes.
     Close,
-    /// "Unterstützer werden" / "Freischalten": the supporter page opens.
+    /// "Unterstützer-Schlüssel" / "Freischalten": the key page opens.
     Support,
     /// Something inside the panel changed (the page under it recolours).
     Changed,
 }
+
+/// `SwiftlyPartsTheme.segmentInset`: the track's padding around the cells (phone and pad).
+const SEGMENT_INSET: f32 = 3.0;
+/// A cell of `SwiftlySegmented` on touch and Catalyst: `max(requested, minTarget 44 - 2 x inset)`.
+const SEGMENT_CELL_H: f32 = 38.0;
 
 /// The glow strengths in the order of the control.
 const GLOWS: [(LookGlow, &str); 3] = [
@@ -63,6 +68,7 @@ pub struct LooksPanel {
     settings: Arc<JsonFileStore>,
     ui: Ui<Parts>,
     open: bool,
+    preview_expanded: bool,
 }
 
 fn rgb(c: LookColor, a: f32) -> Color {
@@ -104,6 +110,21 @@ pub(crate) fn season_end(season: &LookSeason, now: f64, calendar: Calendar) -> S
     let month = season.to.month.clamp(1, 12);
     let t = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
     swiftly_vm::short_date(&t, &format!("2026-{month:02}-{:02}", season.to.day))
+}
+
+/// "Gilt bis 15. Jan.": the short date brings its own full stop in some languages and the sentence ends with one, so the
+/// date gives its own away.
+pub(crate) fn season_note(t: &swiftly_l10n::Translator, last_day: &str) -> String {
+    let day = last_day.strip_suffix('.').unwrap_or(last_day);
+    t.t_args("Gilt bis %@.", &[swiftly_l10n::Arg::Str(day.to_owned())])
+}
+
+/// The name of the switch for a season look's moving extras (`LookEffects.switchTitle`).
+pub(crate) fn effects_title(look: &Look) -> &'static str {
+    match look.id {
+        "winter" => swiftly_l10n::tr("Schneefall"),
+        _ => swiftly_l10n::tr("Fledermäuse und Spinnennetz"),
+    }
 }
 
 /// The clock of the season windows. `SWIFTLY_LOOK_DATE` (unix seconds) stands in for it in the proof runs, like the
@@ -151,22 +172,6 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons) -> Node
             title,
         ))
     };
-    let card = |inner: Node, w: f32, key: &str| {
-        inner
-            .frame(Some(w), None, Alignment::TOP_LEADING)
-            .background(
-                Node::rect(color(color::SURFACE_RAISED), 20.0).paint(Paint::Stroke {
-                    color: color(color::SURFACE_FOCUS),
-                    width: 1.0,
-                    radius: 20.0,
-                }),
-                Alignment::CENTER,
-            )
-            .key(key)
-            .appear_from(0.97, 0.0)
-            .exit_to(0.97, 0.0)
-    };
-
     // The preview bar: icon, name, "Vorschau", chevrons and "Freischalten".
     if p.previewing {
         let chevron = |name: &str, key: &str, label: &str| {
@@ -174,10 +179,6 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons) -> Node
                 icons
                     .node(name, 14.0, true, color(color::TEXT_SECONDARY))
                     .frame(Some(32.0), Some(44.0), Alignment::CENTER)
-                    .hover_surface(
-                        Color::new(1.0, 1.0, 1.0, swiftly_ui::feel::HOVER_SURFACE_ALPHA),
-                        8.0,
-                    )
                     .a11y(swiftly_ui::a11y::A11yNode::new(
                         "",
                         swiftly_ui::a11y::Role::Button,
@@ -185,27 +186,55 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons) -> Node
                     )),
                 key,
             )
+            .hover_grow()
         };
         let row = Node::hstack(
             Align::Center,
             Some(8.0),
             vec![
                 chevron("caret-left", "look-prev", swiftly_l10n::tr("Voriger Look")),
-                tile(&look, 40.0),
-                Node::vstack(
-                    Align::Start,
-                    Some(0.0),
-                    vec![
-                        t(look.name_key, 15.0, 600, color::TEXT_PRIMARY),
-                        t(
-                            swiftly_l10n::tr("Vorschau"),
-                            12.0,
-                            400,
-                            color::TEXT_TERTIARY,
-                        ),
-                    ],
-                )
-                .frame(Some(150.0), None, Alignment::LEADING),
+                tappable(
+                    Node::hstack(
+                        Align::Center,
+                        Some(8.0),
+                        vec![
+                            picture_tile(icons, &look, 40.0),
+                            Node::vstack(
+                                Align::Start,
+                                Some(0.0),
+                                vec![
+                                    t(
+                                        swiftly_l10n::tr(look.name_key),
+                                        15.0,
+                                        600,
+                                        color::TEXT_PRIMARY,
+                                    ),
+                                    t(
+                                        swiftly_l10n::tr("Vorschau"),
+                                        12.0,
+                                        400,
+                                        color::TEXT_TERTIARY,
+                                    ),
+                                ],
+                            )
+                            .frame(
+                                Some(150.0),
+                                None,
+                                Alignment::LEADING,
+                            ),
+                        ],
+                    )
+                    .hover_surface(
+                        Color::new(1.0, 1.0, 1.0, swiftly_ui::feel::HOVER_SURFACE_ALPHA),
+                        8.0,
+                    )
+                    .a11y(swiftly_ui::a11y::A11yNode::new(
+                        "",
+                        swiftly_ui::a11y::Role::Button,
+                        swiftly_l10n::tr("Wähl deinen Look"),
+                    )),
+                    "look-reopen",
+                ),
                 chevron(
                     "caret-right",
                     "look-next",
@@ -234,97 +263,113 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons) -> Node
         return fill_frame(bar.padding(ins(0.0, 0.0, 28.0, 0.0)), Alignment::BOTTOM);
     }
 
-    let heading = Node::hstack(
-        Align::Center,
-        Some(8.0),
-        vec![
-            wide(
-                t(
-                    swiftly_l10n::tr("Wähl deinen Look"),
-                    22.0,
-                    700,
-                    color::TEXT_PRIMARY,
-                ),
-                Alignment::LEADING,
-            ),
-            tappable(
-                icons
-                    .node("x", 12.0, true, color(color::TEXT_SECONDARY))
-                    .frame(Some(28.0), Some(28.0), Alignment::CENTER)
-                    .hover_surface(
-                        Color::new(1.0, 1.0, 1.0, swiftly_ui::feel::HOVER_SURFACE_ALPHA),
-                        8.0,
-                    )
-                    .a11y(swiftly_ui::a11y::A11yNode::new(
-                        "",
-                        swiftly_ui::a11y::Role::Button,
-                        swiftly_l10n::tr("Schlie\u{00DF}en"),
-                    )),
-                "look-close",
-            ),
-        ],
-    );
+    // The panel is the Catalyst `LooksPanel` in the Mac's menu box (`MenuAtPointer`, centred): 600 wide, `surfaceControl`, corner
+    // 26, a white 8 % edge, 20 either side. Heading 22 bold, the strip of looks (tile 60 in a column of 68, 6 apart, scrolls
+    // sideways), the group of settings on the raised surface (rows 52, corner 14), then the play button 52 high.
+    let zoom = if env.idiom == swiftly_ui::Idiom::Desktop {
+        1.0 / crate::desk::BASE_FACTOR
+    } else {
+        1.0
+    };
+    let z = |v: f32| v * zoom;
+    let inset = z(20.0);
+    let none = Color::new(0.0, 0.0, 0.0, 0.0);
+    let heading = wide(
+        txt(
+            cx,
+            swiftly_l10n::tr("Wähl deinen Look"),
+            swiftly_design::TextStyle {
+                size: z(22.0),
+                weight: 700,
+                // `LooksPanel`: `.giftFont(22, .bold).tracking(-0.44)` (reference is now Catalyst build 61: the title is 181.5 wide).
+                tracking: z(-0.44),
+                uppercase: false,
+            },
+            color::TEXT_PRIMARY,
+            Some(1),
+        ),
+        Alignment::LEADING,
+    )
+    .padding(ins(z(24.0), 0.0, 0.0, z(50.0)));
     let note = if p.wearable {
-        t("", 13.0, 400, color::TEXT_TERTIARY)
+        Node::fixed(0.0, 0.0)
     } else {
         Node::hstack(
             Align::Center,
-            Some(6.0),
+            Some(z(6.0)),
             vec![
-                icons.node("lock", 12.0, true, color(color::TEXT_TERTIARY)),
+                icons.node("lock", z(12.0), true, color(color::TEXT_TERTIARY)),
                 t(
                     swiftly_l10n::tr("Nur für Unterstützer"),
-                    13.0,
+                    z(13.0),
                     400,
                     color::TEXT_TERTIARY,
                 ),
             ],
         )
     }
-    .frame(None, Some(17.0), Alignment::LEADING);
+    .frame(None, Some(z(17.0)), Alignment::LEADING)
+    .padding(ins(z(4.0), 0.0, 0.0, 0.0));
 
-    // One column per look: its tile, a ring when chosen, a lock when not allowed, its name.
+    // One column per look: its tile (60), a ring when chosen (2 pt, 4 outside), a lock when not allowed, its name.
     let row: Vec<Node> = p
         .looks
         .iter()
         .map(|(item, locked)| {
             let chosen = *item == look;
-            let ring = Node::rect(Color::new(0.0, 0.0, 0.0, 0.0), 14.0).paint(Paint::Stroke {
-                color: color(color::TEXT_PRIMARY),
-                width: 2.0,
-                radius: 14.0,
-            });
-            let mut face = tile(item, 48.0);
+            // A tile that is not allowed is mixed with the panel in P3 (`mix_in_p3`) instead of a 0.45 layer; a chosen one
+            // (the ring lies under it) keeps the layer.
+            let pre_mixed = *locked && !chosen;
+            let mut face = picture_tile_with(icons, item, z(60.0), pre_mixed);
             if chosen {
-                face =
-                    face.background(ring.padding(ins(-4.0, -4.0, -4.0, -4.0)), Alignment::CENTER);
+                face = face.background(
+                    Node::rect(none, z(17.5))
+                        .paint(Paint::Stroke {
+                            color: color(color::TEXT_PRIMARY),
+                            width: z(2.0),
+                            radius: z(17.5),
+                        })
+                        .padding(ins(z(-4.0), z(-4.0), z(-4.0), z(-4.0))),
+                    Alignment::CENTER,
+                );
             }
-            face = face.padding(ins(5.0, 5.0, 5.0, 5.0));
-            if *locked {
+            if *locked && !pre_mixed {
                 face = face.opacity(0.45, swiftly_ui::feel::leap());
             }
-            let mut kids = vec![face];
             if *locked {
-                kids[0] = kids[0].clone().background(
+                face = face.overlay(
                     icons
-                        .node("lock", 10.0, true, color(color::TEXT_PRIMARY))
-                        .frame(Some(20.0), Some(20.0), Alignment::BOTTOM_TRAILING),
+                        .node("lock.fill", z(10.0), true, color(color::TEXT_PRIMARY))
+                        .frame(Some(z(20.0)), Some(z(20.0)), Alignment::CENTER)
+                        .background(
+                            Node::rect(color(color::SURFACE_RAISED), z(10.0)),
+                            Alignment::CENTER,
+                        )
+                        .padding(ins(0.0, 0.0, z(-4.0), z(-4.0))),
                     Alignment::BOTTOM_TRAILING,
                 );
             }
-            kids.push(t(
-                item.name_key,
-                12.0,
-                if chosen { 600 } else { 400 },
+            // The name under a tile: 12 pt Onest in CoreText's 16 high line box (`forms::onest_line`).
+            let name = crate::forms::text_ct(
+                cx,
+                swiftly_l10n::tr(item.name_key),
+                weight(lk.body, z(12.0), if chosen { 600 } else { 400 }),
                 if chosen {
                     color::TEXT_PRIMARY
                 } else {
                     color::TEXT_SECONDARY
                 },
-            ));
+                Some(1),
+                swiftly_text::Align::Start,
+            );
+            let name = if *locked {
+                name.opacity(0.6, swiftly_ui::feel::leap())
+            } else {
+                name
+            };
             tappable(
-                Node::vstack(Align::Center, Some(6.0), kids).frame(
-                    Some(58.0),
+                Node::vstack(Align::Center, Some(z(8.0)), vec![face, name]).frame(
+                    Some(z(68.0)),
                     None,
                     Alignment::TOP,
                 ),
@@ -333,67 +378,96 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons) -> Node
             .a11y(swiftly_ui::a11y::A11yNode::new(
                 "",
                 swiftly_ui::a11y::Role::Button,
-                item.name_key,
+                swiftly_l10n::tr(item.name_key),
             ))
         })
         .collect();
-    let strip = Node::hstack(Align::Start, Some(6.0), row).padding(ins(10.0, 0.0, 4.0, 0.0));
+    // 6 above for the ring and the lock, 2 below; the first look starts on the page margin and the strip runs to the card's edges.
+    let strip = Node::scroll(
+        swiftly_layout::Axis::Horizontal,
+        None,
+        Node::hstack(Align::Start, Some(z(6.0)), row).padding(ins(z(6.0), inset, z(2.0), inset)),
+    )
+    .key("look-strip")
+    // 6 + tile 60 + 8 + name line 16 + 2 (the strip keeps no height of its own: the row decides).
+    .frame(Some(z(600.0)), Some(z(92.0)), Alignment::TOP_LEADING)
+    .padding(ins(z(12.0), -inset, 0.0, -inset));
 
-    // The settings under the row: the same rows, greyed while the look is only tried on.
+    // The settings under the row: the same rows, greyed while the look is only tried on. `SwiftlyLookRow`: 52 high, 16 in.
     let line = |title: &str, trail: Node, enabled: bool| {
-        Node::hstack(
+        let row = Node::hstack(
             Align::Center,
-            Some(12.0),
+            Some(z(12.0)),
             vec![
-                wide(t(title, 15.0, 600, color::TEXT_PRIMARY), Alignment::LEADING),
-                trail,
+                wide(
+                    t(title, z(15.0), 600, color::TEXT_PRIMARY),
+                    Alignment::LEADING,
+                ),
+                trail.layout_priority(2.0),
             ],
         )
-        .padding(ins(0.0, 16.0, 0.0, 16.0))
-        .frame(None, Some(52.0), Alignment::LEADING)
-        .opacity(if enabled { 1.0 } else { 0.45 }, swiftly_ui::feel::leap())
+        .padding(ins(0.0, z(16.0), 0.0, z(16.0)))
+        .frame(None, Some(z(52.0)), Alignment::LEADING)
+        .opacity(if enabled { 1.0 } else { 0.45 }, swiftly_ui::feel::leap());
+        wide(row, Alignment::LEADING)
     };
     let divider = || {
         Node::rect(color(color::BORDER_HAIRLINE), 0.0)
-            .frame(None, Some(1.0), Alignment::CENTER)
-            .padding(ins(0.0, 16.0, 0.0, 0.0))
+            .frame(None, Some(z(1.0)), Alignment::CENTER)
+            .padding(ins(0.0, z(16.0), 0.0, 0.0))
     };
     let mut rows: Vec<Node> = Vec::new();
-    if let Some(end) = &p.season_end {
-        let _ = end;
+    if p.season_end.is_some() {
         rows.push(line(
-            swiftly_l10n::tr("Fledermäuse und Spinnennetz"),
-            tappable(crate::forms::toggle_switch(p.effects), "look-effects"),
+            effects_title(&look),
+            tappable(
+                crate::forms::toggle_switch_mac(p.effects, true),
+                "look-effects",
+            ),
             true,
         ));
         rows.push(divider());
     }
-    let glow_pills: Vec<Node> = GLOWS
+    // `AppParts.segments` on the pad's segmented control: the track 36 high (glass chip, a white edge), cells as wide as their
+    // label plus 10 either side (the share of 56 is too narrow for "Dynamisch"), the chosen cell on the raised surface.
+    let glow_cells: Vec<Node> = GLOWS
         .iter()
         .enumerate()
         .map(|(i, (g, name))| {
             let name = swiftly_l10n::tr(name);
             let on = palette.glow == *g;
+            // `Segmented` labels carry the label tracking (0.14) and 10.5 of room either side (Catalyst build 61: the control was
+            // 5 pt narrower with 0 and 10).
+            let mut label = weight(lk.body, z(13.0), 600);
+            label.tracking = 0.14;
             tappable(
-                t(
+                txt(
+                    cx,
                     name,
-                    13.0,
-                    if on { 600 } else { 400 },
-                    if on {
-                        color::SURFACE_BASE
-                    } else {
-                        color::TEXT_SECONDARY
+                    label,
+                    // `text.on-glass`: every word on the glass track is pure white, the thumb alone shows the choice.
+                    swiftly_design::Colour {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 1.0,
+                        rgba8: 0xFFFF_FFFF,
                     },
+                    Some(1),
                 )
-                .frame(Some(56.0), Some(28.0), Alignment::CENTER)
+                // The cell is as wide as its word (a squeezed one read "Dynamis\u{2026}", the control 8 pt short).
+                .fixed_size(true, false)
+                .padding(ins(0.0, z(10.0), 0.0, z(10.0)))
+                // `SwiftlySegmented`: a cell is `tapHeight` = 44 minus twice the inset (`segmentInset` 3) = 38 high.
+                .frame(None, Some(z(SEGMENT_CELL_H)), Alignment::CENTER)
                 .background(
                     Node::rect(
                         if on {
-                            color(color::TEXT_PRIMARY)
+                            color(color::SURFACE_RAISED)
                         } else {
-                            Color::new(0.0, 0.0, 0.0, 0.0)
+                            none
                         },
-                        14.0,
+                        z(9.0),
                     ),
                     Alignment::CENTER,
                 ),
@@ -408,73 +482,76 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons) -> Node
         .collect();
     rows.push(line(
         swiftly_l10n::tr("Startseiten-Schein"),
-        Node::hstack(Align::Center, Some(2.0), glow_pills)
-            .padding(ins(2.0, 2.0, 2.0, 2.0))
+        Node::hstack(Align::Center, Some(0.0), glow_cells)
+            .padding(ins(
+                z(SEGMENT_INSET),
+                z(SEGMENT_INSET),
+                z(SEGMENT_INSET),
+                z(SEGMENT_INSET),
+            ))
             .background(
-                Node::rect(color(color::SURFACE_CONTROL), 16.0),
+                Node::rect(
+                    Color::new(33.0 / 255.0, 33.0 / 255.0, 34.0 / 255.0, 1.0),
+                    z(10.0),
+                ),
+                Alignment::CENTER,
+            )
+            // The glass chip's rim (white 14 % along the top edge to 5 % along the bottom edge: 64 to 44 on the picture).
+            .overlay(
+                crate::desk::glass_rim_radius(z(SEGMENT_CELL_H + 2.0 * SEGMENT_INSET), z(10.0)),
                 Alignment::CENTER,
             ),
         p.wearable,
     ));
     rows.push(divider());
-    let has_icon = look.icon_name.is_some();
-    rows.push(line(
-        swiftly_l10n::tr("App-Icon zum Look"),
-        tappable(
-            crate::forms::toggle_switch(has_icon && p.selection.uses_look_icon != Some(false)),
-            "look-icon",
-        ),
-        p.wearable && has_icon,
-    ));
-    rows.push(divider());
+    // No "App-Icon zum Look" row: the Mac has no switchable app icon (`!isMacCatalystApp`), so the row stays away there
+    // (reference is now Catalyst build 61: `catalyst-set-looks.png`). The key "look-icon" still works for a host that offers it.
     let accent_trail = if p.supporter {
         Node::hstack(
             Align::Center,
-            Some(8.0),
+            Some(z(8.0)),
             LookAccent::ALL
                 .iter()
                 .map(|a| {
                     let on = palette.accent.id == a.id;
                     tappable(
                         Node::spacer()
-                            .frame(Some(20.0), Some(20.0), Alignment::CENTER)
-                            .background(Node::rect(rgb(a.main, 1.0), 10.0), Alignment::CENTER)
-                            .padding(ins(3.0, 3.0, 3.0, 3.0))
+                            .frame(Some(z(20.0)), Some(z(20.0)), Alignment::CENTER)
+                            .background(Node::rect(rgb(a.main, 1.0), z(10.0)), Alignment::CENTER)
+                            .padding(ins(z(3.0), z(3.0), z(3.0), z(3.0)))
                             .background(
-                                Node::rect(Color::new(0.0, 0.0, 0.0, 0.0), 13.0).paint(
-                                    Paint::Stroke {
-                                        color: if on {
-                                            color(color::TEXT_PRIMARY)
-                                        } else {
-                                            Color::new(0.0, 0.0, 0.0, 0.0)
-                                        },
-                                        width: 2.0,
-                                        radius: 13.0,
-                                    },
-                                ),
+                                Node::rect(none, z(13.0)).paint(Paint::Stroke {
+                                    color: if on { color(color::TEXT_PRIMARY) } else { none },
+                                    width: z(2.0),
+                                    radius: z(13.0),
+                                }),
                                 Alignment::CENTER,
                             ),
                         &format!("look-accent:{}", a.id),
                     )
+                    .hover_grow()
                 })
                 .collect(),
         )
     } else {
+        // `SwiftlyLookCard(pill:)`: 32 high capsule on the control surface, label 13 medium, 12 in.
         tappable(
             t(
-                swiftly_l10n::tr("Unterstützer werden"),
-                13.0,
-                600,
+                swiftly_l10n::tr("Unterstützer-Schlüssel"),
+                z(13.0),
+                500,
                 color::TEXT_PRIMARY,
             )
-            .frame(Some(160.0), Some(32.0), Alignment::CENTER)
+            .fixed_size(true, false)
+            .padding(ins(0.0, z(12.0), 0.0, z(12.0)))
+            .frame(None, Some(z(32.0)), Alignment::CENTER)
             .background(
-                Node::rect(color(color::SURFACE_CONTROL), 16.0),
+                Node::rect(color(color::SURFACE_CONTROL), z(16.0)),
                 Alignment::CENTER,
             )
             .hover_surface(
                 Color::new(1.0, 1.0, 1.0, swiftly_ui::feel::HOVER_SURFACE_ALPHA),
-                16.0,
+                z(16.0),
             ),
             "look-support",
         )
@@ -484,40 +561,220 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons) -> Node
         accent_trail,
         p.wearable || !p.supporter,
     ));
-    let settings = Node::vstack(Align::Start, Some(0.0), rows).background(
-        Node::rect(color(color::SURFACE_CONTROL), 14.0),
-        Alignment::CENTER,
+    let settings = wide(
+        Node::vstack(Align::Start, Some(0.0), rows).background(
+            Node::rect(color(color::SURFACE_RAISED), z(14.0)),
+            Alignment::CENTER,
+        ),
+        Alignment::LEADING,
     );
-    let action = if p.wearable {
-        button(swiftly_l10n::tr("Verwenden"), "look-use", 552.0)
-    } else {
-        button(
-            swiftly_l10n::tr("Unterstützer werden"),
-            "look-support",
-            552.0,
+    // `SwiftlyButtonStyle.play`: white, 52 high, corner 16, the play triangle (17) and the label (17 semibold) 8 apart.
+    let play = |title: &str, key: &str| {
+        tappable(
+            Node::hstack(
+                Align::Center,
+                Some(z(8.0)),
+                vec![
+                    icons.node(
+                        "play.fill",
+                        z(17.0),
+                        false,
+                        color(crate::look_glow::on_accent()),
+                    ),
+                    t(title, z(17.0), 600, crate::look_glow::on_accent()).fixed_size(true, false),
+                ],
+            )
+            .flex_frame(swiftly_layout::FlexFrame {
+                max_w: Some(f32::INFINITY),
+                min_h: Some(z(52.0)),
+                max_h: Some(z(52.0)),
+                align: Some(Alignment::CENTER),
+                ..swiftly_layout::FlexFrame::default()
+            })
+            .background(Node::rect(Color::WHITE, z(16.0)), Alignment::CENTER)
+            .hover_surface(Color::new(0.0, 0.0, 0.0, 0.12), 16.0),
+            key,
         )
+        .a11y(swiftly_ui::a11y::A11yNode::new(
+            "",
+            swiftly_ui::a11y::Role::Button,
+            title,
+        ))
+    };
+    let action = if p.wearable {
+        play(swiftly_l10n::tr("Verwenden"), "look-use")
+    } else {
+        play(swiftly_l10n::tr("Unterstützer-Schlüssel"), "look-support")
     };
     let body = Node::vstack(
         Align::Start,
         Some(0.0),
         vec![
             heading,
-            note.padding(ins(4.0, 0.0, 0.0, 0.0)),
-            strip.padding(ins(8.0, 0.0, 0.0, 0.0)),
+            note,
+            strip,
             settings
                 .opacity(
                     if p.wearable { 1.0 } else { 0.42 },
                     swiftly_ui::feel::leap(),
                 )
-                .padding(ins(14.0, 0.0, 0.0, 0.0)),
-            action.padding(ins(16.0, 0.0, 0.0, 0.0)),
+                .padding(ins(z(14.0), 0.0, 0.0, 0.0)),
+            wide(action, Alignment::LEADING).padding(ins(z(16.0), 0.0, z(16.0), 0.0)),
         ],
     )
-    .padding(ins(20.0, 24.0, 20.0, 24.0));
-    fill_frame(
-        card(body, 600.0, "look-panel").padding(ins(0.0, 0.0, 28.0, 0.0)),
-        Alignment::BOTTOM,
+    .padding(ins(0.0, inset, 0.0, inset));
+    // The X in the corner (`closeCorner`): a compact icon button, 36, 12 + 4 from the top and 8 + 4 from the right.
+    let close = tappable(
+        icons
+            .node("x", z(15.0), true, color(color::TEXT_PRIMARY))
+            .frame(Some(z(36.0)), Some(z(36.0)), Alignment::CENTER)
+            .background(
+                Node::rect(color(color::SURFACE_RAISED), z(18.0)),
+                Alignment::CENTER,
+            )
+            .hover_surface(
+                Color::new(1.0, 1.0, 1.0, swiftly_ui::feel::HOVER_SURFACE_ALPHA),
+                z(18.0),
+            )
+            .a11y(swiftly_ui::a11y::A11yNode::new(
+                "",
+                swiftly_ui::a11y::Role::Button,
+                swiftly_l10n::tr("Schlie\u{00DF}en"),
+            )),
+        "look-close",
     )
+    .padding(ins(z(16.0), 0.0, 0.0, z(12.0)));
+    let card = body
+        .frame(Some(z(600.0)), None, Alignment::TOP_LEADING)
+        .overlay(close, Alignment::TOP_TRAILING)
+        .background(
+            Node::rect(color(color::SURFACE_CONTROL), z(26.0)).paint(Paint::Stroke {
+                color: Color::new(1.0, 1.0, 1.0, 0.08),
+                width: z(1.0),
+                radius: z(26.0),
+            }),
+            Alignment::CENTER,
+        )
+        .key("look-panel")
+        .appear_from(0.97, 0.0)
+        .exit_to(0.97, 0.0);
+    // Centred in the whole window (the sheet's carrier is the window, not the page beside the sidebar), so the card gives
+    // back the sidebar's width on the right.
+    let side = if env.idiom == swiftly_ui::Idiom::Desktop {
+        crate::sidebar_width::width()
+    } else {
+        0.0
+    };
+    fill_frame(card.padding(ins(0.0, 0.0, 0.0, side)), Alignment::CENTER)
+}
+
+/// A look's tile as the picture of the Catalyst catalogue (`LookIcon-*`, corner 0.225 of the side, a white 8 % edge).
+pub(crate) fn picture_tile(icons: &swiftly_ui::icons::Icons, look: &Look, size: f32) -> Node {
+    picture_tile_with(icons, look, size, false)
+}
+
+/// Display P3 and sRGB share the transfer curve; only the primaries differ.
+const SRGB_TO_P3: [[f32; 3]; 3] = [
+    [0.822_462, 0.177_538, 0.0],
+    [0.033_194, 0.966_806, 0.0],
+    [0.017_083, 0.072_397, 0.910_520],
+];
+const P3_TO_SRGB: [[f32; 3]; 3] = [
+    [1.224_94, -0.224_94, 0.0],
+    [-0.042_057, 1.042_057, 0.0],
+    [-0.019_637, -0.078_636, 1.098_273],
+];
+
+fn decode_srgb(v: f32) -> f32 {
+    if v <= 0.040_45 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn encode_srgb(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn mat(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2])
+}
+
+/// `layer` (sRGB, straight alpha) at `alpha` over `ground` (sRGB, opaque) mixed the way the Mac does it: in the display's
+/// Display P3 numbers, not in sRGB ones (reference is now Catalyst build 61: the Smaragd glyph 43,105,83 at 0.45, an sRGB
+/// mix gives 35,105,82). Only the dimmed look tiles use it; every other layer keeps the renderer's sRGB mix.
+fn mix_in_p3(layer: [f32; 3], alpha: f32, ground: [f32; 3]) -> [f32; 3] {
+    let to_p3 = |c: [f32; 3]| mat(&SRGB_TO_P3, c.map(decode_srgb)).map(encode_srgb);
+    let (l, g) = (to_p3(layer), to_p3(ground));
+    let mixed = [0, 1, 2].map(|i| l[i] * alpha + g[i] * (1.0 - alpha));
+    mat(&P3_TO_SRGB, mixed.map(decode_srgb)).map(encode_srgb)
+}
+
+/// The dimmed tile of a look that is not allowed (`SwiftlyLookMetric.rowDimmed` 0.45 over the card's control surface),
+/// opaque, per look in the order of `Look::ALL`.
+fn dimmed_tile_rgba(look: &Look) -> Option<&'static crate::app_icon::Picture> {
+    static TILES: std::sync::OnceLock<Vec<Option<crate::app_icon::Picture>>> =
+        std::sync::OnceLock::new();
+    let tiles = TILES.get_or_init(|| {
+        let g = color(color::SURFACE_CONTROL);
+        let ground = [g.r, g.g, g.b];
+        Look::ALL
+            .iter()
+            .map(|l| {
+                let (rgba, w, h) = crate::app_icon::look_tile_rgba(l.id)?;
+                let mut out = Vec::with_capacity(rgba.len());
+                for p in rgba.as_chunks::<4>().0 {
+                    let a = f32::from(p[3]) / 255.0 * 0.45;
+                    let c = mix_in_p3([0, 1, 2].map(|i| f32::from(p[i]) / 255.0), a, ground);
+                    out.extend(c.map(|v| (v * 255.0).round() as u8));
+                    out.push(255);
+                }
+                Some((out, *w, *h))
+            })
+            .collect()
+    });
+    let at = Look::ALL.iter().position(|l| l.id == look.id).unwrap_or(0);
+    tiles.get(at)?.as_ref()
+}
+
+/// [`picture_tile`]; `dimmed` is the tile of a look the person may not wear yet, already mixed with the panel.
+pub(crate) fn picture_tile_with(
+    icons: &swiftly_ui::icons::Icons,
+    look: &Look,
+    size: f32,
+    dimmed: bool,
+) -> Node {
+    let radius = size * 0.225;
+    let face = match if dimmed {
+        dimmed_tile_rgba(look)
+    } else {
+        crate::app_icon::look_tile_rgba(look.id)
+    } {
+        Some((rgba, w, h)) => icons.picture(
+            &format!("look.tile.{}{}", if dimmed { "dim." } else { "" }, look.id),
+            rgba,
+            *w,
+            *h,
+            size,
+            radius,
+        ),
+        None => tile(look, size),
+    };
+    face.frame(Some(size), Some(size), Alignment::CENTER)
+        .overlay(
+            Node::rect(Color::new(0.0, 0.0, 0.0, 0.0), radius).paint(Paint::Stroke {
+                color: Color::new(1.0, 1.0, 1.0, if dimmed { 0.08 * 0.45 } else { 0.08 }),
+                width: 1.0,
+                radius,
+            }),
+            Alignment::CENTER,
+        )
 }
 
 impl LooksPanel {
@@ -544,6 +801,7 @@ impl LooksPanel {
             store,
             settings,
             open: false,
+            preview_expanded: false,
         };
         panel.sync();
         panel
@@ -596,7 +854,7 @@ impl LooksPanel {
             open: self.open,
             wearable: self.store.state().may_wear(&selection),
             supporter,
-            previewing: self.store.state().is_previewing(),
+            previewing: self.store.state().is_previewing() && !self.preview_expanded,
             looks,
             effects: self.store.effects_on(),
             season_end,
@@ -609,6 +867,7 @@ impl LooksPanel {
     pub fn open(&mut self) {
         self.store = LookStore::load(Shared(Arc::clone(&self.settings)));
         self.open = true;
+        self.preview_expanded = false;
         self.sync();
     }
 
@@ -616,6 +875,7 @@ impl LooksPanel {
     pub fn close(&mut self) {
         let _ = self.store.end_preview();
         self.open = false;
+        self.preview_expanded = false;
         self.sync();
     }
 
@@ -637,7 +897,16 @@ impl LooksPanel {
         }
         let n = looks.len() as i64;
         let next = looks[((i as i64 + step).rem_euclid(n)) as usize];
-        self.apply(self.store.selection().switching(&next));
+        self.pick(&next);
+    }
+
+    fn pick(&mut self, look: &Look) {
+        let mut next = self.store.selection().switching(look);
+        if !self.store.state().may_wear(&next) {
+            next.glow = Some(LookGlow::Soft);
+        }
+        self.preview_expanded = false;
+        self.apply(next);
     }
 
     /// Live: what may be worn is stored, anything else is a preview (`LooksPanel.apply`).
@@ -666,7 +935,7 @@ impl LooksPanel {
             if item.is_gift && !self.store.state().owned().contains(item.id) {
                 let _ = self.store.claim(&item);
             } else {
-                self.apply(selection.switching(&item));
+                self.pick(&item);
             }
             Some(LookTap::Changed)
         } else if let Some(i) = key
@@ -708,6 +977,10 @@ impl LooksPanel {
                     self.step(1);
                     Some(LookTap::Changed)
                 }
+                "look-reopen" => {
+                    self.preview_expanded = true;
+                    Some(LookTap::Changed)
+                }
                 "look-support" => Some(LookTap::Support),
                 "look-use" | "look-close" => {
                     self.close();
@@ -742,6 +1015,7 @@ impl LooksPanel {
             "look-support",
             "look-prev",
             "look-next",
+            "look-reopen",
             "look-effects",
             "look-icon",
         ]
@@ -756,6 +1030,11 @@ impl LooksPanel {
         );
         keys.into_iter()
             .find(|k| self.ui.frame_of(k.as_str()).is_some_and(inside))
+    }
+
+    /// Update hover on the controls of the picker or preview bar.
+    pub fn pointer_move(&mut self, x: f32, y: f32, now: f64) {
+        self.ui.pointer_move(x, y, now);
     }
 
     /// Whether `(x, y)` is on the panel or the bar (it swallows the click).
@@ -787,6 +1066,20 @@ impl LooksPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_day_ends_its_sentence_with_one_full_stop() {
+        for language in ["de", "en", "ru"] {
+            let t = swiftly_l10n::Translator::new(swiftly_l10n::Locale::parse(language));
+            for date in ["2026-01-15", "2026-11-02", "2026-05-31"] {
+                let note = season_note(&t, &swiftly_vm::short_date(&t, date));
+                assert!(note.ends_with('.') && !note.ends_with(".."), "{note}");
+            }
+        }
+        let t = swiftly_l10n::Translator::new(swiftly_l10n::Locale::parse("de"));
+        assert_eq!(season_note(&t, "15. Jan."), "Gilt bis 15. Jan.");
+        assert_eq!(season_note(&t, "31. Mai"), "Gilt bis 31. Mai.");
+    }
     use swiftly_layout::Size as Sz;
     use swiftly_ui::Idiom;
 

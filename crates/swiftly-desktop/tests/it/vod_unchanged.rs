@@ -48,6 +48,9 @@ fn d_the_seek_bar_announces_position_of_duration_and_media_keys_get_the_length()
 #[test]
 fn d_an_ended_title_shows_to_the_media_keys_as_paused_on_its_length() {
     let (mut s, mut now) = screen();
+    // An end far before the length is a stream that broke off (F-283): the title plays to its end first.
+    s.use_external_clock();
+    s.jump_clock(DURATION - 1.0, now);
     s.engine_event(EngineEvent::State(EngineState::Ended), now);
     for _ in 0..10 {
         now += 16.7;

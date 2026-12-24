@@ -248,27 +248,29 @@ pub fn legacy_looks_try_on(state: String, op: String, arg: String) -> String {
     .to_string()
 }
 
+/// When a gift's pop-up may come (`legacy_looks_gift_due`). `owned` and `offered` are the stored JSON lists.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct LegacyGiftContext {
+    pub now_ms: i64,
+    pub home_ready: bool,
+    pub playing: bool,
+    pub asked_this_session: bool,
+    pub seconds_on_home: f64,
+    pub owned: String,
+    pub offered: String,
+}
+
 /// The id of the gift whose pop-up is due, or empty (`Kern.looksGiftDue`).
 #[uniffi::export]
-#[allow(clippy::too_many_arguments)]
-pub fn legacy_looks_gift_due(
-    now_ms: i64,
-    home_ready: bool,
-    playing: bool,
-    asked_this_session: bool,
-    seconds_on_home: f64,
-    owned: String,
-    offered: String,
-    utc_offset: i64,
-) -> String {
+pub fn legacy_looks_gift_due(context: LegacyGiftContext, utc_offset: i64) -> String {
     let context = GiftContext {
-        now: secs(now_ms),
-        home_ready,
-        playing,
-        asked_this_session,
-        seconds_on_home,
-        owned: ids(&owned),
-        offered: ids(&offered),
+        now: secs(context.now_ms),
+        home_ready: context.home_ready,
+        playing: context.playing,
+        asked_this_session: context.asked_this_session,
+        seconds_on_home: context.seconds_on_home,
+        owned: ids(&context.owned),
+        offered: ids(&context.offered),
     };
     LookGift::due(&context, &Look::ALL, Calendar::fixed(utc_offset))
         .map(|l| l.id.to_owned())
@@ -311,27 +313,29 @@ pub fn legacy_looks_any_gift_available(owned: String, now_ms: i64, utc_offset: i
     })
 }
 
+/// What decides about the effects of the look shown (`legacy_looks_effects`).
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct LegacyEffectContext {
+    pub look_id: String,
+    pub now_ms: i64,
+    pub switch_on: bool,
+    pub playing: bool,
+    pub reduce_motion: bool,
+    pub low_power: bool,
+    pub foreground: bool,
+}
+
 /// `{"home","profile","batBlock"}` for the look shown (`Kern.looksEffects`).
 #[uniffi::export]
-#[allow(clippy::too_many_arguments)]
-pub fn legacy_looks_effects(
-    look_id: String,
-    now_ms: i64,
-    switch_on: bool,
-    playing: bool,
-    reduce_motion: bool,
-    low_power: bool,
-    foreground: bool,
-    utc_offset: i64,
-) -> String {
+pub fn legacy_looks_effects(context: LegacyEffectContext, utc_offset: i64) -> String {
     let context = EffectContext {
-        look: Look::with_id(&look_id),
-        now: secs(now_ms),
-        switch_on,
-        playing,
-        reduce_motion,
-        low_power,
-        foreground,
+        look: Look::with_id(&context.look_id),
+        now: secs(context.now_ms),
+        switch_on: context.switch_on,
+        playing: context.playing,
+        reduce_motion: context.reduce_motion,
+        low_power: context.low_power,
+        foreground: context.foreground,
     };
     let calendar = Calendar::fixed(utc_offset);
     let block = match LookEffects::bat_block(EffectPage::Home, &context, calendar) {
@@ -475,13 +479,15 @@ mod tests {
         for off in [0, 3600, -18000] {
             let any = legacy_looks_any_gift_available(String::new(), now, off);
             let due = legacy_looks_gift_due(
-                now,
-                true,
-                false,
-                false,
-                60.0,
-                String::new(),
-                String::new(),
+                LegacyGiftContext {
+                    now_ms: now,
+                    home_ready: true,
+                    playing: false,
+                    asked_this_session: false,
+                    seconds_on_home: 60.0,
+                    owned: String::new(),
+                    offered: String::new(),
+                },
                 off,
             );
             if !due.is_empty() {
@@ -490,39 +496,45 @@ mod tests {
             // Never while playing, before home is ready or when already asked.
             assert_eq!(
                 legacy_looks_gift_due(
-                    now,
-                    true,
-                    true,
-                    false,
-                    60.0,
-                    String::new(),
-                    String::new(),
+                    LegacyGiftContext {
+                        now_ms: now,
+                        home_ready: true,
+                        playing: true,
+                        asked_this_session: false,
+                        seconds_on_home: 60.0,
+                        owned: String::new(),
+                        offered: String::new()
+                    },
                     off
                 ),
                 ""
             );
             assert_eq!(
                 legacy_looks_gift_due(
-                    now,
-                    false,
-                    false,
-                    false,
-                    60.0,
-                    String::new(),
-                    String::new(),
+                    LegacyGiftContext {
+                        now_ms: now,
+                        home_ready: false,
+                        playing: false,
+                        asked_this_session: false,
+                        seconds_on_home: 60.0,
+                        owned: String::new(),
+                        offered: String::new()
+                    },
                     off
                 ),
                 ""
             );
             assert_eq!(
                 legacy_looks_gift_due(
-                    now,
-                    true,
-                    false,
-                    true,
-                    60.0,
-                    String::new(),
-                    String::new(),
+                    LegacyGiftContext {
+                        now_ms: now,
+                        home_ready: true,
+                        playing: false,
+                        asked_this_session: true,
+                        seconds_on_home: 60.0,
+                        owned: String::new(),
+                        offered: String::new()
+                    },
                     off
                 ),
                 ""
@@ -552,13 +564,15 @@ mod tests {
             .to_owned();
         let block = |switch_on, playing, reduce, low, fg| {
             parse(&legacy_looks_effects(
-                look.clone(),
-                now,
-                switch_on,
-                playing,
-                reduce,
-                low,
-                fg,
+                LegacyEffectContext {
+                    look_id: look.clone(),
+                    now_ms: now,
+                    switch_on,
+                    playing,
+                    reduce_motion: reduce,
+                    low_power: low,
+                    foreground: fg,
+                },
                 0,
             ))["batBlock"]
                 .as_str()
@@ -578,13 +592,15 @@ mod tests {
         assert_ne!(block(true, false, false, true, true), "");
         assert_ne!(block(true, false, false, false, false), "");
         let r = parse(&legacy_looks_effects(
-            "nope".into(),
-            now,
-            true,
-            false,
-            false,
-            false,
-            true,
+            LegacyEffectContext {
+                look_id: "nope".into(),
+                now_ms: now,
+                switch_on: true,
+                playing: false,
+                reduce_motion: false,
+                low_power: false,
+                foreground: true,
+            },
             0,
         ));
         assert!(r.get("home").is_some() && r.get("profile").is_some());

@@ -9,7 +9,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
-use swiftly_images::{ImageAddress, ImageKind as Art, ImageMetric, ImageSelection};
+use swiftly_images::{ImageKind as Art, ImageMetric, ImageSelection};
 use swiftly_jellyfin::ItemsQuery;
 use swiftly_library::ListRules;
 use swiftly_library::series_state::SeasonSelectionRule;
@@ -25,9 +25,10 @@ use crate::detail_more::{TrailerCandidate, file_excerpt, trailer_candidates};
 use crate::home::{Client, Source, build_source};
 use crate::host::Host;
 use crate::legacy_library::{LegacyGridTile, grid_tile_sorted, keyed, unique_keys};
-use crate::plex::Plex;
+use crate::load_state::server_silent;
+use crate::plex::{ImageAddresses, Plex};
 use crate::tile::Words;
-use crate::title_text::{TitleText, resume_from};
+use crate::title_text::{TitleText, header_blur_hash, resume_from, still_blur_hash};
 use std::future::Future;
 use swiftly_cache::Scope;
 use swiftly_playback::media_server::MediaServer;
@@ -99,6 +100,9 @@ struct TitleOut {
     year_runtime: String,
     #[serde(rename = "kopfbild", skip_serializing_if = "Option::is_none")]
     header_image: Option<String>,
+    /// The BlurHash of the head picture: its stand-in, and the page's colour, in the first frame.
+    #[serde(rename = "kopfbildUnschaerfe", skip_serializing_if = "Option::is_none")]
+    header_blur: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     logo: Option<String>,
     #[serde(rename = "bewertung", skip_serializing_if = "Option::is_none")]
@@ -210,6 +214,9 @@ struct SeriesOut {
     genres: Option<String>,
     #[serde(rename = "kopfbild", skip_serializing_if = "Option::is_none")]
     header_image: Option<String>,
+    /// The BlurHash of the head picture: its stand-in, and the page's colour, in the first frame.
+    #[serde(rename = "kopfbildUnschaerfe", skip_serializing_if = "Option::is_none")]
+    header_blur: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     logo: Option<String>,
     #[serde(rename = "bewertung", skip_serializing_if = "Option::is_none")]
@@ -275,6 +282,9 @@ struct EpisodeOut {
     subline: Option<String>,
     #[serde(rename = "bild", skip_serializing_if = "Option::is_none")]
     image: Option<String>,
+    /// The BlurHash of the still: its stand-in until it has loaded.
+    #[serde(rename = "bildUnschaerfe", skip_serializing_if = "Option::is_none")]
+    image_blur: Option<String>,
     #[serde(rename = "fortschritt", skip_serializing_if = "Option::is_none")]
     progress: Option<f64>,
     #[serde(rename = "gesehen")]
@@ -321,6 +331,12 @@ struct FieldOut {
     #[serde(rename = "aehnliche")]
     similar: Vec<LegacyGridTile>,
     extras: Vec<ExtraOut>,
+    /// The similar titles could not be fetched (`aehnliche` is then empty for that reason): offer to try again.
+    #[serde(rename = "aehnlicheFehlt", skip_serializing_if = "std::ops::Not::not")]
+    similar_failed: bool,
+    /// They are missing because the server did not answer: ask again without being told, at the retry pace.
+    #[serde(rename = "schweigt", skip_serializing_if = "std::ops::Not::not")]
+    silent: bool,
 }
 
 #[derive(Serialize)]
@@ -356,6 +372,9 @@ struct PersonPageOut {
     tmdb: Option<i64>,
     #[serde(rename = "gestoert")]
     disrupted: bool,
+    /// Why the title list did not arrive ([`crate::legacy_failure_message`]'s word).
+    #[serde(rename = "ausfall", skip_serializing_if = "Option::is_none")]
+    failure: Option<&'static str>,
 }
 
 struct Clock(u64);
@@ -381,8 +400,8 @@ pub struct DetailOf<S> {
     pub(crate) client: Arc<S>,
     /// The account's user id (the owner of the download posts).
     pub(crate) account: String,
-    pub(crate) addresses: ImageAddress,
-    words: Words,
+    pub(crate) addresses: ImageAddresses,
+    pub(crate) words: Words,
     text: TitleText,
     language: String,
     state: Mutex<State>,
@@ -667,7 +686,11 @@ impl<T: HttpTransport + 'static> DetailServer for Plex<T> {
     async fn plan(&self, id: &str, _max_bitrate: i64) -> Result<Option<PlaybackPlan>, ErrorKind> {
         match self.plan_for(id, None, None, None).await {
             Ok(plan) => Ok(Some(plan)),
-            Err(_) => Ok(None),
+            Err(e) => match e.into_kind() {
+                // Nobody answered: that says nothing about the title's versions.
+                silent if server_silent(&silent) => Err(silent),
+                _ => Ok(None),
+            },
         }
     }
 }
@@ -675,7 +698,9 @@ impl<T: HttpTransport + 'static> DetailServer for Plex<T> {
 impl<T: HttpTransport + 'static> DetailOf<Client<T>> {
     pub fn new(transport: &Arc<T>, host: &Host, account: &AccountRef) -> Result<Self, ErrorKind> {
         let source = build_source(transport, host, account)?;
-        let addresses = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;
+        let addresses = source
+            .image_addresses()
+            .ok_or(ErrorKind::NotAuthenticated)?;
         let (Source::Jellyfin(client) | Source::Engine(client, _)) = source else {
             return Err(ErrorKind::Decoding("not a Jellyfin account".into()));
         };
@@ -776,7 +801,9 @@ impl<T: HttpTransport + 'static> DetailOf<Client<T>> {
 impl<T: HttpTransport + 'static> DetailOf<Plex<T>> {
     pub fn new(transport: &Arc<T>, host: &Host, account: &AccountRef) -> Result<Self, ErrorKind> {
         let source = build_source(transport, host, account)?;
-        let addresses = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;
+        let addresses = source
+            .image_addresses()
+            .ok_or(ErrorKind::NotAuthenticated)?;
         let Source::Plex(client) = source else {
             return Err(ErrorKind::Decoding("not a Plex account".into()));
         };
@@ -785,7 +812,7 @@ impl<T: HttpTransport + 'static> DetailOf<Plex<T>> {
 }
 
 impl<S: DetailServer> DetailOf<S> {
-    fn with(client: Arc<S>, addresses: ImageAddress, host: &Host, who: &AccountRef) -> Self {
+    fn with(client: Arc<S>, addresses: ImageAddresses, host: &Host, who: &AccountRef) -> Self {
         Self {
             client,
             account: who.user_id.clone(),
@@ -823,7 +850,7 @@ impl<S: DetailServer> DetailOf<S> {
     }
 
     fn tile(&self, item: &Item) -> LegacyGridTile {
-        grid_tile_sorted(item, &self.addresses, &self.words, Sorting::Name)
+        grid_tile_sorted(item, &self.addresses.now(), &self.words, Sorting::Name)
     }
 
     /// One row per person: Jellyfin lists a person once per role, so the rows of one id are merged and their roles
@@ -857,6 +884,7 @@ impl<S: DetailServer> DetailOf<S> {
     fn person_out(&self, p: &Person) -> PersonOut {
         let image = p.primary_image_tag.as_deref().and_then(|mark| {
             self.addresses
+                .now()
                 .construct(&p.id, Art::Poster, Some(mark), ImageMetric::AtMostHigh(220))
                 .map(|u| u.to_string())
         });
@@ -875,15 +903,17 @@ impl<S: DetailServer> DetailOf<S> {
     /// in the final frame instead (`kachelbild`); the poster fallback applies once the title has answered. The same
     /// rule as the view models' `title_text::header_image_waiting`.
     fn head(&self, item: &Item, episode: Option<&Item>, seed: bool) -> Option<String> {
-        if seed && !crate::title_text::head_known_while_waiting(item, episode, &self.addresses) {
+        if seed
+            && !crate::title_text::head_known_while_waiting(item, episode, &self.addresses.now())
+        {
             return None;
         }
-        ImageSelection::header_with_fallback(item, episode, &self.addresses, 1200)
+        ImageSelection::header_with_fallback(item, episode, &self.addresses.now(), 1200)
             .map(|u| u.to_string())
     }
 
     fn backdrop(&self, item: &Item, episode: Option<&Item>, seed: bool) -> Option<String> {
-        ImageSelection::landscape(item, &self.addresses, 1600)
+        ImageSelection::landscape(item, &self.addresses.now(), 1600)
             .map(|l| l.url.to_string())
             .or_else(|| self.head(item, episode, seed))
     }
@@ -1005,7 +1035,8 @@ impl<S: DetailServer> DetailOf<S> {
             secondary_line: self.text.secondary_line(i),
             year_runtime,
             header_image: self.head(i, None, seed),
-            logo: ImageSelection::logo(i, &self.addresses, 240).map(|u| u.to_string()),
+            header_blur: header_blur_hash(i),
+            logo: ImageSelection::logo(i, &self.addresses.now(), 240).map(|u| u.to_string()),
             rating: i.community_rating,
             sharing: i.official_rating.clone(),
             share_link: share_link(i),
@@ -1133,7 +1164,8 @@ impl<S: DetailServer> DetailOf<S> {
             },
             genres,
             header_image: self.head(series, state, seed),
-            logo: ImageSelection::logo(series, &self.addresses, 240).map(|u| u.to_string()),
+            header_blur: header_blur_hash(series),
+            logo: ImageSelection::logo(series, &self.addresses.now(), 240).map(|u| u.to_string()),
             rating: series.community_rating,
             sharing: series.official_rating.clone(),
             share_link: share_link(series),
@@ -1242,7 +1274,7 @@ impl<S: DetailServer> DetailOf<S> {
                 let time = self
                     .text
                     .remaining(f)
-                    .or_else(|| runtime_min.map(|m| format!("{m} min")));
+                    .or_else(|| self.text.runtime_line(f.runtime_seconds()));
                 EpisodeOut {
                     id: f.id.clone(),
                     title: f
@@ -1250,6 +1282,7 @@ impl<S: DetailServer> DetailOf<S> {
                         .map_or_else(|| f.name.clone(), |n| format!("{n}. {}", f.name)),
                     subline: time,
                     image,
+                    image_blur: still_blur_hash(f),
                     progress: if watched { None } else { f.watched_share() },
                     watched,
                     since: resume_from(f),
@@ -1275,6 +1308,8 @@ impl<S: DetailServer> DetailOf<S> {
         let c = &*self.client;
         let own = c.item(id).await.ok();
         let (alike, addition) = futures_util::future::join(c.similar(id, 12), c.extras(id)).await;
+        let similar_failed = alike.is_err();
+        let silent = alike.as_ref().is_err_and(server_silent);
         let raw = alike.unwrap_or_default();
         let similar: Vec<Item> = match &own {
             Some(own) => {
@@ -1283,6 +1318,8 @@ impl<S: DetailServer> DetailOf<S> {
             None => ListRules::without_double(&raw),
         };
         json(&FieldOut {
+            similar_failed,
+            silent,
             similar: keyed(similar.iter().map(|i| self.tile(i)).collect()),
             extras: {
                 let extras = addition.unwrap_or_default();
@@ -1323,7 +1360,7 @@ impl<S: DetailServer> DetailOf<S> {
                     kind: "datei",
                     id: Some(t.id.clone()),
                     name: Some(t.name.clone()),
-                    image: ImageSelection::landscape(&t, &self.addresses, 600)
+                    image: ImageSelection::landscape(&t, &self.addresses.now(), 600)
                         .map(|l| l.url.to_string()),
                     runtime: self.text.runtime_line(t.runtime_seconds()),
                     address: None,
@@ -1360,17 +1397,22 @@ impl<S: DetailServer> DetailOf<S> {
                     },
                 )
                 .await
-                .ok()
                 .map(|a| ListRules::without_double(&a.items))
             },
             async { c.item(id).await.ok() },
         )
         .await;
-        let disrupted = own.is_none();
+        let disrupted = own.is_err();
+        let failure = own
+            .as_ref()
+            .err()
+            .and_then(|e| crate::legacy_failure_word(&crate::legacy_failure_message(e)));
         let title = own.unwrap_or_default();
         let mut banner: Vec<String> = title
             .iter()
-            .filter_map(|t| ImageSelection::header(t, &self.addresses, 1200).map(|u| u.to_string()))
+            .filter_map(|t| {
+                ImageSelection::header(t, &self.addresses.now(), 1200).map(|u| u.to_string())
+            })
             .collect();
         if banner.is_empty()
             && let Some(first) = title.first()
@@ -1388,9 +1430,12 @@ impl<S: DetailServer> DetailOf<S> {
                         .and_then(|e| e.into_iter().next());
                 }
             }
-            if let Some(url) =
-                ImageSelection::header_with_fallback(first, episode.as_ref(), &self.addresses, 1200)
-            {
+            if let Some(url) = ImageSelection::header_with_fallback(
+                first,
+                episode.as_ref(),
+                &self.addresses.now(),
+                1200,
+            ) {
                 banner = vec![url.to_string()];
             }
         }
@@ -1399,7 +1444,7 @@ impl<S: DetailServer> DetailOf<S> {
             .and_then(|i| i.image_tags.as_ref())
             .and_then(|t| t.get("Primary"))
             .and_then(|mark| {
-                self.addresses.construct(
+                self.addresses.now().construct(
                     id,
                     Art::Poster,
                     Some(mark.as_str()),
@@ -1432,6 +1477,7 @@ impl<S: DetailServer> DetailOf<S> {
                 .and_then(|m| m.get("Tmdb"))
                 .and_then(|t| t.parse().ok()),
             disrupted,
+            failure,
         })
     }
 

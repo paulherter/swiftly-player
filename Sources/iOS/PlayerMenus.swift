@@ -96,7 +96,7 @@ struct ScreenLockOverlay: View {
             }
         }
         .onLongPressGesture(minimumDuration: 0.6) { unlock() }
-        .sensoryFeedback(.success, trigger: hint)
+        .swiftlySuccessTick(hint, when: { _, shown in shown })
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Bildschirm gesperrt"))
         .accessibilityHint(Text("Zum Entsperren gedrückt halten"))

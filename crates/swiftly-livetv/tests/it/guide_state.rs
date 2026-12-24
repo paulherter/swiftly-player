@@ -26,6 +26,7 @@ fn e_name(e: &E) -> &'static str {
         E::Open { .. } => "Open",
         E::Begin => "Begin",
         E::Answered { .. } => "Answered",
+        E::CaughtUp { .. } => "CaughtUp",
         E::Cleared => "Cleared",
         E::Failed(_) => "Failed",
         E::WentOffline => "WentOffline",
@@ -103,6 +104,12 @@ fn accepted() -> Vec<Row> {
         ),
         (S::Loading, answered(0, 500), S::Empty, NONE),
         (cached(true, 100), E::Cleared, S::Empty, NONE),
+        (
+            stale(100, F::Server),
+            E::CaughtUp { at: 9 },
+            S::Live { fetched: 9 },
+            NONE,
+        ),
         // An empty answer never wipes a cache that holds rows: no update, cache stays.
         (
             cached(true, 100),
@@ -249,6 +256,10 @@ fn rejected() -> Vec<Row> {
     ] {
         rows.push(rej(s, E::Cancelled));
     }
+    // Only a stale guide catches up.
+    for s in all.iter().filter(|s| !matches!(s, S::Stale { .. })) {
+        rows.push(rej(s.clone(), E::CaughtUp { at: 9 }));
+    }
     // A second empty answer in a row clears a refreshing cache; nothing else moves.
     for s in all.iter().filter(|s| **s != cached(true, 100)) {
         rows.push(rej(s.clone(), E::Cleared));
@@ -280,6 +291,7 @@ fn guide_state_table() {
         "Open",
         "Begin",
         "Answered",
+        "CaughtUp",
         "Cleared",
         "Failed",
         "WentOffline",
@@ -293,5 +305,5 @@ fn guide_state_table() {
             assert!(pairs.contains(&(s, e)), "no row for {s} + {e}");
         }
     }
-    assert_eq!(rows.len(), 108, "{} rows", rows.len());
+    assert_eq!(rows.len(), 117, "{} rows", rows.len());
 }

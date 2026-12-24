@@ -130,7 +130,7 @@ struct PaneHost: View {
 }
 
 /// **The soft top and bottom edge of lyrics and queue.** A plain two-colour gradient ends with a kink in its slope,
-/// and the eye reads that kink as a line where the fade stops ("Linie oben und unten", Paul). This one follows a
+/// and the eye reads that kink as a line where the fade stops. This one follows a
 /// smoothstep curve, so the slope runs out to zero at both ends, and it is longer than before (14 and 36 pt).
 struct PaneEdge: View {
     let rising: Bool

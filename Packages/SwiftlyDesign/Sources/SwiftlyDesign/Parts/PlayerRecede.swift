@@ -5,8 +5,7 @@ import SwiftUI
 
 // **The page content recedes while the big player opens - and only the content.**
 //
-// „Es müsste ja nur der Inhalt sein, zum Beispiel Profilbild und Suche müsste ja bleiben … Nur die Sachen, die
-// müssten eigentlich ja kleiner werden, der Inhalt.“ The header (title, profile, search), the look's glow and the tab bar
+// Only the content recedes: the header (title, profile, search), the look's glow and the tab bar
 // stand still; only the page's tiles and rows step back (scale + dim) under the player's fade, and come back as it leaves.
 //
 // One part for every app (Swiftly, Swiftly Music):
@@ -102,7 +101,7 @@ private struct RecedesForPlayer: ViewModifier {
             .opacity(SwiftlyPlayerRecede.opacity(progress: progress))
             // **The spring is set here as well.** A page in a hosting controller of its own (a title page) gets the new
             // progress without the root's animation: its content jumped to 0.94 in one frame (measured on the iPad's
-            // series page, 12.12.). On a root page this names the same spring a second time.
+            // series page). On a root page this names the same spring a second time.
             .animation(SwiftlyPlayerRecede.animation(reduceMotion: reduceMotion), value: progress)
             // Content inside a scroll view steps back about the middle of what is on screen, not about the middle of the
             // whole list (a long page slid down instead of stepping back).

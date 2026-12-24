@@ -1,95 +1,48 @@
-//! Motion and geometry of the next-episode card of the desktop player (`EpisodeCardsView.swift`, `PlayerScreen.swift:1157`).
+//! Motion and geometry of the next-episode card of the desktop player (`EpisodeCardsView.swift`, `EpisodesCard.swift`,
+//! `PlayerNextCard.swift`): a glass card with the still, two lines and two pills. The still grows from its place in the
+//! card to the whole picture when the next episode starts and fades away over its first picture.
 //!
 //! The Swift card moves on critically damped springs: appearing (omega 9, after a 0.12 s delay), leaving (omega 12) and
-//! zooming (omega 10). A critically damped spring from 0 to 1 is `1 - (1 + w t) e^(-w t)`, so every value is a pure
-//! function of the time since its start and the screen only keeps the start times. Under Reduce Motion the card fades
-//! linearly over 0.14 s and neither scales nor moves.
+//! zooming (omega 10), all from the state they find. Every value is a pure function of the time since its start, so the
+//! screen only keeps the start times. Under Reduce Motion everything runs over `reducedFade` and the card neither scales
+//! nor moves.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use swiftly_layout::Rect;
+use swiftly_motion::catalogue::Id;
+use swiftly_rules::episodes_card as rule;
 use swiftly_ui::{Cx, ImageId, ImageSlot};
 
-/// Spring frequency of the card appearing.
-pub const OMEGA_APPEAR: f64 = 9.0;
-/// Seconds the card waits before it appears.
-pub const DELAY_APPEAR: f64 = 0.12;
-/// Spring frequency of the card leaving (and of the drag springing back).
-pub const OMEGA_LEAVE: f64 = 12.0;
-/// Spring frequency of the zoom on a click.
-pub const OMEGA_ZOOM: f64 = 10.0;
-/// Scale the card starts from.
-pub const START_SCALE: f32 = 0.94;
-/// Points the card starts to the right.
-pub const START_X: f32 = 40.0;
-/// A drag farther than this (points) dismisses the card.
-pub const DRAG_DISMISS: f32 = 70.0;
-/// Movement below this (points) is a click.
-pub const CLICK_SLOP: f32 = 6.0;
-/// Seconds of the countdown, and of the window the card may be up.
-pub const COUNTDOWN: f64 = 7.0;
-/// Seconds before the end the card may show.
-pub const WINDOW: f64 = 30.0;
-/// Diameter of the close button and its hit box.
-pub const X_SIZE: f32 = 24.0;
-/// Hit box of the close button.
-pub const X_HIT: f32 = 32.0;
-/// Points the lines travel while the details fade (+6 y).
-pub const DETAILS_RISE: f32 = 6.0;
-/// Seconds the details stay away while the card swaps to the next episode.
-pub const SWAP_SECONDS: f64 = 0.6;
-/// Seconds the picture fades in once it has arrived (the catalogue's `CardImage`).
-pub const IMAGE_FADE: f64 = 0.4;
-/// Scale of the ring while the pointer rests on the card.
-pub const RING_HOVER: f32 = 1.06;
-/// Width of the card at rest (`EpisodeCard.iPhone.width` 240, `large` x 1.25); at most [`SHARE`] of the window.
-pub const WIDTH: f32 = 300.0;
+/// Movement below this (points) is a click (`DragGesture(minimumDistance: 12)`).
+pub const CLICK_SLOP: f32 = 12.0;
+/// Width of the card (`playerNextWidth`); at most [`SHARE`] of the window.
+pub const WIDTH: f32 = 340.0;
 /// Share of the window width the card may take.
-pub const SHARE: f32 = 0.3;
-/// Corner radius of the card.
-pub const CORNER: f32 = 12.0;
-/// Diameter of the countdown ring (`EpisodeCard.iPhone.ring`); its stroke is 3/56 of it.
-pub const RING: f32 = 52.0;
-/// Gap between the card and the two lines under it.
-pub const SPACING: f32 = 12.0;
-/// Font size of the small line ("S1 · F2" left, "in 4 s" right).
-pub const SMALL: f32 = 12.0;
-/// Font size of the title line.
-pub const TITLE: f32 = 17.0;
-/// Height of the two lines under the card (12 pt and 17 pt at 1.2, 3 apart), without the gap above them.
-pub const LINES: f32 = 15.0 + 3.0 + 21.0;
-/// Where the close button's centre sits from the card's top right corner.
-pub const X_INSET: f32 = 16.0;
+pub const SHARE: f32 = 0.6;
+/// Corner radius of the card (`playerNextRadius`).
+pub const CORNER: f32 = 24.0;
+/// Space around and between the card's rows (`playerNextPad`).
+pub const PAD: f32 = 12.0;
+/// The still in the card (`playerNextThumbWidth`, `playerNextThumbHeight`, `playerNextThumbRadius`).
+pub const THUMB_W: f32 = 96.0;
+/// See [`THUMB_W`].
+pub const THUMB_H: f32 = 54.0;
+/// See [`THUMB_W`].
+pub const THUMB_CORNER: f32 = 12.0;
+/// Height of the two pills (`SwiftlyPlayerTheme.pillHeight`).
+pub const PILL_H: f32 = 40.0;
+/// Height of the card (`SwiftlyPlayerNextCard.height`).
+pub const HEIGHT: f32 = PAD * 3.0 + THUMB_H + PILL_H;
+/// Points between the card and the bottom edge (`playerBottom`).
+pub const BOTTOM: f32 = 16.0;
+/// Seconds of pointer samples the release speed is read from.
+const TRAIL: f64 = 0.08;
 
 /// The curve of every card tween, in one place: how far catalogue curve `id` has come (0 to 1) `t` seconds after its
-/// start, or the Reduce Motion fade (`Reduced`, linear 0.14 s) when `reduce`. Details use `CardDetailsOut`, the ring
-/// hover `Float`, the picture `CardImage`.
-pub fn tween(id: swiftly_motion::catalogue::Id, t: f64, reduce: bool) -> f64 {
-    use swiftly_motion::catalogue::Id;
+/// start, or the Reduce Motion fade (`Reduced`) when `reduce`.
+pub fn tween(id: Id, t: f64, reduce: bool) -> f64 {
     let id = if reduce { Id::Reduced } else { id };
     id.curve().progress(t.max(0.0))
-}
-
-/// Critically damped spring from 0 to 1 after `t` seconds.
-/// The three card springs are the catalogue's `CardAppear` (omega 9), `CardZoom` (10) and `CardDistance` (12); any other
-/// omega is the same closed form.
-pub fn critical(omega: f64, t: f64) -> f64 {
-    use swiftly_motion::catalogue::Id;
-    if t <= 0.0 {
-        return 0.0;
-    }
-    let id = if omega == OMEGA_APPEAR {
-        Some(Id::CardAppear)
-    } else if omega == OMEGA_ZOOM {
-        Some(Id::CardZoom)
-    } else if omega == OMEGA_LEAVE {
-        Some(Id::CardDistance)
-    } else {
-        None
-    };
-    match id {
-        Some(id) => id.curve().progress(t),
-        None => 1.0 - (1.0 + omega * t) * (-omega * t).exp(),
-    }
 }
 
 /// What the view needs to draw the card at one moment.
@@ -103,54 +56,64 @@ pub struct CardLook {
     pub scale: f32,
     /// Offset to the right in points.
     pub dx: f32,
-    /// 0 (resting size) ... 1 (zoomed).
+    /// The still: 0 (its place in the card) ... 1 (the whole picture).
     pub zoom: f32,
+    /// The still turns into the picture: it covers the change to the next episode.
+    pub turning: bool,
     /// Offset of the drag in points.
     pub drag: (f32, f32),
-    /// 0...1: the ring, the lines and the close button (they fade after the card, `easeOut 0.15`).
+    /// 0...1: the glass card under the still, and the gradient.
     pub details: f32,
-    /// Scale of the ring (1 ... [`RING_HOVER`]).
-    pub ring: f32,
+    /// 0...1: the still itself; it goes over the first picture of the next episode.
+    pub image: f32,
 }
 
 /// The start times that make the card's look.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct CardMotion {
     wanted: bool,
     since: f64,
     /// Appear level (0...1) at `since`.
     level0: f64,
-    zoomed: bool,
+    /// The still turns into the picture, and the title it left.
+    turning: bool,
+    from: String,
     zoom_since: f64,
     zoom0: f64,
+    /// When the still began to go over the first new picture.
+    image_out: Option<f64>,
     drag: (f32, f32),
     dragging: bool,
     released: f64,
-    /// Details: the level at `details_since`, where it goes, and until when a swap keeps them away.
+    /// The share of the way back per second the pointer had when it let go.
+    speed0: f64,
+    /// The pointer's last samples: time and offset.
+    trail: Vec<(f64, f32, f32)>,
+    /// The glass card: the level at `details_since` and where it goes.
     details0: f64,
     details_on: bool,
     details_since: f64,
-    swap_until: f64,
-    hover: bool,
-    hover0: f64,
-    hover_since: f64,
+}
+
+/// What the player says about the change the card covers.
+#[derive(Clone, Copy, Debug)]
+pub struct Turn<'a> {
+    /// The title on screen.
+    pub item: &'a str,
+    /// The next one is still being planned.
+    pub busy: bool,
+    /// The first picture of the title on screen is up.
+    pub picture: bool,
 }
 
 impl CardMotion {
     fn level(&self, now: f64, reduce: bool) -> f64 {
         let t = now - self.since;
-        if reduce {
-            let k = tween(swiftly_motion::catalogue::Id::Reduced, t, true);
-            return if self.wanted {
-                self.level0 + (1.0 - self.level0) * k
-            } else {
-                self.level0 * (1.0 - k)
-            };
-        }
         if self.wanted {
-            self.level0 + (1.0 - self.level0) * critical(OMEGA_APPEAR, t - DELAY_APPEAR)
+            let lag = if reduce { 0.0 } else { rule::APPEAR_LAG };
+            self.level0 + (1.0 - self.level0) * tween(Id::CardAppear, t - lag, reduce)
         } else {
-            self.level0 * (1.0 - critical(OMEGA_LEAVE, t))
+            self.level0 * (1.0 - tween(Id::CardDistance, t, reduce))
         }
     }
 
@@ -163,143 +126,172 @@ impl CardMotion {
         self.set_details(wanted, now, reduce);
         self.wanted = wanted;
         self.since = now;
-        if !wanted {
-            self.zoomed = false;
-            self.zoom0 = 0.0;
+        if wanted {
+            // A new card stands in its place; one that leaves stays where it was dragged to.
             self.drag = (0.0, 0.0);
             self.dragging = false;
         }
     }
 
-    fn fade(&self, t: f64, reduce: bool) -> f64 {
-        tween(swiftly_motion::catalogue::Id::CardDetailsOut, t, reduce)
-    }
-
-    /// Details level at `now`: a tween from `details0` to the target; a swap first pulls them away, then back.
     fn details(&self, now: f64, reduce: bool) -> f64 {
-        let k = |t0: f64, t: f64| t - t0;
-        if self.swap_until > self.details_since && self.details_on {
-            let gone = self.details0
-                * (1.0 - self.fade(k(self.details_since, now.min(self.swap_until)), reduce));
-            if now < self.swap_until {
-                return gone;
-            }
-            return gone + (1.0 - gone) * self.fade(k(self.swap_until, now), reduce);
-        }
         let to = if self.details_on { 1.0 } else { 0.0 };
-        self.details0 + (to - self.details0) * self.fade(k(self.details_since, now), reduce)
+        self.details0 + (to - self.details0) * tween(Id::Toggle, now - self.details_since, reduce)
     }
 
-    /// Fades the details in or out (the ring, the lines and the close button).
-    pub fn set_details(&mut self, on: bool, now: f64, reduce: bool) {
+    fn set_details(&mut self, on: bool, now: f64, reduce: bool) {
         self.details0 = self.details(now, reduce);
         self.details_on = on;
         self.details_since = now;
-        self.swap_until = 0.0;
-    }
-
-    /// The card swaps to the next episode: the details go for [`SWAP_SECONDS`] and come back.
-    pub fn begin_swap(&mut self, now: f64, reduce: bool) {
-        self.details0 = self.details(now, reduce);
-        self.details_on = true;
-        self.details_since = now;
-        self.swap_until = now + SWAP_SECONDS;
-    }
-
-    /// The pointer rests on the card (not while zoomed): the ring grows to [`RING_HOVER`].
-    pub fn set_hover(&mut self, on: bool, now: f64, reduce: bool) {
-        if on == self.hover {
-            return;
-        }
-        self.hover0 = self.hover_level(now, reduce);
-        self.hover = on;
-        self.hover_since = now;
-    }
-
-    fn hover_level(&self, now: f64, reduce: bool) -> f64 {
-        let to = if self.hover && !reduce { 1.0 } else { 0.0 };
-        self.hover0
-            + (to - self.hover0)
-                * tween(
-                    swiftly_motion::catalogue::Id::Float,
-                    now - self.hover_since,
-                    false,
-                )
     }
 
     /// Zoom value 0...1 at `now`.
     fn zoom(&self, now: f64, reduce: bool) -> f64 {
-        let to = if self.zoomed { 1.0 } else { 0.0 };
-        if reduce {
-            return to;
+        let t = now - self.zoom_since;
+        if self.turning {
+            self.zoom0 + (1.0 - self.zoom0) * tween(Id::CardZoom, t, reduce)
+        } else {
+            self.zoom0 * (1.0 - tween(Id::CardDistance, t, reduce))
         }
-        self.zoom0 + (to - self.zoom0) * critical(OMEGA_ZOOM, now - self.zoom_since)
     }
 
-    /// A click on the card zooms it in, the next one out.
-    pub fn toggle_zoom(&mut self, now: f64, reduce: bool) {
+    /// The card started the title after `from`: the still grows to the whole picture and covers the change.
+    pub fn start_turn(&mut self, from: &str, now: f64, reduce: bool) {
+        if self.turning || !self.wanted {
+            return;
+        }
         self.zoom0 = self.zoom(now, reduce);
-        self.zoomed = !self.zoomed;
         self.zoom_since = now;
+        self.turning = true;
+        self.image_out = None;
+        self.from = from.to_owned();
+        self.set_details(false, now, reduce);
     }
 
-    /// Whether the card is zoomed in.
-    pub fn zoomed(&self) -> bool {
-        self.zoomed
+    /// The still covers the change to the next title.
+    pub fn turning(&self) -> bool {
+        self.turning
     }
 
-    /// The drag follows the pointer.
-    pub fn drag_to(&mut self, dx: f32, dy: f32) {
+    /// The new title may be loaded: no card is on its way, or it covers the old picture by now.
+    pub fn covers(&self, now: f64) -> bool {
+        !self.turning || now - self.zoom_since >= rule::SWAP
+    }
+
+    /// Follows the change while the still covers it: over the first new picture it fades away; after a failed one it goes
+    /// back and leaves; without a picture it yields to the loading screen.
+    pub fn follow(&mut self, p: Turn<'_>, now: f64, reduce: bool) {
+        if !self.turning {
+            return;
+        }
+        let since = now - self.zoom_since;
+        if let Some(at) = self.image_out {
+            if now - at >= rule::IMAGE_FADE {
+                *self = CardMotion::default();
+            }
+        } else if !p.busy && p.item == self.from {
+            self.zoom0 = self.zoom(now, reduce);
+            self.zoom_since = now;
+            self.turning = false;
+            self.update(false, now, reduce);
+        } else if !p.busy && p.picture && since >= rule::SWAP {
+            self.image_out = Some(now);
+        } else if rule::yields(since, None) {
+            *self = CardMotion::default();
+        }
+    }
+
+    /// The drag follows the pointer: freely to the right and down, stiffly to the left and up.
+    pub fn drag_to(&mut self, dx: f32, dy: f32, now: f64) {
+        let (x, y) = rule::dragged(f64::from(dx), f64::from(dy));
         self.dragging = true;
-        self.drag = (dx, dy);
+        self.drag = (x as f32, y as f32);
+        self.trail.retain(|(t, _, _)| now - t <= TRAIL);
+        self.trail.push((now, dx, dy));
     }
 
-    /// The pointer lets go below the dismiss distance: the card springs back.
-    pub fn release(&mut self, now: f64) {
+    /// The pointer lets go at the offset it was dragged by: `true` when the card is pushed away, else it springs back with
+    /// the pointer's speed.
+    pub fn release(&mut self, dx: f32, dy: f32, now: f64) -> bool {
+        let (vx, vy) = match self.trail.first() {
+            Some(&(t, x, y)) if now - t > 1e-3 && now - t <= 2.0 * TRAIL => {
+                let dt = now - t;
+                (f64::from(dx - x) / dt, f64::from(dy - y) / dt)
+            }
+            _ => (0.0, 0.0),
+        };
+        self.trail.clear();
         self.dragging = false;
         self.released = now;
+        let (x, y) = (f64::from(self.drag.0), f64::from(self.drag.1));
+        let way = x * x + y * y;
+        self.speed0 = if way > 0.0 {
+            -(vx * x + vy * y) / way
+        } else {
+            0.0
+        };
+        let ends = |at: f32, v: f64| {
+            f64::from(at)
+                + swiftly_motion::scroll::project(v, swiftly_motion::tuning::DECELERATION_NORMAL)
+        };
+        rule::swiped_away(f64::from(dx), f64::from(dy), ends(dx, vx), ends(dy, vy))
+    }
+
+    /// The share of the drag that is left at `now`.
+    fn drag_left(&self, now: f64, reduce: bool) -> f32 {
+        // A pushed card leaves from where it is.
+        if self.dragging || !self.wanted {
+            return 1.0;
+        }
+        let t = (now - self.released).max(0.0);
+        if reduce {
+            return (1.0 - tween(Id::Reduced, t, true)) as f32;
+        }
+        let w = rule::DISTANCE_OMEGA;
+        ((1.0 + (w - self.speed0) * t) * (-w * t).exp()) as f32
     }
 
     /// Whether anything still moves (the screen keeps asking for frames).
     pub fn moving(&self, now: f64) -> bool {
-        let t = now - self.since;
-        let settling = if self.wanted {
-            t < DELAY_APPEAR + 1.0
+        let settled = |id: Id, since: f64| now - since >= id.curve().settle_seconds();
+        let level = if self.wanted {
+            settled(Id::CardAppear, self.since + rule::APPEAR_LAG)
         } else {
-            t < 1.0 && self.level0 > 0.0
+            self.level0 <= 0.0 || settled(Id::CardDistance, self.since)
         };
-        settling
-            || now - self.details_since < SWAP_SECONDS + 0.25
-            || now < self.swap_until
-            || now - self.hover_since < 0.15
-            || now - self.zoom_since < 1.0
-            || (!self.dragging && self.drag != (0.0, 0.0) && now - self.released < 1.0)
+        !level
+            || self.turning
+            || (self.details0 > 0.0 || self.details_on) && !settled(Id::Toggle, self.details_since)
+            || self.zoom0 > 0.0 && !settled(Id::CardDistance, self.zoom_since)
+            || !self.dragging
+                && self.drag != (0.0, 0.0)
+                && !settled(Id::CardDistance, self.released)
     }
 
     /// The look at `now`.
     pub fn look(&self, now: f64, reduce: bool) -> CardLook {
         let level = self.level(now, reduce).clamp(0.0, 1.0);
-        let shown = self.wanted || level > 0.004;
-        let k = if reduce { 0.0 } else { 1.0 - level as f32 };
-        let drag = if self.dragging {
-            self.drag
+        let left = self.drag_left(now, reduce);
+        let (scale, dx) = if reduce {
+            (1.0, 0.0)
         } else {
-            let back = 1.0 - critical(OMEGA_LEAVE, now - self.released) as f32;
-            (self.drag.0 * back, self.drag.1 * back)
+            (
+                rule::START_METRIC + (1.0 - rule::START_METRIC) * level,
+                rule::OFFSET * (1.0 - level),
+            )
         };
+        let gone = self
+            .image_out
+            .map_or(0.0, |at| tween(Id::Reveal, now - at, reduce));
         CardLook {
-            shown,
+            shown: self.wanted || level > 0.004,
             opacity: level as f32,
-            scale: if reduce {
-                1.0
-            } else {
-                START_SCALE + (1.0 - START_SCALE) * level as f32
-            },
-            dx: START_X * k,
+            scale: scale as f32,
+            dx: dx as f32,
             zoom: self.zoom(now, reduce) as f32,
-            drag,
+            turning: self.turning,
+            drag: (self.drag.0 * left, self.drag.1 * left),
             details: self.details(now, reduce).clamp(0.0, 1.0) as f32,
-            ring: 1.0 + (RING_HOVER - 1.0) * self.hover_level(now, reduce) as f32,
+            image: (1.0 - gone) as f32,
         }
     }
 }
@@ -315,15 +307,75 @@ enum Fetch {
 }
 
 /// The episode picture of the card, through the same path as the trickplay strip: fetched off-thread, decoded once, written
-/// into one reserved region of the image page. It fades in over [`IMAGE_FADE`] after it has arrived; until then the card
-/// shows its gradient.
+/// into one reserved region of the image page. It fades in like every picture (`Picture.fade`) once it has arrived; until
+/// then its place is black.
 pub struct CardStill {
     source: StillSource,
     /// The device size the picture is drawn at: it is cut to that aspect and scaled to exactly that size (never up).
     fit: Option<(u32, u32)>,
+    /// The next-episode card's own place on the image page, not the shelf the cards of the season fill.
+    own_place: bool,
     fetch: Arc<Mutex<Fetch>>,
     slot: Option<ImageSlot>,
+    /// The picture in its slot; it is written again when the card got another cell.
+    image: Option<ImageId>,
     arrived: Option<f64>,
+}
+
+/// The room for the pictures of the episode strip: a cell per card in view, passed on when a card leaves the view. With a
+/// region per episode a season filled the page, and whoever came last stayed empty: the running episode (F-336), the
+/// next-episode card (F-327).
+#[derive(Default)]
+pub struct StillCells {
+    free: Vec<ImageSlot>,
+}
+
+impl StillCells {
+    /// The pictures of `stills` in `window` and of the `running` episode, which gets its cell first and keeps it.
+    pub fn poll(
+        &mut self,
+        stills: &mut [Option<CardStill>],
+        window: &std::ops::Range<usize>,
+        running: Option<usize>,
+        cx: &Cx,
+        now: f64,
+        reduce: bool,
+    ) -> Vec<Option<(ImageId, f32)>> {
+        for (i, still) in stills.iter_mut().enumerate() {
+            if !window.contains(&i)
+                && running != Some(i)
+                && let Some(still) = still
+            {
+                self.free.extend(still.slot.take());
+                still.image = None;
+            }
+        }
+        let mut images = vec![None; stills.len()];
+        for i in running
+            .into_iter()
+            .chain(window.clone().filter(|i| running != Some(*i)))
+        {
+            let Some(Some(still)) = stills.get_mut(i) else {
+                continue;
+            };
+            if still.slot.is_none() {
+                // The running tile is larger than the others: no cell of theirs fits it.
+                let free = if running == Some(i) {
+                    None
+                } else {
+                    self.free.pop()
+                };
+                still.slot = free.or_else(|| still.room(cx));
+            }
+            images[i] = still.poll(cx, now, reduce);
+        }
+        images
+    }
+
+    /// The page's shelf is emptied: the cells are gone with it.
+    pub fn clear(&mut self) {
+        self.free.clear();
+    }
 }
 
 impl CardStill {
@@ -332,16 +384,33 @@ impl CardStill {
         CardStill {
             source,
             fit: None,
+            own_place: false,
             fetch: Arc::new(Mutex::new(Fetch::Idle)),
             slot: None,
+            image: None,
             arrived: None,
         }
+    }
+
+    /// The picture of the next-episode card: at most as large as it is asked for, in a place of its own (F-327: after a look
+    /// at the episodes their shelf was full, and the card stayed black).
+    pub fn for_card(source: StillSource) -> CardStill {
+        let (w, h) = swiftly_ui::PREVIEW_MAX;
+        let mut still = CardStill::new(source).fitted(w, h);
+        still.own_place = true;
+        still
     }
 
     /// Cut and scaled to `tw x th` device pixels once it has arrived (drawn 1:1 instead of stretched by the GPU).
     pub fn fitted(mut self, tw: u32, th: u32) -> CardStill {
         self.fit = Some((tw, th));
         self
+    }
+
+    /// A cell as large as the picture is asked for.
+    fn room(&self, cx: &Cx) -> Option<ImageSlot> {
+        let (w, h) = self.fit?;
+        cx.images.borrow_mut().reserve_still(w, h)
     }
 
     /// The image and its opacity at `now` (seconds), once it has arrived.
@@ -363,31 +432,37 @@ impl CardStill {
                     *state.lock().unwrap_or_else(PoisonError::into_inner) = done;
                 });
             }
-            if self.arrived.is_none()
+            if self.image.is_none()
                 && let Fetch::Ready(w, h, px) = &*f
             {
                 let mut images = cx.images.borrow_mut();
-                self.slot = images.reserve_still(*w, *h);
+                if self.slot.is_none() {
+                    self.slot = if self.own_place {
+                        images.reserve_card_still(*w, *h)
+                    } else {
+                        images.reserve_still(*w, *h)
+                    };
+                }
                 if self.slot.is_none() && std::env::var_os("SWIFTLY_DESKTOP_TRACE_IMAGES").is_some()
                 {
                     eprintln!("swiftly-desktop: episode still {w}x{h}: the image page has no room");
                 }
-                if let Some(s) = &self.slot
-                    && images.rewrite(s, *w, *h, px)
-                {
-                    self.arrived = Some(now);
+                self.image = self.slot.and_then(|s| images.fill(&s, *w, *h, px));
+                if self.image.is_some() {
+                    // Back in view it stands there at once; it fades in only the first time.
+                    self.arrived.get_or_insert(now);
                 }
             }
         }
         let at = self.arrived?;
-        let k = tween(swiftly_motion::catalogue::Id::CardImage, now - at, reduce);
-        self.slot.map(|s| (s.id, k as f32))
+        let k = tween(Id::Picture, now - at, reduce);
+        self.image.map(|id| (id, k as f32))
     }
 
     /// Whether the picture is still fading in or on its way.
     pub fn moving(&self, now: f64) -> bool {
         match self.arrived {
-            Some(at) => now - at < IMAGE_FADE,
+            Some(at) => now - at < Id::Picture.curve().settle_seconds(),
             None => matches!(
                 *self.fetch.lock().unwrap_or_else(PoisonError::into_inner),
                 Fetch::Loading
@@ -396,41 +471,36 @@ impl CardStill {
     }
 }
 
-/// The card's rectangle in the window (`EpisodeCardsView.swift:46-57`): 16:9, [`WIDTH`] wide but at most [`SHARE`] of the
-/// window, its right edge at the page margin `edge`. `bottom` is where the two lines under the card end (the skip pill's
-/// bottom edge), so the card itself stands [`SPACING`] + [`LINES`] higher. Zoomed (`CardsShape`, `EpisodeCard.frameRect`)
-/// the frame grows linearly to the whole window, from its corner to the opposite one; a drag no longer applies then.
+/// The glass card in the window: [`WIDTH`] wide but at most [`SHARE`] of the window, its right edge at the page margin
+/// `edge`, `bottom` over the lower edge. Once the still grows a drag no longer applies.
 pub fn card_rect(win_w: f32, win_h: f32, edge: f32, bottom: f32, look: &CardLook) -> Rect {
     let w = (win_w * SHARE).min(WIDTH);
-    let h = w * 9.0 / 16.0;
-    let card = (
-        f64::from(win_w - edge - w),
-        f64::from(win_h - bottom - LINES - SPACING - h),
-        f64::from(w),
-        f64::from(h),
-    );
-    let (x, y, w, h) = swiftly_rules::episodes_card::frame_rect(
-        card,
-        (f64::from(win_w), f64::from(win_h)),
-        f64::from(look.zoom),
-    );
     let drag = if look.zoom > 0.0 {
         (0.0, 0.0)
     } else {
         look.drag
     };
     Rect::new(
-        x as f32 + look.dx + drag.0,
-        y as f32 + drag.1,
-        w as f32,
-        h as f32,
+        win_w - edge - w + look.dx + drag.0,
+        win_h - bottom - HEIGHT + drag.1,
+        w,
+        HEIGHT,
     )
 }
 
-/// The close button's hit box inside the card (24 pt disc centred 16 pt in from the top right corner, 32 pt to hit).
-pub fn x_rect(card: Rect) -> Rect {
-    let (cx, cy) = (card.x + card.w - X_INSET, card.y + X_INSET);
-    Rect::new(cx - X_HIT / 2.0, cy - X_HIT / 2.0, X_HIT, X_HIT)
+/// The still: in the top left corner of `card`, and from there linearly to the whole window (`EpisodeCard.frameRect`).
+pub fn thumb_rect(win_w: f32, win_h: f32, card: Rect, look: &CardLook) -> Rect {
+    let (x, y, w, h) = rule::frame_rect(
+        (
+            f64::from(card.x + PAD),
+            f64::from(card.y + PAD),
+            f64::from(THUMB_W),
+            f64::from(THUMB_H),
+        ),
+        (f64::from(win_w), f64::from(win_h)),
+        f64::from(look.zoom),
+    );
+    Rect::new(x as f32, y as f32, w as f32, h as f32)
 }
 
 /// Whether a point lies in a rectangle.
@@ -451,16 +521,20 @@ pub fn bounce(t: f64) -> f32 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn spring_is_monotone_and_settles() {
-        let mut last = 0.0;
-        for i in 1..40 {
-            let v = critical(9.0, f64::from(i) * 0.05);
-            assert!(v >= last && v <= 1.0);
-            last = v;
+    fn turn(item: &str, busy: bool, picture: bool) -> Turn<'_> {
+        Turn {
+            item,
+            busy,
+            picture,
         }
-        assert!(critical(9.0, 1.5) > 0.999);
-        assert_eq!(critical(9.0, -1.0), 0.0);
+    }
+
+    /// A card that stands and whose still has started to grow at second 3.
+    fn started() -> CardMotion {
+        let mut m = CardMotion::default();
+        m.update(true, 0.0, false);
+        m.start_turn("a", 3.0, false);
+        m
     }
 
     #[test]
@@ -474,52 +548,155 @@ mod tests {
         m.update(false, 12.0, false);
         assert!(m.look(12.1, false).opacity < 1.0);
         assert!(!m.look(14.0, false).shown);
+        assert!(!m.moving(14.0));
     }
 
     #[test]
-    fn reduce_motion_fades_linear_without_scale() {
+    fn reduce_motion_fades_shortly_without_scale() {
         let mut m = CardMotion::default();
         m.update(true, 0.0, true);
         let l = m.look(0.07, true);
-        assert!((l.opacity - 0.5).abs() < 0.01 && l.scale == 1.0 && l.dx == 0.0);
+        // Half of the 0.14 s of `SwiftlyMotion.reducedFade`: the design's ease-out has done 96.6 % of the way.
+        assert!((l.opacity - 0.966).abs() < 0.01 && l.scale == 1.0 && l.dx == 0.0);
+    }
+
+    /// F-336: in a season longer than the page has room for, every card in view shows its picture, the running one too,
+    /// wherever the strip is scrolled to, and the next-episode card after it.
+    #[test]
+    fn every_card_in_view_has_its_picture_however_long_the_season_is() {
+        let cx = crate::frame_surface::app_cx();
+        // The rest of the page is taken, as after a few screens.
+        let px = vec![9_u8; 256 * 256 * 4];
+        while cx.add_image(256, 256, &px).is_some() {}
+        let picture = swiftly_images::fixture::png("episode", 640, 360);
+        let source = move || -> StillSource {
+            let picture = picture.clone();
+            Arc::new(move || Some(picture.clone()))
+        };
+        // Tiles of 260 points at scale 2, the running one larger.
+        let running = 5;
+        let mut stills: Vec<Option<CardStill>> = (0..60)
+            .map(|i| {
+                let (w, h) = if i == running { (603, 339) } else { (520, 293) };
+                Some(CardStill::new(source()).fitted(w, h))
+            })
+            .collect();
+        let mut cells = StillCells::default();
+        for window in [4..14, 20..32, 48..60, 0..12] {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                let images = cells.poll(&mut stills, &window, Some(running), &cx, 1.0, false);
+                let missing: Vec<usize> = window
+                    .clone()
+                    .chain([running])
+                    .filter(|i| images[*i].is_none())
+                    .collect();
+                if missing.is_empty() {
+                    let mut places: Vec<_> = images.iter().flatten().map(|i| i.0.uv).collect();
+                    let count = places.len();
+                    places.sort_by(|a, b| a.partial_cmp(b).expect("numbers"));
+                    places.dedup();
+                    assert_eq!(places.len(), count, "no two cards share a place");
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < until,
+                    "{window:?}: {missing:?} stay empty"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        assert!(
+            cx.images
+                .borrow_mut()
+                .reserve_card_still(640, 360)
+                .is_some()
+        );
+    }
+
+    /// F-327: the strip of a season took all the room for stills; the next episode's picture is on the card all the same.
+    #[test]
+    fn the_card_shows_its_picture_after_a_season_filled_the_still_shelf() {
+        let cx = crate::frame_surface::app_cx();
+        while cx.images.borrow_mut().reserve_still(650, 366).is_some() {}
+        assert!(cx.images.borrow_mut().reserve_still(640, 360).is_none());
+        let picture = swiftly_images::fixture::png("next", 1280, 720);
+        let mut still = CardStill::for_card(Arc::new(move || Some(picture.clone())));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let shown = loop {
+            if let Some(shown) = still.poll(&cx, 1.0, false) {
+                break shown;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the card's place stayed black"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(still.poll(&cx, 9.0, false), Some((shown.0, 1.0)));
     }
 
     #[test]
-    fn zoom_and_geometry() {
+    fn the_card_stands_in_the_corner_and_the_still_grows_to_the_window() {
+        let still = CardLook::default();
+        let card = card_rect(1280.0, 800.0, 20.0, BOTTOM, &still);
+        assert_eq!((card.w, card.h), (340.0, 130.0));
+        assert_eq!((card.x + card.w, card.y + card.h), (1260.0, 784.0));
+        let thumb = thumb_rect(1280.0, 800.0, card, &still);
+        assert_eq!((thumb.x, thumb.y), (card.x + 12.0, card.y + 12.0));
+        assert_eq!((thumb.w, thumb.h), (96.0, 54.0));
+        // A narrow window caps the card at 60 % of the width.
+        assert!((card_rect(500.0, 500.0, 20.0, BOTTOM, &still).w - 300.0).abs() < 0.01);
+        let whole = CardLook { zoom: 1.0, ..still };
+        let r = thumb_rect(1280.0, 800.0, card, &whole);
+        assert!(r.x.abs() < 0.01 && r.y.abs() < 0.01);
+        assert!((r.w - 1280.0).abs() < 0.01 && (r.h - 800.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_still_covers_the_change_and_goes_over_the_first_picture() {
+        let mut m = started();
+        assert!(!m.covers(3.3) && m.covers(3.7));
+        m.follow(turn("a", true, true), 3.7, false);
+        let l = m.look(3.7, false);
+        assert!(l.zoom > 0.98 && l.details < 0.01 && l.image == 1.0 && l.turning);
+        // Loaded, no picture yet: it stays.
+        m.follow(turn("b", false, false), 4.0, false);
+        assert!(m.turning() && m.look(4.0, false).image == 1.0);
+        m.follow(turn("b", false, true), 4.2, false);
+        assert!(m.look(4.5, false).image < 0.05);
+        m.follow(turn("b", false, true), 4.7, false);
+        assert!(!m.turning() && !m.look(4.7, false).shown);
+    }
+
+    #[test]
+    fn a_failed_change_takes_the_still_back_and_a_missing_picture_yields() {
+        let mut m = started();
+        m.follow(turn("a", false, true), 4.0, false);
+        assert!(!m.turning());
+        assert!((m.look(4.0, false).zoom - 1.0).abs() < 0.01);
+        assert!(m.look(4.2, false).zoom < 0.5 && !m.look(6.0, false).shown);
+        let mut m = started();
+        m.follow(turn("b", false, false), 7.9, false);
+        assert!(m.turning());
+        m.follow(turn("b", false, false), 8.1, false);
+        assert!(!m.turning() && !m.look(8.1, false).shown);
+    }
+
+    #[test]
+    fn a_drag_is_stiff_to_the_left_and_a_fling_pushes_the_card_away() {
         let mut m = CardMotion::default();
         m.update(true, 0.0, false);
-        m.toggle_zoom(3.0, false);
-        let z = m.look(5.0, false);
-        assert!(z.zoom > 0.99);
-        let r = card_rect(1280.0, 800.0, 28.0, 76.0, &z);
-        // Zoomed, the card is the whole window (`EpisodeCard.frameRect` at 1), not a third of it.
-        assert!((r.w - 1280.0).abs() < 0.5 && (r.h - 800.0).abs() < 0.5);
-        assert!(r.x.abs() < 0.5 && r.y.abs() < 0.5);
-        // Half way it is half way between the two frames.
-        let half = card_rect(
-            1280.0,
-            800.0,
-            28.0,
-            76.0,
-            &CardLook {
-                zoom: 0.5,
-                ..CardLook::default()
-            },
-        );
-        assert!(
-            (half.w - (300.0 + 1280.0) / 2.0).abs() < 0.01
-                && (half.h - (168.75 + 800.0) / 2.0).abs() < 0.01
-        );
-        let r0 = card_rect(1280.0, 800.0, 28.0, 76.0, &CardLook::default());
-        assert!(r0.w < r.w);
-        // The Mac's numbers (`EpisodeCardsView`): 300 wide, right edge 28 in, the lines (12 gap + 39) end 76 above the bottom.
-        assert!((r0.w - 300.0).abs() < 0.01 && (r0.x + r0.w - (1280.0 - 28.0)).abs() < 0.01);
-        assert!((r0.y + r0.h + SPACING + LINES - (800.0 - 76.0)).abs() < 0.01);
-        // A narrow window caps it at 30 % of the width.
-        let narrow = card_rect(800.0, 500.0, 28.0, 76.0, &CardLook::default());
-        assert!((narrow.w - 240.0).abs() < 0.01);
-        let x = x_rect(r0);
-        assert!(inside(r0, x.x + 1.0, x.y + 1.0));
+        m.drag_to(-50.0, 30.0, 2.0);
+        assert_eq!(m.look(2.0, false).drag, (-10.0, 30.0));
+        assert!(!m.release(-50.0, 30.0, 3.0), "held still: it springs back");
+        assert!(m.look(4.5, false).drag.1.abs() < 0.01);
+        // 40 points in 40 ms: the fling would carry it far beyond twice the distance.
+        m.drag_to(10.0, 0.0, 5.0);
+        m.drag_to(50.0, 0.0, 5.04);
+        assert!(m.release(50.0, 0.0, 5.04));
+        m.drag_to(71.0, 0.0, 7.0);
+        assert!(m.release(71.0, 0.0, 9.0));
     }
 
     #[test]
@@ -527,51 +704,5 @@ mod tests {
         assert!(bounce(0.1) < 1.0);
         assert_eq!(bounce(1.0), 1.0);
         assert_eq!(bounce(-1.0), 1.0);
-    }
-
-    #[test]
-    fn details_fade_after_the_card_and_hold_back_in_a_swap() {
-        let mut m = CardMotion::default();
-        m.update(true, 10.0, false);
-        assert!(m.look(10.0, false).details < 0.01);
-        let mid = m.look(10.07, false).details;
-        assert!(mid > 0.3 && mid < 1.0, "easeOut 0.15 under way: {mid}");
-        assert!(m.look(10.3, false).details > 0.999);
-        m.begin_swap(11.0, false);
-        assert!(m.look(11.3, false).details < 0.01, "gone while swapping");
-        assert!(m.look(11.7, false).details > 0.3, "back after 0.6 s");
-        assert!(m.look(12.5, false).details > 0.999);
-    }
-
-    #[test]
-    fn ring_grows_on_hover_and_not_with_reduce_motion() {
-        let mut m = CardMotion::default();
-        m.update(true, 0.0, false);
-        m.set_hover(true, 5.0, false);
-        assert!(m.look(5.0, false).ring < 1.001);
-        assert!((m.look(5.5, false).ring - RING_HOVER).abs() < 0.001);
-        m.set_hover(false, 6.0, false);
-        assert!(m.look(7.0, false).ring < 1.001);
-        let mut r = CardMotion::default();
-        r.set_hover(true, 0.0, true);
-        assert!(r.look(1.0, true).ring < 1.001);
-    }
-
-    #[test]
-    fn the_picture_curve_reaches_full_in_0_4_s() {
-        use swiftly_motion::catalogue::Id;
-        assert!(
-            tween(Id::CardImage, 0.0, false) < 0.001
-                && tween(Id::CardImage, 0.2, false) > 0.4
-                && tween(Id::CardImage, IMAGE_FADE, false) > 0.999
-        );
-        assert!(
-            tween(Id::CardImage, 0.1, false) < tween(Id::CardImage, 0.3, false),
-            "easeInOut starts slowly"
-        );
-        assert!(
-            tween(Id::CardImage, 0.07, true) > 0.45 && tween(Id::CardImage, 0.14, true) > 0.999,
-            "Reduce Motion: linear 0.14"
-        );
     }
 }

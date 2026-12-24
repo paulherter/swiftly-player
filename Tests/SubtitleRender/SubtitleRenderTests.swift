@@ -129,6 +129,41 @@ final class SubtitleRenderTests: XCTestCase {
         }
     }
 
+    /// **The box covers every line of a cue** (on a real iPhone only the first line had it). A flat grey picture, the real
+    /// overlay, a two-line and a three-line cue: the grey under the last line must be darker than the bare picture.
+    func testBoxCoversAllLines() throws {
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        var look = SubtitleLook.standard
+        look.background = true
+        let cues = [("two", "Hörst du das auch?\nDa hinten am See."), ("three", "Eins\nZwei und etwas länger\nDrei")]
+        for (name, cue) in cues {
+            let with = render(line: cue, styled: [], look: look, flat: 0.8)
+            try png(with).write(to: outDir.appendingPathComponent("box-\(name).png"))
+            // Dark pixels in the bottom strip (last line) of the crop: box (alpha 50 %) over 0.8 grey = about 0.4.
+            let w = with.width, h = with.height
+            var raw = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(data: &raw, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(with, in: CGRect(x: 0, y: 0, width: w, height: h))
+            // Rows of the crop with box pixels (grey between 0.3 and 0.55, not letters).
+            var rows: [Int] = []
+            for y in 0..<h {
+                var hits = 0
+                for x in stride(from: 0, to: w, by: 2) {
+                    let i = (y * w + x) * 4
+                    if (90...140).contains(Int(raw[i])) { hits += 1 }
+                }
+                if hits > 60 { rows.append(y) }
+            }
+            guard let top = rows.first, let bottom = rows.last else { XCTFail("\(name): no box at all"); continue }
+            let lines = cue.split(separator: "\n").count
+            // Each line is at least 40 device pixels tall (size ~34 pt at 2x): the box must span them all, without a hole.
+            XCTAssertGreaterThan(bottom - top, 40 * lines, "\(name): box covers only \(bottom - top) px for \(lines) lines")
+            XCTAssertEqual(rows.count, bottom - top + 1, "\(name): a gap inside the box")
+        }
+    }
+
     /// **Right-to-left lines are shaped and ordered by the text engine, not drawn as boxes or left to right.**
     /// The app's face (Inter) has no Arabic or Hebrew glyphs: CoreText must fall back to a system face for those runs,
     /// shape them (diacritics and joining letters give fewer glyphs than characters, no `.notdef` glyph 0), and set the

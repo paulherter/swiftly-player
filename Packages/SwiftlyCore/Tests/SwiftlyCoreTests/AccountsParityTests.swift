@@ -33,7 +33,7 @@ struct AccountsParityTests {
         secrets.set(name: "aktiveArt", value: "jellyfin")
         let accounts = try model(secrets)
         let first = try #require(accounts.accounts().first)
-        #expect(accounts.switchTo(key: first.key)?.userId == "1")
+        #expect(try accounts.switchTo(key: first.key)?.userId == "1")
         // The Swift `ServerBundles` decodes `{"konten":[...],"aktiveKennung":...}` with these keys.
         let written = try #require(secrets.get(name: "konten"))
         let object = try #require(
@@ -70,7 +70,7 @@ struct AccountsParityTests {
         #expect(again.accounts().map(\.userName) == ["paul", "eltern", "kind"])
         #expect(again.accounts().first { $0.active }?.userName == "kind")
         // New build removes it again (writes); old build reads that.
-        _ = again.remove(key: "https://other.example.com|3")
+        _ = try again.remove(key: "https://other.example.com|3")
         let back = try JSONDecoder().decode(Bundle.self, from: Data(try #require(secrets.get(name: "konten")).utf8))
         #expect(back.konten.map(\.userName) == ["paul", "eltern"])
     }

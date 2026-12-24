@@ -83,7 +83,7 @@ struct RootView: View {
                     .transition(.opacity)
             }
             if phaseStage == 0 || model.handOverHold {
-                FirstStartView(model: model)
+                AccountsUnreadableGate(model: model) { FirstStartView(model: model) }
                     .allowsHitTesting(phaseStage == 0)
                     .transition(.opacity)
                     .zIndex(1)
@@ -115,7 +115,11 @@ struct RootView: View {
             default: SwiftlyVeilGate.shared.release()
             }
         }
-        .environment(\.liveTvShown, model.liveTvOn)
+        .environment(\.liveTvShown, model.liveTvInBar)
+        #if SWIFTLY_SHARE && os(iOS)
+        // Kept until the main page can show it (`MainView`), also when the link started the app.
+        .onOpenURL { ScannedCode.shared.came($0) }
+        #endif
         #if os(iOS)
         .task(id: model.session?.accountKey) { await model.refreshLiveTv() }
         // **Only after the player, and with a beat of delay.** The prompt comes

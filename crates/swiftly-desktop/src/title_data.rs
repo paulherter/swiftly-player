@@ -110,7 +110,20 @@ fn list(items: &[String]) -> String {
     )
 }
 
+/// The extras of the scripted title.
+const EXTRAS: &str = "[{\"Id\":\"x1\",\"Name\":\"Making of\",\"Type\":\"Video\",\"RunTimeTicks\":9000000000},{\"Id\":\"x2\",\"Name\":\"Geschnittene Szenen\",\"Type\":\"Video\",\"RunTimeTicks\":6000000000}]";
+
 fn detail_transport(s: Scenario, id: &str, name: &str, versions: usize) -> MockTransport {
+    detail_transport_with(s, id, name, versions, EXTRAS)
+}
+
+fn detail_transport_with(
+    s: Scenario,
+    id: &str,
+    name: &str,
+    versions: usize,
+    extras: &str,
+) -> MockTransport {
     let own = format!("/Items/{id}");
     if s == Scenario::Offline {
         return [
@@ -139,7 +152,7 @@ fn detail_transport(s: Scenario, id: &str, name: &str, versions: usize) -> MockT
     MockTransport::new()
         .route(&own, 200, &film_for(versions, id, name))
         .route("/Similar", 200, &list(&similar))
-        .route("/SpecialFeatures", 200, "[{\"Id\":\"x1\",\"Name\":\"Making of\",\"Type\":\"Video\",\"RunTimeTicks\":9000000000},{\"Id\":\"x2\",\"Name\":\"Geschnittene Szenen\",\"Type\":\"Video\",\"RunTimeTicks\":6000000000}]")
+        .route("/SpecialFeatures", 200, extras)
         .route("PlaybackInfo", 200, plan)
         .route("/Items", 200, &list(&[]))
 }
@@ -251,6 +264,16 @@ pub fn detail_vm_refusing_flags(
         }
     }
     mock_detail_vm(s, id, name, t)
+}
+
+/// A `DetailVm` whose server names these extras (a JSON list), for instance one of them twice.
+///
+/// # Panics
+/// As `detail_vm`.
+#[cfg(test)]
+pub fn detail_vm_with_extras(extras: &str) -> DetailVm<crate::net::AppTransport> {
+    let (s, id, name) = (Scenario::Ready, "m1", "Nordlicht");
+    mock_detail_vm(s, id, name, detail_transport_with(s, id, name, 2, extras))
 }
 
 fn mock_detail_vm(

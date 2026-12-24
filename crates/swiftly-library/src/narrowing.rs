@@ -97,7 +97,7 @@ impl Narrowing {
                 .get(&format!("jahre.{name}"))
                 .and_then(|r| YearSpan::from_raw(&r)),
             language: store
-                .get(&format!("sprache.{name}"))
+                .get(&["sprache.", name].concat())
                 .and_then(|r| normalize_language(&r)),
         }
     }
@@ -108,7 +108,7 @@ impl Narrowing {
             &self.years.map(YearSpan::raw_value).unwrap_or_default(),
         );
         store.set(
-            &format!("sprache.{name}"),
+            &["sprache.", name].concat(),
             self.language.as_deref().unwrap_or(""),
         );
     }

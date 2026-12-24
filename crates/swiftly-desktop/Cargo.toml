@@ -22,6 +22,9 @@ supporter-key = ["swiftly-support/supporter-key"]
 # Proof builds only, never shipped: keys signed with the TEST key count, so the accepted state can be shown in the
 # running app. Off by default.
 test-support-key = ["supporter-key"]
+# This device can get the support from another one (QR code and short code). Off: nothing of it is compiled in. A release
+# build with it needs the real public key (compile-time lock in `swiftly-licence/src/target.rs`).
+share = ["supporter-key", "swiftly-licence/give", "swiftly-licence/receive", "swiftly-licence/web-purchase", "swiftly-l10n/share-receive", "dep:qrcodegen"]
 # Real video under the player screen through libmpv (loaded at run time).
 test-hooks = ["swiftly-uniffi/test-hooks", "swiftly-net/test-hooks"]
 mpv = ["dep:swiftly-player-surface", "swiftly-player-surface/mpv"]
@@ -52,6 +55,9 @@ swiftly-library = { path = "../swiftly-library" }
 swiftly-l10n = { path = "../swiftly-l10n", features = ["supporter-key"] }
 swiftly-settings = { path = "../swiftly-settings" }
 swiftly-support = { path = "../swiftly-support" }
+swiftly-licence = { path = "../swiftly-licence" }
+swiftly-runtime = { path = "../swiftly-runtime" }
+qrcodegen = { version = "1.8", optional = true }
 swiftly-downloads = { path = "../swiftly-downloads" }
 swiftly-model = { path = "../swiftly-model" }
 swiftly-playback = { path = "../swiftly-playback" }
@@ -60,13 +66,13 @@ swiftly-rules = { path = "../swiftly-rules" }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 # reqwest needs a tokio reactor; the real transport runs its requests on this runtime from any executor.
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 # The file downloads (Range resume) run on that runtime.
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 swiftly-jellyfin = { path = "../swiftly-jellyfin", default-features = false }
 swiftly-plex = { path = "../swiftly-plex" }
 futures-executor = { version = "0.3", features = ["thread-pool"] }
-futures-util = { version = "0.3", default-features = false, features = ["alloc", "std"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "std", "async-await-macro"] }
 # Window and input: pinned to the latest 0.30 (0.31 is still a beta); Apache-2.0.
 winit = { version = "=0.30.13", optional = true }
 # Screen readers: the tree (accesskit) and its winit adapter (UI Automation, AT-SPI); MIT OR Apache-2.0.
@@ -123,7 +129,11 @@ keyring = { version = "3", default-features = false, features = ["apple-native"]
 ash = { version = "0.38", default-features = false }
 souvlaki = { version = "0.9", default-features = false }
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_Security_Cryptography", "Win32_System_Power", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_System_Power", "Win32_System_Threading"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+# Text paste from the running Wayland or X11 session, even on systems without clipboard CLI tools.
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 # Keeps the screen on while a title plays: the XDG inhibit portal, else org.freedesktop.ScreenSaver (the zbus souvlaki uses); MIT.

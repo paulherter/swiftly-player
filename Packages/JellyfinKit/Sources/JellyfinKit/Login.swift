@@ -79,7 +79,7 @@ extension JellyfinClient {
         let req = try rawRequest("QuickConnect/Initiate", method: "POST")
         let (data, answer) = try await rawSession.data(for: req)
         guard let http = answer as? HTTPURLResponse else {
-            throw JellyfinError.transport("Keine Antwort vom Server.")
+            throw JellyfinError.transport(translated("Der Server hat nicht geantwortet."))
         }
         guard http.statusCode == 200 else {
             if http.statusCode == 503 {

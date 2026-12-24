@@ -62,4 +62,21 @@ class CoreFixtureTest {
         }
         assertTrue(home.rails().rails.isNotEmpty())
     }
+
+    @Test fun batchedHomeDetailsDecodeLogoAndTextFallback() = runBlocking {
+        assumeTrue("no SWIFTLY_FIXTURE_URL", url != null)
+        val core = core()
+        val accounts = core.accountsModel("test-device", "en")
+        val signed = accounts.signIn(url!!, ServerKind.JELLYFIN, "demo", "demo")
+        val home = core.homeVm(signed.account, "en")
+
+        val details = home.tileDetailsMany(listOf("m0", "m2")).associateBy { it.id }
+
+        assertEquals(setOf("m0", "m2"), details.keys)
+        assertEquals(2015, details.getValue("m0").year)
+        // A fixture can optionally provide a logo on m0 to exercise the non-null field.
+        val expectedLogoTag = System.getenv("SWIFTLY_FIXTURE_TITLE_LOGO_TAG")
+        assertEquals(expectedLogoTag, details.getValue("m0").logoImageTag)
+        assertEquals(null, details.getValue("m2").logoImageTag)
+    }
 }

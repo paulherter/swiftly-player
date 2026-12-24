@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};
+use swiftly_jellyfin::ServerKind;
 use swiftly_vm::login_flow::{Effect, Entry, LoginFlow};
 
 fn root() -> PathBuf {
@@ -14,6 +15,7 @@ fn root() -> PathBuf {
 fn an_added_account_queues_its_server_check_on_open() {
     let (_, effects) = LoginFlow::start(Entry::AddAccount {
         server: "https://jf.example.com".into(),
+        kind: ServerKind::Jellyfin,
     });
     assert!(
         effects

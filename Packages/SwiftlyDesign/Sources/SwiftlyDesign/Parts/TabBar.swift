@@ -12,7 +12,7 @@ import UIKit
 extension EnvironmentValues {
     /// **The bottom strip's tabs during an entrance** (the app's cold start): how far below their place and how visible.
     /// Only the tabs: fading the whole bar faded its blur and tone too, and the page showed through brighter for a moment
-    /// („ist immer am Anfang kurz heller … Der müsste einfach instant da sein“).
+    /// (the bar has to be there at once).
     @Entry public var swiftlyTabItemsEntry: SwiftlyTabItemsEntry = .shown
 }
 
@@ -70,7 +70,7 @@ public struct SwiftlyTabLook: Sendable {
                 line: Color = SwiftlyTokens.Colors.borderHairline.color,
                 listIdle: Color = SwiftlyTokens.Colors.textSecondary.color,
                 listHover: Color = SwiftlyTokens.Colors.textPrimary.color,
-                hoverFill: Color = Color.white.opacity(SwiftlyTabTheme.hoverFill),
+                hoverFill: Color = SwiftlyTokens.Colors.surfaceHover.color,
                 listGround: Color = SwiftlyTokens.Colors.surfaceGroup.color,
                 quiet: Color = SwiftlyTokens.Colors.textTertiary.color) {
         self.accent = accent
@@ -98,6 +98,14 @@ public enum SwiftlyTabTheme {
     public static let homeArea: CGFloat = 34
     /// The strip above the home indicator: what the four tabs share.
     public static let stripHeight: CGFloat = SwiftlyTokens.Size.tabBar - homeArea
+    /// How far the bar's soft veil reaches up from the screen's bottom edge: its own height less the drop below the edge.
+    public static let veilReach: CGFloat = SwiftlyEdgeFade.height(.bottom) - SwiftlyTokens.Size.blurBarBottomDrop
+    /// **The room a page keeps under its last line, above the safe area.** The veil is much taller than the strip: with the strip
+    /// and 12 alone the last row ended inside it, dark and out of reach. At the end of the scroll the last line stands above the veil.
+    /// `above`: what else stands on the strip (the mini player); the veil reaches past it, so the taller of the two counts.
+    public static func scrollRoom(homeArea: CGFloat, above: CGFloat = 0) -> CGFloat {
+        max(stripHeight + SwiftlyTokens.Spacing.md + above, veilReach - homeArea)
+    }
     /// Width of the iPad rail and of the Duo's icon rail.
     public static let railWidth: CGFloat = 88
     public static let railIconsWidth: CGFloat = 96
@@ -131,6 +139,19 @@ public enum SwiftlyTabTheme {
         TypeToken(size: Double(size), weight: weight, tracking: 0, lineHeight: Double(size))
     }
 }
+
+#if os(iOS)
+extension SwiftlyTabTheme {
+    /// The home-indicator area of this device, from its kind and its screen (never from the window, see `noHomeAreaLift`): none on a
+    /// phone with a home button (screens up to 736 pt tall), 20 on an iPad, `homeArea` on every other phone.
+    @MainActor static var deviceHomeArea: CGFloat {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return 20 }
+        return UIScreen.main.bounds.height <= 736 ? 0 : homeArea
+    }
+    /// ``scrollRoom(homeArea:above:)`` on this device.
+    @MainActor public static func scrollRoom(above: CGFloat = 0) -> CGFloat { scrollRoom(homeArea: deviceHomeArea, above: above) }
+}
+#endif
 
 /// One tab. The glyph arrives already in the state it should show (the outline at rest, the filled twin when selected).
 public struct SwiftlyTabItem<ID: Hashable>: Identifiable {
@@ -258,12 +279,12 @@ public struct SwiftlyTabBar<ID: Hashable, Footer: View>: View {
     // MARK: Bottom
 
     /// A phone with a home button (iPhone SE, 8: screens up to 736 pt tall) has no home-indicator area under the strip, and
-    /// the labels, which hang 4 pt below the strip on the others, were cut by the screen's edge (Prüfer X1): the tabs sit
+    /// the labels, which hang 4 pt below the strip on the others, were cut by the screen's edge (a test): the tabs sit
     /// 8 pt higher there. A constant read once from the screen's size: the first version read the window's safe area
     /// while the bar was built, and the whole page stayed black.
     private static var noHomeAreaLift: CGFloat {
         #if os(iOS)
-        return UIDevice.current.userInterfaceIdiom == .phone && UIScreen.main.bounds.height <= 736 ? -8 : 0
+        return SwiftlyTabTheme.deviceHomeArea == 0 ? -8 : 0
         #else
         return 0
         #endif
@@ -284,7 +305,7 @@ public struct SwiftlyTabBar<ID: Hashable, Footer: View>: View {
         // The ground must run to the bottom edge, not only to the safe area; otherwise content keeps showing through
         // below the bar, in the home-indicator area.
         .background {
-            bottomGround
+            hungGround
                 // The bar's band is a solid surface for the finger too: a tap beside the tabs or in the home-indicator
                 // area must not open the poster that shows blurred underneath. Only the fade above the bar lets touches through.
                 .overlay { Color.clear.contentShape(Rectangle()).onTapGesture {} }
@@ -296,6 +317,30 @@ public struct SwiftlyTabBar<ID: Hashable, Footer: View>: View {
         .frame(maxHeight: .infinity, alignment: .bottom)
         .ignoresSafeArea(.keyboard, edges: .bottom)
     }
+
+    /// On iOS 18 (seen on 18.6) `ignoresSafeArea` does not lengthen a ground that is taller than the strip by itself (the veil asks for the
+    /// whole bar): it stayed centred on the strip and ended 14 pt above the screen's edge, and the page showed there (F-451).
+    /// Hung on a clear box of the strip's own size it reaches the edge. iOS 26 and later, an iPad, and a phone with a home
+    /// button keep the ground as it is.
+    @ViewBuilder private var hungGround: some View {
+        if #available(iOS 26.0, *) {
+            bottomGround
+        } else {
+            #if os(iOS)
+            if phoneWithHomeArea { Color.clear.overlay(alignment: .bottom) { bottomGround } } else { bottomGround }
+            #else
+            bottomGround
+            #endif
+        }
+    }
+
+    #if os(iOS)
+    /// On iOS 18 only the SE has a home button left (667 pt, less with Display Zoom). A zoomed phone with a home area reports 693 pt,
+    /// which `deviceHomeArea` takes for one with a button.
+    private var phoneWithHomeArea: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && UIScreen.main.bounds.height > 667
+    }
+    #endif
 
     /// The band of the strip without the bar: the same frame as `bottomBar`, down to the bottom edge, hung on the real bottom
     /// edge while the keyboard is up, and a shield that swallows every touch.
@@ -352,8 +397,8 @@ public struct SwiftlyTabBar<ID: Hashable, Footer: View>: View {
                     ForEach(section.items) { item in
                         SwiftlyTabRow(item: item, active: item.id == selected, look: look, sidebar: sidebar,
                                       height: sidebar ? SwiftlyTabTheme.sidebarRow : rowHeight, focusShown: focusShown, glide: sidebar ? nil : selectionGlide) { select(item.id) }
-                            // Sidebar: only the colour changes, at once, even inside an outer animation (
-                            // „nicht hin und her animieren, sondern einfach nur die Farbe sich ändert“).
+                            // Sidebar: only the colour changes, at once, even inside an outer animation
+                            // (no back and forth, only the colour changes).
                             .transaction(value: selected) { if sidebar { $0.animation = nil } }
                     }
                 }
@@ -495,7 +540,7 @@ struct SwiftlyTabBadge: View {
             .fixedSize()
             .foregroundStyle(look.ground)
             .padding(.horizontal, SwiftlyTokens.Spacing.xs)
-            .padding(.vertical, 2)
+            .padding(.vertical, SwiftlyTokens.Size.tabBadgePadV)
             .background(look.accent, in: Capsule())
             .offset(x: SwiftlyTabTheme.badgeOffsetX, y: SwiftlyTabTheme.badgeOffsetY)
             .accessibilityLabel(label ?? Text(verbatim: count.formatted()))
@@ -594,7 +639,7 @@ public struct SwiftlyTabRowStyle: ButtonStyle {
     let focusShown: Bool
     var hover = false
 
-    public init(fill: Color = Color.white.opacity(SwiftlyTabTheme.hoverFill), focusShown: Bool = false, hover: Bool = false) {
+    public init(fill: Color = SwiftlyTokens.Colors.surfaceHover.color, focusShown: Bool = false, hover: Bool = false) {
         self.fill = fill
         self.focusShown = focusShown
         self.hover = hover
@@ -642,7 +687,7 @@ public struct SwiftlyTabHeading: View {
         text
             .partText(SwiftlyTokens.TypeScale.captionStrong)
             .foregroundStyle(look.quiet)
-            .padding(.horizontal, SwiftlyTokens.Spacing.sm + 2)
+            .padding(.horizontal, SwiftlyTokens.Size.tabRowPadH)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

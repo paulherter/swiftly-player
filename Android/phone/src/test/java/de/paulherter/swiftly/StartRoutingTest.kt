@@ -15,7 +15,7 @@ import org.robolectric.annotation.Config
 /**
  * u7-5 round 2 on Android: the core's start state says "an account needs sign-in" (after the server refused the last
  * token). The start routes to the accounts page with the notice and one row per server, never to the first-run picker;
- * a tap on the row opens that server's sign-in. The state is the core's (`UnreadableAccounts` from `needsSignIn`), the
+ * a tap on the row opens that server's sign-in. The state is the core's (`UnreadableAccounts` from `signInRows`), the
  * start phase comes from `startPhaseFor`.
  *
  * Needs the Robolectric and Compose UI test dependencies of the Android helper's `build.gradle.kts` change (u7-1b).
@@ -25,7 +25,7 @@ import org.robolectric.annotation.Config
 class StartRoutingTest {
     @get:Rule val rule = createComposeRule()
 
-    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr.", listOf("emby"), "Neu anmelden nötig")
+    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr.", listOf(SignInAgainRow("emby", null, null, "Neu anmelden nötig")))
 
     @Test fun thePageShowsTheNoticeAndTheRowAndATapOpensThatSignIn() {
         val tapped = mutableStateOf<ServerKind?>(null)
@@ -42,8 +42,7 @@ class StartRoutingTest {
 @Config(sdk = [34])
 class StartRowHandsOverAddressTest {
     @get:Rule val rule = createComposeRule()
-    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr.", listOf("emby"), "Neu anmelden nötig",
-        mapOf("emby" to "https://emby.example:8920"))
+    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr.", listOf(SignInAgainRow("emby", "https://emby.example:8920", null, "Neu anmelden nötig")))
 
     @Test fun aTapOnTheRowPassesTheAddress() {
         val tapped = mutableStateOf<Pair<ServerKind, String?>?>(null)
@@ -67,8 +66,7 @@ class StartPhaseTest {
 @Config(sdk = [34])
 class StartRowHandsOverUserNameTest {
     @get:Rule val rule = createComposeRule()
-    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr.", listOf("emby"), "Neu anmelden nötig",
-        mapOf("emby" to "https://emby.example:8920"), mapOf("emby" to "paul"))
+    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr.", listOf(SignInAgainRow("emby", "https://emby.example:8920", "paul", "Neu anmelden nötig")))
 
     @Test fun aTapOnTheRowPassesTheUserName() {
         val tapped = mutableStateOf<Triple<ServerKind, String?, String?>?>(null)
@@ -78,7 +76,7 @@ class StartRowHandsOverUserNameTest {
     }
 
     @Test fun theCoreAnswerKnowsTheUserNamePerKind() {
-        assertEquals("paul", core.userNameFor("emby"))
-        assertEquals(null, core.userNameFor("plex"))
+        assertEquals("paul", core.rows.firstOrNull { it.kind == "emby" }?.user)
+        assertEquals(null, core.rows.firstOrNull { it.kind == "plex" }?.user)
     }
 }

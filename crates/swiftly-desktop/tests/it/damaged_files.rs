@@ -30,7 +30,10 @@ fn a_damaged_file_does_not_stop_the_start() {
         let out = std::process::Command::new(me)
             .args([
                 "--exact",
-                "a_damaged_file_does_not_stop_the_start",
+                &swiftly_test_support::test_name(
+                    module_path!(),
+                    "a_damaged_file_does_not_stop_the_start",
+                ),
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -38,6 +41,7 @@ fn a_damaged_file_does_not_stop_the_start() {
             .output()
             .expect("child");
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         assert!(
             out.status.success(),
             "{}{}",

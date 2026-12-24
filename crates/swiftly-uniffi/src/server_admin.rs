@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use swiftly_vm::{
-    AccountRef, AdminWords, HubSection, HubSectionKind, ProfileEntry, ProfileEntryKind,
+    AccountRef, AdminWords, HubSection, HubSectionKind, ImageRef, ProfileEntry, ProfileEntryKind,
     ServerAction, ServerActionKind, ServerAdminAsk, ServerAdminIntent, ServerAdminPage,
     ServerAdminPart, ServerAdminState, ServerBadge, ServerBadgeKind, ServerDiskIo, ServerDiskRow,
     ServerLoadView, ServerLogRow, ServerLogsIntent, ServerLogsPart, ServerLogsState, ServerMeter,
@@ -49,7 +49,7 @@ pub struct ServerStreamCard {
     pub session_id: String,
     pub user_name: String,
     pub user_id: Option<String>,
-    pub user_image_tag: Option<String>,
+    pub user_image: Option<ImageRef>,
     pub title: String,
     pub addition: Option<String>,
     pub subtitle: Option<String>,
@@ -383,7 +383,9 @@ mod tests {
         fn set(&self, _name: String, _value: String) -> Result<(), crate::stores::SecretError> {
             Ok(())
         }
-        fn remove(&self, _name: String) {}
+        fn remove(&self, _name: String) -> Result<(), crate::stores::SecretError> {
+            Ok(())
+        }
     }
 
     struct NoBytes;
@@ -436,6 +438,7 @@ mod tests {
             device_id: "d".into(),
             plex_machine_id: None,
             plex_account_token: None,
+            plex_is_local: None,
         }
     }
 

@@ -82,7 +82,6 @@ struct SeasonPickerHost: View {
                 .frame(height: min(contentHeight, SwiftlyPartsTheme.sheetListMax))
                 .scrollIndicators(.hidden)
                 .swiftlySheetListFade()
-                SwiftlySheetLine()
                 SwiftlySheetEnd { opened = false }
             }
     }

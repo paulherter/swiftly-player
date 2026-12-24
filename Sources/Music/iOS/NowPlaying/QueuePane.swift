@@ -120,7 +120,7 @@ struct QueuePane: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     // The running song is the head row above the pane (`HeadRow`); the pane starts with what comes,
-                    // so no song shows twice (Paul, element 9). No heading over the head row (Paul 05.12.): the first
+                    // so no song shows twice. No heading over the head row: the first
                     // text stands where the lyrics' first line stands, so lyrics and queue swap without a jump.
                     HStack(alignment: .firstTextBaseline) {
                         sectionTitle(Text("Als Nächstes"))

@@ -5,7 +5,7 @@ import SwiftlyDesign
 
 /// **"Vom Server löschen"** in the app's own sheet shell. Confirm: one row per version (tick to delete, size
 /// where known). Then the core's steps (Dateien gelöscht, In Seerr entfernt, Jellyfin liest neu ein, Prüfen), each
-/// with its state; a step that hangs says why and "Nochmal versuchen" resumes at that step only.
+/// with its state; a step that hangs says why and "Erneut versuchen" resumes at that step only.
 // lint-components: allow flow host: draws the package sheet from the core's delete flow
 struct DeleteFlowSheet: View {
     @Binding var opened: Bool
@@ -122,7 +122,7 @@ struct DeleteFlowSheet: View {
             SwiftlySheetLine()
             if info.canRetry {
                 Button { Task { await flow.retry() } } label: {
-                    Text("Nochmal versuchen")
+                    Text("Erneut versuchen")
                         .font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size, weight: .semibold))
                         .foregroundStyle(Theme.accent)
                         .frame(maxWidth: .infinity, minHeight: Theme.rowHeight)

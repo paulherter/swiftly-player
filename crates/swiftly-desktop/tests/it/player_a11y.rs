@@ -1,5 +1,5 @@
 //! The player's reading list: in window points like the buttons (no sidebar shift) and with the Mac's German labels.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use swiftly_desktop::suite::Suite;
 use swiftly_layout::Size;
@@ -51,19 +51,21 @@ fn open_player(size: (f32, f32)) -> (Suite, f64) {
     run_for(&mut s, &mut now, 300.0);
     open_title(&mut s, &mut now, size);
     run_for(&mut s, &mut now, 1300.0);
-    'play: for yi in 0..40 {
-        for xi in 0..24 {
-            let (x, y) = (
-                size.0 * (0.20 + 0.03 * xi as f32),
-                size.1 * (0.08 + 0.022 * yi as f32),
-            );
-            s.touch_down(x, y, now);
-            s.touch_up(x, y, now + 40.0);
-            now += 80.0;
-            if s.player_open() {
-                break 'play;
-            }
-        }
+    // reference is now Catalyst build 61: the title page has the "Zurück" button at the top left (catalyst-film.png); the old
+    // blind scan from 20 % of the width / 8 % of the height tapped it first and left the page. Tap the play button itself.
+    {
+        let (_, ns) = s.a11y_nodes();
+        let mut v = Vec::new();
+        flat(&ns, &mut v);
+        let b = v
+            .iter()
+            .find(|n| n.label.starts_with("Fortsetzen") || n.label.starts_with("Abspielen"))
+            .and_then(|n| n.bounds)
+            .expect("the play button");
+        let (x, y) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
+        s.touch_down(x, y, now);
+        s.touch_up(x, y, now + 40.0);
+        now += 80.0;
     }
     assert!(s.player_open());
     run_for(&mut s, &mut now, 800.0);
@@ -102,16 +104,17 @@ fn the_player_nodes_sit_on_the_buttons_and_speak_german() {
         labels.iter().any(|l| l.starts_with("Vollbild")),
         "{labels:?}"
     );
-    assert!(
-        labels.iter().any(|l| l.starts_with("Ton a")),
-        "mute speaks German: {labels:?}"
-    );
+    // Reference is now Catalyst build 61: no speaker button, the pills carry the visible words.
+    for word in ["Untertitel & Ton", "Einstellungen"] {
+        assert!(labels.contains(&word), "{word}: {labels:?}");
+    }
 }
 
-/// The detail page has one "Zurück", the window bar's chevron: at the left of the content column, in the 52 pt strip
-/// (the page's own header used to add a second one in the middle of the page).
+/// The detail page has one "Zurück": the back disc of the Catalyst `DetailHeader` (40 wide, its edge 26 from the content column, its
+/// centre on the top row's line at 54). Reworked with the Catalyst port: the history arrows and their chevron in a 52 pt strip are
+/// gone (the Catalyst app has none), so the node sits on the disc, 220 + 26 + 20 from the left and 54 down.
 #[test]
-fn the_detail_back_node_sits_on_the_chevron() {
+fn the_detail_back_node_sits_on_the_back_disc() {
     for size in [(1280.0_f32, 800.0_f32), (1920.0, 1080.0)] {
         let env = Env::new(Size::new(size.0, size.1), 1.0, Idiom::Desktop);
         let mut s = Suite::new(env, Cx::deterministic());
@@ -130,9 +133,9 @@ fn the_detail_back_node_sits_on_the_chevron() {
         assert_eq!(back.len(), 1, "{size:?}: one back node, got {back:?}");
         for b in &back {
             let (cx, cy) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
-            // Sidebar 220 pt + chevron box at 20 pt (30 wide), 12 pt down in the 52 pt strip.
             assert!(
-                (220.0..320.0).contains(&cx) && cy < 52.0,
+                // reference is now Catalyst build 61: the disc's edge is 28 from the column (was 26; `catalyst-film.png`).
+                (cx - (220.0 + 28.0 + 20.0)).abs() < 1.0 && (cy - 54.0).abs() < 1.0,
                 "{size:?}: back centred at ({cx}, {cy})"
             );
         }

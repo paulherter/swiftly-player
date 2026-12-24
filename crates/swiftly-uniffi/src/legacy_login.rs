@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use serde_json::{Value, json};
+use swiftly_accounts::Account;
 use swiftly_jellyfin::{
     LoginCode, OwnHeaders, QuickConnectDeadline, ServerKind, Session, WaitEvent, discovery,
 };
@@ -27,7 +28,7 @@ struct Target {
 struct Held {
     connected: Option<Target>,
     /// The stored session (`Kern.sessionSet`), for the calls that need a token.
-    session: Option<Session>,
+    session: Option<Account>,
     onboarding: Option<Target>,
     quick: Option<LoginCode>,
     rest: i64,
@@ -233,13 +234,16 @@ impl LegacyLogin {
 
     /// `Kern.sessionSet`: the connected server is the one of this session.
     pub fn session_set(&self, json: String) {
-        if let Ok(s) = serde_json::from_str::<Session>(&json) {
+        // With its Plex block: without it a Plex server is asked at the stored address, unchecked.
+        let account = serde_json::from_str::<Account>(&json)
+            .or_else(|_| serde_json::from_str::<Session>(&json).map(Account::new));
+        if let Ok(a) = account {
             self.held(|h| {
                 h.connected = Some(Target {
-                    url: s.server_url.clone(),
-                    kind: s.kind,
+                    url: a.session.server_url.clone(),
+                    kind: a.session.kind,
                 });
-                h.session = Some(s);
+                h.session = Some(a);
             });
         }
     }
@@ -372,7 +376,7 @@ impl LegacyLogin {
         self.check_address(address, headers, false).await
     }
 
-    /// `Kern.sessionApplies`: `false` only when the server refused the token (401/403); no session or no network is "unknown" (`true`).
+    /// `Kern.sessionApplies`: `false` only when the server says the token is gone (401); a 403, no session or no network keeps it (`true`).
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn session_applies(&self) -> bool {
         let Some(s) = self.held(|h| h.session.clone()) else {

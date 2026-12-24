@@ -5,13 +5,13 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-22 17:27 UTC
+Last reviewed: 2026-12-24 22:51 UTC
 
 ## In progress: 1.2.0 on every device
 
-1.2.0 Beta 9 is on TestFlight for iPhone, iPad, Mac and Apple TV. Another beta with fixes follows before the release.
+1.2.0 Beta 10 is on TestFlight for iPhone, iPad, Mac and Apple TV and brings fixes only.
 
-The finished new design for Windows, Linux, Android and Android TV is not out yet; it comes with the next 1.2.0 beta for each of them. On Windows and Linux, sign-in and several pages are being rebuilt to match the current Mac app. Android and Android TV already have the new design and are being finished.
+The finished new design for Windows, Linux, Android and Android TV is not out yet; it comes with the next 1.2.0 beta for each of them. On Windows and Linux, sign-in and several pages are rebuilt and in their last checks.
 
 The remaining 1.2.0 work is fixes only. New features come after 1.2.0.
 
@@ -41,8 +41,8 @@ Status is one of `planned`, `in progress` or `done`. `in progress` is part of 1.
 
 | ID | Priority | Area | Item | Status |
 | --- | --- | --- | --- | --- |
-| SP-087 | 1 | Mac | The redesigned Mac app is in TestFlight (1.2.0 Beta 9, build 62). A last check of playback, full screen, scrolling and the update from 1.1.1 follows before the release. (requested by the team) | in progress |
-| SP-088 | 1 | Apple TV | The redesigned Apple TV app is in TestFlight (1.2.0 Beta 9). A last check of the remote, playback and Live TV follows before the release. (requested by the team) | in progress |
+| SP-087 | 1 | Mac | The redesigned Mac app is in TestFlight (1.2.0 Beta 10, build 63). A last check of playback, full screen, scrolling and the update from 1.1.1 follows before the release. (requested by the team) | in progress |
+| SP-088 | 1 | Apple TV | The redesigned Apple TV app is in TestFlight (1.2.0 Beta 10). A last check of the remote, playback and Live TV follows before the release. (requested by the team) | in progress |
 | SP-089 | 1 | Android | The 1.2.0 beta for Android phones and tablets is being finished: the new design is in; sign-in to Emby, playback after a long pause and missing pictures are being fixed. (requested by the team) | in progress |
 | SP-091 | 1 | Windows | The first Windows 1.2.0 beta is not out yet. Sign-in, Downloads, person pages, the season download sheet and several Live TV states are being rebuilt to match the current Mac app. New packages follow after that. (requested by the team) | in progress |
 | SP-092 | 1 | Linux | The first Linux 1.2.0 beta is not out yet. It shares its pages with Windows: sign-in, Downloads, person pages, the season download sheet and several Live TV states are being rebuilt to match the current Mac app. New packages follow after that. (requested by the team) | in progress |
@@ -130,6 +130,7 @@ Status is one of `planned`, `in progress` or `done`. `in progress` is part of 1.
 | SP-110 | 3 | Subtitles | The subtitle appearance page in the player shows a live preview next to the settings. It is in 1.2.0 Beta 9 and still being checked. (requested by the team) | in progress |
 | SP-205 | 3 | Apple TV | While the Apple TV player controls are showing, every left or right press seeks, and fast presses add up (1.2.0 Beta 9). The new picture while paused is still being checked. (requested by the team) | in progress |
 | SP-223 | 3 | Subtitles | Subtitles can follow the caption style from the system settings on Apple devices. On Apple TV you choose it in the player. It is in 1.2.0 Beta 9 and still being checked. (requested by `2i60p`) | in progress |
+| SP-236 | 3 | Settings | Custom headers entered while signing in stay saved after the app restarts, on iPhone, iPad, Mac and Apple TV. It is in 1.2.0 Beta 10. (requested by the team) | in progress |
 | SP-187 | 3 | Mac | Winter snowfall stays behind the profile, and a seasonal look you claimed can glow in its own colour. It is in 1.2.0 Beta 9 and still being checked. (reported by the team during Mac testing) | in progress |
 | SP-198 | 3 | Apple | On the iPad episode list the description no longer runs into the remaining-time label. The fix is in 1.2.0 Beta 9 and still being checked. (reported by the team during beta testing) | in progress |
 | SP-006 | 3 | Subtitles | Subtitles that follow each other directly show without a gap or flicker in between. (requested by the team) | done |

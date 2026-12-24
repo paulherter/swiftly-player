@@ -19,7 +19,7 @@ const SERVER_WIDE: [&str; 5] = [
     "droppedneedleServer",
 ];
 /// Per server, but a profile's own choice (u4-8 tracks this; not a secret).
-const PROFILE_DATA: [&str; 10] = [
+const PROFILE_DATA: [&str; 11] = [
     "startBibliotheken",
     "bibliothekenAus",
     "seitenleisteBibliotheken",
@@ -30,6 +30,7 @@ const PROFILE_DATA: [&str; 10] = [
     "liveFavoritenLokal",
     "liveGruppe",
     "liveSortierung",
+    "seerrModus",
 ];
 const SECRET_WORDS: [&str; 7] = [
     "token", "cookie", "secret", "passwort", "password", "session", "sid",
@@ -115,6 +116,6 @@ fn every_key_is_classified_synced_or_device_and_no_secret_is_in_either() {
         assert!(k.scope.is_synced(), "{n} must be synced");
         assert!(ENTRIES.iter().any(|e| e.name == n), "{n} not in ENTRIES");
     }
-    assert_eq!(ENTRIES.len(), 51);
-    assert_eq!(swiftly_sync::SettingsSync::ENTRIES.len(), 51);
+    assert_eq!(ENTRIES.len(), 52);
+    assert_eq!(swiftly_sync::SettingsSync::ENTRIES.len(), 52);
 }

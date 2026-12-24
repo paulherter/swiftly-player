@@ -1,16 +1,10 @@
 package de.paulherter.swiftly.tv
 
 import androidx.activity.compose.BackHandler
-import de.paulherter.swiftly.KernRules
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.layout.offset
-import androidx.compose.animation.core.tween
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,7 +18,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -35,77 +28,21 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.paulherter.swiftly.AccountSwitchTransition
+import de.paulherter.swiftly.ProfilePickerRule
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.Glyph
+import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.motionReduced
 import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.delay
-import org.json.JSONArray
-import org.json.JSONObject
 
-/**
- * **When the profile picker opens, and how large it draws.** Mirrors `ProfilePickerRule` (tvOS).
- * The decision is made once per process (`decide`), so a return from the background, a switch or a
- * sign-in cannot bring it up. The picker's switch and the row in Profile > Konto read the same key;
- * unset means on. Asks with a single account too.
- */
-object ProfilePickerRule {
-    const val key = "askProfileAtLaunch"
-    private const val minimum = 1
-    private var decided: Boolean? = null
-
-    fun asks(app: SwiftlyApplication): Boolean = app.store.rememberValue(key) != "0"
-    fun set(app: SwiftlyApplication, on: Boolean) = app.store.remember(key, if (on) "1" else "0")
-
-    /** All accounts of all servers, with the server host. */
-    fun accounts(app: SwiftlyApplication): List<Entry> {
-        val bundle = app.store.accounts ?: return emptyList()
-        val cards = runCatching { JSONArray(KernRules.bundleOverview(bundle)) }.getOrNull() ?: return emptyList()
-        return (0 until cards.length()).flatMap { i ->
-            val card = cards.getJSONObject(i)
-            val list = card.optJSONArray("konten") ?: JSONArray()
-            (0 until list.length()).map { list.getJSONObject(it) }.map { a ->
-                Entry(a.optString("kennung"), a.optString("name"), a.optString("bild").ifEmpty { null },
-                      serverName(app, card.optString("adresse"), card.optString("host")), a.optBoolean("aktiv"))
-            }
-        }
-    }
-
-    class Entry(val id: String, val name: String, val image: String?, val server: String, val active: Boolean)
-
-    /** `Session` has no server name: what the server reported is kept per address, else the host. */
-    private fun serverName(app: SwiftlyApplication, address: String, host: String): String =
-        app.store.rememberValue("serverNamenCache|" + address.lowercase())?.takeIf { it.isNotEmpty() } ?: host
-
-    fun remember(app: SwiftlyApplication, name: String?) {
-        val address = app.activeServer() ?: return
-        val host = runCatching { java.net.URI(address).host }.getOrNull()
-        if (name.isNullOrEmpty() || name == host) return
-        val k = "serverNamenCache|" + address.lowercase()
-        if (app.store.rememberValue(k) != name) app.store.remember(k, name)
-    }
-
-    /** Evaluated on the first call in this process; later calls return the same answer. */
-    fun opensAtLaunch(app: SwiftlyApplication, ready: Boolean): Boolean {
-        decided?.let { return it }
-        val now = ready && app.deepLink.value == null && accounts(app).size >= minimum && asks(app)
-        decided = now
-        return now
-    }
-
-    /** Once a profile is chosen, a recreated activity in the same process must not ask again. */
-    fun answered() { decided = false }
-
-    /** 2 to 5 profiles: 140 and a gap of 40 (tvOS 280/80, halved); from 6: 110 and 32. */
-    fun size(count: Int): Dp = if (count <= 5) TvSpec.pickerSizeFew else TvSpec.pickerSizeMany
-    fun gap(count: Int): Dp = if (count <= 5) TvSpec.pickerGapFew else TvSpec.pickerGapMany
-}
+/** The picture: 210 pt (tvOS `SwiftlySwitcher.screenAvatar`, the wide screen's one TV step up). */
+private val pickerPicture = tvDp(210f)
 
 /** The way back from "off": the same setting as the picker's switch, in Profile > Konto. */
 @Composable
@@ -125,9 +62,8 @@ internal fun AskAtLaunchRow(app: SwiftlyApplication) {
 @Composable
 fun TvProfilePicker(app: SwiftlyApplication, close: () -> Unit, notice: (String) -> Unit) {
     val accounts = remember { ProfilePickerRule.accounts(app) }
-    val count = accounts.size
-    val size = ProfilePickerRule.size(count)
-    val gap = ProfilePickerRule.gap(count)
+    val rows = remember { ProfilePickerRule.rows(accounts) }
+    val twice = remember { ProfilePickerRule.sharedNames(accounts.map { it.name }) }
     var asks by remember { mutableStateOf(ProfilePickerRule.asks(app)) }
     var lastAvatar by remember { mutableStateOf(accounts.firstOrNull { it.active }?.id ?: accounts.firstOrNull()?.id ?: "") }
     val requesters = remember { accounts.associate { it.id to FocusRequester() } }
@@ -165,95 +101,79 @@ fun TvProfilePicker(app: SwiftlyApplication, close: () -> Unit, notice: (String)
     BackHandler { (context as? android.app.Activity)?.finish() }
 
     @Composable fun entrance(index: Int): Modifier {
-        val step by animateFloatAsState(if (shown) 1f else 0f,
-            if (calm) tween(150) else tween(300, delayMillis = index * 60), label = "auftritt")
+        // Each part 80 ms after the one before it (`AccountSwitchCurve.railsSeason`); all at once under "Reduce motion".
+        var due by remember { mutableStateOf(false) }
+        LaunchedEffect(shown) { if (shown) { if (!calm) delay(index * 80L); due = true } }
+        val step by animateFloatAsState(if (due) 1f else 0f, if (calm) Motion.fadeReduced() else Motion.change(), label = "auftritt")
         return Modifier.alpha(step).scale(if (calm) 1f else 0.97f + 0.03f * step)
     }
 
     Box(Modifier.fillMaxSize().onFocusChanged { inside = it.hasFocus }.focusGroup()) {
-        Column(Modifier.fillMaxSize().padding(horizontal = TvTheme.edgePage).padding(top = 50.dp),
+        Column(Modifier.fillMaxSize().padding(horizontal = TvTheme.edgePage).padding(top = TvTheme.contentTop),
                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(32.dp)) {
-            Text(translated("Wer schaut?"), style = TvTheme.titleLarge, color = Theme.font,
+            Text(translated("Wer schaut?"), style = TvTheme.titleLarge.copy(letterSpacing = (-0.4).sp), color = Theme.fontText,
                  modifier = entrance(0).semantics { heading() })
-            val row: @Composable () -> Unit = {
-                Row(horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.Top) {
-                    accounts.forEachIndexed { index, a ->
-                        var focused by remember { mutableStateOf(false) }
-                        val frameRect = remember { arrayOf(Rect.Zero) }
-                        Column(Modifier.width(size).then(entrance(index + 1)), horizontalAlignment = Alignment.CenterHorizontally,
-                               verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                            // Focus never leaves the picker: nothing above the avatars, nothing beyond the ends.
-                            Box(Modifier.focusRequester(requesters.getValue(a.id)).focusProperties {
-                                up = FocusRequester.Cancel
-                                // Down reaches "Immer fragen" in the bottom-left corner from every avatar (it lies outside the
-                                // avatar's column, so the geometric search found nothing below).
-                                down = askSwitch
-                                if (index == 0) left = FocusRequester.Cancel
-                                if (index == count - 1) right = FocusRequester.Cancel
+            // Full rows of five, a last row with fewer stands centred below them.
+            Column(Modifier.fillMaxWidth().then(entrance(1)), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                rows.forEachIndexed { r, row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+                        row.forEachIndexed { i, a ->
+                            val frameRect = remember { arrayOf(Rect.Zero) }
+                            // Focus never leaves the picker: nothing above the first row, nothing beyond the ends.
+                            Box(Modifier.width(pickerPicture + 9.dp).focusRequester(requesters.getValue(a.id)).focusProperties {
+                                if (r == 0) up = FocusRequester.Cancel
+                                // Down reaches "Immer fragen" in the bottom-left corner from every picture of the last row (it lies outside
+                                // the picture's column, so the geometric search found nothing below).
+                                if (r == rows.lastIndex) down = askSwitch
+                                if (i == 0) left = FocusRequester.Cancel
+                                if (i == row.lastIndex) right = FocusRequester.Cancel
                             }) {
-                                FocusArea(magnifier = TvTheme.focusMagnifier,
-                                    focusChanged = { f -> focused = f; if (f) lastAvatar = a.id },
+                                // Picture and name are one tile and grow together; no veil at rest and no ring (nobody is "on" a profile yet).
+                                FocusArea(Modifier.fillMaxWidth(), magnifier = TvTheme.focusMagnifier,
+                                    focusChanged = { f -> if (f) lastAvatar = a.id }, press = true,
                                     perform = {
                                         if (waits) return@FocusArea
-                                        val gone = ProfilePickerRule.accounts(app)
-                                        if (gone.none { it.id == a.id }) {
+                                        val there = ProfilePickerRule.accounts(app)
+                                        if (there.none { it.id == a.id }) {
                                             notice(translated("Das Profil gibts nicht mehr. Du bist bei %@.", app.username()))
                                             close(); return@FocusArea
                                         }
+                                        TvSwitchMemory.fromPicker = true
                                         AccountSwitchTransition.start(app, a.id, a.name, a.image, frameRect[0], Theme.reason, density, calm)
-                                    }) { focus ->
-                                    // Dim answers with the focus curve, like `ProfilePickerStyle` on tvOS. No ring: the image only
-                                    // grows (`SwiftlySwitcher(.screen)`: nobody is "on" a profile yet).
-                                    val dimAlpha by animateFloatAsState(
-                                        if (waits) TvSpec.pickerDimWaitingOpacity else if (focus) 0f else TvSpec.pickerDimIdleOpacity,
-                                        tvTween(TvSpec.focusMs), label = "abdunkeln")
-                                    Box(Modifier.size(size).onGloballyPositioned { frameRect[0] = it.boundsInRoot() }
-                                            .semantics {
-                                                contentDescription = "${a.name}, ${a.server}. " + translated("Mit diesem Profil weiter")
-                                            }) {
-                                        Box(Modifier.fillMaxSize().clip(CircleShape)) {
-                                            AccountCircle(a.name, a.image, size)
-                                            Box(Modifier.fillMaxSize().background(Theme.reason.copy(alpha = dimAlpha)))
+                                    }) { _ ->
+                                    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
+                                               contentDescription = "${a.name}, ${a.server}. " + translated("Mit diesem Profil weiter")
+                                           }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Box(Modifier.size(pickerPicture).onGloballyPositioned { frameRect[0] = it.boundsInRoot() }.clip(CircleShape)) {
+                                            AccountCircle(a.name, a.image, pickerPicture)
                                         }
+                                        Text(a.name, color = Theme.fontText, fontSize = 15.sp, letterSpacing = 0.12.sp, maxLines = 2,
+                                             overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                                        if (a.name in twice) Text(a.server, style = TvTheme.tileSubline, color = Theme.fontVeryQuiet, maxLines = 1,
+                                             overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                                     }
                                 }
-                            }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(a.name, color = if (waits) Theme.fontVeryQuiet else if (focused) Theme.font else Theme.fontQuiet,
-                                     fontSize = 15.sp, fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Medium,
-                                     maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-                                     modifier = Modifier.width(size + 20.dp).height(20.dp))
-                                // Space is always reserved, only the opacity changes, so nothing jumps.
-                                val shownServer = focused && !waits
-                                val serverStep by animateFloatAsState(if (shownServer) 1f else 0f,
-                                    tvTween(if (focused) TvSpec.revealMs else TvSpec.focusMs), label = "server")
-                                Text(a.server, style = TvTheme.small, color = Theme.fontQuiet, maxLines = 1,
-                                     overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-                                     modifier = Modifier.width(size + 20.dp).height(15.dp).offset(y = TvSpec.pickerServerOffset * (1f - serverStep)).alpha(serverStep))
                             }
                         }
                     }
                 }
             }
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                if (count > 5) Box(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = TvTheme.edgePage)) { row() }
-                else row()
-            }
         }
 
-        Row(Modifier.align(Alignment.BottomStart).padding(start = TvTheme.edgePage, bottom = TvTheme.edgeTop).then(entrance(count + 1)),
+        Row(Modifier.align(Alignment.BottomStart).padding(start = TvTheme.edgePage, bottom = TvTheme.edgeTop).then(entrance(accounts.size + 1)),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             // Up from the switch: back to the avatar we left, not to whichever lies geometrically above.
             Box(Modifier.focusRequester(askSwitch).focusProperties {
                 up = requesters[lastAvatar] ?: FocusRequester.Default
                 down = FocusRequester.Cancel; left = FocusRequester.Cancel; right = FocusRequester.Cancel
             }) {
-                FocusArea(magnifier = 1f, perform = { if (!waits) { asks = !asks; ProfilePickerRule.set(app, asks) } }) { focus ->
+                FocusArea(magnifier = 1f, press = true, perform = { if (!waits) { asks = !asks; ProfilePickerRule.set(app, asks) } }) { focus ->
                     Row(Modifier.height(TvTheme.rowsHeight).clip(smoothRoundedShape(TvTheme.corner))
-                            .background(if (focus) TvTheme.focusArea else Color.Transparent).padding(horizontal = 13.dp),
+                            .background(tvRowSurface(focus)).padding(horizontal = 13.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(translated("Immer fragen"), style = TvTheme.body, color = Theme.fontQuiet, maxLines = 1)
-                        TvToggle(asks)
+                        Text(translated("Immer fragen"), style = TvTheme.body.copy(fontWeight = FontWeight.Medium), color = tvRowInk(focus, Theme.fontQuiet), maxLines = 1)
+                        // The settings switch (white knob, a dark off track on the white row), as tvOS draws it here.
+                        TvToggle(asks, focus = focus)
                     }
                 }
             }

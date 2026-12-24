@@ -74,7 +74,7 @@ struct TVEpisodesPane: View {
     }
 
     private var detailsCurve: Animation {
-        Theme.motion(.easeOut(duration: EpisodeCard.detailsOut))
+        Theme.motion(.easeOut(duration: EpisodeCard.detailsOut))  // lint-motion: allow EpisodeCard spec (JellyfinKit, shared with Android TV)
     }
 
     // From the package (`episodeCode`), not hardcoded: it was fixed to "F", also in
@@ -121,6 +121,7 @@ private struct CardsStyle: ButtonStyle {  // lint-components: allow tv focus sty
             let press = configuration.isPressed ? 1 - EpisodeCard.clickPress : 1
             configuration.label
                 .scaleEffect(Theme.motionReduced ? 1 : hoist * press)
+                // lint-motion: allow EpisodeCard spec (JellyfinKit, shared with Android TV)
                 .animation(Theme.motion(.interpolatingSpring(
                     mass: 1, stiffness: EpisodeCard.spring(EpisodeCard.appearOmega).stiffness,
                     damping: EpisodeCard.spring(EpisodeCard.appearOmega).damping)),

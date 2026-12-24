@@ -7,6 +7,8 @@ import SwiftlyDesign
 enum SearchTarget: Hashable {
     case key(String)
     case hit(String)
+    /// A tile of a discover rail. With its rail: one title can stand in two of them.
+    case rail(String, String)
     case recent(String)
     case retry
 }
@@ -20,6 +22,8 @@ enum SearchLayout {
     static var keysWidth: CGFloat { keyboardWidth - 2 * keyboardInset }
     /// The field and the bottom row are 72 high.
     static let fieldHeight: CGFloat = 72
+    /// The card's corner runs concentric with the field's capsule inside it: the capsule's radius plus the inset (52).
+    static var cardRadius: CGFloat { fieldHeight / 2 + keyboardInset }
     /// Left edge of the right column ("Zuletzt gesucht") and its width.
     static let historyLeft: CGFloat = 620
     static let historyWidth: CGFloat = 760
@@ -53,9 +57,6 @@ struct TVSearchKeyboard: View {
     /// The grey text of the empty field; Live TV says "Sender oder Sendung".
     var placeholder: String = String(localized: "Titel, Serie, Person")
 
-    /// A long press on "delete" has already emptied the field; the release must not delete once more.
-    @State private var clearedByHold = false
-
     var body: some View {
         VStack(spacing: TVSpec.searchFieldGap) {
             field
@@ -68,7 +69,7 @@ struct TVSearchKeyboard: View {
         .frame(width: SearchLayout.keyboardWidth)
         // **Glass on the left**:
         // the keyboard card is the app's menu glass, the field the iPhone search page's floating glass capsule.
-        .swiftlyGlass(.menue, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+        .swiftlyGlass(.menue, in: RoundedRectangle(cornerRadius: SearchLayout.cardRadius, style: .continuous))
         // A hardware keyboard on the TV (or a Bluetooth one) types into the field as well.
         .onKeyPress(phases: [.down, .repeat]) { press in
             if press.key == .delete {
@@ -98,13 +99,13 @@ struct TVSearchKeyboard: View {
         HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
             Image(icon: "magnifyingglass")
                 .font(.app(size: 28, weight: .medium))  // tv-spec: unrelated  // lint-components: allow tv type role pending (Design)
-                .foregroundStyle(Theme.fontQuiet)
+                .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
                 .accessibilityHidden(true)
             HStack(spacing: 0) {
                 if term.isEmpty {
                     caret
                     Text(placeholder)
-                        .foregroundStyle(Theme.fontVeryQuiet)
+                        .foregroundStyle(SwiftlyTokens.Colors.textSecondary.color)
                         .lineLimit(1)
                         // Design: the caret overlaps the gap by 12, the text follows 4 after it.
                         .padding(.leading, SwiftlyTokens.TV.Spacing.xs)
@@ -112,7 +113,7 @@ struct TVSearchKeyboard: View {
                     // A trailing space is not measured by `Text`; a no-break space is, so the caret
                     // moves when the space key is pressed.
                     Text(verbatim: term.replacingOccurrences(of: " ", with: "\u{00A0}"))
-                        .foregroundStyle(Theme.font)
+                        .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
                         .lineLimit(1)
                         .truncationMode(.head)
                     caret
@@ -123,7 +124,9 @@ struct TVSearchKeyboard: View {
         }
         .padding(.horizontal, SwiftlyTokens.TV.Spacing.md)
         .frame(height: SearchLayout.fieldHeight)
-        .swiftlyGlass(.chip, in: Capsule())
+        // It lies on the keyboard's glass: no second glass (that darkened it into a foreign body), only the shared
+        // selection surface with the glass rim.
+        .swiftlyOnGlass(in: Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(placeholder))
         .accessibilityValue(Text(verbatim: term))
@@ -186,8 +189,8 @@ struct TVSearchKeyboard: View {
 
         case .delete:
             Button {
-                // The hold fires while the key is still down; the click comes on release.
-                if clearedByHold { clearedByHold = false; return }
+                // A click that comes with the release of a hold finds the field empty and does nothing, so it needs no mark
+                // (a mark stayed set when no click came, and ate the next press).
                 term = SearchKeys.withoutLast(term)
             } label: {
                 Image(icon: "delete.left").font(.app(size: 36, weight: .medium))  // tv-spec: unrelated  // lint-components: allow tv type role pending (Design)
@@ -198,7 +201,6 @@ struct TVSearchKeyboard: View {
             // Hold for half a second: everything goes. No fourth key "clear all".
             .onLongPressGesture(minimumDuration: 0.5) {
                 guard !term.isEmpty else { return }
-                clearedByHold = true
                 term = ""
             }
             .accessibilityLabel(Text("Löschen"))

@@ -177,16 +177,14 @@ public enum SwiftlyTileTheme {
     /// neighbours. The numbers below mirror `Werkzeuge/tv-spec.json` (`focusMagnifierTile`, `focusRim*`, `tileSheen`,
     /// `tileCaptionDrop`), which Android TV reads too; `gen-tv-spec.sh --check` fails when they drift.
     public static let tvFocusScale: CGFloat = 1.1
-    /// The edge of light inside the picture: width, and white at the top fading to the bottom value.
+    /// The edge of light and the sheen band of `tv-spec.json` (Android TV draws them; Apple TV's soft focus does not, the
+    /// numbers stay mirrored for the spec check).
     public static let tvRimWidth: CGFloat = 2
     public static let tvRimTop: Double = 0.55
     public static let tvRimBottom: Double = 0.12
+    public static let tvSheen: Double = 0.22
     /// Largest tilt (degrees, around x and y) of the focused picture, followed from the remote's touch surface.
     public static let tvTiltDegrees: Double = 4.5
-    /// Peak opacity of the sheen band that sweeps over the picture once when focus arrives.
-    public static let tvSheen: Double = 0.22
-    /// Peak opacity of the soft focus light at the top of a focused picture (`SwiftlyTileFocusStyle.soft`).
-    public static let tvSoftLight: Double = 0.35
     /// The focus rim of a picture on Apple TV: white at this opacity, this wide.
     public static let tvFocusRim: Double = 0.08
     public static let tvFocusRimWidth: CGFloat = 1.5
@@ -194,63 +192,15 @@ public enum SwiftlyTileTheme {
     public static let tvFocusShadow: Double = 0.5
     /// The focused tile's caption steps down so it clears the magnified picture.
     public static let focusCaptionDrop: CGFloat = 16
-    /// Share of the dimming veil of a watched tile (multiplies the picture).
-    public static let watchedBrightness: Double = 0.45
     /// Height of the shade that lifts the progress line off a bright still.
     public static let progressShade: CGFloat = 44
     public static let badgeHeight: CGFloat = 22
     public static let badgeInset: CGFloat = 6
+    /// A long word in the mark ("fehlgeschlagen", "заблокировано") gets smaller down to this before it is cut: on the
+    /// narrowest tile the longest word needs 0.8.
+    public static let badgeWordMinScale: CGFloat = 0.75
     /// Delay of the pointer resting on a tile before the app is told (sweeping across a row must not ask).
     public static let hoverRest: Duration = .milliseconds(150)
-}
-
-// MARK: - Apple TV focus light
-
-/// What focus adds to a picture on Apple TV, drawn inside the picture's own shape so it never widens the tile: the edge
-/// of light (white fading downwards) and one sheen band that sweeps across when focus arrives. The system card style
-/// (shadow, parallax, flash) stays off on purpose: Android TV cannot draw it, and both TVs show focus alike from
-/// `tv-spec.json`. With Reduce Motion there is no sweep, the edge still fades in.
-struct SwiftlyTileTVFocusLight: View {
-    let shape: RoundedRectangle
-    let on: Bool
-    let reduceMotion: Bool
-    /// 0 = band left of the picture, 1 = right of it; resets without animation when focus leaves.
-    @State private var sweep: CGFloat = 0
-
-    var body: some View {
-        ZStack {
-            // No edge of light around the picture („Fokus ohne Ring“; pruefer round 1 found the bright rim):
-            // focus is size, shadow and the one sweep. The rim numbers stay in tv-spec.json for a later on/off setting.
-            if !reduceMotion {
-                GeometryReader { box in
-                    let band = box.size.width * 0.7
-                    // The tilted band reaches past its own width by about 0.4 × the height; start and end that far
-                    // outside, or its tip stayed in the bottom-right corner after the sweep.
-                    let reach = box.size.height * 0.4
-                    // glass-check: allow the TV focus light (edge of light and sweep from tv-spec.json, same as Android TV), not a glass surface.
-                    LinearGradient(colors: [.clear, .white.opacity(SwiftlyTileTheme.tvSheen), .clear],
-                                   startPoint: .leading, endPoint: .trailing)
-                        .frame(width: band)
-                        .rotationEffect(.degrees(20))
-                        .frame(maxHeight: .infinity)
-                        .offset(x: -band - reach + (box.size.width + band + 2 * reach) * sweep)
-                        .opacity(on ? 1 : 0)
-                }
-                .clipShape(shape)
-            }
-        }
-        .allowsHitTesting(false)
-        .animation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: reduceMotion), value: on)
-        // The sweep starts after a short dwell, so flicking across a row does not flash every tile; leaving focus cancels it.
-        .task(id: on) {
-            var reset = Transaction(); reset.disablesAnimations = true
-            withTransaction(reset) { sweep = 0 }
-            guard on else { return }
-            try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.6)) { sweep = 1 }
-        }
-    }
 }
 
 // MARK: - Apple TV focus
@@ -297,7 +247,7 @@ struct SwiftlyTileTVFocus<S: InsettableShape>: ViewModifier {
                         .allowsHitTesting(false)
                 }
                 .scaleEffect(focused ? SwiftlyTileTheme.tvFocusScale : 1)
-                .animation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: reduceMotion), value: focused)
+                .animation(SwiftlyMotion.animation(.focus, reduceMotion: reduceMotion), value: focused)
         }
     }
 }
@@ -584,7 +534,7 @@ public struct SwiftlyTile<Content: View>: View {
     private func progressLine(_ share: Double) -> some View {
         let height = SwiftlyTileMetrics.progressHeight(size)
         return ZStack(alignment: .bottom) {
-            LinearGradient(colors: [.black.opacity(0.38), .black.opacity(0)], startPoint: .bottom, endPoint: .top)
+            LinearGradient(colors: [SwiftlyTokens.Colors.scrimTileProgress.color, SwiftlyTokens.Colors.baseBlack.color.opacity(0)], startPoint: .bottom, endPoint: .top)
                 .frame(height: SwiftlyTileTheme.progressShade * SwiftlyTileMetrics.typeFactor(size))
                 .frame(maxHeight: .infinity, alignment: .bottom)
                 .allowsHitTesting(false)
@@ -773,7 +723,7 @@ public struct SwiftlyTileBadgePlate: ViewModifier {
     public func body(content: Content) -> some View {
         content
             .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
-            .padding(.horizontal, 6 * factor)
+            .padding(.horizontal, SwiftlyTokens.Size.tileBadgePadH * factor)
             .frame(height: SwiftlyTileTheme.badgeHeight * factor)
             .frame(minWidth: SwiftlyTileTheme.badgeHeight * factor)
             .background(SwiftlyTokens.Colors.badgeTileSurface.color, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small * factor, style: .continuous))
@@ -787,7 +737,7 @@ struct SwiftlyTileBreathe: View {
         SwiftlyLoopFrame(active: true) { loops, time in
             let fade = loops ? SwiftlyLoop.wave(time: time, period: SwiftlyTokens.Motion.skeleton.response * 2) : 1
             Rectangle().fill(SwiftlyTokens.Colors.surfaceControl.color)
-                .opacity(0.5 + 0.5 * fade)
+                .opacity(SwiftlyTokens.State.skeletonLow + (1 - SwiftlyTokens.State.skeletonLow) * fade)
         }
         .accessibilityHidden(true)
     }
@@ -798,9 +748,9 @@ struct SwiftlyTileCaptionPlaceholder: View {
     let factor: CGFloat
     var body: some View {
         VStack(alignment: .leading, spacing: SwiftlyTileTheme.captionGap * factor) {
-            SwiftlyTileBreathe().frame(height: 12 * factor).clipShape(RoundedRectangle(cornerRadius: 6 * factor, style: .continuous))
+            SwiftlyTileBreathe().frame(height: SwiftlyTokens.Size.tileSkeletonTitleH * factor).clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Size.tileSkeletonTitleCorner * factor, style: .continuous))
                 .frame(height: SwiftlyTokens.TypeScale.labelTile.lineHeight * factor)
-            SwiftlyTileBreathe().frame(width: 40 * factor, height: 10 * factor).clipShape(RoundedRectangle(cornerRadius: 5 * factor, style: .continuous))
+            SwiftlyTileBreathe().frame(width: SwiftlyTokens.Size.tileSkeletonSubW * factor, height: SwiftlyTokens.Size.tileSkeletonSubH * factor).clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Size.tileSkeletonSubCorner * factor, style: .continuous))
                 .frame(height: SwiftlyTokens.TypeScale.captionSmall.lineHeight * factor, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -950,7 +900,7 @@ public struct SwiftlyTileCaption: View {
 struct WatchedDim: ViewModifier {
     let dims: Bool
     @ViewBuilder func body(content: Content) -> some View {
-        if dims { content.colorMultiply(Color(white: SwiftlyTileTheme.watchedBrightness)) } else { content }
+        if dims { content.colorMultiply(Color.swiftlyGrey(SwiftlyTokens.State.watchedBrightness)) } else { content }
     }
 }
 

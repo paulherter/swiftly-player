@@ -1,4 +1,5 @@
-//! A sidebar click hides the row's help tag until the pointer leaves it, also when the click opens another page.
+//! A sidebar row says its name in the open, so it shows no help tag: not at rest, not after a click that opens another page, not
+//! when the pointer comes back. (A tag the click hid on an icon button: `swiftly-ui/tests/it/interact.rs`.)
 //! Drives the shell the way the window does: pointer move, press, release, then frames with no movement.
 #![allow(clippy::unwrap_used)]
 
@@ -40,7 +41,7 @@ fn click_row_and_rest(label: &str, expect_tab: usize) {
     let mut now = 0.0;
     frames(&mut s, &mut now, 600.0);
     let (x, y) = row_centre_px(&mut s, label);
-    // The pointer glides onto the row, then rests: the help tag appears.
+    // The pointer glides onto the row, then rests.
     for i in 0..6 {
         now += STEP;
         s.cursor_moved((x - 40.0 + f64::from(i) * 8.0, y), now);
@@ -48,11 +49,7 @@ fn click_row_and_rest(label: &str, expect_tab: usize) {
     }
     s.cursor_moved((x, y), now);
     frames(&mut s, &mut now, 900.0);
-    assert_eq!(
-        tip(&mut s, now).as_deref(),
-        Some(label),
-        "the rest earns it"
-    );
+    assert_eq!(tip(&mut s, now), None, "its name is in view");
     // Press, release 80 ms later, then no movement for 3 s (the window may repeat the same position now and then).
     s.primary_button(true, now);
     now += 80.0;
@@ -71,31 +68,23 @@ fn click_row_and_rest(label: &str, expect_tab: usize) {
             s.cursor_moved((x, y), now);
         }
         let _ = s.frame(now);
-        assert_eq!(
-            tip(&mut s, now),
-            None,
-            "the tag stays hidden at {now:.0} ms"
-        );
+        assert_eq!(tip(&mut s, now), None, "no tag at {now:.0} ms");
     }
-    // The pointer leaves the row and comes back: the tag is earned again.
+    // The pointer leaves the row and comes back: still none.
     s.cursor_moved((x + 600.0, y + 300.0), now);
     frames(&mut s, &mut now, 100.0);
     s.cursor_moved((x, y), now);
     frames(&mut s, &mut now, 900.0);
-    assert_eq!(
-        tip(&mut s, now).as_deref(),
-        Some(label),
-        "back on the row it returns"
-    );
+    assert_eq!(tip(&mut s, now), None, "back on the row");
 }
 
 #[test]
-fn a_click_that_opens_another_section_keeps_the_help_tag_hidden() {
+fn a_row_that_opens_another_section_shows_no_help_tag() {
     click_row_and_rest("Filme", 1);
     click_row_and_rest("Serien", 2);
 }
 
 #[test]
-fn a_click_on_the_open_section_keeps_the_help_tag_hidden() {
+fn the_row_of_the_open_section_shows_no_help_tag() {
     click_row_and_rest("Start", 0);
 }

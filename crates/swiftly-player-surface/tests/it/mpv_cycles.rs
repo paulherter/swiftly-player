@@ -1,6 +1,7 @@
 //! Opening and closing the engine many times in one process (a player screen opened and closed for each title) must not
 //! leak: no handles, no threads, no audio device held, with or without a working audio output. Skips without libmpv.
 #![cfg(all(feature = "mpv", target_os = "linux"))]
+#![allow(clippy::expect_used)]
 
 use std::time::{Duration, Instant};
 use swiftly_playback::engine::{EngineLoad, PlaybackEngine};

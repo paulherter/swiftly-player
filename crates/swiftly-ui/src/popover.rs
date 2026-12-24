@@ -409,6 +409,93 @@ pub fn panel_node_tinted(
         .frame(Some(size.w), Some(size.h), Alignment::TOP_LEADING)
 }
 
+/// The Mac's season list (`SeasonSelection`, `SeriesView.swift:585-666`): rows 32 high (`Theme.rowHeight`), 12 at the sides,
+/// 4 above and below the rows, the name in 15 regular (quiet; the chosen one in primary), a 14 wide check mark at the
+/// right, a corner of `radius.area`, the raised surface with the page tone under it and a hairline, no shadow.
+pub fn flow_list_node(
+    cx: &Cx,
+    entries: &[MenuEntry],
+    state: &MenuState,
+    width: f32,
+    tint: Option<Color>,
+) -> Node {
+    use swiftly_design::tokens_generated::desktop::{RADIUS_AREA, SPACE_MD, SPACE_SM, SPACE_XS};
+    let style = TextStyle::new(15.0, 400);
+    let rows: Vec<Node> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            let MenuEntry::Item(it) = e else { return None };
+            let ink = if it.checked {
+                color(color::TEXT_PRIMARY)
+            } else {
+                color(color::TEXT_SECONDARY)
+            };
+            let mut cells = vec![
+                Node::text(
+                    cx,
+                    &it.label,
+                    &style,
+                    ink,
+                    Some(1),
+                    swiftly_text::Align::Start,
+                )
+                .frame(None, None, Alignment::LEADING),
+                Node::spacer_min(0.0).layout_priority(-1.0),
+            ];
+            if it.checked {
+                cells.push(
+                    crate::icons::Icons::new(cx, cx.scale.get())
+                        .node("check", 14.0, true, color(color::TEXT_PRIMARY))
+                        .frame(Some(14.0), Some(14.0), Alignment::CENTER),
+                );
+            }
+            let row = Node::hstack(Align::Center, Some(SPACE_SM), cells)
+                .padding(EdgeInsets {
+                    top: 0.0,
+                    leading: SPACE_MD,
+                    bottom: 0.0,
+                    trailing: SPACE_MD,
+                })
+                .frame(None, Some(32.0), Alignment::LEADING)
+                .hover_surface(Color::new(1.0, 1.0, 1.0, feel::HOVER_SURFACE_ALPHA), 0.0)
+                .selected(state.highlighted == Some(i))
+                .on_tap(it.action)
+                .press_style(crate::interact::PressStyle::Row);
+            Some(row.key(i))
+        })
+        .collect();
+    let radius = RADIUS_AREA;
+    let mut back = Node::flexible().paint(Paint::Fill {
+        color: color(color::SURFACE_RAISED),
+        radius,
+    });
+    if let Some(mood) = tint {
+        for c in [
+            color(color::SURFACE_BASE),
+            mood,
+            color(color::SURFACE_TRANSLUCENT),
+        ] {
+            back = back.paint(Paint::Fill { color: c, radius });
+        }
+    }
+    let back = back.paint(Paint::Stroke {
+        color: color(color::BORDER_EDGE),
+        width: 1.0,
+        radius,
+    });
+    Node::vstack(Align::Start, Some(0.0), rows)
+        .padding(EdgeInsets {
+            top: SPACE_XS,
+            leading: 0.0,
+            bottom: SPACE_XS,
+            trailing: 0.0,
+        })
+        .frame(Some(width), None, Alignment::TOP_LEADING)
+        .background(back, Alignment::CENTER)
+        .key("flow-list")
+}
+
 fn item_row(cx: &Cx, style: &TextStyle, it: &MenuItem, highlighted: bool, icons: bool) -> Node {
     let ink = if !it.enabled {
         color(color::TEXT_TERTIARY)
@@ -495,6 +582,25 @@ struct Open {
     anchor: Anchor,
     min_width: f32,
     tint: Option<Color>,
+    /// A list that sits in the page's flow (the series page's season list) instead of floating over it: the page draws it
+    /// with [`MenuController::flow_panel`] and [`MenuController::overlay`] stays empty.
+    flow: bool,
+    /// The title of a choice the page draws as its box at the click ([`MenuController::boxed`]); [`MenuController::overlay`]
+    /// stays empty.
+    title: Option<String>,
+}
+
+/// A choice shown as the page's box at the click instead of a panel at a button.
+#[derive(Clone, Copy, Debug)]
+pub struct BoxedMenu<'a> {
+    /// The heading of the box.
+    pub title: &'a str,
+    /// The click it was opened with.
+    pub at: Point,
+    /// The rows.
+    pub entries: &'a [MenuEntry],
+    /// The row the keyboard is on.
+    pub highlighted: Option<usize>,
 }
 
 impl MenuController {
@@ -526,7 +632,62 @@ impl MenuController {
             anchor,
             min_width,
             tint: None,
+            flow: false,
+            title: None,
         });
+    }
+    /// Opens `entries` as a choice with a title that the page draws itself, as a box at the click `at`. Keys and `close` work
+    /// as for a floating menu.
+    pub fn open_boxed(&mut self, entries: Vec<MenuEntry>, title: impl Into<String>, at: Point) {
+        self.open(entries, Anchor::Pointer(at), 0.0, false);
+        if let Some(o) = self.open.as_mut() {
+            o.title = Some(title.into());
+        }
+    }
+    /// The open choice the page draws as a box.
+    pub fn boxed(&self) -> Option<BoxedMenu<'_>> {
+        let o = self.open.as_ref()?;
+        let Anchor::Pointer(at) = o.anchor else {
+            return None;
+        };
+        Some(BoxedMenu {
+            title: o.title.as_deref()?,
+            at,
+            entries: &o.entries,
+            highlighted: o.state.highlighted,
+        })
+    }
+    /// Opens `entries` as a list in the page's flow (`SeasonSelection` on the Mac: it pushes what follows down). Keys,
+    /// `close` and `set_tint` work as for a floating menu; the page places [`flow_panel`](Self::flow_panel) itself.
+    pub fn open_flow(&mut self, entries: Vec<MenuEntry>, width: f32, keyboard: bool) {
+        self.open(
+            entries,
+            Anchor::Pointer(Point::new(0.0, 0.0)),
+            width,
+            keyboard,
+        );
+        if let Some(o) = self.open.as_mut() {
+            o.flow = true;
+        }
+    }
+    /// The open menu is a list in the page's flow.
+    pub fn is_flow(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.flow)
+    }
+    /// The in-flow list of an open flow menu (see [`flow_list_node`]).
+    pub fn flow_panel(&self, cx: &Cx) -> Option<Node> {
+        let o = self.open.as_ref().filter(|o| o.flow)?;
+        // The same growth out of the top left corner as the floating panels.
+        let menu = feel::menu();
+        Some(
+            flow_list_node(cx, &o.entries, &o.state, o.min_width, o.tint)
+                .scaled(1.0, menu)
+                .appear_from(feel::PANEL_EXPAND_SCALE, 0.0)
+                .exit_to(feel::PANEL_EXPAND_SCALE, 0.0)
+                .exit_with(feel::hover())
+                .opacity(1.0, menu)
+                .scale_about(0.0, 0.0),
+        )
     }
     /// Puts the page's mood colour under the rows of the open menu (see [`panel_node_tinted`]); `None` keeps the plain
     /// raised grey. Call it after [`open`](Self::open).
@@ -569,24 +730,29 @@ impl MenuController {
     /// The overlay for the window, or `None` when closed: a catcher over the whole window (a tap reports [`DISMISS`])
     /// and the panel at its [`Placement`], growing out of its corner.
     pub fn overlay(&self, cx: &Cx, env: &Env) -> Option<Node> {
-        let o = self.open.as_ref()?;
+        let o = self
+            .open
+            .as_ref()
+            .filter(|o| !o.flow && o.title.is_none())?;
         let size = panel_size(cx, &o.entries, o.min_width);
         let bounds = Rect::new(0.0, 0.0, env.size.w, env.size.h);
         let at = place(o.anchor, size, bounds);
         // A menu opened at the pointer is the system's (`.contextMenu`): it appears at once and fades out after a choice
-        // (`NativeFade`). One anchored to a button is the app's own panel: it grows out of the button's corner with `leap`.
+        // (`NativeFade`). One anchored to a button is the app's own panel: it grows out of the button's corner
+        // with `menu` and shrinks back with `quick`.
         let native = matches!(o.anchor, Anchor::Pointer(_));
         let panel = panel_node_tinted(cx, &o.entries, &o.state, size, o.tint);
         let panel = if native {
             let fade = Motion::of(Id::NativeFade);
             panel.scaled(1.0, fade).exit_to(1.0, 0.0).opacity(1.0, fade)
         } else {
-            let leap = feel::leap();
+            let menu = feel::menu();
             panel
-                .scaled(1.0, leap)
+                .scaled(1.0, menu)
                 .appear_from(feel::PANEL_EXPAND_SCALE, 0.0)
                 .exit_to(feel::PANEL_EXPAND_SCALE, 0.0)
-                .opacity(1.0, leap)
+                .exit_with(feel::hover())
+                .opacity(1.0, menu)
         };
         let panel = panel
             .scale_about(at.pivot.0, at.pivot.1)
@@ -647,6 +813,41 @@ mod tests {
             MenuOutcome::Activate(Action::from("del"))
         );
         assert_eq!(s.key(&e, MenuKey::Escape, 0.0), MenuOutcome::Close);
+    }
+
+    #[test]
+    fn a_label_of_the_list_is_whole_in_a_box_just_wide_enough() {
+        use swiftly_design::tokens_generated::desktop::{SPACE_MD, SPACE_SM};
+        let label = "Zuletzt hinzugefügt";
+        let text = Cx::deterministic()
+            .measure_text(
+                label,
+                &TextStyle::new(15.0, 400),
+                Some(1),
+                swiftly_layout::Proposal::NIL,
+            )
+            .w;
+        // Label, gap, check mark, and the row's own margins, against a box with room to spare.
+        let tight = (text + 2.0 * SPACE_MD + 2.0 * SPACE_SM + 14.0).ceil() + 1.0;
+        let glyphs = |w: f32| -> Vec<(i32, i32)> {
+            let mut u = crate::Ui::new(
+                move |_: &(), _: &Env, cx: &Cx| {
+                    let rows = [MenuEntry::Item(MenuItem::new("a", label).checked(true))];
+                    flow_list_node(cx, &rows, &MenuState::default(), w, None)
+                },
+                (),
+                Env::new(Size::new(w, 60.0), 1.0, crate::Idiom::Desktop),
+                Cx::deterministic(),
+            );
+            u.frame(0.0)
+                .quads()
+                .iter()
+                .filter(|q| q.kind == swiftly_render::QuadKind::Glyph)
+                .filter(|q| q.rect.x < SPACE_MD + text)
+                .map(|q| (q.rect.x.round() as i32, q.rect.w.round() as i32))
+                .collect()
+        };
+        assert_eq!(glyphs(tight), glyphs(600.0));
     }
 
     #[test]

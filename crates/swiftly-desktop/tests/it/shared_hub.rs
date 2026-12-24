@@ -119,3 +119,64 @@ fn a_closed_screen_gives_up_its_pictures() {
         "the closed page's picture was kept loading"
     );
 }
+
+/// One frame of `slot`'s screen that shows `ids`, as the app runs it.
+fn frame(slot: &HubSlot, hub: &ImageHub, ids: &[&str], now: f64) -> Vec<RemoteSlot> {
+    slot.open();
+    slot.frame(now);
+    build(slot, hub, ids)
+}
+
+#[test]
+fn a_picture_wakes_only_the_screens_that_asked_for_it() {
+    let cx = Cx::deterministic().with_image_page(4096);
+    let loader = ImageLoader::new(Arc::new(FixtureImages), None, Device::Mac);
+    let hub = ImageHub::new(Box::new(loader), &cx, 1.0, Device::Mac);
+    let (library, title) = (screen(&hub), screen(&hub));
+    let stamps = || (library.stamp(), title.stamp());
+
+    // The title page alone waits for its picture: it builds again when that arrives and when its fade ends, the library
+    // under it never.
+    assert!(frame(&library, &hub, &[], 0.0).is_empty());
+    assert!(!ready(&frame(&title, &hub, &["own"], 0.0)[0]));
+    let before = stamps();
+    hub.settle(1000.0);
+    let arrived = stamps();
+    assert_eq!(
+        arrived.0, before.0,
+        "the library builds for a picture of the title page"
+    );
+    assert_ne!(arrived.1, before.1, "the title page never sees its picture");
+    assert!(ready(&frame(&title, &hub, &["own"], 1000.0)[0]));
+    title.frame(3000.0);
+    let faded = stamps();
+    assert_eq!(
+        faded.0, before.0,
+        "the library builds for a fade of the title page"
+    );
+    assert_ne!(
+        faded.1, arrived.1,
+        "the end of the fade is the title page's"
+    );
+
+    // Both wait for the same picture: both build again.
+    let _ = frame(&library, &hub, &["both"], 3000.0);
+    let _ = frame(&title, &hub, &["both"], 3000.0);
+    let before = stamps();
+    hub.settle(4000.0);
+    let after = stamps();
+    assert!(
+        after.0 != before.0 && after.1 != before.1,
+        "{before:?} {after:?}"
+    );
+
+    // Asked for outside a screen's frame (nobody knows by whom): every screen builds again, none stays grey.
+    let _ = hub.slot(Some(&picture("nobody")), 640.0, 360.0, Priority::Visible);
+    let before = stamps();
+    hub.settle(5000.0);
+    let after = stamps();
+    assert!(
+        after.0 != before.0 && after.1 != before.1,
+        "{before:?} {after:?}"
+    );
+}

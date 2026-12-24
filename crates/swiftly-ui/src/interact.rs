@@ -25,18 +25,30 @@ pub enum Cursor {
     NotAllowed,
 }
 
-/// How a node looks while it is held down. The Mac has three styles (`macOS/Style.swift`, `Shared/Style.swift`).
+/// How a node looks while it is held down (`SwiftlyDesign/Parts/Button.swift`). In at once, out with `feel::press_release`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PressStyle {
     /// No feedback.
     None,
-    /// `PressRow`: a white 6 % surface, no scale. In at once, out over 0.12 s.
+    /// `PressRow`: the surface of the pointer, stronger; no scale.
     Row,
-    /// `PressButton`: scale 0.97 and opacity 0.85. In at once, out over 0.12 s.
+    /// A row of a settings list (`SwiftlyRow`): two layers of the pointer's surface, and under the pointer it dips a
+    /// little, 0.985.
+    ListRow,
+    /// A row of the sidebar: held, it shows the surface of the pointer and nothing more (`TabBar.swift`).
+    Side,
+    /// `PressButton`: scale 0.97, no dimming.
     #[default]
     Button,
     /// `PressText`: opacity 0.6.
     Text,
+    /// The package's primary button (`SwiftlyButtonStyle.play`): scale 0.97, the white fill at 0.75.
+    Primary,
+    /// A field of the title action row (`.iconColumn`): scale 0.97, glyph and word at 0.55.
+    Field,
+    /// A big picture that is picked (`SwiftlySwitcherPress(.scale)`): scale 0.97, and it lets go of its growth under the
+    /// pointer while it is held.
+    Stage,
 }
 
 /// A rounded surface behind a node that fades in with hover, keyboard focus, a pressed row and the selected state.
@@ -46,6 +58,62 @@ pub struct Surface {
     pub color: Color,
     /// Corner radius.
     pub radius: f32,
+}
+
+/// The colours a node's paint moves between, as the state of the nearest node around it changes: under the pointer (or
+/// focused), chosen (`Node::chosen`), held. Each change runs with its own motion, so a colour never jumps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tones {
+    /// At rest.
+    pub rest: Color,
+    /// Under the pointer or with keyboard focus.
+    pub lit: Color,
+    /// Chosen; the pointer changes nothing then.
+    pub on: Color,
+    /// Held: at rest and chosen.
+    pub held: Option<(Color, Color)>,
+}
+
+impl Tones {
+    /// One colour at rest and one while chosen.
+    pub fn new(rest: Color, on: Color) -> Tones {
+        Tones {
+            rest,
+            lit: rest,
+            on,
+            held: None,
+        }
+    }
+    /// The colour under the pointer.
+    #[must_use]
+    pub fn lit(mut self, lit: Color) -> Tones {
+        self.lit = lit;
+        self
+    }
+    /// The colours while held: at rest and chosen.
+    #[must_use]
+    pub fn held(mut self, rest: Color, on: Color) -> Tones {
+        self.held = Some((rest, on));
+        self
+    }
+    /// A veil that is there only while the node around it is held.
+    pub fn veil(color: Color) -> Tones {
+        let none = Color::new(color.r, color.g, color.b, 0.0);
+        Tones::new(none, none).held(color, color)
+    }
+    /// The colour for the amounts lit, chosen and held (0 to 1 each).
+    pub fn at(self, lit: f32, on: f32, held: f32) -> Color {
+        let c = blend(blend(self.rest, self.lit, lit), self.on, on);
+        match self.held {
+            Some((rest, chosen)) => blend(c, blend(rest, chosen, on), held),
+            None => c,
+        }
+    }
+}
+
+fn blend(a: Color, b: Color, k: f32) -> Color {
+    let mix = |a: f32, b: f32| a + (b - a) * k;
+    Color::new(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.a, b.a))
 }
 
 /// A keyboard focus ring.
@@ -84,12 +152,17 @@ pub struct Interact {
     pub cursor: Option<Cursor>,
     /// Tooltip text, shown after `feel::TOOLTIP_DELAY_MS` of hover.
     pub tooltip: Option<String>,
+    /// The tooltip explains what a click does (the Mac's `.help`) instead of naming the button: it also shows on a node
+    /// with visible text (see `Node::tooltip`).
+    pub explains: bool,
     /// Reported on a secondary (right) click.
     pub secondary: Option<Action>,
     /// Greyed out: dimmed, takes no gestures and no focus.
     pub disabled: bool,
     /// The selected look: the surface stays on (animated with the toggle curve).
     pub selected: bool,
+    /// Whether the node is the chosen one for the tones inside it, and the motion of a change (`Node::chosen`).
+    pub chosen: Option<(bool, crate::anim::Motion)>,
 }
 
 impl Interact {
@@ -99,5 +172,51 @@ impl Interact {
             || self.hover_scale.is_some()
             || self.surface.is_some()
             || self.hover_action.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tone_follows_the_pointer_the_choice_and_the_press() {
+        let grey = |v: f32| Color::new(v, v, v, 1.0);
+        let t = Tones::new(grey(0.2), grey(1.0))
+            .lit(grey(0.4))
+            .held(grey(0.3), grey(0.8));
+        let near = |c: Color, v: f32| (c.r - v).abs() < 1e-6;
+        assert!(near(t.at(0.0, 0.0, 0.0), 0.2));
+        assert!(near(t.at(0.5, 0.0, 0.0), 0.3));
+        assert!(near(t.at(1.0, 1.0, 0.0), 1.0), "chosen wins over lit");
+        assert!(near(t.at(0.0, 0.5, 0.0), 0.6), "half way");
+        assert!(near(t.at(1.0, 0.0, 1.0), 0.3));
+        assert!(near(t.at(0.0, 1.0, 1.0), 0.8));
+        assert_eq!(Tones::veil(grey(1.0)).at(1.0, 1.0, 0.0).a, 0.0);
+    }
+
+    /// The colour of the first quad: at once what it is when the page opens, on the way after a change, there in the end.
+    #[test]
+    fn a_choice_moves_the_colour_instead_of_jumping() {
+        use crate::{Cx, Env, Idiom, Node, Ui, feel};
+        let env = Env::new(swiftly_layout::Size::new(40.0, 40.0), 1.0, Idiom::Desktop);
+        let mut u = Ui::new(
+            |on: &bool, _: &Env, _: &Cx| {
+                let grey = |v: f32| Color::new(v, v, v, 1.0);
+                Node::rect(grey(0.0), 0.0)
+                    .toned(Tones::new(grey(0.0), grey(1.0)))
+                    .chosen(*on, feel::toggle())
+            },
+            true,
+            env,
+            Cx::deterministic(),
+        );
+        let red = |u: &mut Ui<bool>, t: f64| u.frame(t).quads()[0].color.r;
+        assert_eq!(red(&mut u, 0.0), 1.0);
+        u.set_parts(false);
+        let way = red(&mut u, 50.0);
+        assert!(way > 0.05 && way < 0.95, "{way}");
+        assert_eq!(red(&mut u, 1000.0), 0.0);
+        assert!(!u.needs_frame());
     }
 }

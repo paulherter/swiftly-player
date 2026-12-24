@@ -17,7 +17,10 @@ fn signing_out_logs_the_token_out_at_the_server() {
         let out = std::process::Command::new(me)
             .args([
                 "--exact",
-                "signing_out_logs_the_token_out_at_the_server",
+                &swiftly_test_support::test_name(
+                    module_path!(),
+                    "signing_out_logs_the_token_out_at_the_server",
+                ),
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -25,6 +28,7 @@ fn signing_out_logs_the_token_out_at_the_server() {
             .output()
             .expect("child");
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         assert!(
             out.status.success(),
             "{}{}",

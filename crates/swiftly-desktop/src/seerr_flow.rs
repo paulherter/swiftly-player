@@ -73,10 +73,10 @@ impl Live {
         }))
     }
 
-    fn client(&self) -> SeerrClient<crate::seerr_link::Shared, NoCookies> {
+    fn client(&self) -> SeerrClient<crate::seerr_start::Seated, NoCookies> {
         SeerrClient::with_jar(
             self.access.clone(),
-            crate::seerr_link::Shared(Arc::clone(&self.core.net)),
+            crate::seerr_start::Seated::of(&self.core),
             NoCookies,
         )
     }

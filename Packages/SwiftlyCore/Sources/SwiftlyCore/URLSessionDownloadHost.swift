@@ -317,9 +317,11 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
 
     public func fetchImage(name: String, url: String) {
         let target = DownloadFiles.folder().appendingPathComponent(name)
-        guard !FileManager.default.fileExists(atPath: target.path), let address = URL(string: url) else { return }
+        guard !FileManager.default.fileExists(atPath: target.path), URL(string: url) != nil else { return }
         let hooks = hooks
         Task {
+            // A Plex address may still wait for the server to prove itself.
+            guard let address = (try? await settledPicture(address: url)).flatMap({ URL(string: $0) }) else { return }
             var request = URLRequest(url: address)
             hooks.prepare(&request)
             guard let (data, _) = try? await URLSession.shared.data(for: request), data.count > 0 else { return }

@@ -81,6 +81,7 @@ fn check(name: &str, img: &RgbaImage) {
         "golden {name}: max diff {max}, differing {:.4} %",
         share * 100.0
     );
+    common::keep_drawn(name, img, max);
     assert!(max <= TOLERANCE, "golden {name} differs by {max}");
 }
 
@@ -362,7 +363,8 @@ mod home_frames {
         let _ = s.frame(t);
         s.settle_images(t);
         now = t;
-        let at = now + 140.0;
+        // The fade is a strong ease-out of 0.2 s (`motion.select`): two frames in it is under way, at 140 ms it is all but done.
+        let at = now + 2.0 * FRAME_MS;
         let half = shot(&mut s, &mut now, at);
         check(&format!("home_{}_images_fade", form.name), &half);
         let at = now + 600.0;

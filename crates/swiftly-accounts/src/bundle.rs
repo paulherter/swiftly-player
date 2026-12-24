@@ -109,6 +109,32 @@ impl AccountBundle {
             .collect()
     }
 
+    /// The servers of the bundle in the order of their first account, each with all its accounts and the address of the first.
+    /// Every account is in exactly one place: two profiles of a Plex server belong together at different addresses (home and
+    /// plex.direct), two servers never do, also at the same address. A Plex account that does not name its server counts by
+    /// its address. Only for showing who is there: each account keeps its own address and token.
+    pub fn by_server(&self) -> Vec<(String, Vec<&Account>)> {
+        let mut out: Vec<(String, String, Vec<&Account>)> = Vec::new();
+        for a in &self.accounts {
+            let named = a
+                .plex
+                .as_ref()
+                .is_none_or(|p| !p.machine_identifier.is_empty());
+            let id = if named {
+                a.server_identity()
+            } else {
+                identity_of_address(&a.session.server_url)
+            };
+            match out.iter_mut().find(|(known, ..)| *known == id) {
+                Some((_, _, accounts)) => accounts.push(a),
+                None => out.push((id, a.session.server_url.clone(), vec![a])),
+            }
+        }
+        out.into_iter()
+            .map(|(_, url, accounts)| (url, accounts))
+            .collect()
+    }
+
     /// The server address of the active account.
     pub fn server_url(&self) -> &str {
         &self.active().session.server_url
@@ -389,6 +415,47 @@ mod tests {
             .removed(&on("gast", "5", SECOND).account_key())
             .expect("rest");
         assert_eq!(rest.active().session.server_url, SERVER);
+    }
+
+    fn plex(user: &str, machine: Option<&str>, server: &str) -> Account {
+        let mut a = on(user, user, server);
+        a.session.kind = swiftly_jellyfin::ServerKind::Plex;
+        a.plex = machine.map(|m| swiftly_plex::PlexSessionDetails::new(m, "Home", "made-up"));
+        a
+    }
+
+    #[test]
+    fn every_account_is_at_its_server_once_whatever_its_address() {
+        const HOME: &str = "http://192.168.1.5:32400";
+        const AWAY: &str = "https://84-1-2-3.abc.plex.direct:32400";
+        let all = vec![
+            plex("a", Some("M1"), HOME),
+            plex("b", Some("M1"), AWAY),
+            // Another server in another home network, at the same address.
+            plex("c", Some("M2"), HOME),
+            // Servers nobody named: by their address, never with a named one or with each other.
+            plex("d", None, HOME),
+            plex("e", Some(""), AWAY),
+            plex("f", Some(""), "https://other.example:32400"),
+        ];
+        let b = AccountBundle::from_stored(all, None).expect("bundle");
+        let cards: Vec<(String, Vec<&str>)> = b
+            .by_server()
+            .into_iter()
+            .map(|(url, on)| (url, on.iter().map(|a| a.session.user_id.as_str()).collect()))
+            .collect();
+        let card = |url: &str, on: &[&'static str]| (url.to_owned(), on.to_vec());
+        assert_eq!(
+            cards,
+            [
+                card(HOME, &["a", "b"]),
+                card(HOME, &["c"]),
+                card(HOME, &["d"]),
+                card(AWAY, &["e"]),
+                card("https://other.example:32400", &["f"]),
+            ]
+        );
+        assert_eq!(b.accounts()[1].session.server_url, AWAY);
     }
 
     #[test]

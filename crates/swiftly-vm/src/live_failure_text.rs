@@ -2,7 +2,7 @@
 // l10n:key-fns plain
 
 use swiftly_l10n::{Arg, Translator};
-use swiftly_livetv::TuneFailure;
+use swiftly_livetv::{EndFailure, TuneFailure};
 
 /// What the shell shows for a failed tune: one short line and, sometimes, who holds the tuner.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,4 +39,19 @@ pub fn tune_failure_text(t: &Translator, failure: &TuneFailure) -> TuneFailureTe
         TuneFailure::Offline => plain("Kein Netz"),
         TuneFailure::Stale => plain("Verbindung unterbrochen"),
     }
+}
+
+/// The text of a failed tune after the user tried to end the other stream: a refusal takes the second line, so the press is
+/// answered. Any other failure keeps its own words.
+#[must_use]
+pub fn tune_failure_text_after_end(
+    t: &Translator,
+    failure: &TuneFailure,
+    refused: Option<EndFailure>,
+) -> TuneFailureText {
+    let mut text = tune_failure_text(t, failure);
+    if let (TuneFailure::TunerBusy { .. }, Some(refused)) = (failure, refused) {
+        text.detail = Some(t.t(refused.text_key()));
+    }
+    text
 }

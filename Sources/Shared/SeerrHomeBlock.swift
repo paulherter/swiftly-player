@@ -53,7 +53,7 @@ struct SeerrHomeBlock: View {
                                         SwiftlySkeletonStack.arrival(count: info.arrivals.count, wide: wide)
                                             .transition(.asymmetric(
                                                 insertion: .identity,
-                                                removal: .opacity.animation(Theme.reveal.delay(0.2))))
+                                                removal: .opacity.animation(Theme.reveal.delay(SwiftlyTokens.Motion.select.response))))
                                     }
                                 }
                                 .transition(.opacity)
@@ -219,7 +219,7 @@ private struct ArrivalStack: View {
         }
         .buttonStyle(Theme.PressButton())
         .transition(.opacity)
-        .animation(calm ? Theme.reveal : ArrivalMotion.spring.delay(0.08), value: open)
+        .animation(calm ? Theme.reveal : ArrivalMotion.spring.delay(SwiftlyTokens.Motion.pressRowsDelay.response), value: open)
     }
 }
 

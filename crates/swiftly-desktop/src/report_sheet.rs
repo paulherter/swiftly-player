@@ -1,4 +1,4 @@
-//! "Problem melden" (the Mac's `ReportIssueSheet`): one card over a scrim in the middle of the window with the four
+//! "Problem melden" (`ReportIssueSheet`): the box at the click with the four
 //! kinds, a few words and "Melden", then "Gemeldet. Danke." The state, the rules (a few words are needed, one send,
 //! a late answer is ignored), the place and every text are the core's (`swiftly_vm::SeerrReportFlow`); this is only
 //! the presentation plus the keyboard of the one text field.
@@ -6,23 +6,21 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::browse::wide;
-use crate::home::{fill_frame, ins, rgba, text};
+use crate::home::{fill_frame, ins, text};
+use crate::load_panel::{CLICK_EDGE, CLICK_ROW, CLICK_W, ClickSheet, press_row};
 use crate::seerr_desk::Desk;
 use swiftly_design::TextStyle;
-use swiftly_design::tokens_generated::{color, desktop as dtok};
+use swiftly_design::tokens_generated::color;
 use swiftly_layout::{Align, Alignment};
-use swiftly_render::{Color, DrawList};
+use swiftly_render::DrawList;
 use swiftly_seerr::issues::IssueKind;
 use swiftly_ui::components::color;
 use swiftly_ui::field::{FieldLook, FieldState, FieldView};
 use swiftly_ui::icons::Icons;
-use swiftly_ui::{Action, Cx, Env, Node, Paint, Ui, UiEvent};
+use swiftly_ui::{Action, Cx, Env, Node, Ui, UiEvent};
 use swiftly_vm::{ReportInfo, ReportPhase, SeerrPlace, SeerrReportFlow};
 
-type Flow = SeerrReportFlow<crate::seerr_link::Shared, swiftly_seerr::NoCookies>;
-
-/// The card's width in points.
-pub(crate) const CARD_W: f32 = 440.0;
+type Flow = SeerrReportFlow<crate::seerr_start::Seated, swiftly_seerr::NoCookies>;
 
 pub(crate) fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -33,6 +31,8 @@ pub(crate) fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Parts {
     info: Option<ReportInfo>,
     field: Option<FieldView>,
+    /// Where the click was that opened it.
+    at: Option<(f32, f32)>,
 }
 
 pub(crate) fn st(size: f32, weight: u16) -> TextStyle {
@@ -51,39 +51,6 @@ const KINDS: [IssueKind; 4] = [
     IssueKind::Other,
 ];
 
-pub(crate) fn rule() -> Node {
-    wide(
-        Node::rect(color(color::SURFACE_FOCUS), 0.0).frame(None, Some(1.0), Alignment::CENTER),
-        Alignment::CENTER,
-    )
-}
-
-pub(crate) fn button(cx: &Cx, label: &str, key: &str, tone: swiftly_design::Colour) -> Node {
-    wide(
-        text(
-            cx,
-            label,
-            st(15.0, 600),
-            tone,
-            Some(1),
-            swiftly_text::Align::Center,
-        ),
-        Alignment::CENTER,
-    )
-    .frame(None, Some(48.0), Alignment::CENTER)
-    .hover_surface(
-        Color::new(1.0, 1.0, 1.0, swiftly_ui::feel::HOVER_SURFACE_ALPHA),
-        0.0,
-    )
-    .a11y(swiftly_ui::a11y::A11yNode::new(
-        "",
-        swiftly_ui::a11y::Role::Button,
-        label,
-    ))
-    .key(key)
-    .on_tap(Action::from(key))
-}
-
 fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
     let (Some(info), Some(fv)) = (&p.info, &p.field) else {
         return fill_frame(
@@ -92,212 +59,138 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
         );
     };
     let accent = crate::look_glow::accent();
-    let mut kids: Vec<Node> = vec![
-        wide(
-            text(
-                cx,
-                &info.heading,
-                st(13.0, 600),
-                color::TEXT_TERTIARY,
-                Some(1),
-                swiftly_text::Align::Start,
-            ),
-            Alignment::LEADING,
-        )
-        .a11y(swiftly_ui::a11y::A11yNode::new(
-            "",
-            swiftly_ui::a11y::Role::Heading,
-            &info.heading,
-        ))
-        .padding(ins(0.0, 24.0, 8.0, 24.0)),
-        {
-            let mut lines = vec![wide(
-                text(
-                    cx,
-                    &info.title,
-                    st(15.0, 600),
-                    color::TEXT_PRIMARY,
-                    Some(1),
-                    swiftly_text::Align::Start,
-                ),
-                Alignment::LEADING,
-            )];
-            if let Some(l) = &info.line {
-                lines.push(wide(
-                    text(
-                        cx,
-                        l,
-                        st(13.0, 400),
-                        color::TEXT_SECONDARY,
-                        Some(1),
-                        swiftly_text::Align::Start,
-                    ),
-                    Alignment::LEADING,
-                ));
-            }
-            Node::vstack(Align::Start, Some(2.0), lines).padding(ins(0.0, 24.0, 10.0, 24.0))
-        },
-    ];
+    let f = crate::forms::fm(env);
+    let mut sheet = ClickSheet::new(cx, &info.heading).closing("rp:cancel");
+    if !info.title.is_empty() {
+        sheet.name(cx, &info.title, 1);
+        if let Some(l) = &info.line {
+            sheet.note(cx, l, 0.0);
+        }
+        sheet.gap(8.0);
+    }
+    let edge = ins(0.0, CLICK_EDGE, 0.0, CLICK_EDGE);
     if info.phase == ReportPhase::Sent {
-        kids.push(
-            Node::hstack(
-                Align::Center,
-                Some(10.0),
-                vec![
-                    icons
-                        .node("check-circle", 18.0, true, color(accent))
-                        .a11y_hidden(),
-                    wide(
-                        text(
-                            cx,
-                            &info.sent_text,
-                            st(15.0, 400),
-                            color::TEXT_PRIMARY,
-                            Some(2),
-                            swiftly_text::Align::Start,
-                        ),
-                        Alignment::LEADING,
-                    ),
-                ],
+        sheet.push(
+            wide(
+                Node::hstack(
+                    Align::Center,
+                    Some(8.0),
+                    vec![
+                        icons
+                            .node("check-circle", 18.0, true, color(accent))
+                            .a11y_hidden(),
+                        body(cx, &info.sent_text, 2),
+                    ],
+                )
+                .padding(edge),
+                Alignment::LEADING,
             )
-            .padding(ins(0.0, 24.0, 0.0, 24.0))
-            .frame(None, Some(48.0), Alignment::LEADING)
+            .frame(None, Some(CLICK_ROW), Alignment::LEADING)
             .a11y(swiftly_ui::a11y::A11yNode::new(
                 "report-sent",
                 swiftly_ui::a11y::Role::Text,
                 &info.sent_text,
             )),
         );
-        kids.push(rule());
-        kids.push(button(cx, &info.done_text, "rp:done", accent));
-    } else {
-        for (i, row) in info.kinds.iter().enumerate() {
-            let mut cells = vec![wide(
-                text(
-                    cx,
-                    &row.text,
-                    st(15.0, 400),
-                    color::TEXT_PRIMARY,
-                    Some(1),
-                    swiftly_text::Align::Start,
-                ),
-                Alignment::LEADING,
-            )];
-            if row.selected {
-                cells.push(icons.node("check", 14.0, true, color(accent)).a11y_hidden());
-            }
-            let key = format!("rp:kind:{i}");
-            kids.push(
-                Node::hstack(Align::Center, Some(8.0), cells)
-                    .padding(ins(0.0, 24.0, 0.0, 24.0))
-                    .frame(None, Some(46.0), Alignment::LEADING)
-                    .hover_surface(
-                        Color::new(1.0, 1.0, 1.0, swiftly_ui::feel::HOVER_SURFACE_ALPHA),
-                        0.0,
-                    )
-                    .a11y(swiftly_ui::a11y::A11yNode::new(
-                        format!("report-kind-{i}"),
-                        swiftly_ui::a11y::Role::Button,
-                        &row.text,
-                    ))
-                    .key(key.as_str())
-                    .on_tap(Action::from(key.as_str())),
-            );
-        }
-        let look = FieldLook {
-            style: swiftly_text::TextStyle::from(st(15.0, 400)),
-            text: color(color::TEXT_PRIMARY),
-            placeholder: color(color::TEXT_TERTIARY),
-            caret: color(accent),
-            selection: color(accent).with_alpha(0.30),
-            caret_height: Some(18.0),
-        };
-        kids.push(
-            Node::hstack(
-                Align::Center,
-                Some(0.0),
-                vec![
-                    swiftly_ui::field::field_content(cx, fv, &look),
-                    Node::spacer(),
-                ],
-            )
-            .padding(ins(11.0, 14.0, 11.0, 14.0))
-            .background(
-                Node::rect(color(color::SURFACE_CONTROL), 12.0),
-                Alignment::CENTER,
-            )
-            .key("rp:field")
-            .on_tap(Action::from("rp:field"))
-            .a11y(swiftly_ui::a11y::A11yNode::new(
-                "report-message",
-                swiftly_ui::a11y::Role::TextField,
-                &info.placeholder,
-            ))
-            .padding(ins(10.0, 24.0, 10.0, 24.0)),
-        );
-        if let ReportPhase::Failed(why) = &info.phase {
-            kids.push(
-                wide(
-                    text(
-                        cx,
-                        why,
-                        st(13.0, 400),
-                        color::STATE_WARNING,
-                        Some(4),
-                        swiftly_text::Align::Start,
-                    ),
-                    Alignment::LEADING,
-                )
-                .padding(ins(0.0, 24.0, 10.0, 24.0))
-                .a11y(swiftly_ui::a11y::A11yNode::new(
-                    "report-error",
-                    swiftly_ui::a11y::Role::Text,
-                    why,
-                )),
-            );
-        }
-        kids.push(rule());
-        let tone = if info.can_send {
-            accent
-        } else {
-            color::TEXT_TERTIARY
-        };
-        kids.push(button(cx, &info.send_label, "rp:send", tone));
-        kids.push(rule());
-        kids.push(button(
-            cx,
-            &info.cancel_text,
-            "rp:cancel",
-            color::TEXT_SECONDARY,
-        ));
+        sheet.line();
+        sheet.word(cx, &f, Some("rp:done"), &info.done_text, accent, CLICK_ROW);
+        return sheet.node(env, p.at);
     }
-    let card = Node::vstack(Align::Start, Some(0.0), kids)
-        .padding(ins(22.0, 0.0, 0.0, 0.0))
-        .frame(Some(CARD_W), None, Alignment::TOP_LEADING)
-        .background(
-            Node::rect(color(color::SURFACE_RAISED), 16.0).paint(Paint::Stroke {
-                color: color(color::SURFACE_FOCUS),
-                width: 1.0,
-                radius: dtok::RADIUS_BUTTON,
-            }),
-            Alignment::CENTER,
-        )
-        .appear_from(0.97, 0.0)
-        .exit_to(0.97, 0.0)
-        .opacity(1.0, swiftly_ui::feel::leap())
-        .key("rp:card");
-    let scrim = Node::rect(rgba(color::SURFACE_BASE, 0.62), 0.0)
-        .opacity(1.0, swiftly_ui::feel::leap())
-        .key("rp:scrim");
-    Node::zstack(
-        Alignment::CENTER,
+    for (i, row) in info.kinds.iter().enumerate() {
+        let mut cells = vec![body(cx, &row.text, 1), Node::rest()];
+        if row.selected {
+            cells.push(icons.node("check", 14.0, true, color(accent)).a11y_hidden());
+        }
+        sheet.push(
+            press_row(
+                Node::hstack(Align::Center, Some(8.0), cells).padding(edge),
+                Alignment::LEADING,
+                46.0,
+                &f,
+                &format!("rp:kind:{i}"),
+                &row.text,
+            )
+            .a11y(
+                swiftly_ui::a11y::A11yNode::new(
+                    format!("report-kind-{i}"),
+                    swiftly_ui::a11y::Role::Button,
+                    &row.text,
+                )
+                .with_selected(row.selected),
+            ),
+        );
+    }
+    let mut style = swiftly_text::TextStyle::from(st(15.0, 400));
+    let line = crate::forms::onest_line(15.0);
+    style.line_height = swiftly_text::LineHeight::Points(line);
+    let look = FieldLook {
+        style,
+        text: color(color::TEXT_PRIMARY),
+        placeholder: color(color::TEXT_TERTIARY),
+        caret: color(accent),
+        selection: color(accent).with_alpha(0.30),
+        caret_height: Some(18.0),
+    };
+    // One line, 12 of air around it, on `Theme.area` with `Theme.cornerField` (22); 8 above and below.
+    let field = Node::hstack(
+        Align::Center,
+        Some(0.0),
         vec![
-            fill_frame(scrim, Alignment::CENTER),
-            fill_frame(card, Alignment::CENTER),
+            swiftly_ui::field::field_content(cx, fv, &look),
+            Node::rest(),
         ],
     )
-    .frame(Some(env.size.w), Some(env.size.h), Alignment::CENTER)
-    .key("rp:panel")
+    .padding(ins(12.0, 12.0, 12.0, 12.0))
+    .frame(
+        Some(CLICK_W - 2.0 * CLICK_EDGE),
+        Some(line + 24.0),
+        Alignment::LEADING,
+    )
+    .clipped()
+    .background(
+        Node::rect(color(color::SURFACE_CONTROL), 22.0),
+        Alignment::CENTER,
+    )
+    .key("rp:field")
+    .on_tap(Action::from("rp:field"))
+    .a11y(swiftly_ui::a11y::A11yNode::new(
+        "report-message",
+        swiftly_ui::a11y::Role::TextField,
+        &info.placeholder,
+    ))
+    .padding(ins(8.0, CLICK_EDGE, 8.0, CLICK_EDGE));
+    sheet.push(field);
+    if let ReportPhase::Failed(why) = &info.phase {
+        sheet.text(
+            cx,
+            why,
+            st(13.0, 400),
+            crate::look_glow::warning(),
+            (0.0, 8.0),
+        );
+    }
+    sheet.line();
+    let (key, tone) = if info.can_send {
+        (Some("rp:send"), accent)
+    } else {
+        (None, color::TEXT_TERTIARY)
+    };
+    sheet.word(cx, &f, key, &info.send_label, tone, CLICK_ROW);
+    sheet.line();
+    sheet.cancel(cx, &f, "rp:cancel", &info.cancel_text);
+    sheet.node(env, p.at)
+}
+
+/// A row's text (15 regular in the font colour).
+fn body(cx: &Cx, s: &str, lines: usize) -> Node {
+    text(
+        cx,
+        s,
+        st(15.0, 400),
+        color::TEXT_PRIMARY,
+        Some(lines),
+        swiftly_text::Align::Start,
+    )
 }
 
 /// A report on its way to being opened: the place is read from the server on the network runtime.
@@ -312,6 +205,9 @@ pub struct ReportSheet {
     parts: Parts,
     pending: Option<Pending>,
     now: f64,
+    /// The last press on the window while the sheet was closed, and the one it opened under.
+    click: Option<(f32, f32)>,
+    at: Option<(f32, f32)>,
 }
 
 impl ReportSheet {
@@ -321,6 +217,7 @@ impl ReportSheet {
         let parts = Parts {
             info: None,
             field: None,
+            at: None,
         };
         let ui = Ui::new(
             move |p: &Parts, env: &Env, cx: &Cx| view(p, env, cx, &icons),
@@ -336,7 +233,14 @@ impl ReportSheet {
             parts,
             pending: None,
             now: 0.0,
+            click: None,
+            at: None,
         }
+    }
+
+    /// A press on the window while the sheet is closed: it opens under the last one.
+    pub fn clicked(&mut self, x: f32, y: f32) {
+        self.click = Some((x, y));
     }
 
     /// A new window size.
@@ -409,8 +313,7 @@ impl ReportSheet {
         let flow = Flow::new(Arc::clone(desk.admin()), swiftly_l10n::current_locale());
         flow.start(place);
         self.field = FieldState::new(swiftly_text::TextEditor::single_line());
-        // The words are the one thing to do: the field has the keyboard at once.
-        self.field.set_focused(true, now);
+        self.at = self.click;
         self.flow = Some(flow);
         self.sync();
     }
@@ -424,6 +327,7 @@ impl ReportSheet {
         self.parts = Parts {
             info: None,
             field: None,
+            at: None,
         };
         self.ui.set_parts(self.parts.clone());
     }
@@ -436,6 +340,7 @@ impl ReportSheet {
         let parts = Parts {
             field: Some(self.field.view(&placeholder, false, self.now)),
             info: Some(info),
+            at: self.at,
         };
         if parts != self.parts {
             self.parts = parts;
@@ -480,6 +385,11 @@ impl ReportSheet {
         self.sync();
     }
 
+    /// The text area of the field with the keyboard (`[x, y, w, h]`), for the pointer.
+    pub(crate) fn field_area(&self) -> Option<[f32; 4]> {
+        self.ui.frame_of(swiftly_ui::field::CONTENT_KEY)
+    }
+
     /// A press.
     pub fn touch_down(&mut self, x: f32, y: f32, now: f64) {
         self.now = now;
@@ -510,7 +420,7 @@ impl ReportSheet {
         self.close();
     }
 
-    /// Return: sends when the kinds and words allow, closes once it is sent.
+    /// Return without the field: closes once it is sent. A report goes out only by its own row.
     pub fn enter(&mut self) {
         let sent = self
             .flow
@@ -518,13 +428,10 @@ impl ReportSheet {
             .is_some_and(|f| f.info().phase == ReportPhase::Sent);
         if sent {
             self.close();
-        } else {
-            self.send();
-            self.sync();
         }
     }
 
-    /// One text-input event for the field; returns whether it took it. Return sends.
+    /// One text-input event for the field; returns whether it took it. Return ends the writing.
     pub fn text_event(&mut self, ev: &swiftly_text::TextInputEvent) -> bool {
         if !self.wants_text() {
             return false;
@@ -535,7 +442,7 @@ impl ReportSheet {
             flow.set_message(self.field.editor.text());
         }
         if out.submitted {
-            self.send();
+            self.field.set_focused(false, self.now);
         }
         self.sync();
         true

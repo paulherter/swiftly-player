@@ -27,6 +27,7 @@ refresh() {
 if [ "${1:-}" = "--uninstall" ]; then
     rm -f "$bin/swiftly-player" "$data/applications/$id.desktop"
     for s in $sizes; do rm -f "$data/icons/hicolor/${s}x${s}/apps/swiftly-player.png"; done
+    rm -rf "$data/doc/swiftly-player"
     refresh
     echo "Swiftly Player removed."
     exit 0
@@ -37,6 +38,8 @@ install -Dm755 "$here/swiftly-player" "$bin/swiftly-player"
 for s in $sizes; do
     install -Dm644 "$here/icons/swiftly-player-$s.png" "$data/icons/hicolor/${s}x${s}/apps/swiftly-player.png"
 done
+rm -rf "$data/doc/swiftly-player"; mkdir -p "$data/doc/swiftly-player"
+cp -R "$here/licenses/." "$data/doc/swiftly-player/"
 # The menu starts the program by its full path: ~/.local/bin is not on every desktop session's PATH.
 mkdir -p "$data/applications"
 sed "s|^Exec=swiftly-player|Exec=$bin/swiftly-player|" "$here/$id.desktop" > "$data/applications/$id.desktop"

@@ -117,3 +117,35 @@ pub fn take_kinds() -> Vec<(&'static str, u64, f64)> {
         })
         .unwrap_or_default()
 }
+
+thread_local! {
+    static DRAWN: std::cell::RefCell<Option<std::collections::BTreeSet<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Collects every text this thread paints from now on, for the test that looks for the wrong language on a screen.
+/// Release builds never collect.
+#[doc(hidden)]
+pub fn collect_drawn_texts() {
+    DRAWN.with(|d| *d.borrow_mut() = Some(std::collections::BTreeSet::new()));
+}
+
+/// The texts painted since [`collect_drawn_texts`]; collecting ends.
+#[doc(hidden)]
+pub fn drawn_texts() -> std::collections::BTreeSet<String> {
+    DRAWN.with(|d| d.borrow_mut().take()).unwrap_or_default()
+}
+
+/// A text was painted.
+#[inline]
+pub(crate) fn drew(text: &str) {
+    if cfg!(debug_assertions) {
+        DRAWN.with(|d| {
+            if let Some(all) = d.borrow_mut().as_mut()
+                && !all.contains(text)
+            {
+                all.insert(text.to_owned());
+            }
+        });
+    }
+}

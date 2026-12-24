@@ -2,12 +2,203 @@
 //! a file URL as the address and no plan from the server (reports that cannot be sent wait in `pending.reports`).
 
 use crate::live::Core;
-use crate::live_downloads::{downloads_dir, finished};
-use crate::live_play::Prepared;
-use crate::login_screen::Pending;
+use crate::live_downloads::{downloads_dir, finished, playable};
+use crate::live_play::{Prepared, ReadyExtra, read_pending};
+use crate::live_server::Server;
+use std::future::Future;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 use swiftly_downloads::DownloadItem;
-use swiftly_vm::{AccountRef, PlayerSpec};
+use swiftly_playback::endpoints::PlaybackEndpoints;
+use swiftly_playback::media_server::MediaServer;
+use swiftly_playback::sections::Segment;
+use swiftly_playback::trickplay::{DEFAULT_TARGET, Trickplay};
+use swiftly_rules::chapter::Chapter;
+use swiftly_vm::{AccountRef, DetailServer, DownloadRow, NextEpisode, PlayerSpec, Tile, TileFacts};
+
+/// How long the start of a file waits for what the server adds to it. The file itself needs none of it.
+const AROUND_WAIT: Duration = Duration::from_millis(1500);
+
+/// What the server adds to a file on the device: the parts of the player that are not in the file.
+#[derive(Default)]
+pub(crate) struct Around {
+    pub sections: Vec<Segment>,
+    pub chapters: Vec<Chapter>,
+    pub trickplay: Option<Trickplay>,
+    pub extra: ReadyExtra,
+}
+
+async fn in_time<T>(work: impl Future<Output = T>) -> Option<T> {
+    tokio::time::timeout(AROUND_WAIT, work).await.ok()
+}
+
+/// The start of title `id` from its file on the device; `None` when there is no finished file, or it did not open before.
+/// A negative `since` asks for the saved position: the one kept here while the server has not heard of it, else the
+/// server's, else the one of the download. No plan and no stream is asked for.
+pub(crate) async fn prepare_file(
+    server: &Server,
+    settings: &Arc<swiftly_settings::JsonFileStore>,
+    account: &str,
+    id: &str,
+    since: f64,
+) -> Option<Result<Prepared, String>> {
+    let (item, file) = playable(&downloads_dir(), account, id)?;
+    let source = item.source.as_deref();
+    let series = item.series_identifier.as_deref();
+    let (now, sections, chapters, trickplay, next, own) = match server {
+        Server::Jellyfin(c) => futures_util::join!(
+            in_time(DetailServer::item(&**c, id)),
+            in_time(PlaybackEndpoints::sections(&**c, id)),
+            in_time(PlaybackEndpoints::chapters(&**c, id, source)),
+            in_time(PlaybackEndpoints::trickplay(
+                &**c,
+                id,
+                source,
+                DEFAULT_TARGET
+            )),
+            in_time(next_of(&**c, id, series)),
+            in_time(server.account_defaults()),
+        ),
+        Server::Plex(c) => futures_util::join!(
+            in_time(DetailServer::item(&**c, id)),
+            in_time(MediaServer::sections(&**c, id)),
+            in_time(MediaServer::chapter(&**c, id, source)),
+            in_time(MediaServer::trickplay(&**c, id, source, DEFAULT_TARGET)),
+            in_time(next_of(&**c, id, series)),
+            in_time(server.account_defaults()),
+        ),
+    };
+    let now = now.and_then(Result::ok);
+    let own = own.flatten();
+    let start = if since >= 0.0 {
+        since
+    } else {
+        let unsent = read_pending(settings)
+            .iter()
+            .any(|m| m.item_id == id && m.account == account);
+        match &now {
+            Some(i) if !unsent => i
+                .user_data
+                .as_ref()
+                .and_then(|u| u.playback_position_ticks)
+                .map_or(0.0, |t| t as f64 / 1e7),
+            _ => item.resume_from(),
+        }
+    };
+    let mut spec = match offline_spec(&item, &file, start) {
+        Ok(spec) => spec,
+        Err(e) => return Some(Err(e)),
+    };
+    let locale = swiftly_l10n::current_locale();
+    let mut around = Around {
+        sections: sections
+            .filter(|s| !s.is_empty())
+            .or_else(|| item.sections.clone())
+            .unwrap_or_default(),
+        chapters: chapters.unwrap_or_default(),
+        trickplay: trickplay.flatten(),
+        extra: ReadyExtra {
+            account_next: own.as_ref().and_then(|g| g.next_episode_automatic),
+            convert_allowed: own.as_ref().and_then(|g| g.convert_allowed),
+            ..ReadyExtra::default()
+        },
+    };
+    // The server's next episode, whether it is on the device or not; without an answer the next one on the device stays.
+    if let Some(Ok(next)) = next.flatten() {
+        around.extra.next_code = next
+            .as_ref()
+            .and_then(|n| swiftly_vm::episode_code(locale.clone(), n));
+        spec.next = next.map(|n| NextEpisode {
+            id: n.id,
+            title: n.name,
+        });
+    }
+    let head = match &now {
+        Some(i) => {
+            around.extra.original_language = i.original_language.clone();
+            around.extra.season_id = i.season_id.clone();
+            around.extra.code = swiftly_vm::episode_code(locale.clone(), i);
+            swiftly_vm::player_head(locale, i)
+        }
+        None => {
+            let (head, code) = swiftly_vm::offline_head(locale, &item);
+            around.extra.code = code;
+            head
+        }
+    };
+    Some(Ok(Prepared::offline(
+        settings,
+        spec,
+        head,
+        server.clone(),
+        account.to_owned(),
+        around,
+    )))
+}
+
+/// The episode after `id`; `None` for a title without a series. A shuffled run goes along its own order.
+async fn next_of<S: DetailServer>(
+    server: &S,
+    id: &str,
+    series: Option<&str>,
+) -> Option<Result<Option<swiftly_model::Item>, swiftly_net::ErrorKind>> {
+    if let Some(given) = crate::live_shuffle::after(id) {
+        return Some(Ok(given));
+    }
+    match series {
+        Some(series) => Some(server.episode_post(id, series).await),
+        None => None,
+    }
+}
+
+/// The tile a download opens its title page from: what the page shows before the server answers, or without one.
+pub fn title_tile(item: &DownloadItem) -> Tile {
+    let it = item.as_item();
+    let small = |n: Option<i64>| n.and_then(|n| i32::try_from(n).ok());
+    Tile {
+        id: it.id.clone(),
+        row_key: it.id.clone(),
+        title: it.name.clone(),
+        subtitle: None,
+        progress: None,
+        image: None,
+        badges: Vec::new(),
+        remaining: None,
+        facts: TileFacts {
+            kind: it.type_.clone(),
+            name: it.name.clone(),
+            series_id: it.series_id.clone(),
+            season_number: small(item.season),
+            episode_number: small(item.episode),
+            position_ticks: (item.resume_from() > 0.0)
+                .then_some(item.point_ticks)
+                .flatten(),
+            run_time_ticks: item.runtime_ticks,
+            ..TileFacts::default()
+        },
+    }
+}
+
+/// The tile a series in Downloads opens its series page from (`DownloadsView.rowFor`: the id and the name, nothing else).
+pub fn series_tile(row: &DownloadRow) -> Tile {
+    let id = row.id.strip_prefix("serie-").unwrap_or(&row.id);
+    Tile {
+        id: id.to_owned(),
+        row_key: id.to_owned(),
+        title: row.title.clone(),
+        subtitle: None,
+        progress: None,
+        image: None,
+        badges: Vec::new(),
+        remaining: None,
+        facts: TileFacts {
+            kind: Some("Series".to_owned()),
+            name: row.title.clone(),
+            ..TileFacts::default()
+        },
+    }
+}
 
 /// The spec for a downloaded file: the core builds it ([`swiftly_vm::offline_player_spec`]) from the `liste.json` next to
 /// the file; the shell builds nothing of its own.
@@ -45,27 +236,24 @@ pub fn prepare_offline(core: &Core, account: &AccountRef, id: &str) -> Result<Pr
         "Dieser Titel liegt nicht mehr auf dem Gerät.",
     ))?;
     let spec = offline_spec(&item, &file, item.resume_from())?;
-    let second = episode_tag(item.season, item.episode);
+    let (head, code) = swiftly_vm::offline_head(swiftly_l10n::current_locale(), &item);
     // Whatever the account's kind: the reports of the stop go to that server (Jellyfin `ClientReporter`, Plex timeline).
     let server = core.server_for(account).map_err(|e| crate::live::say(&e))?;
     Ok(Prepared::offline(
-        core,
+        &core.settings,
         spec,
-        (item.title.clone(), second),
+        head,
         server,
         account.key(),
+        Around {
+            sections: item.sections.clone().unwrap_or_default(),
+            extra: ReadyExtra {
+                code,
+                ..ReadyExtra::default()
+            },
+            ..Around::default()
+        },
     ))
-}
-
-/// The same as [`prepare_offline`], as the pending value the suite polls.
-pub fn pending_offline(
-    core: &Core,
-    account: &AccountRef,
-    id: &str,
-) -> Pending<Result<Prepared, String>> {
-    let (tx, rx) = Pending::channel();
-    let _ = tx.send(prepare_offline(core, account, id));
-    rx
 }
 
 #[cfg(test)]

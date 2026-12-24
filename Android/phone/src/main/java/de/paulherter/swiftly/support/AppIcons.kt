@@ -16,23 +16,24 @@ import de.paulherter.swiftly.R
  * TV has no alternate icons (the banner stays), as on tvOS.
  */
 object AppIcons {
-    data class Icon(val name: String, val background: Int, val foreground: Int)
+    /** An alias and its tile picture in the app. */
+    data class Icon(val name: String, val tile: Int)
 
     /** The standard icon; the others are the looks' (`looks`). */
-    val all = listOf(
-        Icon("Standard", R.drawable.ic_launcher_background, R.drawable.ic_launcher_foreground),
-    )
+    val all = listOf(Icon("Standard", R.drawable.look_tile_original))
 
     /** One icon per look (`tools/look-icons.py`), as `activity-alias` `.icon.Look<Name>`. */
     val looks = listOf(
-        Icon("LookHalloween", R.drawable.ic_launcher_look_halloween_background, R.drawable.ic_launcher_look_halloween_foreground),
-        Icon("LookNeonNight", R.drawable.ic_launcher_look_neonnight_background, R.drawable.ic_launcher_look_neonnight_foreground),
-        Icon("LookGold", R.drawable.ic_launcher_look_gold_background, R.drawable.ic_launcher_look_gold_foreground),
-        Icon("LookAurora", R.drawable.ic_launcher_look_aurora_background, R.drawable.ic_launcher_look_aurora_foreground),
-        Icon("LookSunset", R.drawable.ic_launcher_look_sunset_background, R.drawable.ic_launcher_look_sunset_foreground),
-        Icon("LookIce", R.drawable.ic_launcher_look_ice_background, R.drawable.ic_launcher_look_ice_foreground),
-        Icon("LookEmber", R.drawable.ic_launcher_look_ember_background, R.drawable.ic_launcher_look_ember_foreground),
-        Icon("LookEmerald", R.drawable.ic_launcher_look_emerald_background, R.drawable.ic_launcher_look_emerald_foreground),
+        Icon("LookHalloween", R.drawable.look_tile_halloween),
+        Icon("LookWinter", R.drawable.look_tile_winter),
+        Icon("LookNeonNight", R.drawable.look_tile_neonnight),
+        Icon("LookGold", R.drawable.look_tile_gold),
+        Icon("LookSilver", R.drawable.look_tile_silver),
+        Icon("LookAurora", R.drawable.look_tile_aurora),
+        Icon("LookSunset", R.drawable.look_tile_sunset),
+        Icon("LookIce", R.drawable.look_tile_ice),
+        Icon("LookEmber", R.drawable.look_tile_ember),
+        Icon("LookEmerald", R.drawable.look_tile_emerald),
     )
 
     /** Every alias there is. */

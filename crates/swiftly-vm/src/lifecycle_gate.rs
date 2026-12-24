@@ -9,7 +9,9 @@
 //!   ever returned while the app is [`AppState::Active`], with one exception, the system's Picture in Picture
 //!   window that opens after the app left (it is on screen, so it is allowed).
 //! * A pause the APP made when it left (the title was playing) ends on the return only if the app was away no
-//!   longer than [`RESUME_LIMIT`], and the film then jumps back [`JUMP_BACK`] like after any long pause.
+//!   longer than [`RESUME_LIMIT`], exactly where it stopped: Notification Center or Control Center pulled down can
+//!   arrive as a real background, and a jump back there set the film back five seconds at every glance. The jump back
+//!   belongs to a pause longer than that limit (`pause_jump_back`), which ends with the user's Play.
 //! * What the user paused stays paused. A press ([`Event::UserChose`]) cancels any pending app pause.
 //! * Time is a WALL clock in seconds that keeps counting while the device sleeps (`Date` / `SystemTime` /
 //!   `System.currentTimeMillis`), never a monotonic one that stands still in sleep.
@@ -23,9 +25,6 @@ use swiftly_playback::pause_jump_back;
 
 /// An app-made pause resumes on the return only within this many seconds (ten minutes).
 pub const RESUME_LIMIT: f64 = pause_jump_back::THRESHOLD;
-
-/// How far back the film jumps when it resumes after an app-made pause (seconds).
-pub const JUMP_BACK: f64 = pause_jump_back::RANGE;
 
 /// Where the app is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -187,9 +186,9 @@ impl Gate {
                         Decision::JumpToLive
                     }
                     Phase::AppPaused { .. } if self.live => Decision::Stop,
-                    Phase::AppPaused { since } if now - since <= RESUME_LIMIT => Decision::Play {
-                        jump_back: JUMP_BACK,
-                    },
+                    Phase::AppPaused { since } if now - since <= RESUME_LIMIT => {
+                        Decision::Play { jump_back: 0.0 }
+                    }
                     _ => Decision::Nothing,
                 }
             }
@@ -246,14 +245,12 @@ mod tests {
     }
 
     #[test]
-    fn a_short_lock_resumes_with_the_jump_back() {
+    fn a_short_lock_resumes_where_it_stopped() {
         let mut g = Gate::new();
         assert_eq!(g.reduce(left(true, 100.0)), Decision::Pause);
         assert_eq!(
             g.reduce(Event::Returned { now: 160.0 }),
-            Decision::Play {
-                jump_back: JUMP_BACK
-            }
+            Decision::Play { jump_back: 0.0 }
         );
     }
 

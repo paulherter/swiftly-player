@@ -53,6 +53,18 @@ struct DelayTests {
         #expect(Delay(milliseconds: 10_000).text(locale: de) == "+10,00" + unit)
     }
 
+    @Test("The separator follows the language, never the region of the device")
+    func separatorIgnoresTheRegion() {
+        let unit = translated("\("") s")
+        // Swiss German writes a dot, English in Germany a comma, if the region decides.
+        for region in ["de_CH", "de_LI", "de_AT"] {
+            #expect(Delay(milliseconds: 200).text(locale: Locale(identifier: region)) == "+0,20" + unit)
+        }
+        for region in ["en_DE", "en_ZA", "en_GB"] {
+            #expect(Delay(milliseconds: 200).text(locale: Locale(identifier: region)) == "+0.20" + unit)
+        }
+    }
+
     @Test("Gedrueckt halten wird schneller, nie langsamer")
     func hold() {
         #expect(Delay.steps(onRepetition: 0) == 1)

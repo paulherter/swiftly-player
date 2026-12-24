@@ -1011,7 +1011,7 @@ struct EpisodesLayer: View {
             let base = mass.pad ? Theme.railsLandscapeWidth(wide: true) : CGFloat(260)
             // Picture, the caption's lines and the description must fit under the head.
             let caption = CGFloat(lines == 2 ? 46 : 28)
-            let below = overview == nil ? 0 : CGFloat(54)
+            let below = overview == nil ? 0 : CGFloat(54) + SwiftlyTokens.Spacing.md
             let fit = max(120, (room.size.height - caption - below) * 16 / 9)
             let width = min(base, fit)
             VStack(alignment: .leading, spacing: SwiftlyPending.playerStripCaptionGap) {
@@ -1035,6 +1035,8 @@ struct EpisodesLayer: View {
                         .foregroundStyle(SwiftlyPending.playerSheetDim.color)
                         .lineLimit(2)
                         .frame(maxWidth: 560, alignment: .leading)
+                        // Air between the cards' last caption line ("noch 36 Minuten") and the description: it ran into it.
+                        .padding(.top, SwiftlyTokens.Spacing.md)
                         .transition(.opacity)
                 }
             }
@@ -1324,36 +1326,6 @@ struct QualitySelection {
     let directPlay: Bool
     let limit: Int
     let select: (Int?) -> Void
-}
-
-/// The chapter list: the core's rows (name or "Kapitel n", start, preview tile, running one marked); a tap sends the jump.
-struct ChaptersLayer: View {
-    let surface: VLCPlayerView?
-    let mass: PlayerMetric
-    /// The trickplay image for a start and the core's tile; `nil` without trickplay.
-    let preview: (Double, PlayerPreview?) -> CGImage?
-    let close: () -> Void
-
-    var body: some View {
-        let part = surface?.coreChapters
-        ZStack(alignment: .top) {
-            LayersReason()
-            ColumnsRail(mass: mass) {
-                SelectionColumn(title: LocalizedStringKey(part?.title ?? "Kapitel"), mass: mass, wide: true) {
-                    ForEach(part?.rows ?? [], id: \.index) { row in
-                        ChapterListEntry(row: row, numberTitle: part?.numberTitle ?? "Kapitel %lld", mass: mass,
-                                       image: preview(row.start, row.preview)) {
-                            surface?.coreJump(toChapter: Int(row.index))
-                            close()
-                        }
-                    }
-                }
-            }
-            LayersHeader(mass: mass, close: close) { EmptyView() }
-        }
-        .ignoresSafeArea(edges: mass.topSkip)
-        .accessibilityAction(.escape, close)
-    }
 }
 
 /// The button around the shared row (`ChapterRowContent`): white on the layer's dark ground.

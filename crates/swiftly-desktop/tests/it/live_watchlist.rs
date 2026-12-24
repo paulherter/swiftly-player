@@ -143,7 +143,10 @@ fn the_merkliste_shows_the_favourites_on_the_real_server_path() {
         let out = std::process::Command::new(me)
             .args([
                 "--exact",
-                "the_merkliste_shows_the_favourites_on_the_real_server_path",
+                &swiftly_test_support::test_name(
+                    module_path!(),
+                    "the_merkliste_shows_the_favourites_on_the_real_server_path",
+                ),
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -151,6 +154,7 @@ fn the_merkliste_shows_the_favourites_on_the_real_server_path() {
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         assert!(
             out.status.success(),
             "{}{}",

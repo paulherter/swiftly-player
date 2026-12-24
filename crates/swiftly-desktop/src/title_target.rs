@@ -4,7 +4,7 @@
 //! itself. The Mac's Home rows never contain a Season tile (`last_added` groups episodes per series in the shared core).
 
 use swiftly_rules::tile_target::{HomeRail, TileTarget, tile_target};
-use swiftly_vm::{RailKind, SeriesSpec, Tile};
+use swiftly_vm::{DOWNLOADED_RAIL, Rail, RailKind, SeriesSpec, Tile};
 
 /// What a tap on `tile` in a row of `kind` does: the core's rule (`swiftly_rules::tile_target`).
 #[must_use]
@@ -20,6 +20,21 @@ pub fn tap_of(kind: RailKind, tile: &Tile) -> TileTarget {
         tile.facts.series_id.is_some(),
         None,
     )
+}
+
+/// What a tap on `tile` in the Start row `rail` does. The row of the titles on this device has no kind of its own.
+#[must_use]
+pub fn tap_in(rail: &Rail, tile: &Tile) -> TileTarget {
+    if rail.id == DOWNLOADED_RAIL {
+        let facts = &tile.facts;
+        return tile_target(
+            HomeRail::Downloaded,
+            facts.kind.as_deref(),
+            facts.series_id.is_some(),
+            None,
+        );
+    }
+    tap_of(rail.kind, tile)
 }
 
 /// The page a tile leads to.

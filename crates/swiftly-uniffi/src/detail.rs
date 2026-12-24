@@ -43,6 +43,7 @@ pub enum FailKind {
     Server,
     Unreadable,
     Denied,
+    Forbidden,
 }
 
 #[uniffi::remote(Record)]
@@ -141,6 +142,7 @@ pub struct WatcherTile {
     pub last_watched: Option<String>,
     pub watched_count: Option<i64>,
     pub total_count: Option<i64>,
+    pub progress_text: Option<String>,
     pub image: Option<ImageRef>,
 }
 
@@ -176,6 +178,10 @@ pub struct BottomPart {
     pub watchers: Vec<WatcherTile>,
     pub collections: Vec<CollectionRailPart>,
     pub file: Option<FileExcerpt>,
+    /// Something is missing because the server did not answer: send `Load` again by itself, at the pace of
+    /// `server_retry_after`, while this holds. Never set after a refusal; then only the retry button asks.
+    #[uniffi(default = false)]
+    pub waits_for_server: bool,
 }
 
 #[uniffi::remote(Enum)]
@@ -761,6 +767,10 @@ pub struct MorePart {
     pub similar_loads: bool,
     /// Similar titles failed.
     pub similar_failed: bool,
+    /// Something is missing because the server did not answer: send `Load` again by itself, at the pace of
+    /// `server_retry_after`, while this holds. Never set after a refusal; then only the retry button asks.
+    #[uniffi(default = false)]
+    pub waits_for_server: bool,
 }
 
 /// What the series view asks for.
@@ -922,6 +932,7 @@ impl SeriesVm {
             watchers: part.watchers.clone(),
             similar_loads: part.similar_loads,
             similar_failed: part.similar_failed,
+            waits_for_server: part.waits_for_server,
         }
     }
 
@@ -972,6 +983,14 @@ impl SeriesVm {
         self.vm
             .plan()
             .map(|plan| crate::play_start::plan_ready(&plan))
+    }
+
+    /// The downloads on this device as the stored list's JSON (the array `legacy_download_next_episode` takes; other titles in it
+    /// are ignored). Without a server the main button names and plays the downloaded episode. Hand it over when the page
+    /// opens and again whenever the list changes.
+    pub fn set_downloads(&self, list: String) {
+        self.vm
+            .set_downloads(&swiftly_downloads::decode_list(list.as_bytes()).unwrap_or_default());
     }
 
     /// An intent. Never blocks.

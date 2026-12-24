@@ -1,5 +1,8 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.design.parts.swiftlyItemMotion
+import de.paulherter.swiftly.design.parts.LaunchEntrance
+import de.paulherter.swiftly.design.parts.launchRow
 import de.paulherter.swiftly.design.parts.swiftlyZoomSource
 import de.paulherter.swiftly.rustcore.RuleTileTarget
 import de.paulherter.swiftly.shared.Glyph
@@ -57,7 +60,6 @@ import androidx.compose.ui.text.font.FontWeight
 import coil3.compose.SubcomposeAsyncImage
 import de.paulherter.swiftly.shared.Theme
 import androidx.compose.foundation.layout.wrapContentWidth
-import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.Dispatchers
@@ -85,7 +87,9 @@ data class Tile(val id: String, val name: String, val type: String, val subline:
                   /** "S2 · E5 · 12 min left": the line under a Continue Watching tile (`continueWatchingRow`). */
                   val continueWatchingRow: String? = null,
                   /** The core's list key: unique within its rail. */
-                  val rowKey: String = id)
+                  val rowKey: String = id,
+                  /** The series of an episode: the TV header takes stars, age rating and logo from it. */
+                  val seriesId: String? = null)
 /**
  * `key` is the raw, untranslated row name from the package (`StartRail.railsTitle` in
  * `StartRails.swift`, e.g. "Weiterschauen" or "Zuletzt hinzugefügt"), `null` for genre rows.
@@ -210,7 +214,8 @@ internal fun railsRead(json: String): List<Rail> {
                    o.optString("beschreibung").takeIf { !o.isNull("beschreibung") },
                    o.optString("kulisse").takeIf { o.has("kulisse") && !o.isNull("kulisse") },
                    o.optString("weiterschauenzeile").takeIf { o.has("weiterschauenzeile") && !o.isNull("weiterschauenzeile") },
-                   o.optString("row_key").ifEmpty { o.getString("id") })
+                   o.optString("row_key").ifEmpty { o.getString("id") },
+                   seriesId = o.optString("serienId").takeIf { o.has("serienId") && !o.isNull("serienId") })
         })
     }
 }
@@ -263,13 +268,17 @@ internal suspend fun continueWatchingAsking(app: SwiftlyApplication, id: String)
     return true
 }
 
+/** What a tap in the "Geladen" row plays: the file on the device at its remembered position; null when it is not (whole) there. */
+internal fun downloadedPlay(entries: List<DownloadItem>, id: String): PlayRequest? =
+    entries.firstOrNull { it.id == id && it.state == "fertig" }?.let { PlayRequest(it.id, it.resumeFrom) }
+
 /** Mirrors `HomeView` in `Sources/Shared/HomeView.swift` (header, rows, tiles). */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
               libraryJump: (String, String) -> Unit = { _, _ -> }, toDownloads: (() -> Unit)? = null, toLive: () -> Unit = {}) {
     var rails by remember { mutableStateOf(app.startRails ?: StartPreview.read(app)) }
     val run = rememberCoroutineScope()
+    val jerk = rememberJerk()
     var starts by remember { mutableStateOf(false) }
     fun continueWatching(k: Tile) {
         if (starts) return
@@ -285,9 +294,10 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
     val context = androidx.compose.ui.platform.LocalContext.current
     var liveHome by remember { mutableStateOf<LiveStore?>(null) }
     androidx.compose.runtime.DisposableEffect(app.accountId()) {
-        val job = run.launch { liveHome = withContext(Dispatchers.Default) { LiveStore.shared(app) }?.also { it.startObserving(); it.open() } }
+        val job = run.launch { liveHome = withContext(Dispatchers.Default) { LiveStore.shared(app) }?.also { it.startObserving(); it.open(page = false) } }
         onDispose { job.cancel() }
     }
+    ChannelListInSight(liveHome, "home")
     var error by remember { mutableStateOf<String?>(null) }
     // Why the core says the page has no answer (`homeFailure`): the page's one load state, not a guess from empty rows.
     var failure by remember { mutableStateOf<String?>(null) }
@@ -297,11 +307,12 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
     // well, next to the effect for the settings; without this a cold start fetched every row twice
     // (`HomeModel.runningRuns` on Apple).
     var running by remember { mutableIntStateOf(0) }
-    suspend fun load(quiet: Boolean = false) {
+    /** [alone]: the media server's rows without the Seerr block, which has its own state. */
+    suspend fun load(quiet: Boolean = false, alone: Boolean = false) {
         // During an account switch, that reloads, not the return to the page that coincides with it.
         if (AccountSwitchTransition.waits && !AccountSwitchTransition.switched) return
         running++
-        run.launch { seerr.load() }
+        if (!alone) run.launch { seerr.load() }
         val key = startKey(e)
         try {
             // The core's `HomeVm`, the model the iPhone reads (`HomeVmFeed`); the rows are finished there.
@@ -332,7 +343,8 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
         }
     }
     // The two Seerr switches (settings) and the order change the block: the core reads it again with the new values.
-    val seerrSwitches = StartOrderStore.version.intValue.let { seerrArrivalOn(app) to seerrRequestsOn(app) }
+    // `coreSwitchesTaken`: also after a sync, which can bring cards closed on another device.
+    val seerrSwitches = Triple(seerrArrivalOn(app), seerrRequestsOn(app), app.settings.coreSwitchesTaken())
     LaunchedEffect(app.seerrConnected.value, seerrSwitches) { seerr.load() }
     // Reload as soon as order, hidden rows or genres change; on entering the page only when it is due.
     LaunchedEffect(startKey(e)) { if (!startFresh(app, startKey(e))) load() }
@@ -361,12 +373,12 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
     // **The reloads the core starts by itself** (another device watched something, the link came back, a delete): the rows
     // patch in quietly, nothing blanks and no spinner shows.
     LaunchedEffect(Unit) { followListsStale(app, { running > 0 }) { load(quiet = true) } }
-    var pulls by remember { mutableStateOf(false) }
-    val dragState = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
+    AsksWhenServerSilent(app, homeSilent(failure)) { load(alone = true) }
     // Long press on any tile: the tile menu with preview (`TileMenu`); on Continue Watching with
     // "Go to overview" and "Remove from Continue Watching". The page catches up afterwards.
     val afterwards: () -> Unit = { run.launch { load() } }
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    ToTopEffect(list)
     val density = androidx.compose.ui.platform.LocalDensity.current
     // How far it has scrolled; the header gradient builds up from it, like `distance.value` on iPhone.
     val offset by remember {
@@ -378,25 +390,19 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
 
     // **The notice over the rows** (below; `HomeView` on iPhone). Coming or going, it moves every row below it. So it changes only while the
     // page is at the top (scrolled down, the change waits for the way back, instead of pushing what the reader is looking at), and the rows
-    // make room in ONE eased move (`Motion.change`, 280 ms), never in one frame. With animations off the system sets Compose's durations
-    // to zero, so nothing moves then.
+    // make room in one eased move, as with every change of the rows (`swiftlyItemMotion`).
     val noticeWanted = homeSilent(failure) && !rails.isNullOrEmpty() && !AccountSwitchTransition.waits
     var noticeOpen by remember { mutableStateOf(noticeWanted) }
-    // From the flip until the move is over: only then do the rows below carry a placement animation (a reorder elsewhere stays instant).
-    var noticeMoving by remember { mutableStateOf(false) }
     val topEdge = with(density) { 40.dp.toPx() }
     val atTop by remember { androidx.compose.runtime.derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < topEdge } }
     LaunchedEffect(noticeWanted, atTop) {
         if (!atTop || noticeOpen == noticeWanted) return@LaunchedEffect
-        noticeMoving = true
         noticeOpen = noticeWanted
         // A LazyColumn keeps its first visible row where it is when an item appears above it, so a page at the top would show the notice
         // scrolled out of view. Stay on the first item instead: the notice takes the top and the rows below move down to make room.
         if (noticeWanted) list.requestScrollToItem(0, 0)
     }
-    LaunchedEffect(noticeMoving) { if (noticeMoving) { kotlinx.coroutines.delay(500); noticeMoving = false } }
     val noticeShown = noticeOpen
-    val moveSpec: androidx.compose.animation.core.FiniteAnimationSpec<androidx.compose.ui.unit.IntOffset>? = if (noticeMoving) Motion.change() else null
 
     // **No glow.** A colored glow used to sit behind the header; on iPhone it is gone, the home page
     // carries the same dark header gradient as every other page, and that only builds up when
@@ -406,6 +412,8 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
     // The page's first picture: the first tile of the first row that has one (iOS `HomeView.glowImage`).
     val glowImage = rails?.firstNotNullOfOrNull { r -> r.tiles.firstOrNull()?.let { if (r.landscape) it.landscape ?: it.poster else it.poster ?: it.landscape } }
     LaunchedEffect(glowImage) { if (glowImage != null) StartGlow.image = glowImage }
+    // The page stands: the blur veils, held since the process began, come up once.
+    LaunchedEffect(Unit) { de.paulherter.swiftly.design.parts.SwiftlyVeilGate.releaseAfterFirstFrame() }
     // The system's "fully drawn" mark for the launch: the first time the page stands with its rows (cold-start time to a filled Start).
     LaunchedEffect(rails.isNullOrEmpty()) {
         if (!rails.isNullOrEmpty()) {
@@ -420,26 +428,28 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
     val shown = if (switches || seerr.holdsPage()) emptyList() else (rails ?: emptyList()).withoutRemoved(app.continueHidden.value)
     val liveOn = liveHome?.tabs?.contains(de.paulherter.swiftly.rustcore.AppTab.LIVE_TV) == true
     val layout = if (switches || seerr.holdsPage()) emptyList() else homeLayout(app, shown, seerr, live = liveOn)
+    val disrupted = (error != null || failure != null) && rails.isNullOrEmpty() && !switches
+    val stands = rails != null && error == null && failure == null && !switches
+    LaunchedEffect(stands) { app.homeStands.value = stands }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { app.homeStands.value = false } }
     val headKey: Any? = when {
-        (error != null || failure != null) && rails.isNullOrEmpty() && !switches -> "gestoert"
+        disrupted -> "gestoert"
         error != null -> "fehler"
         noticeShown -> "server-notice"
         rails == null && !switches -> "platzhalter0"
-        app.support.noticeOpen.value && shown.isNotEmpty() -> "unterstuetzen"
+        app.support.noticeShows && shown.isNotEmpty() -> "unterstuetzen"
         e.genreChips && e.startGenres.isNotEmpty() && !switches -> "gattungschips"
         else -> layout.firstOrNull()?.let(::homeRowKey)
     }
     KeepTopWhenHeadChanges(list, headKey)
-    TabPage(app, translated(Region.Start.title), { offset }, open, glowImage = glowImage, titleless = true) { headerDp ->
+    // The top glow arrives with the first row, not before (the launch picker holds both).
+    TabPage(app, translated(Region.Start.title), { offset }, open, glowImage = if (LaunchEntrance.hold) null else glowImage, titleless = true) { headerDp ->
     Box(Modifier.fillMaxSize()) {
-        // **Pull to reload** (`.refreshable`). The circle appears under the header, not behind it.
-        androidx.compose.material3.pulltorefresh.PullToRefreshBox(pulls, onRefresh = { run.launch { pulls = true; load(); pulls = false } },
-            state = dragState, modifier = Modifier.fillMaxSize(),
-            indicator = {
-                androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(dragState, pulls,
-                    Modifier.align(Alignment.TopCenter).padding(top = headerDp), containerColor = Theme.raised, color = Theme.accent)
-            }) {
-        LazyColumn(state = list, verticalArrangement = Arrangement.spacedBy(Theme.railsSpacing),
+        // **Pull to reload** (`.refreshable`): the page goes down with the finger, the wheel stands under the header.
+        de.paulherter.swiftly.design.parts.SwiftlyRefreshable({ load() }, headerDp) {
+        // An account switch starts a new list: the old account's rows are gone at once, nothing of them fades behind the switch.
+        androidx.compose.runtime.key(switches) {
+        LazyColumn(flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), state = list, verticalArrangement = Arrangement.spacedBy(Theme.railsSpacing),
                    // The rows start right under the header plus `Spacing.sm`, like the library pages (iOS HomeView.swift:419
                    // `.padding(.top, SwiftlyTokens.Spacing.sm)` under the TabPage header inset; the old 24 was the 58-pt margin era).
                    contentPadding = PaddingValues(top = headerDp + SwiftlyTokens.Spacing.sm.dp, bottom = LocalTabRoom.current),
@@ -454,46 +464,27 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
             //
             // With no rows. If rows are already there and the server does not answer, they stay and the notice stands above
             // them (the item below); a refused sign-in or an unreadable answer have this page.
-            if ((error != null || failure != null) && rails.isNullOrEmpty() && !AccountSwitchTransition.waits) item(key = "gestoert") {
-                val (heading, sentence) = homeTrouble(app.serverAddress(), failure)
-                // The server refused the token: one check, then the same revoked sign-off as at the start (u7-5 round 2).
-                val why = PageFailure.of(failure)
-                if (why == PageFailure.Refused) androidx.compose.runtime.LaunchedEffect(failure, running > 0) { app.revokedFromPage() }
-                // Titles saved on the device play without the server: the way there stays on the page that has nothing else to say.
-                val downloadsWay = toDownloads?.takeIf { app.settings.downloadsAn && app.downloads.entries.value.isNotEmpty() }
-                // While the retry is on its way the symbol breathes and the buttons wait (`EmptyState.serverDived` on iPhone).
-                val retrying = running > 0
-                Box(Modifier.fillMaxWidth().height(420.dp)) {
-                    EmptyState(why.glyph, heading, sentence, loads = retrying,
-                        mode = if (why == PageFailure.Offline) de.paulherter.swiftly.design.parts.SwiftlyStatusMode.Offline else de.paulherter.swiftly.design.parts.SwiftlyStatusMode.Error,
-                        primaryButton = if (retrying) null
-                            else if (why.offersSignIn) translated("Neu anmelden") to { app.signInAgainFromPage() }
-                            else translated("Erneut versuchen") to { run.launch { load() } },
-                        quietButton = if (retrying) null
-                            else if (why.offersSignIn) translated("Erneut versuchen") to { run.launch { load() } }
-                            else translated("Server wechseln") to { app.askSwitchServer() },
-                        secondQuietButton = if (retrying) null else downloadsWay?.let { translated("Downloads") to it })
-                }
-            } else error?.let { item { Text(it, color = Theme.error, style = Theme.small, modifier = Modifier.padding(horizontal = Theme.edgeSpacing)) } }
+            // That page is no row: it stands in the middle of the screen, over the empty list (`HomeStatus` below).
+            if (!disrupted) error?.let { item { Text(it, color = Theme.error, style = Theme.small, modifier = Modifier.padding(horizontal = Theme.edgeSpacing)) } }
             // **The same notice over the rows that are already there** (`HomeView` on iPhone): the page keeps what it showed and the
             // server does not answer. At the very top, the button waits while a retry runs.
             if (noticeShown) item(key = "server-notice") {
-                DisturbHint(app.serverAddress(), Modifier.animateItem(fadeInSpec = Motion.reveal(), placementSpec = null, fadeOutSpec = Motion.reveal()),
+                DisturbHint(app.serverAddress(), failure, swiftlyItemMotion().launchRow(0),
                             spacingTop = 0.dp, loads = running > 0, retry = { run.launch { load() } })
             }
-            // Placeholder in the shape of the rows, then a crossfade, no ring (`einblenden`).
+            // Placeholder in the shape of the rows, then a crossfade, no ring.
             // **Not built at all during an account switch**: on tap the old account's rows are gone at once,
             // and what arrives mid-flight is only set after landing, then staggered (`railEntrance`).
-            if (rails == null && !switches) items(3, key = { "platzhalter$it" }) { i ->
-                RailsPlaceholder(landscape = i == 0, Modifier.animateItem(fadeInSpec = null, placementSpec = null, fadeOutSpec = Motion.reveal()))
+            if (rails == null && !disrupted && !switches) items(2, key = { "platzhalter$it" }) { i ->
+                RailsPlaceholder(landscape = i == 0, swiftlyItemMotion(fadesIn = false).launchRow(i + 1))
             }
             // The rare support notice at the very top, only when the package says so (`SupportPrompt`); one tap closes it.
-            if (app.support.noticeOpen.value && shown.isNotEmpty()) item(key = "unterstuetzen") {
-                Box(Modifier.animateItem(fadeInSpec = androidx.compose.animation.core.tween(200), placementSpec = moveSpec, fadeOutSpec = androidx.compose.animation.core.tween(120))) { de.paulherter.swiftly.support.SupportHomeCard(app) }
+            if (app.support.noticeShows && shown.isNotEmpty()) item(key = "unterstuetzen") {
+                Box(swiftlyItemMotion()) { de.paulherter.swiftly.support.SupportHomeCard(app) }
             }
             // Genres either as chips or as rows, never both; the facade then omits the rows.
             if (e.genreChips && e.startGenres.isNotEmpty() && !switches) item(key = "gattungschips") {
-                Box(Modifier.animateItem(fadeInSpec = null, placementSpec = moveSpec, fadeOutSpec = null).railEntrance(0)) { GenreChips(e.startGenres) { g -> open(Destination(g, g, "Genre")) } }
+                Box(swiftlyItemMotion().railEntrance(0)) { GenreChips(e.startGenres) { g -> open(Destination(g, g, "Genre")) } }
             }
             // The rows in the core's Home order (`startReihenfolge`): Seerr's two sections stand where the user put them, and the
             // block holds its room (skeleton cards) until Seerr answers, so the rows below never move.
@@ -501,15 +492,46 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
             // Next episode until it is moved on the Startseite page (iOS `HomeView.orderedRows`).
             items(layout, key = ::homeRowKey) { row ->
                 when (row) {
-                    is HomeRowItem.LiveRow -> Box(Modifier.animateItem(fadeInSpec = null, placementSpec = moveSpec, fadeOutSpec = null)) {
+                    is HomeRowItem.LiveRow -> Box(swiftlyItemMotion().launchRow(layout.indexOf(row) + 1)) {
                         LiveNowRail(liveHome, toLive) { id -> liveHome?.select(id); openPlayerInLiveMode(context) }
                     }
-                    is HomeRowItem.SeerrRow -> Box(Modifier.animateItem(fadeInSpec = null, placementSpec = moveSpec, fadeOutSpec = null)) { SeerrHomePartView(app, seerr, row.part, open) }
-                    is HomeRowItem.RailRow -> RailView(row.rail, open, libraryJump, { k -> if (KernRules.tileTarget(row.rail.key, k.type) == RuleTileTarget.PLAY) continueWatching(k) else open(Destination(k.id, k.name, k.type)) }, afterwards,
-                        Modifier.animateItem(fadeInSpec = Motion.reveal(), placementSpec = moveSpec, fadeOutSpec = null).railEntrance(row.index + 1))
+                    is HomeRowItem.SeerrRow -> Box(swiftlyItemMotion().launchRow(layout.indexOf(row) + 1)) { SeerrHomePartView(app, seerr, row.part, open) }
+                    is HomeRowItem.RailRow -> RailView(row.rail, open, libraryJump, { k ->
+                        if (KernRules.tileTarget(row.rail.key, k.type, row.rail.id) != RuleTileTarget.PLAY) open(Destination(k.id, k.name, k.type))
+                        // Offline the title page cannot load: a tap plays the file on the device (iOS `HomeView.playDownloaded`).
+                        else if (row.rail.id == DOWNLOADED_ROW) { jerk(Jerk.Medium); downloadedPlay(app.downloads.entries.value, k.id)?.let { app.play.value = it } }
+                        else continueWatching(k)
+                    }, afterwards,
+                        swiftlyItemMotion().railEntrance(row.index + 1))
                 }
             }
         }
+        }
+        }
+        // Nothing to list: the server does not answer, or it has nothing yet (iOS `HomeView.notPresent`).
+        val barRoom = Modifier.fillMaxSize().padding(bottom = if (LocalWide.current) 0.dp else Theme.stripHeight)
+        if (disrupted) Box(Modifier.launchRow(0).then(barRoom)) {
+            val (heading, sentence) = homeTrouble(app.serverAddress(), failure)
+            // The server refused the token: one check, then the same revoked sign-off as at the start (u7-5 round 2).
+            val why = PageFailure.of(failure)
+            if (why == PageFailure.Refused) LaunchedEffect(failure, running > 0) { app.revokedFromPage() }
+            // Titles saved on the device play without the server: the way there stays on the page that has nothing else to say.
+            val downloadsWay = toDownloads?.takeIf { app.settings.downloadsAn && app.downloads.entries.value.isNotEmpty() }
+            // While the retry is on its way the symbol breathes and the buttons wait (`EmptyState.serverDived` on iPhone).
+            val retrying = running > 0
+            EmptyState(why.glyph, heading, sentence, loads = retrying,
+                mode = if (why == PageFailure.Offline) de.paulherter.swiftly.design.parts.SwiftlyStatusMode.Offline else de.paulherter.swiftly.design.parts.SwiftlyStatusMode.Error,
+                primaryButton = if (retrying) null
+                    else if (why.offersSignIn) translated("Neu anmelden") to { app.signInAgainFromPage() }
+                    else translated("Erneut versuchen") to { run.launch { load() } },
+                quietButton = if (retrying) null
+                    else if (why.offersSignIn) translated("Erneut versuchen") to { run.launch { load() } }
+                    else translated("Server wechseln") to { app.askSwitchServer() },
+                secondQuietButton = if (retrying) null else downloadsWay?.let { translated("Downloads") to it })
+        } else if (rails != null && !switches && !seerr.holdsPage() && liveHome?.homeRail?.tiles.isNullOrEmpty() &&
+            layout.none { it !is HomeRowItem.LiveRow }) Box(Modifier.launchRow(0).then(barRoom)) {
+            EmptyState(Glyph.Tray, translated("Hier ist noch nichts"), translated("Sobald auf deinem Server etwas liegt, taucht es hier auf."),
+                quietButton = translated("Aktualisieren") to { run.launch { load() } })
         }
     }
     }
@@ -543,7 +565,7 @@ internal fun KeepTopWhenHeadChanges(list: androidx.compose.foundation.lazy.LazyL
 private fun RailView(rail: Rail, open: (Destination) -> Unit, libraryJump: (String, String) -> Unit,
                      direct: ((Tile) -> Unit)?, afterwards: () -> Unit, modifier: Modifier = Modifier) {
     // 12 between title and row; the title is the rail header part (heading.rail), as `RailTitle`.
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier.heightIn(min = homeRailHeight(rail.landscape, LocalWide.current)), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
         // A chosen library or collection: the header opens it (mirrors `Rail` with `target` in HomeView).
         val header = Modifier.padding(horizontal = Theme.margin(LocalWide.current))
         // Long rails (new movies / series, libraries) carry a quiet "Alle ›" at the right that opens the same
@@ -555,9 +577,9 @@ private fun RailView(rail: Rail, open: (Destination) -> Unit, libraryJump: (Stri
             else -> null
         }
         RailHead(rail.title, header, destination)
-        LazyRow(contentPadding = PaddingValues(horizontal = Theme.margin(LocalWide.current)),
+        LazyRow(flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), contentPadding = PaddingValues(horizontal = Theme.margin(LocalWide.current)),
                 horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
-            items(rail.tiles, key = { it.rowKey }) { k -> TileView(k, rail.landscape, continueWatching = rail.landscape, afterwards, row = rail.title) { direct?.invoke(k) ?: open(Destination(k.id, k.name, k.type)) } }
+            items(rail.tiles, key = { it.rowKey }) { k -> TileView(k, rail.landscape, continueWatching = rail.landscape, afterwards, swiftlyItemMotion(fadesIn = false), row = rail.title) { direct?.invoke(k) ?: open(Destination(k.id, k.name, k.type)) } }
         }
     }
 }
@@ -582,14 +604,15 @@ private fun RailHead(title: String, modifier: Modifier, destination: (() -> Unit
 private fun LiveNowRail(store: LiveStore?, all: () -> Unit, tune: (String) -> Unit) {
     val shelf = store?.homeRail ?: return
     if (shelf.tiles.isEmpty()) return
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxWidth().heightIn(min = homeRailHeight(landscape = true, LocalWide.current)), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
         RailHead(shelf.title, Modifier.padding(horizontal = Theme.margin(LocalWide.current)), all)
-        LazyRow(contentPadding = PaddingValues(horizontal = Theme.margin(LocalWide.current)), horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
-            items(shelf.tiles, key = { it.channel.id }) { t ->
+        LazyRow(flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), contentPadding = PaddingValues(horizontal = Theme.margin(LocalWide.current)), horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
+            val keys = uniqueRowKeys(shelf.tiles.map { it.channel.id })
+            itemsIndexed(shelf.tiles, key = { n, _ -> keys[n] }) { _, t ->
                 de.paulherter.swiftly.design.parts.SwiftlyTile(
                     mode = de.paulherter.swiftly.design.parts.SwiftlyTileMode.Landscape,
                     size = if (LocalWide.current) de.paulherter.swiftly.design.parts.SwiftlyTileSize.Pad else de.paulherter.swiftly.design.parts.SwiftlyTileSize.Phone,
-                    title = t.title, subtitle = t.sub.ifEmpty { null }, progress = t.progress?.takeIf { it > 0 },
+                    title = t.title, modifier = swiftlyItemMotion(), subtitle = t.sub.ifEmpty { null }, progress = t.progress?.takeIf { it > 0 },
                     look = rememberTileLook(), accessibilityLabel = listOf(t.title, t.sub).filter { it.isNotEmpty() }.joinToString(", "),
                     onClick = { tune(t.channel.id) },
                 ) {
@@ -605,7 +628,7 @@ private fun LiveNowRail(store: LiveStore?, all: () -> Unit, tune: (String) -> Un
 
 /** `SwiftlyTile` (poster 116 x 174, landscape 300 x 169 as the package reads them); the zoom source and the tap's note are the tile's. */
 @Composable
-private fun TileView(k: Tile, landscape: Boolean, continueWatching: Boolean, afterwards: () -> Unit, row: String = "", perform: () -> Unit) {
+private fun TileView(k: Tile, landscape: Boolean, continueWatching: Boolean, afterwards: () -> Unit, modifier: Modifier = Modifier, row: String = "", perform: () -> Unit) {
     // The page zooms out of this tile (`swiftlyZoomSource`, given as `zoomRow`/`zoomId`); the tap notes which tile of which row it was.
     val pick = de.paulherter.swiftly.design.parts.swiftlyZoomPick()
     // The quiet line under the name: on Continue Watching with time left, "S2 · E5 · 12 min left".
@@ -626,23 +649,40 @@ private fun TileView(k: Tile, landscape: Boolean, continueWatching: Boolean, aft
         mode = if (landscape) de.paulherter.swiftly.design.parts.SwiftlyTileMode.Landscape else de.paulherter.swiftly.design.parts.SwiftlyTileMode.Poster,
         size = if (LocalWide.current) de.paulherter.swiftly.design.parts.SwiftlyTileSize.Pad else de.paulherter.swiftly.design.parts.SwiftlyTileSize.Phone,
         width = if (!landscape && LocalWide.current) Theme.railsWidth(true).value else null,
-        title = k.name, modifier = Modifier.reveal(), subtitle = subline,
+        title = k.name, modifier = modifier.reveal(), subtitle = subline,
         progress = k.progress?.takeIf { it > 0 }?.toFloat(),
-        badge = if (k.watched) de.paulherter.swiftly.design.parts.SwiftlyTileBadge.Watched else null,
+
         look = rememberTileLook(), accessibilityLabel = description,
         onClick = { pick?.note(row, k.id); perform() },
         menu = menu, zoomRow = row, zoomId = k.id,
     ) { TileCover(address, if (k.type == "Episode" || k.type == "Series") Glyph.Tv else Glyph.Film) }
 }
 
-/** Mirrors `RailsPlaceholder`: title bar 148 × 18, below it four tiles in the shape that will come. */
+/** The picture of a home row's tile, as [TileView] draws it: the loading row takes the same size (iOS `railsLandscapeWidth`, `railsWidth`). */
+internal fun homeTileSize(landscape: Boolean, wide: Boolean): androidx.compose.ui.unit.DpSize {
+    val (width, height) = de.paulherter.swiftly.design.parts.SwiftlyTileMetrics.picture(
+        if (landscape) de.paulherter.swiftly.design.parts.SwiftlyTileMode.Landscape else de.paulherter.swiftly.design.parts.SwiftlyTileMode.Poster,
+        if (wide) de.paulherter.swiftly.design.parts.SwiftlyTileSize.Pad else de.paulherter.swiftly.design.parts.SwiftlyTileSize.Phone,
+        if (!landscape && wide) Theme.railsWidth(true).value else null)
+    return androidx.compose.ui.unit.DpSize(width.dp, height.dp)
+}
+
+/**
+ * **One height for a home row, loaded or not** (iOS `Theme.railBlockHeight`): title line 28, 12 spacing, picture, 8 spacing, text block 34.
+ * A minimum, so a larger system type may still grow the row.
+ */
+internal fun homeRailHeight(landscape: Boolean, wide: Boolean): Dp =
+    28.dp + SwiftlyTokens.Spacing.md.dp + homeTileSize(landscape, wide).height + SwiftlyTokens.Spacing.sm.dp + 34.dp
+
+/** Mirrors `RailsPlaceholder`: title bar 148 × 18 in a line of 24, below it four tiles in the shape that will come; as tall as the real row. */
 @Composable
-private fun RailsPlaceholder(landscape: Boolean, modifier: Modifier = Modifier) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(11.dp)) {
-        LoadField(Modifier.padding(horizontal = Theme.margin(LocalWide.current)).size(148.dp, 18.dp), 4.dp)
+internal fun RailsPlaceholder(landscape: Boolean, modifier: Modifier = Modifier) {
+    val tile = homeTileSize(landscape, LocalWide.current)
+    Column(modifier.heightIn(min = homeRailHeight(landscape, LocalWide.current)), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
+        LoadField(Modifier.padding(horizontal = Theme.margin(LocalWide.current), vertical = 3.dp).size(148.dp, 18.dp), 4.dp)
         Row(Modifier.padding(horizontal = Theme.margin(LocalWide.current)).wrapContentWidth(Alignment.Start, unbounded = true),
             horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
-            repeat(4) { LoadField(if (landscape) Modifier.size(Theme.heroRowWidth, Theme.heroRowHeight) else Modifier.size(Theme.tileWidth, Theme.tileHeight)) }
+            repeat(4) { LoadField(Modifier.size(tile)) }
         }
     }
 }

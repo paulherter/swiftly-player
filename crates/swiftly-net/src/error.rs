@@ -85,13 +85,15 @@ pub enum TransportReason {
     Other(String),
 }
 
-/// The four groups a failure belongs to.
+/// The groups a failure belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorTopic {
     /// The request did not get through (connection, TLS, address).
     Network,
-    /// Sign-in or permission.
+    /// The sign-in was refused.
     Auth,
+    /// The sign-in is fine, the server does not allow this (403): a child outside its hours, a missing right.
+    Forbidden,
     /// The server answered, but not with success.
     Server,
     /// The answer could not be read.
@@ -147,9 +149,8 @@ impl ErrorKind {
             Self::Transport(TransportReason::LoginPage) => ErrorTopic::Auth,
             Self::Transport(_) => ErrorTopic::Network,
             Self::NotAuthenticated | Self::TwoFactor => ErrorTopic::Auth,
-            Self::Http {
-                status: 401 | 403, ..
-            } => ErrorTopic::Auth,
+            Self::Http { status: 401, .. } => ErrorTopic::Auth,
+            Self::Http { status: 403, .. } => ErrorTopic::Forbidden,
             Self::Http { .. }
             | Self::NoPlayableSource
             | Self::PlaybackRejected(_)
@@ -425,6 +426,14 @@ mod tests {
             }
             .topic(),
             ErrorTopic::Auth
+        );
+        assert_eq!(
+            ErrorKind::Http {
+                status: 403,
+                body: None
+            }
+            .topic(),
+            ErrorTopic::Forbidden
         );
         assert_eq!(
             ErrorKind::Http {

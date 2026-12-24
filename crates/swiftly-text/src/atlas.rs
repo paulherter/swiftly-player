@@ -79,6 +79,8 @@ struct GlyphKey {
     size: u32,
     coords: u64,
     bin: u8,
+    /// Dark text (on a light surface) is emboldened less than light text: see [`text_tuning`].
+    dark: bool,
 }
 
 /// The texel page of colour glyphs: 1024 x 1024 RGBA is 4 MB and holds a few hundred emoji at 30 px.
@@ -251,6 +253,7 @@ impl GlyphAtlas {
                     || font_ref.color_strikes().next().is_some()
             });
         let baseline_px = ((y + run.baseline()) * scale).round();
+        let luma = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
         for g in run.positioned_glyphs() {
             let gx = (x + g.x) * scale;
             let (ix, bin) = if has_color {
@@ -272,6 +275,7 @@ impl GlyphAtlas {
                 size: px,
                 coords: coords_hash,
                 bin: bin as u8,
+                dark: !has_color && luma < 0.5,
             };
             let slot = match self.cache.get(&key) {
                 Some(s) => {
@@ -324,13 +328,27 @@ impl GlyphAtlas {
             Source::Outline,
         ];
         let sources_plain = [Source::Outline];
+        // Colour glyphs (emoji) keep their outline.
+        let strength = if has_color {
+            0.0
+        } else if key.dark {
+            text_tuning().1
+        } else {
+            text_tuning().0
+        };
         let image = Render::new(if has_color {
             &sources_color
         } else {
             &sources_plain
         })
         .format(Format::Alpha)
-        .offset(Vector::new(f32::from(key.bin) / SUBPIXEL_BINS as f32, 0.0))
+        .embolden(strength)
+        // Emboldening shifts the outline up and to the right (measured on ink centroids: about 1.1 and 0.85 times the
+        // strength); moving it back keeps the glyph centred on its box.
+        .offset(Vector::new(
+            f32::from(key.bin) / SUBPIXEL_BINS as f32 - strength * 1.1,
+            -strength * 0.85,
+        ))
         .render(&mut scaler, key.glyph as u16)?;
         self.stats.rasterised += 1;
         let (w, h) = (image.placement.width, image.placement.height);
@@ -424,4 +442,28 @@ impl Atlas for GlyphAtlas {
     fn color_page(&self) -> Option<&dyn Atlas> {
         self.color.as_ref().map(|p| p as &dyn Atlas)
     }
+}
+
+/// Outline emboldening in device pixels (light text, dark text) of the plain outline glyphs. The Mac (CoreText) darkens
+/// stems, so its light text on a dark surface carries 14-24 % more ink than the raw coverage (measured on 12 strings from
+/// 13 to 28 pt: ratio 0.99 with 0.32 px) and its dark text on a light surface about 10 % more (0.18 px). Glyph boxes and
+/// advances do not change. `SWIFTLY_TEXT_PLAIN=1` keeps the raw outlines (tests); `SWIFTLY_TEXT_EMBOLDEN` and
+/// `SWIFTLY_TEXT_EMBOLDEN_DARK` override the two numbers.
+fn text_tuning() -> (f32, f32) {
+    static T: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
+    *T.get_or_init(|| {
+        if std::env::var("SWIFTLY_TEXT_PLAIN").is_ok_and(|v| v == "1") {
+            return (0.0, 0.0);
+        }
+        let num = |k: &str, d: f32| {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(d)
+        };
+        (
+            num("SWIFTLY_TEXT_EMBOLDEN", 0.32),
+            num("SWIFTLY_TEXT_EMBOLDEN_DARK", 0.18),
+        )
+    })
 }

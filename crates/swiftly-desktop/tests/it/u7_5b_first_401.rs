@@ -25,13 +25,17 @@ fn the_first_401_on_the_active_token_leads_into_sign_in_again() {
         let out = std::process::Command::new(std::env::current_exe().expect("exe"))
             .args([
                 "--exact",
-                "the_first_401_on_the_active_token_leads_into_sign_in_again",
+                &swiftly_test_support::test_name(
+                    module_path!(),
+                    "the_first_401_on_the_active_token_leads_into_sign_in_again",
+                ),
                 "--nocapture",
             ])
             .env("SWIFTLY_CONFIG_DIR", &dir)
             .output()
             .expect("child");
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         assert!(
             out.status.success(),
             "{}{}",

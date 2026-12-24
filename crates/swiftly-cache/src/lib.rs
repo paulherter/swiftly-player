@@ -246,6 +246,9 @@ struct Db {
 struct Inner {
     path: Option<PathBuf>,
     config: CacheConfig,
+    /// The queue in front of `db`: whoever waits for the connection holds it, so a writer that comes back for its next
+    /// step lines up behind a waiting reader. `Mutex` alone lets the writer take the connection again and again.
+    turn: Mutex<()>,
     db: Mutex<Db>,
     mem: Mutex<Mem>,
     generations: Mutex<HashMap<Scope, (u64, u64)>>,
@@ -403,6 +406,7 @@ impl EntityCache {
             inner: Arc::new(Inner {
                 path,
                 config,
+                turn: Mutex::new(()),
                 db: Mutex::new(Db { conn: Some(conn) }),
                 mem: Mutex::new(Mem::new(memory_budget)),
                 generations: Mutex::new(HashMap::new()),
@@ -445,7 +449,9 @@ impl EntityCache {
         &self,
         f: impl FnOnce(&Connection) -> rusqlite::Result<R>,
     ) -> Result<R, CacheError> {
+        let turn = lock(&self.inner.turn);
         let mut db = lock(&self.inner.db);
+        drop(turn);
         let Some(conn) = db.conn.as_ref() else {
             return Err(CacheError::Storage("closed".into()));
         };
@@ -954,3 +960,51 @@ impl swiftly_library::Store for SqliteStore {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod turn_tests {
+    use super::{CacheConfig, EntityCache, lock};
+    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    #[test]
+    fn a_waiting_reader_comes_before_the_next_step_of_a_writer() {
+        for round in 0..10 {
+            let cache = EntityCache::in_memory(CacheConfig::default()).unwrap();
+            let order = Arc::new(Mutex::new(Vec::new()));
+            let (inside, writer_is_inside) = mpsc::channel();
+            let (asking, reader_asks) = mpsc::channel();
+            let writer = std::thread::spawn({
+                let (cache, order) = (cache.clone(), Arc::clone(&order));
+                move || {
+                    cache
+                        .with_db(|_| {
+                            inside.send(()).unwrap();
+                            reader_asks.recv().unwrap();
+                            // The reader is on its way to the connection; give it time to line up.
+                            std::thread::sleep(Duration::from_millis(100));
+                            Ok(())
+                        })
+                        .unwrap();
+                    cache
+                        .with_db(|_| {
+                            lock(&order).push("writer");
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            });
+            writer_is_inside.recv().unwrap();
+            asking.send(()).unwrap();
+            cache
+                .with_db(|_| {
+                    lock(&order).push("reader");
+                    Ok(())
+                })
+                .unwrap();
+            writer.join().unwrap();
+            assert_eq!(*lock(&order), ["reader", "writer"], "round {round}");
+        }
+    }
+}

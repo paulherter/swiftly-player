@@ -52,7 +52,9 @@ impl Default for Bar {
 impl Bar {
     /// Opacity at `now`: full while held, near, or within the linger time; then a linear fade.
     pub fn alpha_at(&self, now: f64, reduce_motion: bool) -> f32 {
-        if self.hot || self.dragging {
+        // Reference is now Catalyst build 61: the scroll views hide their indicators (`.scrollIndicators(.hidden)`),
+        // so a pointer resting near the edge shows nothing; only a scroll (or a held thumb) lets the bar show.
+        if self.dragging {
             return 1.0;
         }
         let age = now - self.active_at;
@@ -67,7 +69,7 @@ impl Bar {
 
     /// Whether frames are still needed for the fade.
     pub fn pending(&self, now: f64) -> bool {
-        !self.hot && !self.dragging && now - self.active_at < LINGER_MS + FADE_MS
+        !self.dragging && now - self.active_at < LINGER_MS + FADE_MS
     }
 }
 

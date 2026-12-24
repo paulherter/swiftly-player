@@ -1,10 +1,9 @@
 package de.paulherter.swiftly
 
-import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -21,7 +20,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.parts.SwiftlyChip
 import de.paulherter.swiftly.design.parts.SwiftlyPageTabs
@@ -45,7 +43,7 @@ import de.paulherter.swiftly.shared.translated
 /** The row of chips under a page title (`pills`): one scrolling line on the page margin, `sm` between the chips, `md` above and below. */
 @Composable
 fun AppChipRow(content: @Composable RowScope.() -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Theme.margin(LocalWide.current))
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling()).padding(horizontal = Theme.margin(LocalWide.current))
             .padding(vertical = SwiftlyTokens.Spacing.md.dp),
         horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp), verticalAlignment = Alignment.CenterVertically,
         content = content)
@@ -56,6 +54,14 @@ fun AppChipRow(content: @Composable RowScope.() -> Unit) {
 fun AppChip(text: String, selected: Boolean = false, glyph: Glyph? = null, perform: () -> Unit) {
     SwiftlyChip(text, perform, selected = selected,
                 icon = glyph?.let { g -> { Symbol(g, 11.dp, color = LocalContentColor.current) } })
+}
+
+/** How many wait, as a pill in the warning colour (`SeerrCountMark`): on Start's "Wartet auf dich" and the profile's "Verwaltung". */
+@Composable
+fun SeerrCountMark(count: Int) {
+    if (count > 0) Text(count.toString(), style = Theme.badge.copy(fontFeatureSettings = "tnum"), color = Theme.reason,
+                        modifier = Modifier.background(Theme.warning, CircleShape)
+                            .padding(horizontal = SwiftlyTokens.Spacing.sm.dp, vertical = SwiftlyTokens.Spacing.xs.dp))
 }
 
 /** The tab bar of a hub page (`PageTab(title:selected:)`): the package's page tabs. */
@@ -77,7 +83,7 @@ fun AppStatus(mode: SwiftlyStatusMode, glyph: Glyph, title: String, text: String
 /** "Seerr antwortet gerade nicht" as the offline status page, with the core's sentence if it brought one. */
 @Composable
 fun SeerrOffline(text: String?, retry: () -> Unit) =
-    AppStatus(SwiftlyStatusMode.Offline, Glyph.WlanDisruption, translated("Seerr antwortet gerade nicht"), text, retry)
+    AppStatus(SwiftlyStatusMode.Offline, Glyph.WlanFrom, translated("Seerr antwortet gerade nicht"), text, retry)
 
 /**
  * One request in a list (`RequestEntry`/`QueueEntry` summary): the package's poster row with "Film" / "Serie · …", the state in the
@@ -87,10 +93,10 @@ fun SeerrOffline(text: String?, retry: () -> Unit) =
 fun RequestPosterRow(title: String, poster: String?, meta: String, badge: SeerrBadge, modifier: Modifier = Modifier,
                      size: SwiftlyPosterRowSize = SwiftlyPosterRowSize.Regular, extra: @Composable ColumnScope.() -> Unit = {}) {
     SwiftlyPosterRow(title, modifier, size, poster = {
-        AsyncImage(model = tmdbImage(poster, 185), contentDescription = null, contentScale = ContentScale.Crop,
+        ServerPicture(model = tmdbImage(poster, 185), contentDescription = null, contentScale = ContentScale.Crop,
                    modifier = Modifier.fillMaxSize().clip(smoothRoundedShape(Theme.cornerTile)).background(Theme.area))
     }, lines = {
-        Text(meta, style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 1)
+        Text(meta, style = Theme.footnote, color = Theme.fontVeryQuiet, maxLines = 1)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
             Symbol(SeerrBadgeMark.glyph(badge.kind), 11.dp, color = SeerrBadgeMark.color(badge.kind), strength = Strength.Semibold, filled = false)
             Text(badge.line, style = Theme.tile,

@@ -112,7 +112,7 @@ struct SubtitleLookView: View {
             let adjustable = model.fileStyleAdjustable
             SwiftlyRow(.toggle, symbol: "doc.richtext", title: Text("Gestaltung aus der Datei übernehmen"),
                       under: adjustable
-                        ? Text(look.fileStyleLine)
+                        ? nil
                         : Text("Bei Plex-Servern kommt die Gestaltung immer aus der Datei."),
                       isOn: Binding(get: { look.keepFileStyle || !adjustable },
                                   set: { value in set { $0.keepFileStyle = value } }))

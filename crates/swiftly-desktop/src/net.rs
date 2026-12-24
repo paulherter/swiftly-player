@@ -63,10 +63,71 @@ fn token_of(request: &HttpRequest) -> Option<String> {
 
 impl HttpTransport for AppTransport {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        self.send_noted(request, true).await
+    }
+}
+
+/// The hosts whose last request did not get through, how often one of them has answered again since the app began, and
+/// how many requests did not get through.
+type Silent = (std::collections::BTreeSet<String>, u64, u64);
+
+static SILENT: std::sync::Mutex<Silent> =
+    std::sync::Mutex::new((std::collections::BTreeSet::new(), 0, 0));
+
+/// How often a server that was silent has answered again. The app asks its server every few seconds on every page, so a page
+/// with nothing left to load learns of the return as well: only its pictures failed meanwhile (F-355).
+#[must_use]
+pub fn server_returns() -> u64 {
+    SILENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .1
+}
+
+/// How many requests did not get through since the app began: a caller that only hears "no result" compares it before and
+/// after to tell a silent server from one that refused.
+pub(crate) fn silences() -> u64 {
+    SILENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .2
+}
+
+/// Notes in `silent` what `answer` says about `host`: any answer at all ends its silence.
+fn note_silence(silent: &mut Silent, host: &str, answer: &Result<HttpResponse, ErrorKind>) {
+    match answer {
+        Ok(_) => {
+            if silent.0.remove(host) {
+                silent.1 += 1;
+            }
+        }
+        Err(ErrorKind::Network { .. } | ErrorKind::Transport(_)) => {
+            silent.0.insert(host.to_owned());
+            silent.2 += 1;
+        }
+        Err(_) => {}
+    }
+}
+
+impl AppTransport {
+    /// Sends `request`. `speaks`: whether it may say that its server is silent or back. A picture does not: one that breaks
+    /// off every time would else bring itself back for ever.
+    async fn send_noted(
+        &self,
+        request: HttpRequest,
+        speaks: bool,
+    ) -> Result<HttpResponse, ErrorKind> {
         match self {
             AppTransport::Watched(inner, watch) => {
                 let token = token_of(&request);
+                let host = speaks.then(|| request.url.authority().to_owned());
                 let answer = inner.send_plain(request).await;
+                if let Some(host) = host {
+                    let mut silent = SILENT
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    note_silence(&mut silent, &host, &answer);
+                }
                 note_answer(&answer);
                 if let (Ok(r), Some(t)) = (&answer, token)
                     && r.status == 401
@@ -77,6 +138,34 @@ impl HttpTransport for AppTransport {
             }
             other => other.send_plain(request).await,
         }
+    }
+}
+
+/// The network of the image loader, which also reads the pictures this device keeps in `dir` (the covers saved beside the
+/// downloads): a `file:` address is answered from the disk, so it shows without a server and shares the loader's memory.
+/// Nothing outside `dir` is read, whatever an address says.
+pub struct SavedPictures {
+    /// Where every other address goes.
+    pub net: std::sync::Arc<AppTransport>,
+    /// The folder with the saved pictures.
+    pub dir: std::path::PathBuf,
+}
+
+impl HttpTransport for SavedPictures {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        if request.url.scheme() != "file" {
+            return self.net.send_noted(request, false).await;
+        }
+        let bytes = request
+            .url
+            .to_file_path()
+            .ok()
+            .filter(|p| p.parent() == Some(self.dir.as_path()))
+            .and_then(|p| std::fs::read(p).ok());
+        Ok(match bytes {
+            Some(bytes) => HttpResponse::new(200, bytes),
+            None => HttpResponse::new(404, Vec::<u8>::new()),
+        })
     }
 }
 
@@ -92,7 +181,8 @@ fn topic_of(answer: &Result<HttpResponse, ErrorKind>) -> Option<Option<swiftly_n
     use swiftly_net::ErrorTopic;
     match answer {
         Err(e) => Some(Some(e.topic())),
-        Ok(r) if r.status == 401 || r.status == 403 => Some(Some(ErrorTopic::Auth)),
+        Ok(r) if r.status == 401 => Some(Some(ErrorTopic::Auth)),
+        Ok(r) if r.status == 403 => Some(Some(ErrorTopic::Forbidden)),
         Ok(r) if r.status >= 500 => Some(Some(ErrorTopic::Server)),
         Ok(r) if (200..300).contains(&r.status) => Some(None),
         Ok(_) => None,
@@ -100,6 +190,9 @@ fn topic_of(answer: &Result<HttpResponse, ErrorKind>) -> Option<Option<swiftly_n
 }
 
 fn note_answer(answer: &Result<HttpResponse, ErrorKind>) {
+    if let Ok(r) = answer {
+        swiftly_net::note_refusal(r);
+    }
     if let Some(t) = topic_of(answer) {
         *LAST_FAILURE
             .lock()
@@ -135,6 +228,10 @@ pub fn trouble_words(
             swiftly_l10n::tr("Server ist abgetaucht").to_owned(),
             own.to_owned(),
         ),
+        LoadFailure::Failed(FailKind::Forbidden) => {
+            let (title, text) = failure.copy(server);
+            (title.to_owned(), text)
+        }
         LoadFailure::Failed(FailKind::Denied) => (
             swiftly_l10n::tr("Anmeldung abgelehnt").to_owned(),
             swiftly_l10n::t_args(
@@ -199,10 +296,30 @@ mod failure_tests {
         })
     }
 
+    /// F-355: a return is counted once, with the first answer of the host that was silent; another host, a refusal of the
+    /// caller and an answer without a silence before it count nothing.
+    #[test]
+    fn a_server_returns_with_its_first_answer_after_a_silence() {
+        let mut silent = Default::default();
+        let mut after = |host: &str, a: Result<HttpResponse, ErrorKind>| {
+            note_silence(&mut silent, host, &a);
+            silent.1
+        };
+        let lost = || Err(ErrorKind::Network { code: -1005 });
+        assert_eq!(after("a:1", answer(200)), 0);
+        assert_eq!(after("a:1", Err(ErrorKind::Cancelled)), 0);
+        assert_eq!(after("a:1", answer(200)), 0, "nothing was silent");
+        assert_eq!(after("a:1", lost()), 0);
+        assert_eq!(after("a:1", lost()), 0);
+        assert_eq!(after("b:1", answer(200)), 0, "another server");
+        assert_eq!(after("a:1", answer(404)), 1, "any answer is a return");
+        assert_eq!(after("a:1", answer(200)), 1, "once");
+    }
+
     #[test]
     fn answers_name_the_cause_of_a_page_failure() {
         assert_eq!(topic_of(&answer(401)), Some(Some(ErrorTopic::Auth)));
-        assert_eq!(topic_of(&answer(403)), Some(Some(ErrorTopic::Auth)));
+        assert_eq!(topic_of(&answer(403)), Some(Some(ErrorTopic::Forbidden)));
         assert_eq!(topic_of(&answer(502)), Some(Some(ErrorTopic::Server)));
         assert_eq!(topic_of(&answer(200)), Some(None));
         assert_eq!(

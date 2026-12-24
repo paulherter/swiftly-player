@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(tvOS)
+import SwiftlyDesign
+#endif
 
 /// The core's `InsecureServer` question (https did not answer, the server is not on the local network): the texts
 /// come from the core's catalog; the shell only shows them and forwards the answer (`insecure_answer`).
@@ -24,6 +27,14 @@ struct InsecureAsk: Error, Equatable, Decodable, Sendable {
 extension View {
     /// The native alert of the question: "Abbrechen" is the safe choice, "Trotzdem verbinden" the other.
     func insecureServerAlert(_ ask: InsecureAsk?, answer: @escaping (Bool) -> Void) -> some View {
+        #if os(tvOS)
+        swiftlyDialogHost { $0.insecureAlert(ask, answer: answer) }
+        #else
+        insecureAlert(ask, answer: answer)
+        #endif
+    }
+
+    private func insecureAlert(_ ask: InsecureAsk?, answer: @escaping (Bool) -> Void) -> some View {
         alert(
             ask?.frage ?? "",
             isPresented: Binding(get: { ask != nil }, set: { if !$0, ask != nil { answer(false) } }),

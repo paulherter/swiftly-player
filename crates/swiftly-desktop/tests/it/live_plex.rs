@@ -78,7 +78,10 @@ fn a_stored_plex_account_loads_home_library_and_plan() {
         let out = std::process::Command::new(me)
             .args([
                 "--exact",
-                "a_stored_plex_account_loads_home_library_and_plan",
+                &swiftly_test_support::test_name(
+                    module_path!(),
+                    "a_stored_plex_account_loads_home_library_and_plan",
+                ),
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -86,6 +89,7 @@ fn a_stored_plex_account_loads_home_library_and_plan() {
             .output()
             .expect("child");
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         assert!(
             out.status.success(),
             "{}{}",
@@ -218,7 +222,10 @@ fn the_season_sheet_of_a_plex_series_reads_plex_children() {
         let out = std::process::Command::new(me)
             .args([
                 "--exact",
-                "the_season_sheet_of_a_plex_series_reads_plex_children",
+                &swiftly_test_support::test_name(
+                    module_path!(),
+                    "the_season_sheet_of_a_plex_series_reads_plex_children",
+                ),
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -226,6 +233,7 @@ fn the_season_sheet_of_a_plex_series_reads_plex_children() {
             .output()
             .expect("child");
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         assert!(
             out.status.success(),
             "{}{}",

@@ -1,23 +1,18 @@
-//! The support card at the end of Start (`MacSupportCard`, shown when `SupportModel.cardVisible`): the rules, the stored
-//! records and the copy are the core's (`swiftly-support`); this holds the desktop's state around them.
+//! What Start needs of the core's support records: the first launch, the watched seconds, "Was ist neu" and the gift
+//! looks. Windows and Linux sell nothing and ask for nothing, so there is no support card here.
 //!
 //! Launch time and watched seconds live in the settings file under the core's keys, so they survive a restart.
-//! "Unterstützen" opens the supporter web page (no in-app purchase on Windows and Linux), "Nicht jetzt" hides the card
-//! once shown, it rests for 60 days (`SupportPromptHistory::record_notice_shown`).
 
 use std::sync::Arc;
 use swiftly_l10n::whats_new::{LAST_SEEN_KEY, WhatsNewDecision, WhatsNewEntry, bundled, decide};
 use swiftly_settings::{JsonFileStore, KeyValueStore, StoreError, Value};
-use swiftly_support::gift_flow::{GiftEval, GiftEvaluation, GiftFlow, WhatsNewDue, evaluate};
+use swiftly_support::gift_flow::{
+    GiftEval, GiftEvaluation, GiftFlow, WhatsNewDue, evaluate, gift_due,
+};
 use swiftly_support::look::Look;
 use swiftly_support::look_store::LookStore;
-use swiftly_support::support::{
-    PromptContext, SupportPlatform, SupportPrompt, SupportStore, WatchTimeCounter, WatchTimeFeed,
-};
+use swiftly_support::support::{SupportStore, WatchTimeCounter, WatchTimeFeed};
 use swiftly_support::time::{Calendar, Timestamp};
-
-/// The page "Unterstützen" opens.
-pub const SUPPORTER_PAGE: &str = crate::effects::SUPPORT_URL;
 
 /// The settings file as the core's store.
 #[derive(Clone)]
@@ -38,12 +33,10 @@ impl KeyValueStore for Shared {
     }
 }
 
-/// Where the card stands: the stored records and the playback counter.
+/// The stored records and the playback counter.
 pub struct SupportCard {
     store: SupportStore<Shared>,
     counter: WatchTimeCounter,
-    /// The clock reading (seconds) the app started at.
-    launched: Timestamp,
     /// The settings file, which also holds the version whose "Was ist neu" sheet was seen.
     settings: Arc<JsonFileStore>,
     /// The app ran before this start (a first launch was on record): tells a fresh install from an update.
@@ -60,7 +53,6 @@ impl SupportCard {
         SupportCard {
             store,
             counter,
-            launched: now,
             settings,
             used_before,
         }
@@ -117,42 +109,28 @@ impl SupportCard {
         (out, entry)
     }
 
+    /// "Was ist neu" of `version` whenever it is asked for (the row under "Hilfe"), with the gift it can still hand out;
+    /// `None`: no entry ships for this version.
+    pub fn whats_new(
+        &self,
+        version: &str,
+        now: Timestamp,
+    ) -> Option<(WhatsNewEntry, Option<Look>)> {
+        let entry = bundled(version)?;
+        let looks = LookStore::load(Shared(Arc::clone(&self.settings)));
+        let gift = entry
+            .gift_look_id()
+            .map(Look::with_id)
+            .filter(|l| l.is_gift && gift_due(l, looks.state().owned(), now, Calendar::UTC));
+        Some((entry, gift))
+    }
+
     /// "Hol ihn dir": the gift is picked up for good the moment it is pressed, and the app turns to the look
     /// (`GiftFlow.grab`, `LookStore.claim`).
     pub fn claim_gift(&self, look: &Look) {
         let mut store = LookStore::load(Shared(Arc::clone(&self.settings)));
         let _ = store.claim(look);
         crate::look_glow::apply(&store);
-    }
-
-    /// The platform the rules know this build as. The desktop has no support sheet (there is no in-app purchase here,
-    /// the card and the settings row open the supporter web page), so it asks like Apple TV: the card, never the sheet.
-    /// Rules for a sheet that does not exist would only hide the card after the seventh day.
-    fn platform() -> SupportPlatform {
-        SupportPlatform::AppleTv
-    }
-
-    /// Whether the notice is due now (the core's rule: 14 days after the first launch, then every 60 days; never
-    /// while a video plays, never in the first minute, never for supporters).
-    pub fn due(&self, playing: bool, now: Timestamp) -> bool {
-        let history = self.store.prompt_history();
-        let context = PromptContext {
-            now,
-            status: self.store.status(),
-            usage: self.store.usage(),
-            history: &history,
-            is_playing: playing,
-            seconds_since_launch: now - self.launched,
-            platform: Self::platform(),
-        };
-        SupportPrompt::decide(&context, Calendar::UTC).shows_card
-    }
-
-    /// The notice appeared: the next one comes 60 days later at the earliest.
-    pub fn shown(&self, now: Timestamp) {
-        let mut history = self.store.prompt_history();
-        history.record_notice_shown(now);
-        let _ = self.store.set_prompt_history(&history);
     }
 
     /// One observation of the player (call while it is open).
@@ -167,37 +145,5 @@ impl SupportCard {
     pub fn stopped(&mut self, now: Timestamp) {
         self.counter.playback_stopped(now);
         let _ = self.store.save(&mut self.counter);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use swiftly_support::time::DAY;
-
-    fn card(dir: &std::path::Path, now: f64) -> SupportCard {
-        SupportCard::new(
-            Arc::new(JsonFileStore::open(dir.join("s.json")).expect("store")),
-            now,
-        )
-    }
-
-    #[test]
-    fn the_notice_waits_for_fourteen_days_and_a_quiet_minute_then_rests_sixty_days() {
-        let dir = std::env::temp_dir().join(format!("support-card-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let t0 = 1_800_000_000.0;
-        let c = card(&dir, t0);
-        assert!(!c.due(false, t0 + 13.0 * DAY));
-        // Day 14, quiet: due; not while a video plays.
-        assert!(c.due(false, t0 + 14.0 * DAY));
-        assert!(!c.due(true, t0 + 14.0 * DAY));
-        c.shown(t0 + 14.0 * DAY);
-        assert!(!c.due(false, t0 + 15.0 * DAY));
-        assert!(c.due(false, t0 + 74.0 * DAY));
-        // The record survives a restart; the first launch stays the first.
-        let again = card(&dir, t0 + 50.0 * DAY);
-        assert!(!again.due(false, t0 + 50.0 * DAY + 120.0));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

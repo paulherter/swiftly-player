@@ -188,6 +188,7 @@ fn parse_key(s: &str) -> Option<Key> {
 fn key_name(k: Key) -> String {
     match k {
         Key::Char(c) => c.to_uppercase().to_string(),
+        // l10n:keep (name of the key on the keyboard, the same in every language)
         Key::F(n) => format!("F{n}"),
         Key::Enter => "Return".into(),
         Key::Escape => "Esc".into(),

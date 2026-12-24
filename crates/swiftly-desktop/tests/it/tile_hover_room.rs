@@ -1,4 +1,4 @@
-//! A tile of a sideways row grows on hover (the Mac scales the picture to 1.04); the row must leave room for it. Before the
+//! A tile of a sideways row grows on hover (`swiftlyHoverGrow`: the whole tile to 1.025); the row must leave room for it. Before the
 //! row padded its content, the grown picture was cut off at the top by the row's own clip.
 
 use swiftly_desktop::detail_screen::DetailScreen;
@@ -48,7 +48,7 @@ fn a_hovered_similar_tile_is_not_cut_by_its_row() {
             q.kind == QuadKind::Image
                 && (q.rect.x + q.rect.w / 2.0 - (t[0] + t[2] / 2.0)).abs() < 3.0
                 && q.rect.w > t[2] * 1.02
-                && q.rect.w < t[2] * 1.07
+                && q.rect.w < t[2] * 1.035
         })
         .collect();
     assert!(!grown.is_empty(), "the hovered picture grew past {t:?}");

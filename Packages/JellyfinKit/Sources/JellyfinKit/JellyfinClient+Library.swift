@@ -67,7 +67,7 @@ extension JellyfinClient {
             throw JellyfinError(petition: error)
         }
         guard let http = response as? HTTPURLResponse else {
-            throw JellyfinError.transport("Keine HTTP-Antwort.")
+            throw JellyfinError.transport(translated("Der Server hat nicht geantwortet."))
         }
         guard (200..<300).contains(http.statusCode) else {
             throw JellyfinError.http(status: http.statusCode, body: String(data: data.prefix(300), encoding: .utf8))

@@ -1,13 +1,17 @@
 //! u5-7: the chain rule ("a gap under 500 ms between two cues shows no blank frame", `CHAIN_GAP_MS`, "every renderer
 //! follows it") on libmpv for the three ways a text subtitle reaches it: an http address (rewritten today), a local
 //! file (the subtitle of a download) and a track inside the file. Two cues 300 ms apart; the frames inside the gap
-//! must still show text. Real libmpv, real frames. Fails (not skips) when libmpv or ffmpeg is missing.
+//! must still show text. The app draws a text track itself (one box above the bar), so "text" is the cue the engine holds
+//! at that frame, and libmpv must not draw the same text into the picture as well. Real libmpv, real frames. Fails (not
+//! skips) when libmpv or ffmpeg is missing.
 #![cfg(feature = "mpv")]
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
-use swiftly_playback::engine::{EngineEvent, EngineLoad, ExternalSubtitle, PlaybackEngine};
+use swiftly_playback::engine::{
+    EngineEvent, EngineLoad, ExternalSubtitle, PlaybackEngine, SubtitleRoute,
+};
 use swiftly_player_surface::mpv::MpvEngine;
 use swiftly_player_surface::translate::EXTERNAL_BASE;
 use swiftly_player_surface::{FrameBuffer, FrameStatus, SurfaceEngine, VideoSurface};
@@ -95,17 +99,25 @@ fn run(url: String, subs: Vec<ExternalSubtitle>, id: i32) -> (u32, u32, u32, u32
     let engine = MpvEngine::new().expect("libmpv is needed for this check");
     engine.load(load(url, subs));
     let mut buf = FrameBuffer::default();
-    let (mut selected, mut listed) = (false, false);
+    let (mut selected, mut listed, mut cue) = (false, false, false);
     let (mut cue_text, mut cue_all, mut gap_text, mut gap_all) = (0, 0, 0, 0);
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(20) {
         for ev in engine.poll_events() {
-            if let EngineEvent::Tracks { subtitles, .. } = ev {
-                listed |= subtitles.iter().any(|t| t.id == i64::from(id));
+            match ev {
+                EngineEvent::Tracks { subtitles, .. } => {
+                    listed |= subtitles.iter().any(|t| t.id == i64::from(id));
+                }
+                EngineEvent::Cues(cues) => cue = !cues.is_empty(),
+                _ => {}
             }
         }
         if listed && !selected {
-            engine.select_subtitle(id);
+            assert_eq!(
+                engine.select_subtitle(id),
+                SubtitleRoute::Cues,
+                "the app draws a text track"
+            );
             selected = true;
         }
         if engine.acquire_frame(640, 360, &mut buf) == FrameStatus::New
@@ -113,10 +125,16 @@ fn run(url: String, subs: Vec<ExternalSubtitle>, id: i32) -> (u32, u32, u32, u32
         {
             let (w, h) = (buf.width as usize, buf.height as usize);
             let bright = buf.rgba[(h * 2 / 3) * w * 4..]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|p| p[0] > 150 && p[1] > 150 && p[2] > 150)
                 .count();
-            let text = u32::from(bright > 20);
+            assert!(
+                bright <= 20,
+                "libmpv draws the text a second time at {t:.2} s ({bright} bright pixels)"
+            );
+            let text = u32::from(cue);
             if (1.6..2.8).contains(&t) {
                 cue_all += 1;
                 cue_text += text;
@@ -181,7 +199,7 @@ fn a_short_gap_shows_no_blank_frame_whatever_way_the_text_arrives() {
     ] {
         assert!(
             r.1 >= 10 && r.0 * 10 >= r.1 * 9,
-            "control, {name}: cue 1 drew text on {} of {} frames",
+            "control, {name}: cue 1 was held on {} of {} frames",
             r.0,
             r.1
         );

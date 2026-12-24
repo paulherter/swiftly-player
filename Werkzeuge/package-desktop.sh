@@ -8,6 +8,11 @@
 #            NSISDIR layout: bin/makensis (built from the NSIS source with `scons SKIPSTUBS=all SKIPPLUGINS=all SKIPUTILS=all
 #            SKIPMISC=all NSIS_CONFIG_CONST_DATA_PATH=no install-compiler`) plus Stubs, Plugins, Include, Contrib of the Windows zip
 # libmpv-2.dll is not in git: it is read from $SWIFTLY_LIBMPV_DLL (default ~/swiftly-vendor/libmpv-2.dll).
+# Every package carries the licence texts (LICENSE, THIRD-PARTY-NOTICES.md, LICENSES/*.txt). BUILD.txt next to the packages
+# names the commit, the version and the checksums.
+# The caller says what this is, else the script stops: SWIFTLY_BETA=9 makes the deb and rpm version 1.2.0~beta9, which apt
+# and dnf replace with 1.2.0 later (the file names stay); SWIFTLY_FINAL=1 is the finished version 1.2.0. `--name` only
+# checks this and prints the name, nothing is built.
 # MSIX is not produced: it needs the Windows SDK (makeappx) and a signing certificate.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -16,13 +21,36 @@ cd "$(dirname "$0")/.."
 V=$(grep -m1 'MARKETING_VERSION:' project.yml | sed -E 's/.*MARKETING_VERSION: *"?([0-9][0-9.]*)"?.*/\1/')
 CV=$(grep -m1 '^version' crates/swiftly-desktop/Cargo.toml | cut -d'"' -f2)
 [ -n "$V" ] && [ "$V" = "$CV" ] || { echo "version mismatch: project.yml MARKETING_VERSION='$V', crates/swiftly-desktop/Cargo.toml version='$CV'" >&2; exit 1; }
-# The build number is the Apple apps' CURRENT_PROJECT_VERSION: the packaged app shows it in Settings ("Swiftly Player 1.1.0 (Build 49)"),
+# The build number is the Apple apps' CURRENT_PROJECT_VERSION: the packaged app shows it in Settings ("Swiftly Player 1.1.0 (49)"),
 # sends it with the update check and carries it in the Windows file version. build.rs reads it from the same file; the variable
 # makes it explicit here, and the packaging stops when the built binary does not carry exactly that row.
 B=$(grep -m1 'CURRENT_PROJECT_VERSION:' project.yml | sed -E 's/.*CURRENT_PROJECT_VERSION: *"?([0-9]+)"?.*/\1/')
 case "$B" in ''|*[!0-9]*) echo "no build number: CURRENT_PROJECT_VERSION in project.yml reads '$B'" >&2; exit 1 ;; esac
 export SWIFTLY_BUILD_NUMBER=$B
-ROW="Swiftly Player $V (Build $B)"
+ROW="Swiftly Player $V ($B)"
+# A beta that is packed as 1.2.0 is never replaced by the finished 1.2.0, so there is no default.
+BETA=${SWIFTLY_BETA:-}
+case "$BETA" in *[!0-9]*) echo "SWIFTLY_BETA is a number, got '$BETA'" >&2; exit 1 ;; esac
+case "$BETA:${SWIFTLY_FINAL:-}" in
+  :1) PV=$V; NAME="$PV (build $B), finished version" ;;
+  :*) echo "beta or finished version? Say SWIFTLY_BETA=<number> or SWIFTLY_FINAL=1" >&2; exit 1 ;;
+  *:) PV="$V~beta$BETA"; NAME="$PV (build $B), beta $BETA" ;;
+  *) echo "SWIFTLY_BETA='$BETA' and SWIFTLY_FINAL='$SWIFTLY_FINAL' together: only one of them" >&2; exit 1 ;;
+esac
+if [ "${1:-}" = --name ]; then echo "version: $NAME"; exit 0; fi
+# One commit for all packages: a source with changes of its own is refused, a source without git names it in SWIFTLY_COMMIT.
+if COMMIT=$(git rev-parse HEAD 2>/dev/null); then
+  [ -z "$(git status --porcelain --untracked-files=no)" ] || [ -n "${SWIFTLY_DIRTY_OK:-}" ] || { echo "the source has uncommitted changes; commit them first (SWIFTLY_DIRTY_OK=1 for a trial)" >&2; exit 1; }
+  [ -z "${SWIFTLY_COMMIT:-}" ] || [ "$COMMIT" = "$SWIFTLY_COMMIT" ] || { echo "the source is at $COMMIT, not at $SWIFTLY_COMMIT" >&2; exit 1; }
+else
+  COMMIT=${SWIFTLY_COMMIT:?no git here: name the commit of this source in SWIFTLY_COMMIT}
+fi
+licences() { # <folder>: the licence texts of the app and of everything in it
+  mkdir -p "$1/LICENSES"
+  cp LICENSE THIRD-PARTY-NOTICES.md "$1/"; cp LICENSES/*.txt "$1/LICENSES/"
+  chmod -R u=rwX,go=rX "$1"
+}
+build_note() { (cd "$OUT"; { echo "commit $COMMIT"; echo "version $PV ($B)"; sha256sum -- *.tar.gz *.deb *.rpm *.zip *.exe 2>/dev/null || true; } > BUILD.txt; cat BUILD.txt); }
 row_check() { LC_ALL=C grep -aqF "$ROW" "$1" || { echo "the binary $1 does not carry the Settings row '$ROW'" >&2; exit 1; }; }
 # The Linux packages keep the name of the released app's packages ("swiftly-jellyfin"), so apt/dnf treat them as the
 # update of the installed 1.0.x and replace it; the new binary and launcher have their own names.
@@ -80,6 +108,7 @@ cp "$STRIPPED" "$T/swiftly-player"; cp "$A/de.paulherter.swiftly.player.desktop"
 install -m755 "$A/install.sh" "$T/install.sh"
 mkdir -p "$T/icons"; for s in $ICON_SIZES; do cp "$ICONS/swiftly-player-$s.png" "$T/icons/"; done
 echo "$LINUX_README" > "$T/README.txt"
+licences "$T/licenses"
 tar -C "$OUT/tar" -czf "$OUT/swiftly-player-$V-linux-x64.tar.gz" "swiftly-player-$V-linux-x64"
 
 # root tree shared by deb and rpm
@@ -90,11 +119,14 @@ for s in $ICON_SIZES; do install -Dm644 "$ICONS/swiftly-player-$s.png" "$R/usr/s
 
 # deb
 D="$OUT/deb"; mkdir -p "$D/DEBIAN"; cp -a "$R/usr" "$D/"
-SIZE=$(du -sk "$R/usr" | cut -f1)
+# Minimal Debian and Ubuntu systems drop everything under /usr/share/doc but "copyright": that one file holds it all.
+licences "$D/usr/share/doc/$PKG"
+cat LICENSE THIRD-PARTY-NOTICES.md LICENSES/*.txt > "$D/usr/share/doc/$PKG/copyright"; chmod 644 "$D/usr/share/doc/$PKG/copyright"
+SIZE=$(du -sk "$D/usr" | cut -f1)
 cat > "$D/DEBIAN/control" <<EOT
 Package: $PKG
 Provides: swiftly-player
-Version: $V
+Version: $PV
 Section: video
 Priority: optional
 Architecture: amd64
@@ -107,11 +139,12 @@ EOT
 dpkg-deb --root-owner-group --build "$D" "$OUT/${PKG}_${V}_amd64.deb" >/dev/null
 
 # rpm (binary is prebuilt: no build step, no debuginfo)
+licences "$R/usr/share/licenses/$PKG"
 RB="$PWD/$OUT/rpmbuild"; mkdir -p "$RB"/{BUILD,RPMS,SPECS,SOURCES,SRPMS}
 cat > "$RB/SPECS/$PKG.spec" <<EOT
 Name: $PKG
 Provides: swiftly-player
-Version: $V
+Version: $PV
 Release: 1
 Summary: Swiftly Player, Jellyfin client
 License: MPL-2.0
@@ -136,13 +169,14 @@ cp -a $PWD/$R/usr %{buildroot}/usr
 %files
 /usr/bin/swiftly-player
 /usr/share/applications/de.paulherter.swiftly.player.desktop
+%license /usr/share/licenses/$PKG
 $(for s in $ICON_SIZES; do echo "/usr/share/icons/hicolor/${s}x${s}/apps/swiftly-player.png"; done)
 EOT
 rpmbuild -bb --define "_topdir $RB" "$RB/SPECS/$PKG.spec" >/dev/null 2>"$OUT/rpm.log" || { tail -20 "$OUT/rpm.log"; exit 1; }
-cp "$RB"/RPMS/*/*.rpm "$OUT/"
+cp "$RB/RPMS/x86_64/$PKG-$PV-1.x86_64.rpm" "$OUT/$PKG-$V-1.x86_64.rpm"
 
 if [ -n "${SWIFTLY_LINUX_ONLY:-}" ]; then   # SWIFTLY_LINUX_ONLY=1: tar.gz, deb and rpm only
-  rm -rf "${OUT:?}/tar" "${OUT:?}/root" "${OUT:?}/deb" "${OUT:?}/rpmbuild" "${STRIPPED:?}"; ls -la "${OUT:?}" | tail -n +2; exit 0
+  rm -rf "${OUT:?}/tar" "${OUT:?}/root" "${OUT:?}/deb" "${OUT:?}/rpmbuild" "${STRIPPED:?}"; build_note; ls -la "${OUT:?}" | tail -n +2; echo "version: $NAME"; exit 0
 fi
 fi
 echo "== Windows build (cargo xwin)"
@@ -151,6 +185,7 @@ EXE=${CARGO_TARGET_DIR:-target}/x86_64-pc-windows-msvc/release/swiftly-desktop.e
 row_check "$EXE"
 S="$OUT/win/Swiftly Player"; mkdir -p "$S"
 cp "$EXE" "$S/Swiftly Player.exe"; echo "$README" > "$S/README.txt"
+licences "$S/licenses"
 if [ -f "$MPVDLL" ]; then
   cp "$MPVDLL" "$S/libmpv-2.dll"
   (cd "$OUT/win" && zip -q -r "../Swiftly-Player-$V-win-x64-portable.zip" "Swiftly Player")
@@ -160,4 +195,6 @@ else
   echo "libmpv-2.dll missing at $MPVDLL: Windows Setup and portable zip skipped"
 fi
 rm -rf "${OUT:?}/tar" "${OUT:?}/root" "${OUT:?}/deb" "${OUT:?}/rpmbuild" "${OUT:?}/win" "${STRIPPED:-}"
+build_note
 ls -la "$OUT" | tail -n +2
+echo "version: $NAME"

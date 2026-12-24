@@ -415,6 +415,8 @@ pub struct DownloadManagerState {
     searches_tasks: bool,
     orphans: crate::orphans::Orphans,
     successor_searches: HashSet<String>,
+    /// Finished titles whose first subtitle fetch still runs in this process.
+    subtitle_fetches: HashSet<String>,
     dirty: bool,
 }
 
@@ -456,6 +458,7 @@ impl DownloadManagerState {
             searches_tasks: false,
             orphans: crate::orphans::Orphans::default(),
             successor_searches: HashSet::new(),
+            subtitle_fetches: HashSet::new(),
             dirty: false,
         }
     }
@@ -473,6 +476,12 @@ impl DownloadManagerState {
             .iter()
             .find(|e| e.id == id)
             .map(|e| self.current(e))
+    }
+
+    /// True while the first subtitle fetch of a finished title runs. A fetch that failed, or that an app
+    /// exit cut off, does not count: the video is on the device and plays without a server.
+    pub fn subtitles_loading(&self, id: &str) -> bool {
+        self.subtitle_fetches.contains(id)
     }
 
     /// The file name of a finished title (the player asks the platform whether it exists).
@@ -704,6 +713,7 @@ impl DownloadManagerState {
                 }
             }
             Intent::SubtitlesFetched { id, ok } => {
+                self.subtitle_fetches.remove(&id);
                 if let Some(i) = self.index_of(&id)
                     && self.entries[i].state == DownloadState::Done
                     && self.entries[i].subtitles_pending
@@ -842,6 +852,7 @@ impl DownloadManagerState {
         self.pending_start.clear();
         self.reported.clear();
         self.live.clear();
+        self.subtitle_fetches.clear();
     }
 
     /// The list on disk holds the titles of all accounts; only the current one is shown. What was
@@ -1066,11 +1077,12 @@ impl DownloadManagerState {
         self.resume_data.remove(id);
         self.live.remove(id);
         self.reported.remove(id);
+        self.subtitle_fetches.remove(id);
         if let Some(p) = self.entries.iter().find(|e| e.id == id) {
             let file = p.file_name();
             fx.push(Effect::DeleteFile {
                 kind: FileKind::Subtitles,
-                name: format!("{file}.untertitel"),
+                name: p.subtitle_folder_name(),
             });
             fx.push(Effect::DeleteFile {
                 kind: FileKind::Media,
@@ -1376,6 +1388,7 @@ impl DownloadManagerState {
             }
             self.entries[i].loaded = self.entries[i].bytes;
             self.entries[i].subtitles_pending = true;
+            self.subtitle_fetches.insert(id.clone());
             fx.push(Effect::FetchSubtitles {
                 item: Box::new(self.entries[i].clone()),
             });
@@ -1619,7 +1632,7 @@ impl DownloadManagerState {
         }
         self.add(vec![follower], &images, false, fx);
         fx.push(Effect::Report(Report::Log(format!(
-            "[Download] naechste Folge {} nach {id}",
+            "[Download] next episode {} after {id}",
             next.id
         ))));
     }

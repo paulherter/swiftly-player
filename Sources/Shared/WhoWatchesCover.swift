@@ -15,7 +15,7 @@ private struct PickFadeOut: ViewModifier {
     let reduce: Bool
     func body(content: Content) -> some View {
         content
-            .opacity(out ? 0 : 1)
+            .swiftlyFade(!out)
             .animation(reduce ? SwiftlyMotion.reducedFade : SwiftlyMotion.sheetExit.delay(LaunchTiming.leave), value: out)
     }
 }
@@ -47,6 +47,7 @@ struct WhoWatchesCover: View {
                                         SwiftlySwitcherPerson(id: account.accountKey, name: account.userName,
                                                               under: sameNames.contains(account.userName) ? model.profileServerName(for: account) : nil,
                                                               image: model.userImageURL(for: account),
+                                                              picture: model.storedUserImage(for: account),
                                                               active: account.accountKey == model.session?.accountKey)
                                     },
                                     accent: Theme.accent, line: Theme.line,
@@ -183,6 +184,7 @@ private struct LaunchWhoScreen: View {
                 .font(.app(size: SwiftlyTokens.TypeScale.titleLarge.size, weight: .bold))
                 .foregroundStyle(Theme.font)
                 .accessibilityAddTraits(.isHeader)
+                .swiftlyFollowsFade()
                 .modifier(PickFadeOut(out: out, reduce: reduce))
                 .modifier(EnterFade(entered: entered, reduce: reduce, delay: LaunchTiming.enterTitleDelay))
             Text(verbatim: shown?.name ?? "")
@@ -194,6 +196,7 @@ private struct LaunchWhoScreen: View {
                 .animation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: Theme.motionReduced), value: page)
                 .padding(.top, SwiftlyTokens.Spacing.xs)
                 .padding(.horizontal, SwiftlyTokens.Spacing.page)
+                .swiftlyFollowsFade()
                 .modifier(PickFadeOut(out: out, reduce: reduce))
                 .modifier(EnterFade(entered: entered, reduce: reduce, delay: LaunchTiming.enterTitleDelay))
             // Fits: as before, centred between the spacers. Too many people for a small phone: the people scroll and
@@ -203,6 +206,7 @@ private struct LaunchWhoScreen: View {
                 ScrollView { people(servers) }.scrollBounceBehavior(.basedOnSize).softScrollEdges()
             }
                 .padding(.top, SwiftlyPartSpacing.WhoWatches.coverGap)
+                .swiftlyFollowsFade()
                 .modifier(EnterFade(entered: entered, reduce: reduce, delay: LaunchTiming.enterPeopleDelay, scales: true))
             Spacer(minLength: SwiftlyTokens.Spacing.xl)
             // On the picture the way out is glass like every other control over an image.
@@ -242,7 +246,7 @@ private struct LaunchWhoScreen: View {
             // switching `indexDisplayMode` rebuilt the pager mid-flight (a hitch) and the system dots stayed.
             .tabViewStyle(.page(indexDisplayMode: .never))
             .frame(height: height(people: servers.map(\.accounts.count).max() ?? 1) + SwiftlyPartSpacing.WhoWatches.coverGap * 2)
-            .overlay(alignment: .bottom) { serverDots(servers.map(\.id)).modifier(PickFadeOut(out: out, reduce: reduce)) }
+            .overlay(alignment: .bottom) { serverDots(servers.map(\.id)).swiftlyFollowsFade().modifier(PickFadeOut(out: out, reduce: reduce)) }
         } else {
             switcher(servers.first?.accounts ?? [])
         }
@@ -379,7 +383,7 @@ private struct EnterFade: ViewModifier {
         content
             .scaleEffect(scales && !entered && !reduce ? LaunchTiming.enterScale : 1)
             .animation(reduce ? nil : SwiftlyMotion.sheet.delay(delay), value: entered)
-            .opacity(entered ? 1 : 0)
+            .swiftlyFade(entered)
             .animation(reduce ? nil : SwiftlyMotion.standard.delay(delay), value: entered)
     }
 }

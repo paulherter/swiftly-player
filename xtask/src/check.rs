@@ -15,6 +15,15 @@ const MODEL_VM: Check = Check {
     name: "model+vm",
     args: &["test", "-q", "-p", "swiftly-model", "-p", "swiftly-vm"],
 };
+/// Tests of `swiftly-desktop`'s one integration test binary (`tests/it`), by their full names: every named test has to run.
+macro_rules! desktop {
+    ($name:expr, $($test:literal),+ $(,)?) => {
+        Check {
+            name: $name,
+            args: &["test", "-q", "-p", "swiftly-desktop", "--test", "it", "--", "--exact", $($test),+],
+        }
+    };
+}
 /// Text input (gate G2): the editor state machine (graphemes, RTL, ja/zh/ko composition, paste, undo) and the field's
 /// frame goldens, blink, candidate window and accessibility node.
 const TEXT_INPUT: Check = Check {
@@ -24,28 +33,24 @@ const TEXT_INPUT: Check = Check {
         "-q",
         "-p",
         "swiftly-text",
-        "--test",
-        "edit",
         "-p",
         "swiftly-desktop",
         "--test",
-        "text_field_golden",
+        "it",
+        "--",
+        "edit::",
+        "text_field_golden::",
     ],
 };
-/// Gesture tests of the shared UI (touch, scroll, press, edge pan) and of the desktop wheel/shell.
+/// Gesture tests of the shared UI (touch, scroll, press, edge pan).
 const GESTURES: Check = Check {
     name: "gestures",
-    args: &[
-        "test",
-        "-q",
-        "-p",
-        "swiftly-ui",
-        "-p",
-        "swiftly-desktop",
-        "--lib",
-        "--test",
-        "ui",
-    ],
+    args: &["test", "-q", "-p", "swiftly-ui", "--lib", "--test", "it"],
+};
+/// The unit tests of the desktop crate (wheel and shell among them).
+const DESKTOP_UNITS: Check = Check {
+    name: "desktop units",
+    args: &["test", "-q", "-p", "swiftly-desktop", "--lib"],
 };
 /// The Apple core builds `swiftly-desktop` without its window (winit has no iOS or tvOS backend). A module that needs winit
 /// but sits outside the `window` feature breaks only that build, so it is checked on its own, then through the Apple core.
@@ -74,81 +79,58 @@ const FOCUS_PLAN: Check = Check {
         "-q",
         "-p",
         "swiftly-ui",
-        "--test",
-        "focus_plan",
         "-p",
         "swiftly-desktop",
         "--test",
-        "focus",
+        "it",
+        "--",
+        "focus_plan::",
+        "focus::",
     ],
 };
-macro_rules! golden {
-    ($name:expr, $test:expr) => {
-        Check {
-            name: $name,
-            args: &[
-                "test",
-                "-q",
-                "-p",
-                "swiftly-desktop",
-                "--test",
-                "golden",
-                "--",
-                $test,
-                "--exact",
-            ],
-        }
-    };
-}
-const GOLDEN_TOUCH: Check = golden!("goldens(touch)", "g1_frames_touch_phone");
-const GOLDEN_DESKTOP: Check = golden!("goldens(desktop)", "g1_frames_desktop");
-const GOLDEN_TV: Check = golden!("goldens(tv)", "g1_frames_tv");
-const HOME_TOUCH: Check = golden!(
+const GOLDEN_TOUCH: Check = desktop!("goldens(touch)", "golden::g1_frames_touch_phone");
+const GOLDEN_DESKTOP: Check = desktop!("goldens(desktop)", "golden::g1_frames_desktop");
+const GOLDEN_TV: Check = desktop!("goldens(tv)", "golden::g1_frames_tv");
+const HOME_TOUCH: Check = desktop!(
     "home goldens(touch)",
-    "home_frames::home_frames_touch_phone"
+    "golden::home_frames::home_frames_touch_phone"
 );
-const HOME_DESKTOP: Check = golden!("home goldens(desktop)", "home_frames::home_frames_desktop");
-const HOME_TV: Check = golden!("home goldens(tv)", "home_frames::home_frames_tv");
-macro_rules! browse {
-    ($name:literal, $filter:literal) => {
-        Check {
-            name: $name,
-            args: &[
-                "test",
-                "-q",
-                "-p",
-                "swiftly-desktop",
-                "--test",
-                "browse_golden",
-                "--",
-                $filter,
-            ],
-        }
-    };
-}
-const BROWSE_TOUCH: Check = browse!("library+search goldens(touch)", "touch_phone");
-const BROWSE_DESKTOP: Check = browse!("library+search goldens(desktop)", "desktop");
-const BROWSE_TV: Check = browse!("library+search goldens(tv)", "tv");
-macro_rules! forms {
-    ($name:literal, $filter:literal) => {
-        Check {
-            name: $name,
-            args: &[
-                "test",
-                "-q",
-                "-p",
-                "swiftly-desktop",
-                "--test",
-                "forms_golden",
-                "--",
-                $filter,
-            ],
-        }
-    };
-}
-const FORMS_TOUCH: Check = forms!("settings+downloads+login goldens(touch)", "touch_phone");
-const FORMS_DESKTOP: Check = forms!("settings+downloads+login goldens(desktop)", "desktop");
-const FORMS_TV: Check = forms!("settings+downloads+login goldens+focus(tv)", "tv");
+const HOME_DESKTOP: Check = desktop!(
+    "home goldens(desktop)",
+    "golden::home_frames::home_frames_desktop"
+);
+const HOME_TV: Check = desktop!("home goldens(tv)", "golden::home_frames::home_frames_tv");
+const BROWSE_TOUCH: Check = desktop!(
+    "library+search goldens(touch)",
+    "browse_golden::lib_t::library_frames_touch_phone",
+    "browse_golden::search_t::search_frames_touch_phone",
+);
+const BROWSE_DESKTOP: Check = desktop!(
+    "library+search goldens(desktop)",
+    "browse_golden::lib_t::library_frames_desktop",
+    "browse_golden::search_t::search_frames_desktop",
+);
+const BROWSE_TV: Check = desktop!(
+    "library+search goldens(tv)",
+    "browse_golden::lib_t::library_frames_tv",
+    "browse_golden::lib_t::tv_focus_plan",
+    "browse_golden::search_t::search_frames_tv",
+    "browse_golden::search_t::search_tv_keyboard_per_language",
+    "browse_golden::search_t::tv_focus_plan",
+);
+const FORMS_TOUCH: Check = desktop!(
+    "settings+downloads+login goldens(touch)",
+    "forms_golden::forms_frames_touch_phone"
+);
+const FORMS_DESKTOP: Check = desktop!(
+    "settings+downloads+login goldens(desktop)",
+    "forms_golden::forms_frames_desktop"
+);
+const FORMS_TV: Check = desktop!(
+    "settings+downloads+login goldens+focus(tv)",
+    "forms_golden::forms_frames_tv",
+    "forms_golden::tv_focus_plan",
+);
 /// The forms check of the same form factor as the browse check.
 fn forms_for(browse: &Check) -> &'static Check {
     if browse.name.contains("(tv)") {
@@ -159,79 +141,30 @@ fn forms_for(browse: &Check) -> &'static Check {
         &FORMS_TOUCH
     }
 }
-macro_rules! title_frames {
-    ($name:expr, $test:expr) => {
-        Check {
-            name: $name,
-            args: &[
-                "test",
-                "-q",
-                "-p",
-                "swiftly-desktop",
-                "--test",
-                "detail_frames",
-                "--",
-                $test,
-                "--exact",
-            ],
-        }
-    };
-}
-const TITLE_TOUCH: Check = title_frames!("detail+series goldens(touch)", "touch_phone");
-const TITLE_DESKTOP: Check = title_frames!("detail+series goldens(desktop)", "desktop");
-const TITLE_TV: Check = title_frames!("detail+series goldens(tv)", "tv");
-macro_rules! app_flow {
-    ($name:expr, $test:expr) => {
-        Check {
-            name: $name,
-            args: &[
-                "test",
-                "-q",
-                "-p",
-                "swiftly-desktop",
-                "--test",
-                "app_flow",
-                "--",
-                $test,
-                "--exact",
-            ],
-        }
-    };
-}
-const APP_TOUCH: Check = app_flow!("app flow(touch)", "touch_flow");
-const APP_DESKTOP: Check = app_flow!("app flow(desktop)", "desktop_flow");
-const APP_TV: Check = app_flow!("app flow(tv)", "tv_flow");
-macro_rules! player_checks {
-    ($name:expr, $frames:expr, $flow:expr) => {
-        Check {
-            name: $name,
-            args: &[
-                "test",
-                "-q",
-                "-p",
-                "swiftly-desktop",
-                "--test",
-                "player_frames",
-                "--test",
-                "player_flow",
-                "--",
-                $frames,
-                $flow,
-            ],
-        }
-    };
-}
-const PLAYER_TOUCH: Check = player_checks!(
+const TITLE_TOUCH: Check = desktop!("detail+series goldens(touch)", "detail_frames::touch_phone");
+const TITLE_DESKTOP: Check = desktop!("detail+series goldens(desktop)", "detail_frames::desktop");
+const TITLE_TV: Check = desktop!("detail+series goldens(tv)", "detail_frames::tv");
+const APP_TOUCH: Check = desktop!("app flow(touch)", "app_flow::touch_flow");
+const APP_DESKTOP: Check = desktop!("app flow(desktop)", "app_flow::desktop_flow");
+const APP_TV: Check = desktop!("app flow(tv)", "app_flow::tv_flow");
+const PLAYER_TOUCH: Check = desktop!(
     "player goldens+gestures(touch)",
-    "touch_phone",
-    "touch_player_flow"
+    "player_frames::touch_phone",
+    "player_flow::touch_player_flow",
 );
-const PLAYER_DESKTOP: Check = player_checks!(
+const PLAYER_DESKTOP: Check = desktop!(
     "player goldens+keys(desktop)",
-    "desktop",
-    "desktop_player_flow"
+    "player_frames::desktop",
+    "player_frames::desktop_keys",
+    "player_frames::desktop_escape_order_and_volume_keys",
+    "player_flow::desktop_player_flow",
 );
-const PLAYER_TV: Check = player_checks!("player goldens+focus(tv)", "tv", "tv_player_flow");
+const PLAYER_TV: Check = desktop!(
+    "player goldens+focus(tv)",
+    "player_frames::tv",
+    "player_frames::tv_focus_plan_and_remote_rules",
+    "player_flow::tv_player_flow",
+);
 
 /// A target and what runs for it.
 struct Target {
@@ -337,10 +270,46 @@ fn cargo(root: &Path, args: &[&str]) -> Result<Output, String> {
         .map_err(|e| format!("cargo: {e}"))
 }
 
+/// cargo is content when a filter matches nothing, so a renamed or moved test left its check green without running. A check with
+/// full names (`--exact`) needs every one of them, one with module filters a test in every test binary it starts.
+fn enough_ran(args: &[&str], stdout: &str) -> Result<(), String> {
+    if args.first() != Some(&"test") {
+        return Ok(());
+    }
+    let passed: Vec<usize> = stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("test result: ok. "))
+        .filter_map(|l| l.split_whitespace().next()?.parse().ok())
+        .collect();
+    let total: usize = passed.iter().sum();
+    let named = args
+        .iter()
+        .position(|a| *a == "--exact")
+        .map(|i| args.len() - i - 1);
+    let enough = match named {
+        Some(n) => total == n,
+        None if args.contains(&"--") => !passed.is_empty() && passed.iter().all(|n| *n > 0),
+        None => total > 0,
+    };
+    if enough {
+        Ok(())
+    } else {
+        Err(format!(
+            "the tests it names did not all run (passed per test binary: {passed:?}, named: {named:?}): {}",
+            args.join(" ")
+        ))
+    }
+}
+
 fn run_check(root: &Path, check: &Check) -> Outcome {
     eprintln!("xtask: {} ...", check.name);
     match cargo(root, check.args) {
-        Ok(o) if o.status.success() => Outcome::Ok,
+        Ok(o) if o.status.success() => {
+            match enough_ran(check.args, &String::from_utf8_lossy(&o.stdout)) {
+                Ok(()) => Outcome::Ok,
+                Err(e) => Outcome::Failed(e),
+            }
+        }
         Ok(o) => {
             let text = format!(
                 "{}{}",
@@ -429,6 +398,7 @@ pub fn check_all(root: &Path, args: &[String]) -> Result<(), String> {
             titles,
             app,
             &GESTURES,
+            &DESKTOP_UNITS,
             player,
             &TEXT_INPUT,
         ] {
@@ -532,5 +502,24 @@ pub fn check_all(root: &Path, args: &[String]) -> Result<(), String> {
         Err("at least one check failed".to_owned())
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// cargo exits with success when a name matches no test: the check must not.
+    #[test]
+    fn a_check_whose_tests_did_not_run_fails() {
+        let none = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 545 filtered out\n";
+        let two = "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 543 filtered out\n";
+        assert!(enough_ran(APP_TV.args, none).is_err());
+        assert!(enough_ran(BROWSE_TOUCH.args, two).is_ok());
+        assert!(enough_ran(BROWSE_TV.args, two).is_err(), "two of five");
+        assert!(enough_ran(FOCUS_PLAN.args, &format!("{two}{none}")).is_err());
+        assert!(enough_ran(FOCUS_PLAN.args, &format!("{two}{two}")).is_ok());
+        assert!(enough_ran(MODEL_VM.args, &format!("{two}{none}")).is_ok());
+        assert!(enough_ran(APPLE_CORE.args, "").is_ok());
     }
 }

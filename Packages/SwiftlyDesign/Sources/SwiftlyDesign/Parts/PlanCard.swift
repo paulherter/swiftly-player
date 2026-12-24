@@ -93,7 +93,7 @@ public enum SwiftlyPlanMetric {
     public static let thanksNoteTop: CGFloat = 18
     public static let thanksNoteSide = SwiftlyTokens.Spacing.xs
     public static let thanksButtonsGap = SwiftlyTokens.Spacing.sm
-    public static let thanksHugDuration: Double = 1.7
+    public static let thanksHugDuration: Double = SwiftlyLook.Motion.thanksHug.duration
     // Intro sheet layout.
     public static let introGap: CGFloat = 14
     public static let introHeart: CGFloat = 28
@@ -115,7 +115,7 @@ public enum SwiftlyPlanMetric {
 
     /// The loops of the thank-you page stand still when motion is reduced or a gate run compares two still frames.
     public static func hugAnimation() -> Animation {
-        .easeInOut(duration: thanksHugDuration).repeatForever(autoreverses: true)
+        SwiftlyMotion.loop(SwiftlyLook.Motion.thanksHug)
     }
 
     /// Whether a choice may be made: prices are shown and no purchase is running.
@@ -265,7 +265,7 @@ public struct SwiftlyPlanCard: View {
     private var indicator: some View {
         ZStack {
             Circle()
-                .strokeBorder(colors.text.opacity(0.25), lineWidth: SwiftlyPlanMetric.indicatorLine)
+                .strokeBorder(colors.text.opacity(SwiftlyTokens.State.planIndicatorEdge), lineWidth: SwiftlyPlanMetric.indicatorLine)
                 .opacity(chosen ? 0 : 1)
             if chosen {
                 check
@@ -290,7 +290,7 @@ public struct SwiftlyPlanCard: View {
                     Text(verbatim: price)
                         .partText(SwiftlyLookType.labelStrong)
                         .monospacedDigit()
-                        .foregroundStyle(chosen ? colors.text : colors.text.opacity(0.88))
+                        .foregroundStyle(chosen ? colors.text : colors.text.opacity(SwiftlyTokens.State.planLabelDim))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 } else {
@@ -364,7 +364,7 @@ public struct SwiftlyPlanCard: View {
         .background {
             shape.fill(colors.surface)
                 .overlay {
-                    shape.fill(RadialGradient(colors: [colors.accent.opacity(0.16), colors.accent.opacity(0)],
+                    shape.fill(RadialGradient(colors: [colors.accent.opacity(SwiftlyTokens.State.planGlow), colors.accent.opacity(0)],
                                               center: .topLeading, startRadius: 0, endRadius: 220))
                 }
         }

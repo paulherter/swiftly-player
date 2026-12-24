@@ -4,6 +4,14 @@ import SwiftlyDesign
 import SwiftUI
 import SwiftlyDesign
 
+/// Back on the search page: the app's root handler (`MainView.backStart`) asks this at the moment of the press, because it
+/// catches Back before the page does (as `LiveBack`).
+@MainActor
+enum SearchBack {
+    /// Leads from the hits to the keyboard; `false` when the focus was not in the hits.
+    static var press: (() -> Bool)?
+}
+
 /// **Search: the keyboard on the left, the hits next to it, live.**
 ///
 /// Whoever types a word sees the hits after every letter and confirms nothing. The remote jumps from
@@ -14,7 +22,6 @@ import SwiftlyDesign
 /// keyboard is `TVSearchKeyboard`, the same grid on both TVs. The system keyboard only opens for the
 /// mic key, because the remote's microphone belongs to it.
 ///
-/// The full reasoning, the focus map and the states are in `Notizen/Mehrserver/TV-SUCHE-ENTWURF.md`.
 struct SearchView: View {
     let model: AppModel
     /// Whether the section is currently open. When it turns true, focus goes to the keyboard.
@@ -59,6 +66,12 @@ struct SearchView: View {
     /// lands here and not on whatever key happens to lie beside the tile.
     @State private var lastKey = SearchView.startKey
     @State private var lastHit: String?
+    /// Where the focus stood last, and where it stood when a page opened over this one: Menu leads back there (F-387). It holds
+    /// until the focus is back, because the closing page lets no assignment through and `tvFocusGuard` then asks `defaultFocus`.
+    @State private var lastPlace: SearchTarget?
+    @State private var opened: SearchTarget?
+    /// Counts Menu presses in the hits: the column goes back to its top.
+    @State private var backs = 0
 
     private let top = "top"
 
@@ -95,7 +108,7 @@ struct SearchView: View {
         .padding(.leading, Theme.edgePage)
         .frame(maxWidth: .infinity, alignment: .leading)
         .focusSection()
-        .defaultFocus($focused, .key(lastKey), priority: .userInitiated)
+        .defaultFocus($focused, opened ?? .key(lastKey), priority: .userInitiated)
         // Whoever goes to "Search" wants to type, not first navigate to a key. So focus goes to the
         // last key at once.
         //
@@ -104,15 +117,18 @@ struct SearchView: View {
         // on appearing, so it no longer works. And a bare assignment fizzles while focus is still in
         // the bar and tvOS has just set it there.
         .task(id: active) {
-            guard active else { return }
+            guard active else { opened = nil; return }
             historyLoad()
-            focused = .key(lastKey)
+            // This runs again when a page that was opened from here closes: then back to the tile it was opened from.
+            let back = opened
+            focused = back ?? .key(lastKey)
             // Once more, after tvOS has made its own move.
             try? await Task.sleep(for: .milliseconds(120))
-            guard active, !isKey(focused) else { return }
-            focused = .key(lastKey)
+            guard active else { return }
+            if back == nil ? !isKey(focused) : focused != back { focused = back ?? .key(lastKey) }
         }
         .onChange(of: focused) { old, new in
+            if let new { lastPlace = new; opened = nil }
             switch new {
             case .key(let id): lastKey = id
             case .hit(let id): lastHit = id
@@ -151,9 +167,8 @@ struct SearchView: View {
                 await searching()
             }
         }
-        .onDisappear { searchRun?.cancel(); waitRun?.cancel() }
-        // Another section: its own page decides the shade (it is shared, `LibraryScroll`).
-        .onChange(of: active) { _, now in if !now { LibraryScroll.shared.scrolled = false } }
+        .onAppear { SearchBack.press = backToKeys }
+        .onDisappear { searchRun?.cancel(); waitRun?.cancel(); opened = lastPlace }
         // Hits and term belong to the previous account.
         .onChange(of: model.accountSwitch) { _, _ in
             searchRun?.cancel()
@@ -165,6 +180,8 @@ struct SearchView: View {
             disrupted = false
             waited = false
             lastHit = nil
+            lastPlace = nil
+            opened = nil
             historyLoad()
         }
         // Watched/watchlist state changed elsewhere: the tile shouldn't show the old state. Hits stay until new ones arrive.
@@ -186,7 +203,8 @@ struct SearchView: View {
         // **The page arrives as one.** The keyboard stood at once and the history faded in after its load, so the
         // field came first and the rest a moment later. Now the whole page waits for its first
         // content (at most a quarter second) and fades in together.
-        .opacity(arrived ? 1 : 0)
+        // The keyboard is glass, on the page's plain ground.
+        .swiftlyFadeAsOne(arrived ? 1 : 0)
         .task(id: active) {
             guard active else { arrived = false; return }
             for _ in 0..<5 where screen == .blank { try? await Task.sleep(for: .milliseconds(50)) }
@@ -204,12 +222,20 @@ struct SearchView: View {
 
     // MARK: Results
 
+    /// Menu in the hits goes back to the keyboard, not to "Start": every letter has cost work with the remote, and a Menu press
+    /// must not throw them away. In the keyboard itself and in the tab bar the rule of all areas holds (`backStart` in `MainView`).
+    private func backToKeys() -> Bool {
+        guard focused != nil, !isKey(focused) else { return false }
+        focused = .key(lastKey)
+        backs += 1
+        return true
+    }
+
     /// The right column. It scrolls on its own and ends at the lower edge of the bar.
     private var results: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Color.clear.frame(height: 0).id(top)
                     content
                 }
                 .frame(width: SearchLayout.resultsWidth, alignment: .leading)
@@ -217,16 +243,17 @@ struct SearchView: View {
                 .padding(.top, -(topReserve - (Theme.contentTop - Theme.edgeTop)))
                 .padding(.bottom, Theme.edgeTop)
                 .animation(Theme.reveal, value: screen)
+                // Outside the paddings: scrolled to it, the column rests where it rested before. On the content itself it
+                // stopped 14 lower, counted as scrolled, and the tabs' shade came over a page at rest (F-267).
+                .id(top)
             }
             .frame(width: SearchLayout.resultsWidth)
             .scrollIndicators(.hidden)
             .scrollClipDisabled()
-            // The soft shade under the tabs, the one Filme and Serien have (`MainView`, `LibraryScroll`): it
+            // The soft shade under the tabs, the one Filme and Serien have (`MainView`, `shadesTabs`): it
             // shows once the hits have moved under the bar. The scroll area starts below the bar, so the inset
             // counts: at rest the offset is minus the top inset.
-            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 4 } action: { _, now in
-                if active { LibraryScroll.shared.scrolled = now }
-            }
+            .shadesTabs(.search, from: 4)
             // How far the hits have scrolled: the page's glow (drawn behind the whole page, below) goes up with them.
             .onScrollGeometryChange(for: CGFloat.self) { min(max($0.contentOffset.y + $0.contentInsets.top, 0), 300).rounded() } action: { _, new in
                 if new != glowScrolled { glowScrolled = new }
@@ -242,13 +269,10 @@ struct SearchView: View {
             .safeAreaInset(edge: .top) {
                 Color.clear.frame(height: topReserve)
             }
+            .withoutSystemTopEdge()
+            .mask { underBar }
             .focusSection()
-            // Menu in the hits goes back to the keyboard, not to "Start": every letter has cost work
-            // with the remote, and a Menu press must not throw them away. In the keyboard itself the
-            // rule of all areas holds (`backStart` in `MainView`), because this handler only runs
-            // while focus stands in this column.
-            .onExitCommand {
-                focused = .key(lastKey)
+            .onChange(of: backs) { _, _ in
                 withAnimation(Motion.change) { proxy.scrollTo(top, anchor: .top) }
             }
             // A new list while typing starts at the top. Standing in the hits it stays where the
@@ -258,6 +282,19 @@ struct SearchView: View {
                 withAnimation(Motion.change) { proxy.scrollTo(top, anchor: .top) }
             }
         }
+    }
+
+    /// Hits scrolled up end at the bar: with the clip off, a tile's "wartet" stood under the profile picture. They fade
+    /// out in the strip below the bar (`fadesUnderHeader` for a list that runs under its header). Sides and bottom stay
+    /// open for the focused tile. The strip is short: a block title rests right below the bar.
+    private var underBar: some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: Theme.barBottom - Theme.edgeTop)
+            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: SwiftlyTokens.Spacing.md)
+            Rectangle().fill(.black)
+        }
+        .padding(.horizontal, -Theme.edgePage)
+        .padding(.bottom, -Theme.edgePage)
     }
 
     /// Block title (46) and its distance to the tiles (36).
@@ -321,7 +358,7 @@ struct SearchView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(width: SearchLayout.resultsWidth)
                 .padding(.top, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.md)
-                .transition(.opacity)
+                .transition(.swiftlyFadeAsOne)
         }
     }
 
@@ -350,7 +387,7 @@ struct SearchView: View {
         // The tile focus lands on when coming from the keyboard: the last one, if the list still has it,
         // else the first of the first block.
         let ids = hit.map { "\($0.id)" }
-        let landing = lastHit.flatMap { ids.contains($0) ? $0 : nil } ?? ids.first
+        let landing = lastHit.flatMap { hitIds.contains($0) ? $0 : nil } ?? ids.first
         return VStack(alignment: .leading, spacing: Theme.railsSpacing) {
             block("Serien", split.series)
             block("Filme", split.films)
@@ -383,7 +420,7 @@ struct SearchView: View {
                         NavigationLink(value: item) {
                             SwiftlyTile(image: model.portraitURL(item),
                                          title: item.name,
-                                         subline: item.hitInfo,
+                                         subline: item.posterHitInfo,
                                          progress: item.userData?
                                              .playedPercentage.map { $0 / 100 },
                                          mark: DisplayRules.tileMark(
@@ -435,7 +472,9 @@ struct SearchView: View {
                         // The surface may not clip: the focused tile grows beyond its layout size.
                         ScrollView(.horizontal) {
                             LazyHStack(alignment: .top, spacing: Theme.tileSpacing) {
-                                ForEach(rail.tiles) { card in railTile(card) }
+                                ForEach(rail.tiles) { card in
+                                    railTile(card).focused($focused, equals: .rail("\(rail.id)", card.id))
+                                }
                             }
                         }
                         .padding(.vertical, Theme.railsPadding)
@@ -453,7 +492,7 @@ struct SearchView: View {
     private func railTile(_ card: SeerrCard) -> some View {
         if case .title(let item)? = seerr.own[card.id] {
             NavigationLink(value: item) {
-                SwiftlyTile(image: model.portraitURL(item), title: item.name, subline: item.hitInfo,
+                SwiftlyTile(image: model.portraitURL(item), title: item.name, subline: item.posterHitInfo,
                             progress: item.userData?.playedPercentage.map { $0 / 100 },
                             mark: DisplayRules.tileMark(art: item.type, seasons: item.childCount,
                                                         watched: item.userData?.played,
@@ -551,8 +590,7 @@ struct SearchView: View {
 
     // MARK: Searching
 
-    // A hit's subline comes from `Item.hitInfo` in the package, the same rule as on
-    // iPhone, iPad, Mac and Android ("Movie · 2008", with season count for series).
+    // A hit's subline comes from `Item.posterHitInfo` in the package ("Movie · 2008"): what fits under one TV poster.
 
     private func searching() async {
         let word = term.trimmingCharacters(in: .whitespaces)
@@ -589,5 +627,14 @@ struct SearchView: View {
             answered = true
             waited = false
         }
+    }
+}
+
+private extension View {
+    /// tvOS 26 lays its own shade over the top inset of a list that can scroll. This list is only a column: the shade began
+    /// at the column's left edge and cut the page's glow off in a hard vertical line before "Serien". The shade under the
+    /// tabs is ours (`shadesTabs`).
+    @ViewBuilder func withoutSystemTopEdge() -> some View {
+        if #available(tvOS 26.0, *) { scrollEdgeEffectHidden(true, for: .top) } else { self }
     }
 }

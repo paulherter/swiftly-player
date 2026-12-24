@@ -58,4 +58,19 @@ struct UnauthorizedTests {
         _ = try? await c.userViews()
         #expect(told.count == 2)
     }
+
+    /// The Swiftly Engine answers 403 to everything outside a child's hours. The app asks this at every start and deletes
+    /// the account when the answer is `false`.
+    @Test("Ein 403 lässt die Anmeldung stehen, danach geht es ohne neue Anmeldung weiter; ein 401 beendet sie")
+    func hoursOverKeepsTheSession() async throws {
+        let c = await client()
+        Refuse.status = 403
+        #expect(await c.sessionAppliesStill())
+        #expect(await c.currentSession()?.accessToken == "tok")
+        Refuse.status = 200
+        #expect(await c.sessionAppliesStill())
+        #expect(await c.currentSession()?.accessToken == "tok")
+        Refuse.status = 401
+        #expect(await c.sessionAppliesStill() == false)
+    }
 }

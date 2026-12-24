@@ -101,6 +101,8 @@ class SearchState {
         get() = seerrInfo?.groups?.firstOrNull { it.kind == SearchGroupKind.COLLECTIONS }?.title
     /** The empty page's rails (trending, popular, upcoming). */
     var discover by mutableStateOf<SeerrDiscoverRails?>(null)
+    /** The library's own tile of a rail's title on the TV, by its card. Kept with the rails: a page that comes back draws the same tile at once, and the focus on it stays. */
+    internal val railOwn = androidx.compose.runtime.mutableStateMapOf<String, GridTile>()
     var hunts by mutableStateOf(false)
     /**
      * **The server did not answer.** The error was swallowed and the empty result list then said
@@ -108,6 +110,8 @@ class SearchState {
      * the `Leerzustand` with the server formula for this.
      */
     var disrupted by mutableStateOf(false)
+    /** Why, in the core's word ([failureWord]): the error page names it. */
+    var cause by mutableStateOf<String?>(null)
     /** In search state; goes back only with the cross next to the field, not with the keyboard. */
     var searchMode by mutableStateOf(false)
     /** A second tap on the tab opens the keyboard (`tabStillTimes`). */
@@ -121,7 +125,7 @@ class SearchState {
     fun forget() {
         term = ""; hit = emptyList(); seerrInfo = null; ownCollections = emptyList(); ownPeople = emptyList()
         hunts = false; disrupted = false; searchMode = false; searched = ""
-        lastHit = null
+        lastHit = null; railOwn.clear()
     }
 
     companion object {
@@ -157,7 +161,7 @@ class SearchState {
                 // **Seerr is a bonus:** if it fails, the own results stay; before, a Seerr error threw them
                 // away too and showed the whole failure state.
                 seerrInfo = if (!app.seerrConnected.value) null else try {
-                    withContext(Dispatchers.IO) { app.seerr.lists().search(clean) }
+                    withContext(Dispatchers.IO) { app.seerr.ready().lists().search(clean) }
                 } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
                 // Collections open the library's own page; without one they have nowhere to go (iOS `SeerrBridge.search` → `resolve`).
                 val library = AndroidSeerrLibrary(app)
@@ -166,7 +170,8 @@ class SearchState {
                 ownPeople = seerrInfo?.groups?.filter { it.kind == SearchGroupKind.PEOPLE }?.flatMap { it.tiles }?.take(24)
                     ?.mapNotNull { card -> library.ownPerson(card.tmdb, card.title)?.let { t -> t.copy(poster = tmdbImage(card.poster, 185) ?: t.poster) } }
                     ?.distinctBy { it.id }.orEmpty()
-            } catch (e: CancellationException) { throw e } catch (_: Exception) {
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                cause = failureWord(e)
                 disrupted = true
                 hit = emptyList()
                 seerrInfo = null
@@ -175,6 +180,13 @@ class SearchState {
             }
             hunts = false
     }
+}
+
+/** Stands [by] higher and takes that much less room: over the gap the row above has left under itself. */
+private fun Modifier.tuckedUp(by: androidx.compose.ui.unit.Dp): Modifier = layout { m, c ->
+    val placed = m.measure(c)
+    val cut = by.roundToPx()
+    layout(placed.width, (placed.height - cut).coerceAtLeast(0)) { placed.place(0, -cut) }
 }
 
 /** The Seerr rails of the empty Search page and of the Requests area: the last visit's at once, then the live read; [again] re-reads. */
@@ -188,7 +200,7 @@ fun SeerrDiscoverLoad(app: SwiftlyApplication, st: SearchState, again: Int) {
                         catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             if (stale != null && st.discover == null) st.discover = stale
         }
-        val live = if (!seerrOn) null else try { withContext(Dispatchers.IO) { app.seerr.lists().loadDiscover() } }
+        val live = if (!seerrOn) null else try { withContext(Dispatchers.IO) { app.seerr.ready().lists().loadDiscover() } }
                    catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         // A failed live read keeps the stored rails on screen (as on Apple); without Seerr nothing is drawn.
         if (live != null || !seerrOn) st.discover = live
@@ -238,13 +250,16 @@ fun SuchPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
     }
 
     val grid = rememberLazyGridState()
+    ToTopEffect(grid)
     val density = androidx.compose.ui.platform.LocalDensity.current
     // The scroll distance the header fades with (the frame's `offset`).
     val offset by remember {
         derivedStateOf { if (grid.firstVisibleItemIndex > 0) 100f else grid.firstVisibleItemScrollOffset / density.density }
     }
     // The field's focus is the page's (`inField` on iOS): the field reports it, the page sets it (second tap, scrolling, a history word).
-    var inField by remember { mutableStateOf(false) }
+    // Wide: a term carried over from another page's top row goes on being typed here, so the field has the focus from the first frame.
+    val carriesOn = LocalWide.current && st.term.isNotEmpty()
+    var inField by remember { mutableStateOf(carriesOn) }
     LaunchedEffect(inField) { if (inField) st.searchMode = true }
     // Scrolling closes the keyboard, the counterpart to tapping empty space on iOS.
     LaunchedEffect(grid) { snapshotFlow { grid.isScrollInProgress }.collect { if (it) inField = false } }
@@ -261,6 +276,7 @@ fun SuchPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
         val context = androidx.compose.ui.platform.LocalContext.current
         var liveStore by remember { mutableStateOf<LiveStore?>(null) }
         LaunchedEffect(app.accountId()) { liveStore = withContext(Dispatchers.Default) { LiveStore.shared(app) }?.also { it.startObserving(); it.openChannels() } }
+        ChannelListInSight(liveStore, "search")
         LaunchedEffect(st.term, liveStore) { liveStore?.search(st.term.trim().takeIf { KernRules.searchTermFits(it) }.orEmpty()) }
         androidx.compose.runtime.DisposableEffect(liveStore) { onDispose { liveStore?.search("") } }
         val liveTune: (String) -> Unit = { id -> liveStore?.select(id); openPlayerInLiveMode(context) }
@@ -279,9 +295,10 @@ fun SuchPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
             // One grid on every width (iOS `SearchView`): the column count comes from the width and the columns stretch, so a heading row spans the grid.
             val rowWide = Modifier
             // Scroll clearance under the content: bar, gap, field, gap, so the last row is never behind the capsule
-            // (iOS `floatingClearance`; `LocalTabRoom` is the bar's strip, the navigation inset and 12).
-            val clearance = LocalTabRoom.current - 12.dp + SwiftlyTokens.Size.searchField.dp + (2 * SwiftlyTokens.Spacing.floatGap).dp
-            LazyVerticalGrid(androidx.compose.foundation.lazy.grid.GridCells.Fixed(count), state = grid,
+            // nor in the bar's veil
+            // (iOS `floatingClearance`; `LocalBarRoom` is the bar's strip, the navigation inset and 12).
+            val clearance = maxOf(LocalBarRoom.current - 12.dp + SwiftlyTokens.Size.searchField.dp + (2 * SwiftlyTokens.Spacing.floatGap).dp, LocalTabRoom.current)
+            LazyVerticalGrid(androidx.compose.foundation.lazy.grid.GridCells.Fixed(count), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling(), state = grid,
                 contentPadding = PaddingValues(start = margin, end = margin, top = headerDp, bottom = if (wide) LocalTabRoom.current else clearance),
                 horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing),
                 modifier = Modifier.fillMaxSize().areaContent().pointerInput(Unit) {
@@ -289,19 +306,23 @@ fun SuchPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                     // already away and Back finds the field unfocused. Initial pass: the tile still gets the tap.
                     awaitEachGesture { awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial); inField = false }
                 }) {
-                // Live TV: channels and what airs now that match ("Läuft im Live TV"), above the library's results.
-                val liveNow = liveStore
-                if (clean.isNotEmpty() && liveNow != null && liveNow.tabs.contains(de.paulherter.swiftly.rustcore.AppTab.LIVE_TV)) liveSearchBlock(liveNow, liveTune)
+                // Live TV: channels and what airs now that match, under the library's results (iOS `SearchView.channels`).
+                val liveNow = liveStore?.takeIf { KernRules.searchTermFits(clean) && it.tabs.contains(de.paulherter.swiftly.rustcore.AppTab.LIVE_TV) }
+                val liveShows = liveNow != null && (liveNow.searchRows.isNotEmpty() || liveNow.hits.airing.isNotEmpty())
                 when {
                     // iOS `SearchView`: connected to Seerr (and it answers) the page is its rails only, never "Zuletzt gesucht" and no hint beside
                     // them; the hint stands only while the rails are not there yet or Seerr has none. Without Seerr: the hint, or the history.
-                    clean.isEmpty() -> {
+                    // Below two letters nothing is asked, so nothing can be missing: the page stays what it was (F-407).
+                    !KernRules.searchTermFits(clean) -> {
                         val discover = st.discover
                         val seerrReachable = seerrOn && discover?.load != ListLoad.OFFLINE && discover?.load != ListLoad.FAILED
                         if (seerrReachable) {
                             if (discover?.load == ListLoad.CONTENT) // The grid already pads by the margin and the rails pad again: they run to the edge as on iOS.
                             whole("entdecken") { Box(Modifier.bleed(margin)) { SeerrDiscoverBlock(app, discover, open) } }
                             else if (discover != null && discover.load != ListLoad.LOADING && discover.load != ListLoad.IDLE) whole("hinweis") { EmptyHint() }
+                            else whole("laedt") {
+                                Box(Modifier.fillMaxWidth().padding(top = 96.dp), contentAlignment = Alignment.Center) { de.paulherter.swiftly.design.parts.SwiftlySpinner() }
+                            }
                         } else if (history.isEmpty()) {
                             whole("hinweis") { EmptyHint() }
                         } else {
@@ -315,20 +336,21 @@ fun SuchPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                         }
                     }
                     // **No ring:** if results are already there, they stay until new ones arrive.
-                    st.hunts && st.hit.isEmpty() && st.seerr.isEmpty() -> {
+                    // The same while the channels still load: they are not "Nichts gefunden" yet.
+                    (st.hunts || (liveNow?.hits?.waiting == true && !st.disrupted)) && st.hit.isEmpty() && st.seerr.isEmpty() && !liveShows -> {
                         whole("abstand") { Spacer(Modifier.height(12.dp)) }
                         items(count * 2, key = { "platzhalter$it" }) { Box(Modifier.padding(bottom = Theme.gridRow)) { TilePlaceholder() } }
                     }
                     // **Failed is not empty.** Before, a network error also showed "No results for …", a
                     // statement about the catalog nobody had checked.
-                    st.disrupted && st.hit.isEmpty() && st.seerr.isEmpty() && !AccountSwitchTransition.waits -> whole("gestoert") {
+                    st.disrupted && st.hit.isEmpty() && st.seerr.isEmpty() && !liveShows && !AccountSwitchTransition.waits -> whole("gestoert") {
                         // The full server formula, as on every other page; 24 above.
                         Box(Modifier.fillMaxWidth().padding(top = 24.dp).height(360.dp)) {
-                            PageDisruption(app, retry = { redo++ })
+                            PageDisruption(app, st.cause, retry = { redo++ })
                         }
                     }
                     // Both empty, not only the library: an empty state, history below.
-                    st.hit.isEmpty() && st.ownPeople.isEmpty() && st.ownCollections.isEmpty() && st.seerr.isEmpty() && !(liveStore?.hits?.let { it.channels.isNotEmpty() || it.airing.isNotEmpty() } ?: false) -> {
+                    st.hit.isEmpty() && st.ownPeople.isEmpty() && st.ownCollections.isEmpty() && st.seerr.isEmpty() && !liveShows -> {
                         whole("keine") {
                             Box(Modifier.fillMaxWidth().padding(top = 24.dp).height(300.dp)) {
                                 // iOS `SwiftlyStatusPage(title: "Nichts gefunden", text: seerr.nothingLine, quiet: "Suche leeren")`.
@@ -372,7 +394,7 @@ fun SuchPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                             // Every result leads to its page; nothing plays directly from search.
                             items(group, key = { it.rowKey }) { k ->
                                 // 20 as in Library, Watchlist and Genre; narrow search was the only one at 16.
-                                GridTileView(k.copy(subline = groupedHit(k)), Modifier.padding(bottom = Theme.gridRow)) { open(Destination(k.id, k.title, k.type)) }
+                                GridTileView(k.copy(subline = groupedHit(k)), Modifier.padding(bottom = Theme.gridRow), row = title, searchHit = true) { open(Destination(k.id, k.title, k.type)) }
                             }
                         }
                     }
@@ -384,7 +406,7 @@ fun SuchPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                         }
                         whole("personen") {
                             @OptIn(ExperimentalLayoutApi::class)
-                            FlowRow(Modifier.fillMaxWidth().padding(bottom = SwiftlyTokens.Spacing.railTitle.dp),
+                            FlowRow(Modifier.fillMaxWidth().padding(bottom = Theme.gridRow),
                                 horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.rowPadV.dp),
                                 verticalArrangement = Arrangement.spacedBy(Theme.gridRow)) {
                                 st.ownPeople.forEach { k ->
@@ -399,18 +421,24 @@ fun SuchPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                             Text(st.collectionsTitle ?: translated("Sammlungen"), style = Theme.listTitle.copy(fontSize = Theme.rowTitleSize),
                                  color = Theme.font, modifier = Modifier.padding(top = if (st.hit.isEmpty()) Theme.cardGap - 10.dp else 0.dp, bottom = 12.dp))
                         }
-                        items(st.ownCollections, key = { "sammlung-" + it.id }) { k ->
-                            GridTileView(k, Modifier.padding(bottom = Theme.gridRow)) { open(Destination(k.id, k.title, k.type)) }
+                        val collections = st.ownCollections
+                        val keys = uniqueRowKeys(collections.map { "sammlung-" + it.id })
+                        items(collections.size, key = { keys[it] }) { n ->
+                            val k = collections[n]
+                            GridTileView(k, Modifier.padding(bottom = Theme.gridRow), row = "collections", searchHit = true) { open(Destination(k.id, k.title, k.type)) }
                         }
                     }
+                    if (liveShows && liveNow != null) liveSearchBlock(liveNow, liveTune)
+                    // The grid above ends 10 under its last tiles for a new block (iOS `railTitle`), not a whole row gap: 34 to the heading.
+                    val tucked = if (own.isNotEmpty() && !liveShows) Modifier.tuckedUp(Theme.gridRow - SwiftlyTokens.Spacing.railTitle.dp) else Modifier
                     if (st.seerr.isNotEmpty()) {
-                        whole("block-seerr") { BlockTitle(st.seerrInfo?.blockTitle ?: translated("Noch nicht auf deinem Server"), st.seerr.size, rowWide.padding(top = 8.dp)) }
-                        items(st.seerr, key = { "seerr-" + it.key }) { t ->
-                            SeerrCardTile(t, Modifier.padding(bottom = Theme.gridRow)) { run.launch { openSeerrCard(app, t, open) } }
+                        whole("block-seerr") { BlockTitle(st.seerrInfo?.blockTitle ?: translated("Noch nicht auf deinem Server"), st.seerr.size, tucked.padding(top = 8.dp)) }
+                        items(st.seerr.eachOnce(), key = { "seerr-" + it.key }) { t ->
+                            SeerrCardTile(t, Modifier.padding(bottom = Theme.gridRow), zoomRow = "seerr") { run.launch { openSeerrCard(app, t, open) } }
                         }
                     } else if (st.seerrInfo?.load == ListLoad.OFFLINE) {
                         whole("block-seerr-aus") {
-                            Column(Modifier.padding(top = 8.dp)) { BlockTitle(translated("Noch nicht auf deinem Server"), 0, rowWide); SeerrOfflineBox { st.searched = ""; redo++ } }
+                            Column(tucked.padding(top = 8.dp)) { BlockTitle(translated("Noch nicht auf deinem Server"), 0, rowWide); SeerrOfflineBox { st.searched = ""; redo++ } }
                         }
                     }
                     }
@@ -447,10 +475,10 @@ private fun LazyGridScope.whole(key: String, content: @Composable () -> Unit) =
 
 @Composable
 private fun EmptyHint() {
-    Column(Modifier.fillMaxWidth().padding(top = 70.dp), horizontalAlignment = Alignment.CenterHorizontally,
-           verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = (SwiftlyTokens.Spacing.xl * 3).dp), horizontalAlignment = Alignment.CenterHorizontally,
+           verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
         Symbol(Glyph.Magnifier, 44.dp, color = Theme.font)
-        Text(translated("Filme, Serien und Folgen durchsuchen"), style = Theme.body, color = Theme.fontQuiet)
+        Text(translated("Filme, Serien und Folgen durchsuchen"), style = Theme.body.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center), color = Theme.fontQuiet)
     }
 }
 
@@ -458,14 +486,15 @@ private fun EmptyHint() {
 @Composable
 private fun History(words: List<String>, erase: () -> Unit, select: (String) -> Unit) {
     Column {
-        Row(Modifier.fillMaxWidth().padding(top = 18.dp), verticalAlignment = Alignment.Bottom) {
-            // Heading: 20 semibold in normal case, `schriftLeise`. A search heading has no other role
-            // than a settings heading.
+        // The word keeps its size, its touch area is 44 (iOS `RecentSearchesHeader`).
+        Row(Modifier.fillMaxWidth().padding(top = SwiftlyTokens.Spacing.recentSearchesTop.dp).heightIn(min = SwiftlyTokens.Size.controlHeight.dp)) {
+            // Heading: 20 semibold in normal case. A search heading has no other role than a settings heading.
             Text(translated("Zuletzt gesucht"),
-                 style = Theme.section,
-                 color = Theme.font, modifier = Modifier.weight(1f))
-            Text(translated("Löschen"), style = Theme.tile, color = Theme.fontVeryQuiet,
-                 modifier = Modifier.tapOn(erase))
+                 style = Theme.rail,
+                 color = Theme.font, modifier = Modifier.weight(1f).alignByBaseline())
+            Box(Modifier.alignByBaseline().tapOn(erase).heightIn(min = SwiftlyTokens.Size.controlHeight.dp), contentAlignment = Alignment.Center) {
+                Text(translated("Löschen"), style = Theme.tile, color = Theme.fontVeryQuiet)
+            }
         }
         words.forEachIndexed { i, word ->
             if (i > 0) Box(Modifier.padding(start = 34.dp).fillMaxWidth().height(1.dp).background(Theme.line))

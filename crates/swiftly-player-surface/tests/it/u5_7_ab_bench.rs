@@ -174,7 +174,9 @@ fn play(url: String, subs: Vec<ExternalSubtitle>, id: i32, win: (f64, f64)) -> (
         {
             let (w, h) = (buf.width as usize, buf.height as usize);
             let bright = buf.rgba[(h * 2 / 3) * w * 4..]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|p| p[0] > 150 && p[1] > 150 && p[2] > 150)
                 .count();
             if t > win.0 && t < win.1 {

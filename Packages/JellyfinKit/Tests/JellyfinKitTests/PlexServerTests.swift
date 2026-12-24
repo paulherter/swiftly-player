@@ -294,6 +294,156 @@ struct PlexReconnectTests {
         #expect(client.baseURL.host == "home.test")
         #expect(try await client.chooseBestConnection() == false)
     }
+
+    /// A stored account whose address is http and not on the home network.
+    private func onPublicHTTP(_ host: String) -> Session {
+        let home = plexSession(host: host)
+        return Session(accessToken: home.accessToken, userID: home.userID, userName: home.userName,
+                       serverURL: home.serverURL, kind: .plex,
+                       plex: PlexSessionDetails(machineIdentifier: "MACHINE1", serverName: "Home",
+                                                accountToken: "ACCOUNT", isLocal: false))
+    }
+
+    @Test("Eine gemerkte öffentliche http-Adresse wird vor der ersten Anfrage neu gewählt")
+    func publicHTTPChosenAnew() async throws {
+        let (old, urlSession) = PlexStub.register { _ in (200, PlexFixtures.sections) }
+        let (new, _) = PlexStub.register { _ in (200, PlexFixtures.sections) }
+        let calls = PlexCounter()
+        let target = PlexResolvedRoute(connection: PlexChosenConnection(
+            machineIdentifier: "MACHINE1", uri: URL(string: "https://\(new):32400")!,
+            isLocal: false, isRelay: false), token: "NEWTOKEN")
+        let client = PlexClient(session: onPublicHTTP(old), identity: identity, urlSession: urlSession,
+                                resolver: { _ in
+                                    calls.next()
+                                    try? await Task.sleep(for: .milliseconds(100))
+                                    return target
+                                })
+        // Several at once share the search, a later one does not search again.
+        try await withThrowingTaskGroup(of: Int.self) { group in
+            for _ in 0..<3 { group.addTask { try await client.userViews().count } }
+            for try await count in group { #expect(count == 2) }
+        }
+        _ = try await client.userViews()
+        #expect(client.baseURL.absoluteString == "https://\(new):32400")
+        #expect(PlexStub.requests(old).isEmpty)
+        #expect(calls.count == 1)
+    }
+
+    @Test("Findet sich nichts Besseres, bleibt die gemerkte http-Adresse; gesucht wird einmal")
+    func publicHTTPStays() async throws {
+        let (host, urlSession) = PlexStub.register { _ in (200, PlexFixtures.sections) }
+        let calls = PlexCounter()
+        let client = PlexClient(session: onPublicHTTP(host), identity: identity, urlSession: urlSession,
+                                resolver: { _ in calls.next(); throw PlexError.serverUnreachable })
+        for _ in 0..<2 { #expect(try await client.userViews().count == 2) }
+        #expect(client.baseURL.host == host)
+        #expect(calls.count == 1)
+    }
+
+    /// What holds after the limit: the request fails, nothing went out over http, and a later one waits for the search's end.
+    /// Red: `perl -pi -e 's/try await leavePublicHTTP\(\)/try? await leavePublicHTTP()/' Packages/JellyfinKit/Sources/JellyfinKit/Plex/PlexClient.swift`.
+    @Test("Dauert die Suche zu lange, geht nichts ungesucht über http hinaus", arguments: [true, false])
+    func publicHTTPSlowSearch(found: Bool) async throws {
+        let (old, urlSession) = PlexStub.register { _ in (200, PlexFixtures.sections) }
+        let (new, _) = PlexStub.register { _ in (200, PlexFixtures.sections) }
+        let calls = PlexCounter()
+        let target = PlexResolvedRoute(connection: PlexChosenConnection(
+            machineIdentifier: "MACHINE1", uri: URL(string: "https://\(new):32400")!,
+            isLocal: false, isRelay: false), token: "NEWTOKEN")
+        let client = PlexClient(session: onPublicHTTP(old), identity: identity, urlSession: urlSession,
+                                resolver: { _ in
+                                    calls.next()
+                                    try? await Task.sleep(for: .seconds(2))
+                                    guard found else { throw PlexError.serverUnreachable }
+                                    return target
+                                })
+        await client.setPublicHTTPLimit(.milliseconds(50))
+        await #expect(throws: JellyfinError.network(code: -1001)) { _ = try await client.userViews() }
+        #expect(PlexStub.requests(old).isEmpty)
+        // Now https when there is one, else the stored address as before.
+        #expect(try await client.userViews().count == 2)
+        #expect(PlexStub.requests(old).isEmpty == found)
+        #expect(client.baseURL.host == (found ? new : old))
+        #expect(calls.count == 1)
+    }
+
+    /// A page that is left during the search is no slow search: the next request has the whole limit again.
+    /// Red: `perl -ni -e 'print unless /checkCancellation/' Packages/JellyfinKit/Sources/JellyfinKit/Plex/PlexClient.swift`.
+    @Test("Ein Abbruch während der Suche zählt nicht als zu langsam")
+    func publicHTTPCancelledSearch() async throws {
+        let (old, urlSession) = PlexStub.register { _ in (200, PlexFixtures.sections) }
+        let calls = PlexCounter()
+        let client = PlexClient(session: onPublicHTTP(old), identity: identity, urlSession: urlSession,
+                                resolver: { _ in
+                                    calls.next()
+                                    try? await Task.sleep(for: .seconds(3))
+                                    throw PlexError.serverUnreachable
+                                })
+        await client.setPublicHTTPLimit(.seconds(600))
+        let left = Task { try await client.userViews().count }
+        while calls.count == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        left.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await left.value }
+        await client.setPublicHTTPLimit(.milliseconds(50))
+        await #expect(throws: JellyfinError.network(code: -1001)) { _ = try await client.userViews() }
+        #expect(PlexStub.requests(old).isEmpty)
+        #expect(calls.count == 1)
+    }
+
+    /// The core decides (`AccountsHost.plexGate`). Red, both: `perl -pi -e 's/try await passGate\(\)/try await leavePublicHTTP()/' Packages/JellyfinKit/Sources/JellyfinKit/Plex/PlexClient.swift`.
+    @Test("Weist sich niemand als der Server aus, geht nichts hinaus")
+    func gateRefuses() async throws {
+        let (host, urlSession) = PlexStub.register { _ in (200, PlexFixtures.sections) }
+        let calls = PlexCounter()
+        let client = PlexClient(session: plexSession(host: host), identity: identity, urlSession: urlSession,
+                                resolver: { _ in calls.next(); return route("elsewhere.test") },
+                                gate: { _ in throw JellyfinError.network(code: -1004) })
+        await #expect(throws: JellyfinError.network(code: -1004)) { _ = try await client.userViews() }
+        #expect(PlexStub.requests(host).isEmpty)
+        // One search, the core's: the client starts none of its own.
+        #expect(calls.count == 0)
+    }
+
+    @Test("Der Kern nennt eine andere Adresse: alles geht dorthin, die App erfährt es")
+    func gateMoves() async throws {
+        let (old, urlSession) = PlexStub.register { _ in (200, PlexFixtures.sections) }
+        let (new, _) = PlexStub.register { _ in (200, PlexFixtures.sections) }
+        let target = PlexResolvedRoute(connection: PlexChosenConnection(
+            machineIdentifier: "MACHINE1", uri: URL(string: "https://\(new):32400")!,
+            isLocal: false, isRelay: false), token: "NEWTOKEN")
+        let told = SessionBox()
+        let client = PlexClient(session: plexSession(host: old), identity: identity, urlSession: urlSession,
+                                resolver: { _ in throw PlexError.serverUnreachable },
+                                gate: { $0.serverURL.host == old ? target : nil })
+        await client.onSessionChange { told.set($0) }
+        for _ in 0..<2 { #expect(try await client.userViews().count == 2) }
+        #expect(PlexStub.requests(old).isEmpty)
+        #expect(PlexStub.requests(new).count == 2)
+        #expect(client.accessToken == "NEWTOKEN")
+        #expect(told.value?.serverURL.host == new)
+    }
+
+    @Test("Eine wartende Bildadresse hat denselben Namen im Speicher und geht so nicht ins Netz")
+    func heldPicture() async throws {
+        let path = "http://plex.test:32400/photo/:/transcode?url=/library/metadata/1/thumb/2&width=300&X-Plex-Token="
+        let held = URL(string: path + "held-7")!, real = URL(string: path + "REAL")!
+        #expect(ImageKey.of(held) == ImageKey.of(real))
+        #expect(try await URLRequest.settled(real).url == real)
+        HeldPicture.settle { _ in nil }
+        await #expect(throws: URLError.self) { _ = try await URLRequest.settled(held) }
+        HeldPicture.settle { _ in real }
+        #expect(try await URLRequest.settled(held).url == real)
+    }
+
+    @Test("Eine gemerkte Adresse zu Hause wird sofort benutzt")
+    func homeUsedAtOnce() async throws {
+        let (host, urlSession) = PlexStub.register { _ in (200, PlexFixtures.sections) }
+        let calls = PlexCounter()
+        let client = PlexClient(session: plexSession(host: host), identity: identity, urlSession: urlSession,
+                                resolver: { _ in calls.next(); return route("elsewhere.test") })
+        _ = try await client.userViews()
+        #expect(calls.count == 0)
+    }
 }
 
 final class SessionBox: @unchecked Sendable {

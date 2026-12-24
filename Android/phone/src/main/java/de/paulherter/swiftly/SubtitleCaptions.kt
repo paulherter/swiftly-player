@@ -26,11 +26,11 @@ import androidx.annotation.OptIn
 import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.SubtitleView
+import de.paulherter.swiftly.design.SwiftlyMotion
 import org.json.JSONObject
 import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.abs
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.layout.findRootCoordinates
@@ -78,21 +78,16 @@ class CaptionLayer @JvmOverloads constructor(context: Context, attrs: AttributeS
     private var raised = false
 
     /**
-     * **Clearance above the controls** (px from the bottom edge), animated: while the controls show, the captions stand at least this far
-     * up (`swiftly_rules::subtitle_lift`, the rule Apple's overlay uses too); the larger of this and the look's margin wins.
+     * **Clearance above the controls** (px from the bottom edge): while the controls show, the captions stand at least this far up
+     * (`swiftly_rules::subtitle_lift`, the rule Apple's overlay uses too); the larger of this and the look's margin wins. The move there
+     * is [SubtitleClearanceEffect]'s, which sets it on every frame.
      */
     private var clearance = 0f
-    private var clearanceMove: android.animation.ValueAnimator? = null
 
-    fun clearanceSet(px: Float, animated: Boolean = true) {
-        clearanceMove?.cancel()
-        if (!animated || abs(px - clearance) < 0.5f || !isAttachedToWindow) { clearance = px; clearanceApply(); return }
-        clearanceMove = android.animation.ValueAnimator.ofFloat(clearance, px).apply {
-            duration = 250
-            interpolator = android.view.animation.DecelerateInterpolator(1.5f)
-            addUpdateListener { clearance = it.animatedValue as Float; clearanceApply() }
-            start()
-        }
+    fun clearanceSet(px: Float) {
+        if (px == clearance) return
+        clearance = px
+        clearanceApply()
     }
 
     private fun clearanceApply() {
@@ -166,7 +161,7 @@ private class StrokeSpan(private val width: Float, private val color: Int) : Cha
         ds.strokeWidth = width
         ds.strokeJoin = Paint.Join.ROUND
         ds.color = color
-        ds.clearShadowLayer()
+        // The shadow stays: like the Apple layer it falls from the outline's own silhouette (the paint carries it).
         ds.bgColor = Color.TRANSPARENT
     }
 }
@@ -188,6 +183,9 @@ class TextCaptionView @JvmOverloads constructor(context: Context, attrs: Attribu
     private var shadow = false
     private var background = false
     private var boxAlpha = 160
+    private var boxRgb = 0
+    /** The system's own caption typeface ("Wie im System"), `null`: ours. */
+    private var face: Typeface? = null
     private var keepFileStyle = true
     private var raised = false
 
@@ -208,36 +206,46 @@ class TextCaptionView @JvmOverloads constructor(context: Context, attrs: Attribu
             fraction = f.optDouble("fraction", 0.0625 * 0.82).toFloat()
             fill = 0xFF000000.toInt() or f.optInt("rgb", 0xFFFFFF)
             thickness = if (f.optString("edge") == "outline") f.optInt("thickness", 3) else 0
-            shadow = f.optString("edge") == "shadow"
+            // The switch adds the shadow to the outline too (SubtitleOverlay.swift `show`), as the example shows it.
+            shadow = f.optBoolean("shadow", f.optString("edge") == "shadow")
             background = f.optBoolean("background")
             boxAlpha = f.optInt("boxAlpha", 160)
+            boxRgb = f.optInt("boxRgb", 0)
+            face = if (f.optBoolean("systemFace")) SystemCaptions.typeface ?: Typeface.DEFAULT else null
             keepFileStyle = f.optBoolean("keepFileStyle", true)
             raised = f.optBoolean("raised")
         }
         invalidate()
     }
 
+    /** One cue placed on the picture: its layouts and the whole-pixel spot of its top left corner. */
+    private class Placed(val layouts: Layouts, val x: Float, val top: Float)
+
     /** Draws the captions on top of whatever `canvas` holds, the picture being `w` x `h`. */
     private fun paint(canvas: Canvas, w: Int, h: Int) {
         if (cues.isEmpty() || w < 2 || h < 2) return
         val size = h * fraction
         var bottom = h - maxOf(SubtitleMargin.px(h, resources.displayMetrics.density, raised), clearancePx)
+        val placed = ArrayList<Placed>()
         for (cue in cues.asReversed()) {
             val layouts = layoutsFor(cue, size, (w * 0.9f).roundToInt())
-            val height = layouts.fill.height.toFloat()
-            val top = bottom - height
+            val top = bottom - layouts.fill.height.toFloat()
+            // Whole pixels: a line that starts on half a pixel is blurred on both edges of every stem.
+            placed.add(Placed(layouts, ((w - layouts.fill.width) / 2f).roundToInt().toFloat(), top.roundToInt().toFloat()))
+            bottom = top - size * 0.25f
+        }
+        // The box first, behind every cue, in one go: the caption box is ONE surface (`SubtitleOverlay.boxPath`).
+        if (background) drawBox(canvas, placed, size)
+        for (p in placed) {
             canvas.save()
-            val x = (w - layouts.fill.width) / 2f
-            canvas.translate(x, top)
-            if (background) drawBackground(canvas, layouts.fill, size)
+            canvas.translate(p.x, p.top)
             // **Both outline passes lie behind the letters** (as on Apple since the thin-letter fix, and as VLC and
             // libass draw it): a stroke centred on the edge and painted over the fill ate half its width out of
             // every Latin letter, so a thick outline left thin letters.
-            layouts.behind?.draw(canvas)
-            layouts.latin?.draw(canvas)
-            layouts.fill.draw(canvas)
+            p.layouts.behind?.draw(canvas)
+            p.layouts.latin?.draw(canvas)
+            p.layouts.fill.draw(canvas)
             canvas.restore()
-            bottom = top - size * 0.25f
         }
     }
 
@@ -252,10 +260,17 @@ class TextCaptionView @JvmOverloads constructor(context: Context, attrs: Attribu
         return bmp
     }
 
+    /** The captions on a copy of `base` (a video frame), the picture being its size: what the player draws over that frame, for tests. */
+    fun renderOver(base: Bitmap): Bitmap {
+        val bmp = base.copy(Bitmap.Config.ARGB_8888, true)
+        paint(Canvas(bmp), bmp.width, bmp.height)
+        return bmp
+    }
+
     private class Layouts(val behind: StaticLayout?, val fill: StaticLayout, val latin: StaticLayout?)
 
-    private fun paintOf(size: Float, style: Paint.Style = Paint.Style.FILL) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        this.typeface = this@TextCaptionView.typeface
+    private fun paintOf(size: Float, style: Paint.Style = Paint.Style.FILL) = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
+        this.typeface = face ?: this@TextCaptionView.typeface
         textSize = size
         color = fill
         this.style = style
@@ -281,7 +296,9 @@ class TextCaptionView @JvmOverloads constructor(context: Context, attrs: Attribu
                 if (keep) styled.setSpan(span, cue.getSpanStart(span), cue.getSpanEnd(span), cue.getSpanFlags(span))
             }
         }
-        val paint = paintOf(size).also { if (shadow) it.setShadowLayer(0.01f, 0f, size * 0.04f, Color.argb(160, 0, 0, 0)) }
+        fun shadowed(p: TextPaint) = p.also { if (shadow) it.setShadowLayer(0.01f, 0f, size * 0.04f, Color.argb(160, 0, 0, 0)) }
+        // With an outline the shadow belongs to the outline pass (Apple: the shadow is the outline layer's), without it to the letters.
+        val paint = if (thickness == 0) shadowed(paintOf(size)) else paintOf(size)
         val probe = make(styled, paint, maxWidth)
         var widest = 0f
         for (i in 0 until probe.lineCount) widest = max(widest, probe.getLineWidth(i))
@@ -307,15 +324,27 @@ class TextCaptionView @JvmOverloads constructor(context: Context, attrs: Attribu
                     s.setSpan(InvisibleSpan(), from, to, Spannable.SPAN_INCLUSIVE_INCLUSIVE)
                 }
             }
-            return if (any) make(s, paintOf(size), width) else null
+            return if (any) make(s, shadowed(paintOf(size)), width) else null
         }
         return Layouts(behind = pass(true), fill = fillLayout, latin = pass(false))
     }
 
-    /** One box behind the whole text, a quarter of the font size wider on each side (the Apple layer: text + `size` wide). */
-    private fun drawBackground(canvas: Canvas, layout: StaticLayout, size: Float) {
-        val p = Paint().apply { color = Color.argb(boxAlpha, 0, 0, 0) }
-        canvas.drawRect(-size / 4, 0f, layout.width + size / 4, layout.height.toFloat(), p)
+    /** One rounded box behind all lines of a cue, in one piece (the core's `subtitle_box`, the same on every platform); cues stand apart. */
+    private fun drawBox(canvas: Canvas, placed: List<Placed>, size: Float) {
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(boxAlpha, Color.red(boxRgb), Color.green(boxRgb), Color.blue(boxRgb)) }
+        for (p in placed) {
+            val layout = p.layouts.fill
+            val lines = (0 until layout.lineCount).flatMap { i ->
+                listOf(p.x + layout.getLineLeft(i), p.top + layout.getLineTop(i), layout.getLineWidth(i), (layout.getLineBottom(i) - layout.getLineTop(i)).toFloat())
+            }
+            val points = KernRules.subtitleBox(lines, size)
+            if (points.size < 6) continue
+            canvas.drawPath(android.graphics.Path().apply {
+                moveTo(points[0], points[1])
+                for (k in 2 until points.size step 2) lineTo(points[k], points[k + 1])
+                close()
+            }, fill)
+        }
     }
 
     companion object {
@@ -334,9 +363,9 @@ class TextCaptionView @JvmOverloads constructor(context: Context, attrs: Attribu
     }
 }
 
-/** The player follows the stored look: a change (settings page, sync from another device) applies at once. */
+/** The player follows the stored look: a change (settings page, sync from another device, the system's caption settings) applies at once. */
 fun PlayerEngine.followLook(settings: Settings, scope: kotlinx.coroutines.CoroutineScope): kotlinx.coroutines.Job =
-    scope.launch { androidx.compose.runtime.snapshotFlow { settings.subtitleLook }.collect { lookSet(it) } }
+    scope.launch { androidx.compose.runtime.snapshotFlow { settings.subtitleLook to SystemCaptions.version }.collect { (look, _) -> lookSet(look) } }
 
 /** Where the bottom controls start, measured in the window (`top` from the window's top edge); `top < 0` until the first measure. */
 class ControlsTop {
@@ -353,14 +382,29 @@ fun androidx.compose.ui.Modifier.measureControlsTop(into: ControlsTop): androidx
 
 /**
  * **The subtitles stand above the seek bar while the controls show**, and settle back when they fade: the clearance is the core's rule
- * (`KernRules.subtitleClearance`), the move runs in the layer (phone and TV alike). 8 dp stay between the lowest line and the bar.
+ * (`KernRules.subtitleClearance`). 8 dp stay between the lowest line and the bar.
+ *
+ * On the phone they move on the controls' own springs, so both move as one (iOS `controlsSpring`): up, and down for a [layer], on the
+ * select role, else down on the sheet role. The TV keeps its one move. With Reduce Motion they jump (the system's zero duration scale).
  */
 @androidx.compose.runtime.Composable
-fun SubtitleClearanceEffect(engine: PlayerEngine, controlsUp: Boolean, measured: ControlsTop) {
+fun SubtitleClearanceEffect(engine: PlayerEngine, controlsUp: Boolean, measured: ControlsTop, layer: Boolean = false, tv: Boolean = false) =
+    SubtitleClearanceEffect(engine, controlsUp, measured, layer, tv) { engine.captionClearanceSet(it) }
+
+/** The same move for captions outside the film player (the TV's live picture): [set] places them, [owner] is what carries them. */
+@androidx.compose.runtime.Composable
+fun SubtitleClearanceEffect(owner: Any, controlsUp: Boolean, measured: ControlsTop, layer: Boolean, tv: Boolean, set: (Float) -> Unit) {
     val spacing = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.toPx() }
-    androidx.compose.runtime.LaunchedEffect(controlsUp, measured.top, measured.rootHeight) {
+    val stand = androidx.compose.runtime.remember(owner) { androidx.compose.animation.core.Animatable(0f) }
+    androidx.compose.runtime.LaunchedEffect(owner, controlsUp, measured.top, measured.rootHeight) {
         val px = if (controlsUp && measured.top >= 0f && measured.rootHeight > 0f) KernRules.subtitleClearance(measured.rootHeight, measured.top, spacing) else 0f
-        engine.captionClearanceSet(px)
+        val curve: androidx.compose.animation.core.FiniteAnimationSpec<Float> = when {
+            tv -> androidx.compose.animation.core.tween(250, easing = { t -> 1f - (1f - t) * (1f - t) * (1f - t) })
+            controlsUp || layer -> SwiftlyMotion.spec(SwiftlyMotion.Role.Select)
+            else -> SwiftlyMotion.spec(SwiftlyMotion.Role.Sheet)
+        }
+        stand.animateTo(px, curve) { set(value) }
+        set(px)
     }
 }
 

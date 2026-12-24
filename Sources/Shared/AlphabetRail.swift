@@ -78,7 +78,7 @@ struct AlphabetRail: View {
                     }
             )
             #endif
-            .sensoryFeedback(.selection, trigger: touched) { _, new in new != nil }
+            .swiftlySelectionTick(touched, when: { _, new in new != nil })
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text("Alphabet"))
             .accessibilityValue(Text(verbatim: index.label(of: touched ?? current) ?? ""))

@@ -1,6 +1,7 @@
 package de.paulherter.swiftly.tv
 
 import de.paulherter.swiftly.KernRules
+import de.paulherter.swiftly.design.parts.swiftlyOnGlass
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
@@ -90,8 +91,31 @@ internal class SearchFocus(private val st: de.paulherter.swiftly.SearchState) {
     /** The first tile of the Seerr discover rails (empty search page), where focus lands when there is no history. */
     val rails = FocusRequester()
 
+    private var returning: FocusRequester? = null
+    /** Where the focus lands when it enters the results: on the tile it returns to, else on [landing]. */
+    fun entry(landing: FocusRequester?): FocusRequester = returning ?: landing ?: FocusRequester.Default
+    /** Focus back to the tile that was opened, if it is among the [shown] ones; false if it is not there (any more). */
+    fun back(shown: Collection<String>): Boolean {
+        val tile = lastHit?.takeIf { it in shown }?.let { hit(it) } ?: return false
+        // The results send every focus that comes in to their landing place: for this one it is the tile itself.
+        returning = tile
+        return try { runCatching { tile.requestFocus() }.getOrDefault(false) } finally { returning = null }
+    }
+
     /** Focus to the last key; false if the keyboard is not there (yet). */
     fun toKeys(): Boolean = runCatching { key(lastKey).requestFocus(); true }.getOrDefault(false)
+}
+
+/** The tiles of the results as [SearchFocus] names them: the server's hits by their id, a Seerr hit by its card, a rail's tile by its row too (one title can stand in two rows). */
+internal object SearchTiles {
+    fun seerr(key: String) = "seerr-$key"
+    fun rail(row: Int, key: String) = "rail-$row-$key"
+    /** What the page shows right now, so what Back can return to. */
+    fun shown(screen: String, hits: List<String>, requests: List<String>, rows: List<List<String>>): Set<String> = when (screen) {
+        "hits" -> (hits + requests.map { seerr(it) }).toSet()
+        "start", "history" -> rows.flatMapIndexed { row, keys -> keys.map { rail(row, it) } }.toSet()
+        else -> emptySet()
+    }
 }
 
 /**
@@ -111,8 +135,9 @@ internal fun TvSearchKeyboard(term: String, change: (String) -> Unit, focus: Sea
     val rows = remember(speak != null) { searchKeyRows(speech = speak != null) }
     Column(modifier
             .width(SearchLayout.keyboardWidth)
-            // tvOS: the keyboard card is the app's menu glass (`swiftlyGlass(.menue)`), the field the chip glass capsule.
-            .tvGlass(de.paulherter.swiftly.design.parts.SwiftlyGlass.Level.Menue, smoothRoundedShape(TvTheme.cornerArea))
+            // tvOS: the keyboard card is the app's menu glass (`swiftlyGlass(.menue)`), its corner concentric with the field's capsule
+            // inside it (`SearchLayout.cardRadius`); the field lies on it without a second glass.
+            .tvGlass(de.paulherter.swiftly.design.parts.SwiftlyGlass.Level.Menue, smoothRoundedShape(SearchLayout.cardRadius))
             .padding(SearchLayout.keyboardInset)
             // A hardware keyboard on the TV (or a Bluetooth one) types into the field as well. Read after
             // the focused key had its turn, so Enter and the D-pad still press the key.
@@ -151,8 +176,14 @@ internal object SearchLayout {
     val keysWidth = keyboardWidth - keyboardInset * 2
     /** The field and the bottom row are 72 pt high. */
     val fieldHeight = 36.dp  // tv-spec: unrelated
+    /** The card's corner runs concentric with the field's capsule inside it: the capsule's radius plus the inset (26 dp = tvOS 52). */
+    val cardRadius = fieldHeight / 2 + keyboardInset
     /** Left edge of the right column ("Zuletzt gesucht") and its width: 620 / 760 pt. */
     val historyLeft = 310.dp
+    /** The Apple TV draws the results column 20 pt (10 dp) right of the design's 620 (measured on the simulator, 1080p: headings and tiles at 640-643). */
+    val resultsShift = 10.dp
+    /** Where tvOS rests the focused tile's centre when the results scroll: 645 px = 322.5 dp from the screen's top (heading "Im Trend" at 435 px on tvOS; 449 px with 329.5). */
+    val focusedTileCentre = 322.5.dp
     val historyWidth = 380.dp  // tv-spec: unrelated
 
     /** 5 posters, 4 gaps: 620 dp. */
@@ -165,11 +196,12 @@ internal object SearchLayout {
 private fun Field(term: String) {
     val label = translated("Titel, Serie, Person")
     Row(Modifier.fillMaxWidth().height(SearchLayout.fieldHeight)
-            .tvGlass(de.paulherter.swiftly.design.parts.SwiftlyGlass.Level.Chip, CircleShape)
+            // It lies on the keyboard's glass: no second glass, only the shared selection surface with the glass rim.
+            .swiftlyOnGlass(CircleShape)
             .padding(horizontal = 12.dp)
             .semantics(mergeDescendants = true) { contentDescription = if (term.isEmpty()) label else "$label, $term" },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Symbol(Glyph.Magnifier, 14.dp, color = Theme.fontQuiet, strength = Strength.Medium)  // tv-spec: unrelated
+        Symbol(Glyph.Magnifier, 14.dp, color = de.paulherter.swiftly.design.SwiftlyTokens.Colors.textOnGlass.color, strength = Strength.Medium)  // tv-spec: unrelated
         // The typed text and the caret as one piece that is pushed to the left when it gets too wide:
         // the head is cut, never the caret.
         Box(Modifier.weight(1f).clipToBounds()) {
@@ -182,12 +214,12 @@ private fun Field(term: String) {
             }, verticalAlignment = Alignment.CenterVertically) {
                 if (term.isEmpty()) {
                     Caret()
-                    Text(label, style = TvTheme.body.copy(fontSize = 14.sp), color = Theme.fontVeryQuiet, maxLines = 1, softWrap = false,
-                         modifier = Modifier.padding(start = 2.dp))
+                    Text(label, style = TvTheme.body.copy(fontSize = 14.sp), color = de.paulherter.swiftly.design.SwiftlyTokens.Colors.textSecondary.color, maxLines = 1, softWrap = false,
+                         modifier = Modifier.padding(start = 4.dp))
                 } else {
                     // A trailing space is not always measured; a no-break space is, so the caret moves when the
                     // space key is pressed.
-                    Text(term.replace(' ', ' '), style = TvTheme.body.copy(fontSize = 14.sp), color = Theme.font, maxLines = 1, softWrap = false)
+                    Text(term.replace(' ', ' '), style = TvTheme.body.copy(fontSize = 14.sp), color = de.paulherter.swiftly.design.SwiftlyTokens.Colors.textOnGlass.color, maxLines = 1, softWrap = false)
                     Caret()
                 }
             }
@@ -219,7 +251,7 @@ private fun KeyButton(key: SearchKey, term: String, change: (String) -> Unit, fo
                     .then(if (tall) Modifier.focusProperties { below()?.let { down = it } } else Modifier)
                     .focusRequester(focus.key(key.id))
                     .semantics(mergeDescendants = true) { contentDescription = description },
-        magnifier = TvTheme.focusPillMagnifier, lift = true, liftCorner = TvTheme.cornerSmall,
+        magnifier = TvTheme.focusPillMagnifier, lift = true, liftCorner = TvTheme.cornerSmall, press = true,
         focusChanged = { if (it) focus.lastKey = key.id },
         // Hold OK on "delete" for half a second: everything goes. No fourth key "clear all".
         lengthy = if (key.kind == "delete") ({ if (term.isNotEmpty()) change("") }) else null,
@@ -239,7 +271,7 @@ private fun KeyButton(key: SearchKey, term: String, change: (String) -> Unit, fo
             contentAlignment = Alignment.Center) {
             when (key.kind) {
                 "letter" -> Text(key.character, style = TvTheme.button.copy(fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = character, maxLines = 1)
-                "space" -> Symbol(Glyph.SpaceBar, 15.dp, color = character, strength = Strength.Medium)
+                "space" -> Symbol(Glyph.SpaceBar, 15.dp, color = character, strength = Strength.Semibold)
                 "delete" -> Symbol(Glyph.Backspace, 18.dp, color = character, strength = Strength.Medium)  // tv-spec: unrelated
                 else -> Symbol(if (speaking) Glyph.MicFilled else Glyph.Mic, 18.dp, color = character, strength = Strength.Medium)  // tv-spec: unrelated
             }

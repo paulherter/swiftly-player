@@ -37,7 +37,7 @@ public struct SwiftlyPlayerNextCard: View {
                     kicker.partFont(SwiftlyPending.playerNextKicker)
                         .foregroundStyle(SwiftlyPending.playerSheetDim.color)
                     Text(verbatim: title).partFont(SwiftlyPending.playerNextTitle)
-                        .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
+                        .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
                 }
                 .lineLimit(1)
                 Spacer(minLength: 0)
@@ -45,7 +45,7 @@ public struct SwiftlyPlayerNextCard: View {
             HStack(spacing: SwiftlyPending.playerControlGap) {
                 Button(action: onEnd) {
                     endLabel.partFont(SwiftlyPending.playerNextPill)
-                        .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
+                        .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
                         .frame(maxWidth: .infinity)
                         .frame(height: SwiftlyPlayerTheme.pillHeight)
                         .background(SwiftlyPending.playerSheetFillQuiet.color, in: Capsule())
@@ -54,7 +54,7 @@ public struct SwiftlyPlayerNextCard: View {
                 .buttonStyle(.swiftlyPress(.standard))
                 Button(action: onPlay) {
                     HStack(spacing: SwiftlyPlayerTheme.pillGlyphGap) {
-                        look.icon("play.fill", 16).font(.system(size: 14, weight: .semibold))
+                        look.icon("play.fill", 16).font(.system(size: SwiftlyTokens.Size.nextCardGlyphFont, weight: .semibold))
                         playLabel.partFont(SwiftlyPending.playerNextPill).monospacedDigit()
                     }
                     .foregroundStyle(SwiftlyPending.playerNextPillInk.color)

@@ -75,11 +75,10 @@ pub fn resolve(key: &Key, mods: ModifiersState, repeat: bool, ctx: Ctx) -> Optio
         Key::Named(NamedKey::Enter) if mods.alt_key() && !mods.control_key() && !repeat => {
             return Some(Action::ToggleFullscreen);
         }
-        // The version list of the Play button on the title page in front (the Mac's "Fassung wählen…", Option-Return
-        // there; Alt+Enter is fullscreen here, so the list takes the Menu key, Shift+F10 and Ctrl+Enter). The page answers
-        // only when it has versions to offer; otherwise the key goes on.
+        // The menu key and Shift+F10: the menu of the focused tile or episode, on a title page else the version list
+        // below. The page answers only when it has something to open; otherwise the key goes on.
         Key::Named(NamedKey::ContextMenu) if !repeat && !ctx.player_open && !ctx.text_focus => {
-            return Some(Action::Command("cmd.versions"));
+            return Some(Action::Command("cmd.context"));
         }
         Key::Named(NamedKey::F10)
             if mods.shift_key()
@@ -89,8 +88,10 @@ pub fn resolve(key: &Key, mods: ModifiersState, repeat: bool, ctx: Ctx) -> Optio
                 && !ctx.player_open
                 && !ctx.text_focus =>
         {
-            return Some(Action::Command("cmd.versions"));
+            return Some(Action::Command("cmd.context"));
         }
+        // The version list of the Play button on the title page in front (the Mac's "Fassung wählen…", Option-Return
+        // there; Alt+Enter is fullscreen here, so the list takes Ctrl+Enter).
         Key::Named(NamedKey::Enter)
             if mods.control_key()
                 && !mods.alt_key()
@@ -131,14 +132,17 @@ pub fn resolve(key: &Key, mods: ModifiersState, repeat: bool, ctx: Ctx) -> Optio
                 "," => Some(Action::Settings),
                 "4" => Some(Action::Command("cmd.watchlist")),
                 "5" => Some(Action::Command("cmd.downloads")),
-                "6" => Some(Action::Command("cmd.live_tv")),
+                // Live TV is Cmd-L on the Mac (`SwiftlyApp.swift:159-166`, shown as "⌘L" on its sidebar row).
+                "l" => Some(Action::Command("cmd.live_tv")),
                 "[" => Some(Action::Command("cmd.back")),
                 "]" => Some(Action::Command("cmd.forward")),
                 "p" if mods.shift_key() => Some(Action::Command("cmd.profile")),
+                // The View menu's "Seitenleiste ausblenden" is Ctrl-Cmd-S on the Mac (`SwiftlyApp.swift:134-141`): Cmd
+                // is Ctrl here, the Mac's Ctrl is Shift (as Cmd-Shift-P above).
+                "s" if mods.shift_key() => Some(Action::Command("cmd.sidebar")),
                 // The shortcuts of the tile menu rows; they act only while such a menu is open.
                 "d" if !mods.shift_key() => Some(Action::Command("tile.remember")),
                 "g" if mods.shift_key() => Some(Action::Command("tile.watched")),
-                "i" if !mods.shift_key() => Some(Action::Command("tile.info")),
                 _ => None,
             };
         }
@@ -253,6 +257,61 @@ impl ResizeFallback {
     /// When the event loop must wake for the fallback (ms), if a redraw is pending.
     pub fn wake_at(&self) -> Option<f64> {
         self.asked_at.map(|at| at + RESIZE_FALLBACK_MS)
+    }
+}
+
+/// The interface drawn again over a new video picture has not read what else the engine had to say: a clock, a stall, the
+/// end of the file arrive through the same wake as a picture. While pictures keep coming the next build reads it; after
+/// the last one nothing wakes the window any more, and the end of a film stayed unread until the mouse moved (F-419).
+/// So every reused draw owes a build, due one period after the last one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OwedBuild {
+    due: Option<f64>,
+    built_at: f64,
+}
+
+/// A player whose window draws nothing (minimised, covered) still counts, reports and moves on this often (ms):
+/// the pace of the player's full tick, which counts half a second each time, or its countdowns run slow (F-423).
+pub const UNSEEN_STEP_MS: f64 = 500.0;
+
+/// How old the held picture of the interface may get while a film plays and only its engine wakes the window (ms): the pace
+/// of the idle poll, so a clock, a progress bar or an end of file never wait longer than that.
+pub const VIDEO_UI_PERIOD_MS: f64 = 250.0;
+
+impl OwedBuild {
+    /// The interface built at `built_at` (ms) was drawn again.
+    pub fn reused(&mut self, built_at: f64) {
+        self.due.get_or_insert(built_at + VIDEO_UI_PERIOD_MS);
+    }
+
+    /// The interface was built at `now` (ms), drawn or not: the engine's news are read.
+    pub fn built(&mut self, now: f64) {
+        self.due = None;
+        self.built_at = now;
+    }
+
+    /// When to step a `busy` player (it plays, or something of it still moves on) without a draw (ms). The player counts
+    /// when the interface is built, and a minimised window builds nothing: no progress went to the server, the media keys
+    /// did nothing and the next episode never came (F-420). A window that draws builds far more often and never gets here.
+    pub fn unseen_at(&self, busy: bool) -> Option<f64> {
+        busy.then_some(self.built_at + UNSEEN_STEP_MS)
+    }
+
+    /// Whether to ask for the build now. It stays owed until it ran (a covered window draws nothing), asked again
+    /// one period later.
+    pub fn take_due(&mut self, now: f64) -> bool {
+        match self.due {
+            Some(at) if now >= at => {
+                self.due = Some(now + VIDEO_UI_PERIOD_MS);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// When the event loop must wake for it (ms).
+    pub fn wake_at(&self) -> Option<f64> {
+        self.due
     }
 }
 
@@ -413,8 +472,8 @@ mod tests {
     fn the_window_ground_is_the_surface_base_token_everywhere() {
         let root = crate::manifest_dir().join("../..");
         if root.join("scripts/public-paths.txt").is_file() {
-            let json = std::fs::read_to_string(root.join("design/tokens.json"))
-                .expect("design/tokens.json");
+            let json = std::fs::read_to_string(root.join("design/tokens/tokens.json"))
+                .expect("design/tokens/tokens.json");
             let at = json.find("\"surface.base\"").expect("surface.base token");
             let rest = &json[at..];
             let dark = rest.find("\"dark\": \"#").expect("dark value") + "\"dark\": \"#".len();
@@ -436,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tile_menu_shortcuts_are_the_macs_with_ctrl() {
+    fn the_tile_menu_keys_work_with_ctrl() {
         let ctx = Ctx {
             fullscreen: false,
             player_open: false,
@@ -457,7 +516,8 @@ mod tests {
             Some("tile.remember")
         );
         assert_eq!(command(resolve(&g, both, false, ctx)), Some("tile.watched"));
-        assert_eq!(command(resolve(&i, ctrl, false, ctx)), Some("tile.info"));
+        // "Info" is no row of the menu any more.
+        assert_eq!(command(resolve(&i, ctrl, false, ctx)), None);
         // Without the modifier the letters stay plain keys.
         assert_eq!(resolve(&d, ModifiersState::empty(), false, ctx), None);
         assert_eq!(resolve(&g, ctrl, false, ctx), None);
@@ -574,12 +634,13 @@ mod tests {
 
     /// The Play button's version list has a keyboard path that does not collide with Alt+Enter (fullscreen).
     #[test]
-    fn the_version_list_opens_on_the_menu_key_shift_f10_and_ctrl_enter() {
+    fn the_menu_opens_on_the_menu_key_and_shift_f10_and_the_version_list_on_ctrl_enter() {
+        let menu = Some(Action::Command("cmd.context"));
         let versions = Some(Action::Command("cmd.versions"));
         let none = ModifiersState::empty();
         assert_eq!(
             resolve(&Key::Named(NamedKey::ContextMenu), none, false, APP),
-            versions
+            menu
         );
         assert_eq!(
             resolve(
@@ -588,7 +649,7 @@ mod tests {
                 false,
                 APP
             ),
-            versions
+            menu
         );
         assert_eq!(resolve(&Key::Named(NamedKey::F10), none, false, APP), None);
         let enter = Key::Named(NamedKey::Enter);
@@ -657,6 +718,19 @@ mod tests {
             None,
             "windowed: Esc is Back, handled elsewhere"
         );
+    }
+
+    /// The View menu's "Seitenleiste ausblenden" (Ctrl-Cmd-S on the Mac) has its key, and the open player blocks it
+    /// (`.disabled(playerOpen == true)`).
+    #[test]
+    fn the_sidebar_item_of_the_mac_view_menu_has_its_key() {
+        let shift = ctrl() | ModifiersState::SHIFT;
+        assert_eq!(
+            resolve(&ch("s"), shift, false, APP),
+            Some(Action::Command("cmd.sidebar"))
+        );
+        assert_eq!(resolve(&ch("s"), shift, false, PLAYER), None);
+        assert_eq!(resolve(&ch("s"), ctrl(), false, APP), None);
     }
 
     #[test]
@@ -1000,5 +1074,55 @@ mod tests {
             ],
         );
         assert_eq!(after, vec![false, true, true, false]);
+    }
+}
+
+#[cfg(test)]
+mod owed_build_tests {
+    use super::*;
+
+    /// F-419: the end of the file comes 40 ms after a build, in a wake whose draw reuses the interface, and nothing
+    /// follows it. The loop must still build once, soon, without any input.
+    #[test]
+    fn the_last_wake_of_a_film_is_read_without_input() {
+        let mut o = OwedBuild::default();
+        o.built(1000.0);
+        assert_eq!(o.wake_at(), None, "a still player wakes nobody");
+        o.reused(1000.0);
+        let at = o.wake_at().expect("the loop wakes for the owed build");
+        assert!(at <= 1000.0 + VIDEO_UI_PERIOD_MS);
+        assert!(!o.take_due(at - 1.0));
+        assert!(o.take_due(at));
+        o.built(at);
+        assert_eq!(o.wake_at(), None, "read once, then the screen rests");
+    }
+
+    #[test]
+    fn pictures_that_keep_coming_do_not_push_the_build_away() {
+        let mut o = OwedBuild::default();
+        for _ in 0..6 {
+            o.reused(1000.0);
+        }
+        assert_eq!(o.wake_at(), Some(1000.0 + VIDEO_UI_PERIOD_MS));
+    }
+
+    #[test]
+    fn a_covered_window_still_owes_the_build() {
+        let mut o = OwedBuild::default();
+        o.reused(0.0);
+        assert!(o.take_due(300.0));
+        assert!(!o.take_due(301.0), "not a busy loop");
+        assert_eq!(o.wake_at(), Some(300.0 + VIDEO_UI_PERIOD_MS));
+    }
+
+    /// F-420: a minimised window never draws; its player is stepped twice a second, a paused one rests.
+    #[test]
+    fn a_player_nobody_sees_still_moves_on() {
+        let mut o = OwedBuild::default();
+        o.built(5000.0);
+        assert_eq!(o.unseen_at(false), None);
+        assert_eq!(o.unseen_at(true), Some(5000.0 + UNSEEN_STEP_MS));
+        o.built(5250.0);
+        assert_eq!(o.unseen_at(true), Some(5250.0 + UNSEEN_STEP_MS));
     }
 }

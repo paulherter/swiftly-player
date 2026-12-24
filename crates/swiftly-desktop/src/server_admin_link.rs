@@ -245,15 +245,3 @@ pub fn poster_address(
         )
         .map(|u| u.to_string())
 }
-
-/// The address of a viewer's picture, `edge` points square.
-pub fn user_address(
-    images: &ImageAddress,
-    id: &str,
-    tag: Option<&str>,
-    edge: f32,
-) -> Option<String> {
-    images
-        .user(id, tag, (edge * 2.0).round() as i64)
-        .map(|u| u.to_string())
-}

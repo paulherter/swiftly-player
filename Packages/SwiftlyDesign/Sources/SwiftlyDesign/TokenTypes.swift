@@ -32,6 +32,9 @@ public struct ColorToken: Sendable, Equatable {
     }
 
     #if canImport(UIKit)
+    /// The dark value as a UIColor, for UIKit code that cannot take a SwiftUI Color.
+    public var uiColor: UIColor { Self.ui(dark, alpha) }
+
     private static func ui(_ hex: UInt32, _ a: Double) -> UIColor {
         UIColor(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
                 blue: CGFloat(hex & 0xFF) / 255, alpha: a)
@@ -136,4 +139,11 @@ public struct BackdropStop: Sendable, Equatable {
         self.at = at
         self.alpha = alpha
     }
+}
+
+public extension Color {
+    /// A grey from a token value (`Color(white:)`), so a part never types the grey.
+    static func swiftlyGrey(_ white: CGFloat) -> Color { Color(white: Double(white)) }
+    /// The same grey in the explicit sRGB space, with an opacity.
+    static func swiftlySRGBGrey(_ white: CGFloat, opacity: CGFloat) -> Color { Color(.sRGB, white: Double(white), opacity: Double(opacity)) }
 }

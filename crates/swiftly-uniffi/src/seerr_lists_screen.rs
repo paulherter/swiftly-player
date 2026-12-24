@@ -11,7 +11,7 @@ use swiftly_seerr::{AskError, SeerrClient};
 use swiftly_vm::{
     RailId, RequestPill, SeerrDiscoverRails, SeerrDiscoverVm, SeerrGenre, SeerrHomeInfo,
     SeerrHomeVm, SeerrHubInfo, SeerrHubVm, SeerrRequestsInfo, SeerrSearchInfo, SeerrSearchVm,
-    SeerrTileCard, TitleCache, genres_of, tile_of, today_utc,
+    SeerrTileCard, TitleCache, genres_of, recent_cards, tile_of, today_utc,
 };
 
 use crate::error::CoreError;
@@ -207,6 +207,18 @@ impl SeerrHub {
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn refresh_counts(&self) -> Result<SeerrHubInfo, CoreError> {
         Ok(self.core.refresh_counts().await)
+    }
+
+    /// The version of the counts and rights; moves whenever one of them changes. Read it before `profile_entry`.
+    pub fn version(&self) -> u64 {
+        self.core.version()
+    }
+
+    /// Resolves when the counts or the rights are newer than `seen`: the tabs of the management page and the Profile row
+    /// ask `profile_entry` again then, so their numbers follow every verdict, withdrawal and new request.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn changed(&self, seen: u64) -> Result<swiftly_vm::Change, CoreError> {
+        Ok(self.core.changed(seen).await)
     }
 
     /// The quota line for a request sheet of `art` ("Noch 1 von 3 Staffeln frei diese Woche") and
@@ -617,37 +629,6 @@ impl SeerrListsScreen {
     ) -> Result<swiftly_seerr::types::Page<TitleCard>, AskError> {
         let rows = c.recently_requested(12).await?;
         self.hub.resolve_requests(&rows).await;
-        let cache = lock(self.hub.titles()).clone();
-        let results = rows
-            .into_iter()
-            .filter_map(|r| {
-                let media = r.media.as_deref()?.clone();
-                let art = r.media_type.clone().unwrap_or_else(|| "movie".into());
-                let tmdb = media.tmdb_id?;
-                let lite = cache.get(&art, tmdb)?;
-                Some(TitleCard {
-                    hit: swiftly_seerr::SeerrHit {
-                        id: tmdb,
-                        art,
-                        title: lite.title.clone(),
-                        year: lite.year,
-                        poster_path: lite.poster.clone(),
-                        backdrop_path: None,
-                        state: media.status,
-                    },
-                    release_date: lite.release_date.clone(),
-                    overview: None,
-                    rating: None,
-                    media: Some(media),
-                })
-            })
-            .collect::<Vec<_>>();
-        let total = i64::try_from(results.len()).unwrap_or(0);
-        Ok(swiftly_seerr::types::Page {
-            page: 1,
-            total_pages: 1,
-            total_results: total,
-            results,
-        })
+        Ok(recent_cards(rows, &lock(self.hub.titles())))
     }
 }

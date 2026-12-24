@@ -30,9 +30,10 @@ int32_t swiftly_rust_frame(SwiftlyRustHandle *h, double time_s);
 // The real app: callbacks the host provides. Buffers and strings are malloc'ed by the host and freed through release.
 typedef struct {
     void *ctx;
-    // method, url, header lines "name: value\n", body, body length, timeout ms (0 = default), out length.
+    // method, url, header lines "name: value\n", body, body length, timeout ms (0 = default),
+    // redirects (0 = follow, 1 = only those that keep the method, 2 = none), out length.
     // Returns "S<status>\n<headers>\nx-final-url: <url>\n\n<body>" or "E<kind>\n<text>" (net:<code>, cert, cancelled).
-    uint8_t *(*http)(void *ctx, const char *method, const char *url, const char *headers, const uint8_t *body, size_t body_len, int32_t timeout_ms, size_t *out_len);
+    uint8_t *(*http)(void *ctx, const char *method, const char *url, const char *headers, const uint8_t *body, size_t body_len, int32_t timeout_ms, int32_t redirects, size_t *out_len);
     char *(*secret_get)(void *ctx, const char *name);
     void (*secret_set)(void *ctx, const char *name, const char *value);
     void (*secret_remove)(void *ctx, const char *name);

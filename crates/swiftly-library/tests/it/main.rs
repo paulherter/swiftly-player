@@ -7,5 +7,6 @@ mod common;
 mod anime_rules;
 mod client_paths;
 mod home_differential;
+mod reload_keeps_pages;
 mod sidebar_order;
 mod u6a_class_stale_answers;

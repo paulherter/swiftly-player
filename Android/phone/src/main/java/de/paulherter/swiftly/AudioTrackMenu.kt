@@ -22,9 +22,13 @@ internal sealed interface AudioPick {
     data class Reload(val serverIndex: Int) : AudioPick
 }
 
-/** `playerId` is the core's answer for the picked server track (`audioPlayerTrack`): -1 when the player has none. */
-internal fun audioPick(serverIndex: Int, playerId: Long): AudioPick =
-    if (playerId >= 0) AudioPick.Direct(playerId.toInt()) else AudioPick.Reload(serverIndex)
+/**
+ * `playerId` is the core's answer for the picked server track (`audioPlayerTrack`): -1 when the player has none.
+ * `decodable`: the player can decode that track (device or FFmpeg extension). A listed track it cannot decode would stay
+ * silent, so it takes the reload path too: the core asks the server for exactly this track (a transcode) at the same position.
+ */
+internal fun audioPick(serverIndex: Int, playerId: Long, decodable: Boolean = true): AudioPick =
+    if (playerId >= 0 && decodable) AudioPick.Direct(playerId.toInt()) else AudioPick.Reload(serverIndex)
 
 /** The row that shows as chosen: the one the core marks as playing, else the first the player reports. */
 internal fun audioSelectedOf(list: List<ServerAudio>): Int = list.firstOrNull { it.current }?.index ?: -1
@@ -41,4 +45,18 @@ internal fun audioCodecsDecodable(decodes: (String) -> Boolean): List<String> {
         "mp3" to "audio/mpeg", "vorbis" to "audio/vorbis", "alac" to "audio/alac")
     // Raw PCM needs no decoder.
     return mimes.filter { decodes(it.second) }.map { it.first } + "pcm"
+}
+
+/**
+ * Items in the order of the file's own tracks. Media3 names a track group after its place in the file (`"3"`; behind a
+ * merge with side files `"0:3"`), while the groups it hands out follow the renderers. A group name that is no number keeps
+ * its place among the others (stable sort).
+ */
+internal fun <T> inContainerOrder(items: List<T>, id: (T) -> String?): List<T> {
+    fun key(item: T): List<Int>? = id(item)?.split(':')?.map { it.toIntOrNull() ?: return null }
+    if (items.any { key(it) == null }) return items
+    return items.sortedWith { a, b ->
+        val x = key(a)!!; val y = key(b)!!
+        (0 until minOf(x.size, y.size)).firstNotNullOfOrNull { i -> x[i].compareTo(y[i]).takeIf { it != 0 } } ?: x.size.compareTo(y.size)
+    }
 }

@@ -1,7 +1,6 @@
 package de.paulherter.swiftly
 
 import androidx.compose.ui.text.font.FontWeight
-import de.paulherter.swiftly.design.SwiftlyType
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
@@ -55,7 +54,7 @@ import kotlin.math.sin
 // package (`SubtitleLook`) and reaches this side through `KernRules.subtitleLook…`; this file holds the
 // words and the self-drawn preview, which both pages share, exactly as `SubtitlePreview.swift` does
 // for the three Apple versions. The numbers of the drawing follow the spec
-// (`Notizen/Mehrserver/UNTERTITEL-ENTWURF.md`, section 5) and have not been compared with VLC yet.
+// of the subtitle look and have not been compared with VLC yet.
 
 /** The base scale of "Normal": 0.82 on the phone, 0.88 on TV (`SubtitleStyle.baseScale`). */
 object SubtitleBase {
@@ -64,6 +63,7 @@ object SubtitleBase {
 
 /** The stored words of every field, in the order the page lists them (`allCases` in the package). */
 object SubtitleSteps {
+    val styles = listOf("own", "system")
     val sizes = listOf("small", "normal", "large", "huge")
     val colours = listOf("white", "yellow", "grey")
     val outlines = listOf("off", "thin", "normal")
@@ -73,6 +73,9 @@ object SubtitleSteps {
 
 /** What the preview and the pages need from a look, derived in the package (`Kern.subtitleLookFacts`). */
 class SubtitleFacts private constructor(private val o: JSONObject) {
+    /** "own" or "system" (the system's caption settings). */
+    val style: String get() = o.optString("style", "own")
+    val system: Boolean get() = style == "system"
     val size: String get() = o.optString("size", "normal")
     val colour: String get() = o.optString("colour", "white")
     val outline: String get() = o.optString("outline", "normal")
@@ -82,6 +85,8 @@ class SubtitleFacts private constructor(private val o: JSONObject) {
     val boxOpacity: String get() = o.optString("boxOpacity", "medium")
     /** Alpha of the box behind the text, 0 to 255 (from the package). */
     val boxAlpha: Int get() = o.optInt("boxAlpha", 160)
+    /** The box's colour: black, unless the system's caption settings name another. */
+    val boxColor: Color get() = opaque(o.optInt("boxRgb", 0))
     val keepFileStyle: Boolean get() = o.optBoolean("keepFileStyle", true)
     val raised: Boolean get() = o.optBoolean("raised")
     val standard: Boolean get() = o.optBoolean("standard", true)
@@ -91,15 +96,21 @@ class SubtitleFacts private constructor(private val o: JSONObject) {
     /** Outline thickness in percent of the text height. */
     val thickness: Int get() = o.optInt("thickness", 3)
 
-    val color: Color get() = Color(0xFF000000.toInt() or rgb)
+    val color: Color get() = opaque(rgb)
+    /** A chosen colour (`0xRRGGBB`) without see-through. */
+    private fun opaque(rgb: Int) = Color(0xFF000000.toInt() or rgb)
 
     companion object {
+        /** What is drawn for a saved look: with style `system` the system's look (size, colour, edge, box), see [SystemCaptions]. */
         fun of(look: String, isTv: Boolean): SubtitleFacts =
-            SubtitleFacts(runCatching { JSONObject(KernRules.subtitleLookFacts(look, SubtitleBase.of(isTv))) }.getOrDefault(JSONObject()))
+            // Read here, so a page that shows the look follows the system's caption settings.
+            SubtitleFacts(SystemCaptions.version.let { runCatching { SystemCaptions.facts(look, isTv) }.getOrDefault(JSONObject()) })
     }
 }
 
 // MARK: - Words (the German wording is the key, identical to the Apple catalog)
+
+fun subtitleStyleName(word: String): String = translated(if (word == "system") "Wie im System" else "Eigener")
 
 fun subtitleSizeName(word: String): String = translated(when (word) {
     "small" -> "Klein"; "large" -> "Groß"; "huge" -> "Sehr groß"; else -> "Normal" })
@@ -112,6 +123,7 @@ fun subtitleOutlineName(word: String): String = translated(when (word) {
 
 fun subtitleBoxOpacityName(word: String): String = translated(when (word) {
     "light" -> "Leicht"; "strong" -> "Stark"; else -> "Mittel" })
+
 
 fun subtitlePositionName(word: String): String = translated(if (word == "raised") "Höher" else "Unten")
 
@@ -131,11 +143,6 @@ fun SubtitleFacts.sentence(): String = listOf(
     translated(if (position == "bottom") "unten" else "höher"),
 ).joinToString(", ")
 
-/** The line under the file switch: it says what applies **now** (spec section 3). */
-fun SubtitleFacts.fileStyleLine(): String = translated(
-    if (keepFileStyle) "Bei ASS und SSA bestimmt die Datei Schrift, Farbe und Position. Schilder und Karaoke bleiben im Bild."
-    else "Auch ASS und SSA sehen dann aus wie oben. Schilder rutschen als Zeile nach unten.")
-
 /** One field changed, in the package's text form. */
 fun subtitleLookChanged(look: String, field: String, value: String): String = KernRules.subtitleLookChange(look, field, value)
 
@@ -143,9 +150,9 @@ fun subtitleLookChanged(look: String, field: String, value: String): String = Ke
 
 /**
  * **The picture with the subtitle, drawn by the app, not by VLC** (mirrors `SubtitlePreview`). The text
- * is drawn like VLC calculates it: outline = step percent of the text height in black at 230/255,
- * shadow = black 160/255, 4 percent of the text height straight down, hard, background = black
- * 160/255 as a box per line with a quarter of the height around it, no rounded corners. "Higher"
+ * is drawn like the player draws it: outline = step percent of the text height in black at 230/255,
+ * shadow = black 160/255, 4 percent of the text height straight down, hard, background = one rounded
+ * box behind both lines. "Higher"
  * lifts the text by 7 percent of the picture height.
  *
  * `previewHeight` is the picture height the player's text is sized against (phone: the short side of the
@@ -198,7 +205,7 @@ private fun PreviewPicture() {
     }
 }
 
-/** The two sample lines, each on its own box. */
+/** The two sample lines on their one box. */
 @Composable
 private fun PreviewText(facts: SubtitleFacts, colour: Color, points: Float, bottomGap: Dp) {
     val measurer = rememberTextMeasurer()
@@ -207,34 +214,44 @@ private fun PreviewText(facts: SubtitleFacts, colour: Color, points: Float, bott
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val maxWidth = constraints.maxWidth
         val sizePx = with(density) { points.dp.toPx() }
-        val style = remember(sizePx, density) {
-            TextStyle(fontFamily = SwiftlyType.onest, fontWeight = FontWeight.SemiBold, fontSize = with(density) { points.dp.toSp() },
+        // The very face the player draws with (Inter SemiBold, as on the iPhone preview: `SubtitleStyle.fontName`), not the app's UI face.
+        val inter = androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Typeface(TextCaptionView.inter(androidx.compose.ui.platform.LocalContext.current)))
+        val style = remember(sizePx, density, inter) {
+            TextStyle(fontFamily = inter, fontWeight = FontWeight.SemiBold, fontSize = with(density) { points.dp.toSp() },
                       color = Color.White, textAlign = TextAlign.Center)
         }
-        val padH = if (facts.background) sizePx / 4 else 0f
-        val padV = if (facts.background) sizePx / 8 else 0f
+        // The one box behind both lines reaches past the text (the core's `subtitle_box`: 0.3 em sideways, 0.1 em above and below).
+        val padH = if (facts.background) sizePx * 0.3f else 0f
+        val padV = if (facts.background) sizePx * 0.1f else 0f
         val layouts = lines.map { measurer.measure(it, style, constraints = Constraints(maxWidth = max(1, (maxWidth - 2 * padH).toInt()))) }
         // The ink width of a line (the widest of its rows), whatever width the layout itself reports.
         fun TextLayoutResult.inkWidth() = (0 until lineCount).maxOf { getLineRight(it) } - (0 until lineCount).minOf { getLineLeft(it) }
         fun TextLayoutResult.inkLeft() = (0 until lineCount).minOf { getLineLeft(it) }
-        val textHeight = layouts.sumOf { (it.size.height + 2 * padV).toDouble() }.toFloat()
+        val textHeight = layouts.sumOf { it.size.height } + 2 * padV
         val gapPx = with(density) { bottomGap.toPx() }
         val boxHeight = with(density) { (textHeight + gapPx).toDp() }
         Box(Modifier.fillMaxWidth().height(boxHeight).drawBehind {
-            var y = 0f
+            fun left(layout: TextLayoutResult) = (size.width - layout.inkWidth()) / 2
+            if (facts.background) {
+                var top = padV
+                val points = KernRules.subtitleBox(layouts.flatMap { layout ->
+                    listOf(left(layout), top, layout.inkWidth(), layout.size.height.toFloat()).also { top += layout.size.height }
+                }, sizePx)
+                if (points.size >= 6) drawPath(androidx.compose.ui.graphics.Path().apply {
+                    moveTo(points[0], points[1])
+                    for (k in 2 until points.size step 2) lineTo(points[k], points[k + 1])
+                    close()
+                }, facts.boxColor.copy(alpha = facts.boxAlpha / 255f))
+            }
+            var y = padV
             layouts.forEach { layout ->
-                val boxW = layout.inkWidth() + 2 * padH
-                val boxH = layout.size.height + 2 * padV
-                val x = (size.width - boxW) / 2
-                if (facts.background) {
-                    drawRect(Color.Black.copy(alpha = facts.boxAlpha / 255f), Offset(x, y), androidx.compose.ui.geometry.Size(boxW, boxH))
-                }
-                drawLine(layout, Offset(x + padH - layout.inkLeft(), y + padV), facts, colour, sizePx)
-                y += boxH
+                drawLine(layout, Offset(left(layout) - layout.inkLeft(), y), facts, colour, sizePx)
+                y += layout.size.height
             }
         })
     }
 }
+
 
 /** One line: shadow, outline and the glyphs themselves. */
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLine(

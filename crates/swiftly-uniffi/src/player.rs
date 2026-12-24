@@ -342,6 +342,14 @@ pub enum PlayerRoute {
 
 #[derive(uniffi::Enum, Clone, Debug, PartialEq)]
 pub enum PlayerEngineEvent {
+    /// What the engine has to show, before the clock it belongs to: pictures so far, seconds ready ahead, bytes read (each
+    /// `None` when the engine cannot tell) and whether it plays but waits for data.
+    Supply {
+        pictures: Option<u64>,
+        ahead: Option<f64>,
+        bytes: Option<u64>,
+        waiting: bool,
+    },
     State {
         state: PlayerEngineState,
     },
@@ -412,6 +420,17 @@ fn track(t: PlayerTrack) -> eng::EngineTrack {
 impl From<PlayerEngineEvent> for EngineEvent {
     fn from(e: PlayerEngineEvent) -> Self {
         match e {
+            PlayerEngineEvent::Supply {
+                pictures,
+                ahead,
+                bytes,
+                waiting,
+            } => Self::Supply(eng::Supply {
+                pictures,
+                ahead,
+                bytes,
+                waiting,
+            }),
             PlayerEngineEvent::State { state } => Self::State(match state {
                 PlayerEngineState::Idle => EngineState::Idle,
                 PlayerEngineState::Loading => EngineState::Loading,
@@ -533,6 +552,15 @@ pub struct PlayerStream {
 pub struct PlayerNext {
     pub id: String,
     pub title: String,
+}
+
+/// Whose playback it is (`Core::player_vm_shared`). No `Debug`: it carries the account's token.
+#[derive(uniffi::Record, Clone)]
+pub struct PlayerAccount {
+    pub account: AccountRef,
+    /// The key the app files the account's unsent stops under.
+    pub key: String,
+    pub locale: String,
 }
 
 /// A playable title: the plan (address, headers, session ids) and the starting tracks.
@@ -700,7 +728,13 @@ impl From<PlayerStart> for PlayerSpec {
                 },
             },
             request: EngineRequest {
-                item_id: s.item_id,
+                // Empty for a file on the device, as in `offline_spec`: it has no server description, so the menu's sound
+                // tracks come from the engine (F-431). The spec's own id above stays: progress and offsets go by it.
+                item_id: if s.downloaded {
+                    String::new()
+                } else {
+                    s.item_id
+                },
                 streams: streams_of(s.source_json.as_deref(), s.streams),
                 runtime: s.runtime,
                 subtitle_files: s
@@ -848,6 +882,12 @@ pub enum PlayerIntent {
     Pip {
         command: PlayerPip,
     },
+    /// An open menu, a marker on the timeline or a group's open choice of the next episode: the end of the title does
+    /// not close the player while this is on.
+    KeepOpen {
+        on: bool,
+    },
+    /// The screen goes; also after the `close` effect (the engine keeps the last picture until then).
     Close,
     /// `None`: Direct Play; `Some(n)`: a cap of n Mbit/s.
     Quality {
@@ -938,6 +978,7 @@ impl From<PlayerIntent> for VmIntent {
                 PlayerPip::Stop => PipCmd::Stop,
                 PlayerPip::Refresh => PipCmd::Refresh,
             }),
+            PlayerIntent::KeepOpen { on } => Self::KeepOpen(on),
             PlayerIntent::Close => Self::Close,
             PlayerIntent::Quality { limit } => Self::Quality(limit),
             PlayerIntent::Retry => Self::Retry,
@@ -975,6 +1016,17 @@ pub struct PlayerFailure {
     pub text: String,
     pub primary: String,
     pub quiet: String,
+}
+
+impl From<swiftly_vm::Failure> for PlayerFailure {
+    fn from(f: swiftly_vm::Failure) -> Self {
+        Self {
+            header: f.header.to_owned(),
+            text: f.text.to_owned(),
+            primary: f.primary.to_owned(),
+            quiet: f.quiet.to_owned(),
+        }
+    }
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -1265,13 +1317,14 @@ pub fn player_start_timeout_seconds() -> f64 {
 /// The words of a failed start ("Das startet nicht", the text, "Erneut versuchen", "Schließen"), German keys of the catalogue.
 #[uniffi::export]
 pub fn player_start_failure() -> PlayerFailure {
-    let f = swiftly_vm::Failure::START;
-    PlayerFailure {
-        header: f.header.to_owned(),
-        text: f.text.to_owned(),
-        primary: f.primary.to_owned(),
-        quiet: f.quiet.to_owned(),
-    }
+    swiftly_vm::Failure::START.into()
+}
+
+/// The words of a stream that broke off after the first picture (`PlayerTransport.failure` of the core's own player), for a host
+/// that runs its own engine. Same page, German keys of the catalogue; the retry goes on at the last good second.
+#[uniffi::export]
+pub fn player_mid_failure() -> PlayerFailure {
+    swiftly_vm::Failure::MID.into()
 }
 
 /// The start veil is up (no picture yet, no failed start to show instead). Same rule as `TransportPart::veil_up`, for
@@ -1631,6 +1684,15 @@ impl Inner {
     }
 }
 
+/// What a title leaves behind when its player closes or changes.
+#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq)]
+pub struct PlayerClosing {
+    /// The position to report and remember.
+    pub seconds: f64,
+    /// Whether it may count as watched ("Gefällt dir Swiftly?"); never after a broken stream.
+    pub counts: bool,
+}
+
 /// The player of one title. Drop it (or `Close`) when the screen goes.
 #[derive(uniffi::Object)]
 pub struct PlayerVm {
@@ -1803,12 +1865,7 @@ impl PlayerVm {
             chapter: t.chapter,
             hint: t.hint,
             error: t.error,
-            failure: t.failure.map(|f| PlayerFailure {
-                header: f.header.to_owned(),
-                text: f.text.to_owned(),
-                primary: f.primary.to_owned(),
-                quiet: f.quiet.to_owned(),
-            }),
+            failure: t.failure.map(PlayerFailure::from),
             subtitle: t.subtitle,
             pip_possible: t.pip.0,
             pip_active: t.pip.1,
@@ -1955,9 +2012,7 @@ impl PlayerVm {
 
     /// The speed and subtitle-offset rows; `language` is the UI language, which decides the decimal separator.
     pub fn menu(&self, language: String) -> PlayerMenu {
-        let separator =
-            swiftly_vm::decimal_separator(swiftly_l10n::Locale::parse(&language).language());
-        self.inner.vm.menu(separator).into()
+        self.inner.vm.menu(&language).into()
     }
 
     /// Every menu of the player (options, speed, sleep, picture, quality, group, tracks, subtitle look, timing,
@@ -2024,6 +2079,16 @@ impl PlayerVm {
     /// `set_autoplay_run` when `StartEpisode` asks for a new model.
     pub fn autoplay_run(&self) -> u8 {
         self.inner.vm.autoplay_run()
+    }
+
+    /// What to remember of the title when the screen closes or changes: a shell that sends the stop report or counts
+    /// finished titles by itself takes both from here.
+    pub fn closing(&self) -> PlayerClosing {
+        let closing = self.inner.vm.closing();
+        PlayerClosing {
+            seconds: closing.seconds,
+            counts: closing.counts,
+        }
     }
 
     /// Takes over the chain of the model this one replaces (before the engine's load finishes).
@@ -2211,6 +2276,15 @@ mod load_bar_rule_tests {
         assert!(player_top_bar_up(true) && !player_middle_up(true, true));
         assert!(player_middle_up(true, false) && !player_middle_up(false, false));
     }
+
+    #[test]
+    fn a_broken_stream_has_its_own_words_and_the_starts_buttons() {
+        let (start, mid) = (player_start_failure(), player_mid_failure());
+        assert_eq!(start.header, "Das startet nicht");
+        assert_eq!(mid.header, "Verbindung unterbrochen");
+        assert_eq!(mid.text, swiftly_vm::Failure::MID.text);
+        assert_eq!((mid.primary, mid.quiet), (start.primary, start.quiet));
+    }
 }
 
 #[cfg(test)]
@@ -2249,5 +2323,44 @@ mod tests {
             assert_eq!(streams[0].language.as_deref(), Some("deu"));
             assert_eq!(streams[0].is_original, None);
         }
+    }
+
+    /// F-431: a downloaded title has no sound streams of its own; only a request without an id takes them from the file.
+    #[test]
+    fn a_downloaded_start_leaves_the_tracks_to_the_engine_and_keeps_its_id() {
+        let start = |downloaded: bool| PlayerStart {
+            item_id: "e1".into(),
+            title: "Folge 1".into(),
+            play_session_id: None,
+            media_source_id: None,
+            method: PlayerMethod::DirectPlay,
+            url: "file:///e1.mkv".into(),
+            headers: Vec::new(),
+            streams: Vec::new(),
+            runtime: 60.0,
+            start_at: 0.0,
+            audio_index: None,
+            subtitle_index: -1,
+            next: None,
+            series_id: Some("s1".into()),
+            track_title: None,
+            downloaded,
+            software_decode: false,
+            frame_rate_match: false,
+            buffer_level: PlayerBuffer::Normal,
+            subtitle_files: Vec::new(),
+            external_track_id_base: 1000,
+            source_json: None,
+        };
+        let file = PlayerSpec::from(start(true));
+        assert_eq!(
+            (file.item_id.as_str(), file.request.item_id.as_str()),
+            ("e1", "")
+        );
+        let stream = PlayerSpec::from(start(false));
+        assert_eq!(
+            (stream.item_id.as_str(), stream.request.item_id.as_str()),
+            ("e1", "e1")
+        );
     }
 }

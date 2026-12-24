@@ -219,7 +219,7 @@ fn registry_is_consistent_with_the_sync_table() {
     );
     assert_eq!(
         keys::ALL.iter().filter(|k| k.scope.is_per_server()).count(),
-        15 // + startReihenfolge, seerrServer, droppedneedleServer and bibliothekenAus (new in Rust), + the six per-server Live TV keys (incl. liveSortierung), + seitenleisteBibliotheken and bitratenGrenzeMobil (fix waves)
+        16 // + seerrModus (the profile's Seerr mode), startReihenfolge, seerrServer, droppedneedleServer and bibliothekenAus (new in Rust), + the six per-server Live TV keys (incl. liveSortierung), + seitenleisteBibliotheken and bitratenGrenzeMobil (fix waves)
     );
 }
 

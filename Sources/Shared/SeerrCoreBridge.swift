@@ -53,6 +53,11 @@ enum SeerrCore {
             headers: made.headers.map { JellyfinKit.OwnHeader(name: $0.name, value: $0.value) })
     }
 
+    /// Whether a name typed in the Seerr form is the media server account's own.
+    static func isAccount(_ typed: String, of account: String) -> Bool {
+        SwiftlyCore.seerrIsAccountName(account: account, typed: typed)
+    }
+
     /// The core's sign-in and setup screen (`SeerrSetupFlow` drives it): one state, three ways in, the address asked
     /// once per server of the admin only, every sentence worded by the core.
     @MainActor
@@ -75,6 +80,54 @@ enum SeerrCore {
         case noPassword
         case rejected(String)
         case unreachable
+    }
+
+    /// Whether the stored password may go to `address` by itself (`SeerrAutomatic`, the core's rule).
+    static func mayUsePassword(mediaAddress: String?, config: String?, address: URL) -> Bool {
+        SwiftlyCore.SeerrAutomatic.mayUsePassword(
+            mediaAddress: mediaAddress, config: config, address: address.absoluteString)
+    }
+
+    /// Whether the start has a session to move to https (the core's `needs_https_move`); only then the first requests wait.
+    static func needsHTTPS(instead stored: JellyfinKit.SeerrAccess, mediaAddress: String?, config: String?, mode: String?) -> Bool {
+        SwiftlyCore.seerrModeFromSetting(value: mode) == .auto && SwiftlyCore.SeerrAutomatic.isLeftoverOfSearch(
+            mediaAddress: mediaAddress, config: config, address: stored.address.absoluteString)
+    }
+
+    typealias RawCore = SwiftlyCore.Core
+    /// What the model does with a session after the silent move.
+    enum Move {
+        /// Store this session, and the address for the server.
+        case moved(JellyfinKit.SeerrAccess, config: String)
+        /// Seerr on https takes neither the session nor the account.
+        case signInAgain
+        case unchanged
+    }
+
+    /// The core's silent move of such a session to Seerr on https: with the session itself, else with the media server's
+    /// account. The stored password stays in any case; a refused account is not tried again before
+    /// ``moveRetry(server:user:)`` (the core's rule). Once Seerr is on https the core sends nothing over http any more.
+    @MainActor
+    static func onHTTPS(instead stored: JellyfinKit.SeerrAccess, server: String, mediaAddress: String?, config: String?,
+                        user: String?, secret: (any SwiftlyCore.SeerrPasswordSource)?, plexToken: String?,
+                        core: RawCore) async -> Move {
+        switch try? await core.seerrMoveToHttps(
+            start: SwiftlyCore.SeerrMoveStart(
+                server: server, mode: .auto, mediaAddress: mediaAddress, config: config, stored: connection(stored),
+                user: user, plexToken: plexToken),
+            secret: secret, jar: HTTPCookieSeerrJar()) {
+        case .moved(let session):
+            guard let new = access(session.connection) else { return .unchanged }
+            return .moved(new, config: session.serverConfig)
+        case .signInAgain: return .signInAgain
+        case .unchanged, nil: return .unchanged
+        }
+    }
+
+    /// The account's password was saved again, or the Seerr page opened: the next start tries the move again.
+    @MainActor
+    static func moveRetry(server: String, user: String, core: RawCore) {
+        core.seerrMoveRetry(server: server, user: user)
     }
 
     /// Keeps a valid stored session, else signs in again with the media server's own account; the password
@@ -184,4 +237,12 @@ final class KeychainSeerrPassword: SwiftlyCore.SeerrPasswordSource, @unchecked S
 enum SeerrSlots {
     static func session(server: String, user: String) -> String { SwiftlyCore.seerrSessionSlot(server: server, user: user) }
     static func time(server: String, user: String) -> String { SwiftlyCore.seerrSessionTimeSlot(server: server, user: user) }
+
+    /// The app gave the session up or moved it to https by itself: its change time (ms) goes below zero, which the core never
+    /// writes to the server (`SettingsSync::seerr_step`).
+    static func ownDoing(server: String, user: String) {
+        let key = time(server: server, user: user)
+        guard let changed = UserDefaults.standard.object(forKey: key) as? Double else { return }
+        UserDefaults.standard.set(-abs(changed), forKey: key)
+    }
 }

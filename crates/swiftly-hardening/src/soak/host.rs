@@ -149,9 +149,10 @@ impl SecretStore for SoakSecrets {
         lock(&self.1).insert(name, value);
         Ok(())
     }
-    fn remove(&self, name: String) {
+    fn remove(&self, name: String) -> Result<(), swiftly_uniffi::SecretError> {
         self.0.hit("secret.remove");
         lock(&self.1).remove(&name);
+        Ok(())
     }
 }
 

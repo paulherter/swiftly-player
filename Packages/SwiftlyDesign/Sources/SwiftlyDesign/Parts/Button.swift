@@ -291,6 +291,8 @@ struct SwiftlyButtonBody: View {
     private var labelColor: Color {
         if tvFocusedSurface { return SwiftlyTokens.Colors.surfaceBase.color }
         if whiteFilled { return enabled ? spec.look.labelOnFill : SwiftlyTokens.Colors.textTertiary.color }
+        // On the shared glass the word and the symbol are pure white (`text.on-glass`); a tinted glyph keeps its accent.
+        if tvGlass, !spec.tinted { return SwiftlyTokens.Colors.textOnGlass.color }
         switch mode {
         case .quiet: return spec.tinted ? spec.look.accent : SwiftlyTokens.Colors.textSecondary.color
         default: return spec.tinted ? spec.look.accent : SwiftlyTokens.Colors.textPrimary.color
@@ -389,12 +391,12 @@ struct SwiftlyButtonBody: View {
         content
             .opacity(SwiftlyButtonStyle.labelOpacity(mode, pressed: pressed, loading: spec.loading))
             .foregroundStyle(labelColor)
-            .padding(.horizontal, spec.stretches ? 0 : SwiftlyButtonStyle.horizontalPadding(mode))
+            .padding(.horizontal, spec.stretches ? .zero : SwiftlyButtonStyle.horizontalPadding(mode))
             .frame(width: isIcon && !spec.stretches ? (spec.width ?? height) : nil)
             .frame(maxWidth: spec.stretches ? .infinity : nil, minHeight: height)
             .background {
                 ZStack(alignment: .bottom) {
-                    if tvGlass { Color.clear.swiftlyGlass(.knopf, in: shape) } else { shape.fill(surfaceColor) }
+                    if tvGlass { Color.clear.swiftlyGlass(.knopf, in: shape).transition(.swiftlyFade) } else { shape.fill(surfaceColor) }
                     shape.fill(hoverTone)
                     if fillMode, let shown = SwiftlyButtonStyle.shownProgress(spec.progress, enabled: enabled) {
                         Rectangle().fill(SwiftlyPartsTheme.progressTrackOnFill)
@@ -427,7 +429,7 @@ struct SwiftlyButtonBody: View {
             #endif
             .animation(SwiftlyMotion.resolve(pressed ? SwiftlyMotion.instant : SwiftlyMotion.press, reduceMotion: reduceMotion), value: pressed)
             .animation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: reduceMotion), value: isHovering)
-            .animation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: reduceMotion), value: focused)
+            .animation(SwiftlyMotion.animation(.focus, reduceMotion: reduceMotion), value: focused)
     }
 
     private var focusScale: CGFloat {
@@ -455,8 +457,8 @@ struct SwiftlyPlayGlyph: View {
     var body: some View {
         SwiftlyPlayTriangle()
             .fill(.foreground)
-            .overlay { SwiftlyPlayTriangle().stroke(.foreground, style: StrokeStyle(lineWidth: 2, lineJoin: .round)) }
-            .padding(1)
+            .overlay { SwiftlyPlayTriangle().stroke(.foreground, style: StrokeStyle(lineWidth: SwiftlyTokens.Size.playGlyphStroke, lineJoin: .round)) }
+            .padding(SwiftlyTokens.Size.playGlyphInset)
     }
 }
 
@@ -718,7 +720,7 @@ public struct SwiftlyWashPressStyle: ButtonStyle {
                 .task(id: pressed) {
                     guard pressed, kind != .still else { shown = false; return }
                     // The hold-off keeps a finger that starts a scroll from flashing the rows. A pointer click never scrolls,
-                    // so under a pointer the press shows at once („gar keinen Übergang, wenn ich drauf drücke“).
+                    // so under a pointer the press shows at once, with no transition.
                     if !hovering { try? await Task.sleep(for: .seconds(SwiftlyTokens.Motion.pressHoldOff.response)) }
                     if !Task.isCancelled { shown = true }
                 }

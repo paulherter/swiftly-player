@@ -52,9 +52,9 @@ pub struct ScrollTuning {
     pub velocity_stale_ms: f64,
     /// Slowest release (pt/s) that still glides.
     pub min_fling_speed: f64,
-    /// Points per wheel notch (before the viewport rule of Linux).
+    /// Points per wheel notch in the default desktop profile.
     pub notch_px: f64,
-    /// Linux: the notch is `viewport^(2/3)` instead of `notch_px`.
+    /// Optional viewport-based notch for a custom scroll profile.
     pub notch_by_viewport: bool,
     /// Milliseconds a notch takes to land (easeInOut, retargeted).
     pub notch_smoothing_ms: f64,
@@ -74,7 +74,7 @@ pub struct ScrollTuning {
 impl ScrollTuning {
     /// The public values of `os`.
     pub fn for_os(os: Os) -> ScrollTuning {
-        let base = ScrollTuning {
+        ScrollTuning {
             os,
             release: Glide::MacTrackpad,
             velocity_stale_ms: tuning::MAC_VELOCITY_STALE_MS,
@@ -87,15 +87,6 @@ impl ScrollTuning {
             rail_snaps: false,
             measured_rubber_c: None,
             measured_rebound_s: None,
-        };
-        match os {
-            Os::MacOs | Os::Windows => base,
-            // The glide shape stays the Mac's on Linux because the goal is the Mac feel; GTK's friction is kept as the
-            // documented alternative (`ScrollTuning::gtk_kinetic`). Only the notch size follows libinput/GTK.
-            Os::Linux => ScrollTuning {
-                notch_by_viewport: true,
-                ..base
-            },
         }
     }
 
@@ -263,11 +254,14 @@ mod tests {
     }
 
     #[test]
-    fn os_tables_differ_where_the_inputs_differ() {
+    fn windows_and_linux_wheel_notches_use_the_same_scroll_profile() {
         let win = ScrollTuning::for_os(Os::Windows);
         let lin = ScrollTuning::for_os(Os::Linux);
-        assert_eq!(win.notch(800.0), 100.0);
-        assert!((lin.notch(1000.0) - 100.0).abs() < 1e-9, "1000^(2/3) = 100");
+        for viewport in [552.0, 800.0, 1440.0] {
+            assert_eq!(win.notch(viewport), 100.0);
+            assert_eq!(win.notch(viewport), lin.notch(viewport));
+        }
+        assert_eq!(win.notch_smoothing_ms, lin.notch_smoothing_ms);
         assert!(!win.rail_snaps && !lin.rail_snaps);
         assert!(ScrollTuning::touch().rail_snaps);
         assert_eq!(ScrollTuning::touch().release, Glide::Exponential(0.998));

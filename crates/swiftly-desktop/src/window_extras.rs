@@ -29,6 +29,17 @@ pub fn window_icon(small: bool) -> Option<winit::window::Icon> {
     winit::window::Icon::from_rgba(rgba, w, h).ok()
 }
 
+/// Tells the subtitle page how large the screen under the window is. Asked with every redraw: on Wayland a window is on no
+/// monitor until its first picture stands, so the one question at its creation got no answer, and a window can move to another.
+pub fn note_screen(window: &Window) {
+    if let Some(m) = window.current_monitor() {
+        let px = m.size();
+        let (w, h) =
+            crate::subtitle_style::monitor_pt((px.width, px.height), window.scale_factor());
+        crate::subtitle_style::set_screen_pt(w, h);
+    }
+}
+
 /// Both logo sizes for the Wayland toplevel icon (the compositor takes the one that fits its panel).
 #[cfg(all(
     unix,
@@ -57,6 +68,8 @@ pub enum Event {
     },
     /// A second launch handed over its arguments.
     Launch(Vec<String>),
+    /// The system asks for less motion, or no longer.
+    ReduceMotion(bool),
 }
 
 /// How an [`Event`] gets into the loop (a closure over the event-loop proxy); `false` when the loop is gone.
@@ -140,6 +153,10 @@ impl Extras {
         window: &Window,
         send: impl Fn(Event) -> bool + Send + Clone + 'static,
     ) {
+        {
+            let send = send.clone();
+            crate::system_motion::watch(window, Box::new(move |on| send(Event::ReduceMotion(on))));
+        }
         if let Some(mhz) = window
             .current_monitor()
             .and_then(|m| m.refresh_rate_millihertz())
@@ -177,8 +194,9 @@ impl Extras {
         }
     }
 
-    /// The shell exists: hands it the links the command line carried.
+    /// The shell exists: hands it the system's motion setting and the links the command line carried.
     pub fn deliver_start(&mut self, shell: &mut Shell, now: f64) {
+        shell.set_reduce_motion(crate::system_motion::reduced());
         for link in std::mem::take(&mut self.start_links) {
             shell.open_link(link, now);
         }
@@ -210,6 +228,10 @@ impl Extras {
                 }
                 window.set_minimized(false);
                 window.focus_window();
+                true
+            }
+            Event::ReduceMotion(on) => {
+                shell.set_reduce_motion(on);
                 true
             }
         }

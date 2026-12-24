@@ -60,7 +60,7 @@ pub mod live_session_vm;
 pub mod live_texts;
 pub mod livetv_vm;
 mod offline_spec;
-pub use offline_spec::{offline_next, offline_player_spec, offline_spec_json};
+pub use offline_spec::{offline_head, offline_next, offline_player_spec, offline_spec_json};
 mod cloud_sync;
 mod insecure;
 mod legacy_section;
@@ -101,6 +101,7 @@ mod seerr_delete_io;
 mod seerr_io;
 mod seerr_lists;
 mod seerr_my_requests;
+mod seerr_owners;
 mod seerr_report;
 mod seerr_setup;
 mod seerr_stash;
@@ -120,6 +121,7 @@ pub mod subtitle_search;
 pub mod subtitle_sidecar;
 mod tile;
 mod tile_details;
+mod timer;
 mod title_text;
 mod track_names;
 mod transcode_reason;
@@ -141,14 +143,15 @@ pub use detail_more::{
 };
 pub use downloads_vm::{
     DownloadRow, DownloadServices, DownloadsIntent, DownloadsRejected, DownloadsVm, ItemRow,
-    ListPart, OrphanOffer, OrphansPart, RowState, StoragePart, decimal_separator, downloads_part,
-    rating_text,
+    ListPart, OrphanOffer, OrphansPart, RowState, StoragePart, count_text, decimal_separator,
+    download_rate_text, downloads_part, rate_text, rating_text,
 };
 pub use engine_source::engine_live_client_for;
 pub use history::{Bearing, NavHistory};
 pub use home::{DOWNLOADED_RAIL, HomePrefs, HomeVm, INITIAL_WINDOW, account_client};
 pub use host::{
     Clock, Host, Shared, Sleeper, Spawner, SystemClock, set_zone_source, system_zone, utc_zone,
+    wall_secs,
 };
 pub use insecure::{choice_get, choice_put, insecure_host, insecure_key};
 pub use language_names::{
@@ -159,10 +162,7 @@ pub use legacy_detail::{DetailServer, LegacyDetail, LegacyPlexDetail};
 pub use legacy_downloads::*;
 pub use legacy_downloads_server::FollowFetch;
 pub use legacy_downloads_server::{pending_done, pending_report_record, stops_process};
-pub use legacy_home::{
-    LegacyHome, LegacyHomeArgs, LegacyRail, LegacyTile, legacy_home_json,
-};
-pub use swiftly_library::home_state::{device_is_tv, set_device_is_tv};
+pub use legacy_home::{LegacyHome, LegacyHomeArgs, LegacyRail, LegacyTile, legacy_home_json};
 pub use legacy_library::{
     LegacyLibraryCall, LegacyPageArgs, legacy_count_text, legacy_failure_message,
     legacy_failure_word, legacy_labels_json, legacy_library_json, legacy_saved_genres_json,
@@ -203,10 +203,10 @@ pub use person::{
 pub use play_display::card_image;
 pub use play_display::{DisplayNext, PlayDisplay, play_display};
 pub use player::{
-    AirPlayStart, CONTROLS_HIDE, ChapterRow, ChaptersPart, ControlsPart, GroupHook, JUMP_DISPLAY,
-    LiveInfo, LiveSnap, NextEpisode, OfferPart, OfferView, Phase, Playback, PlayerEffect,
-    PlayerIntent, PlayerLayer, PlayerPrefs, PlayerSpec, PlayerVm, Stall, TrackRow, TracksPart,
-    TransportPart, middle_up, sleep_remaining_text, top_bar_up, veil_up,
+    AirPlayStart, CONTROLS_HIDE, ChapterRow, ChaptersPart, Closing, ControlsPart, GroupHook,
+    JUMP_DISPLAY, LiveInfo, LiveSnap, NextEpisode, OfferPart, OfferView, Phase, Playback,
+    PlayerEffect, PlayerIntent, PlayerLayer, PlayerPrefs, PlayerSpec, PlayerVm, Stall, TrackRow,
+    TracksPart, TransportPart, middle_up, sleep_remaining_text, top_bar_up, veil_up,
 };
 pub use player_controls::{ChainEvent, Controls, ControlsEvent, SeekChain, Side};
 pub use player_extra::{
@@ -218,10 +218,11 @@ pub use player_extra::{
 pub use player_menu::{
     ActionRow, ChoicePage, DeviceRow, EpisodesPage, GroupInfo, GroupMember, HandoffDevice,
     HandoffInput, HandoffPage, HandoffState, LookGroup, LookPage, MemberRow, MemberStatus,
-    MenuAction, MenuChoice, MenuInputs, MenuLevel, MenuState, OFFSET_KEY, OFFSET_STEP_FINE_MS,
-    OFFSET_STEPS_MS, OffsetStepRow, OptionsPage, PanelTab, PlayerMenu, PlayerMenus, QualityPage,
-    SleepPage, SleepState, SpeedRow, TimePage, TimeTab, TogetherPage, TrackChoice, TrackTab,
-    TrackTabPage, TracksPage, ValueRow, Words, build_menus, list_button_label, offset_label,
+    MenuAction, MenuChoice, MenuInputs, MenuLevel, MenuState, MenuSystem, OFFSET_KEY,
+    OFFSET_STEP_FINE_MS, OFFSET_STEPS_MS, OffsetStepRow, OptionsPage, PanelTab, PlayerMenu,
+    PlayerMenus, QualityPage, SleepPage, SleepState, SpeedRow, TimePage, TimeTab, TogetherPage,
+    TrackChoice, TrackTab, TrackTabPage, TracksPage, ValueRow, Words, build_menus,
+    list_button_label, offset_label,
 };
 pub use player_more::{
     ENDS_AT_KEY, REMAINING_KEY, SMALL_WINDOW_TEXT, StreamReading, TimesLabel, VolumeState,
@@ -238,7 +239,9 @@ pub use player_start::{
     start_tracks,
 };
 pub use playlist::{PlaylistEmpty, PlaylistPart, PlaylistVm};
-pub use plex::plex_client_for;
+pub use plex::{
+    ImageAddresses, image_addresses_for, network_changed, plex_client_for, settled_picture,
+};
 pub use profile_entry::{
     HubSection, HubSectionKind, ProfileEntry, ProfileEntryKind, profile_entry,
 };
@@ -265,21 +268,23 @@ pub use seerr_delete_io::{DeleteLibrary, HostFuture, SeerrDeleteScreen};
 pub use seerr_io::{ScreenTimer, SeerrHub, SeerrListsScreen, SeerrRequestResult, SeerrTitleScreen};
 pub use seerr_lists::{
     ArrivalCandidate, ArrivalDeck, HOME_BUDGET_SECONDS, HubCounts, HubState, LibraryHit, ListLoad,
-    ProfileRowKind, RailId, RequestPill, RequestScope, RowWork, SearchGroupKind, SeerrArrival,
-    SeerrAttention, SeerrDiscoverRails, SeerrDiscoverVm, SeerrGenre, SeerrHomeInfo, SeerrHomeShape,
-    SeerrHomeState, SeerrHomeVm, SeerrHubInfo, SeerrHubVm, SeerrPillInfo, SeerrProfileRow,
-    SeerrRail, SeerrRequestRow, SeerrRequestsInfo, SeerrRequestsVm, SeerrSearchGroup,
-    SeerrSearchInfo, SeerrSearchVm, TitleCache, TitleLite, Verdict, genres_of, request_status,
+    OwnCollection, OwnPerson, OwnSearch, ProfileRowKind, RailId, RequestPill, RequestScope,
+    RowWork, SearchGroupKind, SeerrArrival, SeerrAttention, SeerrDiscoverRails, SeerrDiscoverVm,
+    SeerrGenre, SeerrHomeInfo, SeerrHomeShape, SeerrHomeState, SeerrHomeVm, SeerrHubInfo,
+    SeerrHubVm, SeerrPillInfo, SeerrProfileRow, SeerrRail, SeerrRequestRow, SeerrRequestsInfo,
+    SeerrRequestsVm, SeerrSearchGroup, SeerrSearchInfo, SeerrSearchVm, TitleCache, TitleLite,
+    Verdict, genres_of, own_kind, own_lookups, own_search, recent_cards, request_status,
     seerr_home_memory_key,
 };
 pub use seerr_my_requests::{HOME_TAKE as HOME_REQUESTS_TAKE, MyRequests};
+pub use seerr_owners::seerr_password_owners;
 pub use seerr_report::{
     ReportInfo, ReportKindRow, ReportPhase, ReportSend, SeerrPlace, SeerrReportFlow, SeerrReportVm,
     TitleMenuEntry, TitleMenuKind, place_of_item,
 };
 pub use seerr_setup::{
-    SeerrProfile, SeerrSetupInfo, SeerrSetupVm, SetupEntry, SetupMethodRow, SetupPhase, cause_text,
-    stored_seerr_session,
+    LinkState, SeerrLinkInfo, SeerrModeRow, SeerrProfile, SeerrSetupInfo, SeerrSetupVm, SetupEntry,
+    SetupMethodRow, SetupPhase, cause_text, stored_seerr_session,
 };
 pub use seerr_stash::SeerrStash;
 pub use seerr_title::{
@@ -306,10 +311,12 @@ pub use server_admin::{
 };
 pub use server_probe::{ProbeBoard, ProbeEvent, ServerProbe};
 pub use settings_sync_run::{
-    Ran as SyncRan, SeerrOutcome, SettingsSyncCore, Settle, Settled, StoreSync, SyncOutcome,
-    SyncRound, account_switched, keys as sync_keys, last_synced, profile_slot_plan,
-    scope_profile_slots, scope_seerr, seerr_key, settle, stamp_change, stamp_change_for,
-    store_seerr, store_seerr_with, stored_seerr, stored_seerr_with, stored_sync_state, sync_event,
+    InheritGroup, ProfileStore, Ran as SyncRan, SeerrOutcome, SettingsSyncCore, Settle, Settled,
+    SlotAccount, SlotKeys, SlotMove, SlotPlan, StoreSync, SyncOutcome, SyncRound, account_switched,
+    drop_seerr, inherit_groups, inherit_plan, inherit_profile_slots, keys as sync_keys,
+    last_synced, move_seerr, profile_slot_keys, profile_slot_plan, scope_profile_slots,
+    scope_seerr, scope_sync_times, seerr_key, settle, stamp_change, stamp_change_for, store_seerr,
+    store_seerr_with, stored_seerr, stored_seerr_with, stored_sync_state, sync_event,
     synced_values,
 };
 pub use settings_vm::{
@@ -328,9 +335,10 @@ pub use subtitle_search::{
     SubtitleSearchPart, SubtitleSearchPhase, SubtitleSearchVm, SubtitleTrackRow,
     subtitle_search_offered, subtitle_tracks,
 };
+pub use swiftly_library::home_state::{device_is_tv, set_device_is_tv};
 pub use tile::{
-    append_keyed_tiles, banner_of, keyed_tiles, poster_tiles, section_cards, set_tile_image_sizes,
-    tile_image_sizes,
+    append_keyed_tiles, banner_of, keyed_tiles, library_mark, poster_tiles, section_cards,
+    set_tile_image_sizes, tile_image_sizes,
 };
 pub use tile_details::TileDetails;
 pub use title_text::{episode_code, minutes_text, player_head};

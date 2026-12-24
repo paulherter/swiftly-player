@@ -67,20 +67,15 @@ fn the_bar_shows_while_scrolling_and_fades_after_a_second() {
 }
 
 #[test]
-fn the_pointer_near_the_right_edge_wakes_the_bar_and_leaving_lets_it_fade() {
+fn the_pointer_near_the_right_edge_does_not_wake_the_bar() {
+    // reference is now Catalyst build 61: its scroll views hide the indicators (`.scrollIndicators(.hidden)`), a
+    // pointer resting at the edge showed a grey thumb in the pictures; only a scroll shows the bar.
     let mut h = list();
     h.advance_to(300.0);
     let w = h.ui.env().size.w;
     h.ui.pointer_move(w - 6.0, 300.0, h.now);
     h.advance_to(h.now + 3000.0);
-    assert_eq!(
-        h.ui.scroll_bar().unwrap().1,
-        1.0,
-        "stays while the pointer is near"
-    );
-    h.ui.pointer_move(w / 2.0, 300.0, h.now);
-    h.advance_to(h.now + 1500.0);
-    assert_eq!(h.ui.scroll_bar().unwrap().1, 0.0);
+    assert_eq!(h.ui.scroll_bar().unwrap().1, 0.0, "pointer alone: no bar");
 }
 
 #[test]
@@ -158,4 +153,47 @@ fn a_finger_beside_the_thumb_scrolls_instead_of_paging() {
         moved > 10.0 && moved < 80.0,
         "finger moved the page by {moved}"
     );
+}
+
+#[test]
+fn a_list_fades_only_at_the_end_where_it_goes_on() {
+    let f = swiftly_ui::ScrollFade {
+        ground: color(colour::RAISED),
+        depth: 36.0,
+        travel: 24.0,
+    };
+    assert_eq!(f.ends(0.0, 300.0), (0.0, 1.0), "at the top: only below");
+    assert_eq!(f.ends(300.0, 300.0), (1.0, 0.0), "at the end: only above");
+    assert_eq!(f.ends(150.0, 300.0), (1.0, 1.0));
+    assert_eq!(f.ends(12.0, 300.0), (0.5, 1.0), "half way up to strength");
+    assert_eq!(
+        f.ends(0.0, 0.0),
+        (0.0, 0.0),
+        "a list that fits keeps clean ends"
+    );
+}
+
+/// F-326: what floats over the foot of the window (the mini player of another device) never hides a page's last line: the page
+/// scrolls that much further, and goes back when it is gone.
+#[test]
+fn a_page_scrolls_clear_of_what_floats_over_its_foot() {
+    let mut h = list();
+    h.advance_to(100.0);
+    let end = |h: &mut Harness<P>| {
+        for _ in 0..12 {
+            h.ui.wheel_scroll(200.0, 400.0, 0.0, 400.0, h.now);
+            h.advance_to(h.now + 400.0);
+        }
+        h.ui.scroll_offsets()[0]
+    };
+    // 40 rows of 50 in a window of 800.
+    assert_eq!(end(&mut h).round(), 1200.0);
+    let mut env = *h.ui.env();
+    env.foot = 68.0;
+    h.ui.set_env(env);
+    assert_eq!(end(&mut h).round(), 1268.0);
+    env.foot = 0.0;
+    h.ui.set_env(env);
+    h.advance_to(h.now + 1000.0);
+    assert_eq!(end(&mut h).round(), 1200.0);
 }

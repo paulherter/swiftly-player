@@ -82,9 +82,9 @@ struct MusicMacArtist: View {
                     .padding(.top, MusicMacArtistMetric.sectionGap)
                     .padding(.bottom, 8)   // token-lint: allow heading to rows
                 LazyVStack(spacing: 0) {
-                    ForEach(topSongs, id: \.id) { row in
-                        MusicMacSongRow(row: row, selected: selected == row.id,
-                                        select: { selected = row.id },
+                    ForEach(topSongs, id: \.rowKey) { row in
+                        MusicMacSongRow(row: row, selected: selected == row.rowKey,
+                                        select: { selected = row.rowKey },
                                         play: { model?.play(from: Int(row.index)); AppCore.shared.session.recentChanged() },
                                         run: { run($0, row) })
                     }
@@ -167,7 +167,7 @@ struct MusicMacArtist: View {
                     .padding(.top, MusicMacArtistMetric.sectionGap)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: MusicMacMetric.tileGap) {
-                        ForEach(cards, id: \.id) { MusicMacAlbumTile(card: $0) }
+                        ForEach(cards, id: \.rowKey) { MusicMacAlbumTile(card: $0) }
                     }
                     .padding(.horizontal, MusicMacMetric.margin)
                 }

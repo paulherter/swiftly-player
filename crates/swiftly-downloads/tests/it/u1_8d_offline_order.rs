@@ -174,3 +174,27 @@ fn a_special_never_follows_a_regular_episode_in_the_server_list() {
         None
     );
 }
+
+#[test]
+fn without_the_server_a_series_lists_its_finished_episodes_in_play_order() {
+    let mut loading = ep("c", Some(1), 3, false);
+    loading.state = DownloadState::Loads;
+    let mut other = ep("x", Some(1), 1, false);
+    other.series_identifier = Some("s2".into());
+    let list = [
+        ep("d", Some(2), 1, false),
+        ep("b", Some(1), 2, false),
+        loading,
+        other,
+        ep("a", Some(1), 1, true),
+    ];
+    let ids = |season| -> Vec<String> {
+        DownloadRules::episodes_here(&list, "s1", season)
+            .into_iter()
+            .map(|e| e.id.clone())
+            .collect()
+    };
+    assert_eq!(ids(None), ["a", "b", "d"]);
+    assert_eq!(ids(Some(1)), ["a", "b"]);
+    assert!(DownloadRules::episodes_here(&list, "s9", None).is_empty());
+}

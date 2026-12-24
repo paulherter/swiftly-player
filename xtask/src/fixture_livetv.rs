@@ -17,9 +17,13 @@
 //! - `dead`: channel 104 (Plex 103) opens at once every time (cached stream), and its playlist ends (`ENDLIST`) 20 s after
 //!   every open.
 //! - `slow`: the open (PlaybackInfo / tune) answers after 25 s.
+//! - `busy-other`: like `busy`, and another person ("Anna", device "Wohnzimmer-TV") already watches channel 101. `GET /Sessions`
+//!   lists that session to the app; `POST /Sessions/sess-tuner/Playing/Stop` ends it and frees the tuner (Jellyfin only).
+//! - `guide-first`: the guide's programmes answer 503 for 8 s from the first question on, afterwards all is well. The channel
+//!   list always answers. `GET /fixture/livetv/fail-guide` starts the next such time with the next question.
 //!
 //! `GET /fixture/livetv` shows the mode, the open/close counters and the per-stream consumer count; `GET /fixture/livetv/reset`
-//! clears all state. Test knobs: `SWIFTLY_FIXTURE_LIVETV_DEAD_SECS`, `_SLOW_SECS`, `_LAG_MS` shorten the three times; `SWIFTLY_FIXTURE_LIVETV_MORE=1` adds twelve named channels (107-118); `SWIFTLY_FIXTURE_LIVETV_FAVS=101,103` starts with those channels as favourites (a group that survives a restart).
+//! clears all state. Test knobs: `SWIFTLY_FIXTURE_LIVETV_DEAD_SECS`, `_SLOW_SECS`, `_LAG_MS` shorten the three times, `_GUIDE_SECS` the failing guide; `SWIFTLY_FIXTURE_LIVETV_DOUBLE=1` lists channel 102 twice (same id); `SWIFTLY_FIXTURE_LIVETV_43=1` sends channel 103 in 4:3 (720 x 576 with wide pixels, a round ring in the middle); `SWIFTLY_FIXTURE_LIVETV_TRACKS=1` gives channel 102 two sounds (German a low tone, English a high one) and a German picture subtitle (a light bar), on Jellyfin and Plex; `SWIFTLY_FIXTURE_LIVETV_51=1` sends channel 101 with 5.1 sound; `SWIFTLY_FIXTURE_LIVETV_MORE=1` adds twelve named channels (107-118); `SWIFTLY_FIXTURE_LIVETV_FAVS=101,103` starts with those channels as favourites (a group that survives a restart).
 
 use crate::fixture_server::Reply;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,7 +35,7 @@ static ON: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn enable() {
     ON.store(true, Ordering::Relaxed);
-    st().seed_favourites();
+    *st() = State::started(scenario());
 }
 
 pub(crate) fn enabled() -> bool {
@@ -46,6 +50,8 @@ pub(crate) struct Scenario {
     busy_lag: bool,
     dead: bool,
     slow: bool,
+    busy_other: bool,
+    guide_first: bool,
 }
 
 impl Scenario {
@@ -58,9 +64,11 @@ impl Scenario {
                 "busy-lag" => s.busy_lag = true,
                 "dead" => s.dead = true,
                 "slow" => s.slow = true,
+                "busy-other" => s.busy_other = true,
+                "guide-first" => s.guide_first = true,
                 other => {
                     return Err(format!(
-                        "unknown SWIFTLY_FIXTURE_LIVETV `{other}` (busy|busy-lag|dead|slow)"
+                        "unknown SWIFTLY_FIXTURE_LIVETV `{other}` (busy|busy-lag|busy-other|dead|slow|guide-first)"
                     ));
                 }
             }
@@ -74,6 +82,8 @@ impl Scenario {
             (self.busy_lag, "busy-lag"),
             (self.dead, "dead"),
             (self.slow, "slow"),
+            (self.busy_other, "busy-other"),
+            (self.guide_first, "guide-first"),
         ]
         .into_iter()
         .filter_map(|(on, n)| on.then_some(n))
@@ -81,7 +91,7 @@ impl Scenario {
     }
 
     fn one_tuner(self) -> bool {
-        self.busy || self.busy_lag
+        self.busy || self.busy_lag || self.busy_other
     }
 }
 
@@ -111,6 +121,11 @@ fn dead_secs() -> f64 {
 
 fn slow_wait() -> Duration {
     Duration::from_secs(knob("SWIFTLY_FIXTURE_LIVETV_SLOW_SECS", 25))
+}
+
+/// How long the guide fails in the `guide-first` scenario.
+fn guide_fails_for() -> Duration {
+    Duration::from_secs(knob("SWIFTLY_FIXTURE_LIVETV_GUIDE_SECS", 8))
 }
 
 fn lag() -> Duration {
@@ -230,6 +245,45 @@ fn channels() -> Vec<(u32, &'static str)> {
     v.extend(many().iter().copied());
     v
 }
+
+fn switched_on(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| v == "1")
+}
+
+/// The channels as a list names them: with `SWIFTLY_FIXTURE_LIVETV_DOUBLE=1` channel 102 stands there twice.
+fn listed(mut numbers: Vec<u32>, double: bool) -> Vec<u32> {
+    if double && numbers.contains(&DOUBLE) {
+        numbers.push(DOUBLE);
+    }
+    numbers
+}
+
+fn double() -> bool {
+    switched_on("SWIFTLY_FIXTURE_LIVETV_DOUBLE")
+}
+
+/// Whether this channel is sent in 4:3 (`SWIFTLY_FIXTURE_LIVETV_43=1`).
+fn narrow(num: u32) -> bool {
+    num == NARROW && switched_on("SWIFTLY_FIXTURE_LIVETV_43")
+}
+
+/// Two sounds and a subtitle on one channel.
+fn many_tracks(num: u32) -> bool {
+    num == TRACKS && switched_on("SWIFTLY_FIXTURE_LIVETV_TRACKS")
+}
+
+fn surround(num: u32) -> bool {
+    num == SURROUND && switched_on("SWIFTLY_FIXTURE_LIVETV_51")
+}
+
+const DOUBLE: u32 = 102;
+const TRACKS: u32 = 102;
+const SURROUND: u32 = 101;
+const NARROW: u32 = 103;
+/// The other person's stream of the `busy-other` scenario: its session, its key and its channel.
+const OTHER_SESSION: &str = "sess-tuner";
+const OTHER_STREAM: &str = "other-stream";
+const OTHER_CHANNEL: u32 = 101;
 
 /// The Plex lineup has the first three.
 const PLEX_CHANNELS: u32 = 3;
@@ -405,6 +459,8 @@ struct State {
     close_calls: u64,
     counter: u64,
     favourites: BTreeSet<u32>,
+    /// When the guide was first asked for (`guide-first`).
+    guide_asked: Option<Instant>,
 }
 
 impl State {
@@ -417,7 +473,24 @@ impl State {
             close_calls: 0,
             counter: 0,
             favourites: BTreeSet::new(),
+            guide_asked: None,
         }
+    }
+
+    /// The state a run starts with, and again after a reset.
+    fn started(sc: Scenario) -> Self {
+        let mut s = Self::new();
+        s.seed_favourites();
+        if sc.busy_other {
+            let _ = s.open(OTHER_STREAM, OTHER_CHANNEL, sc, false);
+        }
+        s
+    }
+
+    /// Whether this question for programmes still falls into the failing time.
+    fn guide_fails(&mut self, sc: Scenario) -> bool {
+        sc.guide_first
+            && self.guide_asked.get_or_insert_with(Instant::now).elapsed() < guide_fails_for()
     }
 
     /// The favourites a run starts with: `SWIFTLY_FIXTURE_LIVETV_FAVS=101,103` (channel numbers).
@@ -520,6 +593,10 @@ fn busy_reply() -> Reply {
     Reply(500, "text/plain", b"Error processing request.".to_vec())
 }
 
+fn guide_fault() -> Reply {
+    Reply(503, "text/plain", b"the guide is not ready yet".to_vec())
+}
+
 fn playlist_reply(text: String) -> Reply {
     Reply(200, "application/vnd.apple.mpegurl", text.into_bytes())
 }
@@ -553,8 +630,8 @@ fn body_list(body: &str, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// The sliding HLS window of a stream opened `opened` ago: six 2 s segments of the one looping clip. Every segment
-/// follows a discontinuity, because the clip's timestamps start over each time. A dead stream ends 20 s after the open.
+/// The sliding HLS window of a stream opened `opened` ago: six 2 s segments of the one looping clip, their clock
+/// running on from segment to segment (`restamp`). A dead stream ends 20 s after the open.
 fn playlist(opened: Instant, dead: bool, seg: &dyn Fn(u64) -> String) -> String {
     let limit = dead_secs();
     let elapsed = opened.elapsed().as_secs_f64();
@@ -563,13 +640,10 @@ fn playlist(opened: Instant, dead: bool, seg: &dyn Fn(u64) -> String) -> String 
     let head = (t / 2.0) as u64 + 3;
     let first = head.saturating_sub(6);
     let mut text = format!(
-        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:{first}\n#EXT-X-DISCONTINUITY-SEQUENCE:{first}\n"
+        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:{first}\n"
     );
     for n in first..head {
-        text.push_str(&format!(
-            "#EXT-X-DISCONTINUITY\n#EXTINF:2.000000,\n{}\n",
-            seg(n)
-        ));
+        text.push_str(&format!("#EXTINF:2.000000,\n{}\n", seg(n)));
     }
     if ended {
         text.push_str("#EXT-X-ENDLIST\n");
@@ -579,8 +653,139 @@ fn playlist(opened: Instant, dead: bool, seg: &dyn Fn(u64) -> String) -> String 
 
 const SEGMENT: &[u8] = include_bytes!("../assets/fixture-live-seg.ts");
 
-fn segment_reply() -> Reply {
-    Reply(200, "video/mp2t", SEGMENT.to_vec())
+/// Two seconds of a 4:3 channel as broadcasts store it: 720 x 576 with pixels of 16:15, a white ring in the middle.
+const SEGMENT_43: &[u8] = include_bytes!("../assets/fixture-live-seg-43.ts");
+
+/// Two seconds with the picture (1280 x 720), a German sound of 440 Hz, an English one of 880 Hz and a German DVB subtitle.
+const SEGMENT_TRACKS: &[u8] = include_bytes!("../assets/fixture-live-seg-tracks.ts");
+
+/// Two seconds with one German sound of six channels.
+const SEGMENT_51: &[u8] = include_bytes!("../assets/fixture-live-seg-51.ts");
+
+fn segment_reply(num: u32, file: &str) -> Reply {
+    let segment = if narrow(num) {
+        SEGMENT_43
+    } else if many_tracks(num) {
+        SEGMENT_TRACKS
+    } else if surround(num) {
+        SEGMENT_51
+    } else {
+        SEGMENT
+    };
+    let turn = file.trim_end_matches(".ts").parse().unwrap_or(0);
+    Reply(200, "video/mp2t", restamp(segment, turn))
+}
+
+/// One clip on the 90 kHz clock.
+const CLIP_TICKS: u64 = 2 * 90_000;
+const TS_PACKET: usize = 188;
+
+/// The clip as the `turn`-th piece of one continuous broadcast: every clock value moves on by `turn` clips and the packet
+/// counters run on. The clips' sound is a frame or two longer than the picture; what would reach into the next piece is
+/// left out (null packets), so the sound's clock never steps back.
+fn restamp(clip: &[u8], turn: u64) -> Vec<u8> {
+    let shift = turn * CLIP_TICKS;
+    let mut out = clip.to_vec();
+    let mut counts: BTreeMap<u16, u64> = BTreeMap::new();
+    let mut skipped: BTreeSet<u16> = BTreeSet::new();
+    for p in out.as_chunks_mut::<TS_PACKET>().0 {
+        let pid = u16::from(p[1] & 0x1f) << 8 | u16::from(p[2]);
+        let (adaptation, payload) = (p[3] & 0x20 != 0, p[3] & 0x10 != 0);
+        let start = if adaptation { 5 + usize::from(p[4]) } else { 4 };
+        if payload && p[1] & 0x40 != 0 && p[start..].starts_with(&[0, 0, 1]) {
+            let flags = p[start + 7] >> 6;
+            let at = start + 9;
+            if flags & 2 != 0 {
+                if stamp(&p[at..]) >= CLIP_TICKS {
+                    skipped.insert(pid);
+                } else {
+                    skipped.remove(&pid);
+                }
+                move_stamp(&mut p[at..], shift);
+            }
+            if flags == 3 {
+                move_stamp(&mut p[at + 5..], shift);
+            }
+        }
+        if skipped.contains(&pid) {
+            p[1..4].copy_from_slice(&[0x1f, 0xff, 0x10]);
+            p[4..].fill(0xff);
+            continue;
+        }
+        if adaptation && p[4] > 0 && p[5] & 0x10 != 0 {
+            let base = u64::from(u32::from_be_bytes([p[6], p[7], p[8], p[9]])) << 1
+                | u64::from(p[10] >> 7);
+            let base = (base + shift) & 0x1_ffff_ffff;
+            p[6..10].copy_from_slice(&((base >> 1) as u32).to_be_bytes());
+            p[10] = p[10] & 0x7f | ((base & 1) as u8) << 7;
+        }
+        if payload {
+            *counts.entry(pid).or_default() += 1;
+        }
+    }
+    let mut next: BTreeMap<u16, u64> = counts.iter().map(|(pid, n)| (*pid, n * turn)).collect();
+    for p in out.as_chunks_mut::<TS_PACKET>().0 {
+        let pid = u16::from(p[1] & 0x1f) << 8 | u16::from(p[2]);
+        if let Some(n) = next.get_mut(&pid)
+            && p[3] & 0x10 != 0
+        {
+            p[3] = p[3] & 0xf0 | (*n % 16) as u8;
+            *n += 1;
+        }
+    }
+    out
+}
+
+/// The 33 bit time stamp of a PES header (PTS or DTS).
+fn stamp(b: &[u8]) -> u64 {
+    u64::from(b[0] >> 1 & 7) << 30
+        | u64::from(b[1]) << 22
+        | u64::from(b[2] >> 1) << 15
+        | u64::from(b[3]) << 7
+        | u64::from(b[4] >> 1)
+}
+
+fn move_stamp(b: &mut [u8], shift: u64) {
+    let t = (stamp(b) + shift) & 0x1_ffff_ffff;
+    b[0] = b[0] & 0xf1 | ((t >> 30 & 7) as u8) << 1;
+    b[1] = (t >> 22 & 0xff) as u8;
+    b[2] = ((t >> 15 & 0x7f) as u8) << 1 | 1;
+    b[3] = (t >> 7 & 0xff) as u8;
+    b[4] = ((t & 0x7f) as u8) << 1 | 1;
+}
+
+/// Another person's running stream, as `GET /Sessions` lists it.
+fn other_session() -> String {
+    format!(
+        r#"{{"Id":"{OTHER_SESSION}","UserId":"u-anna","UserName":"Anna","Client":"Swiftly","DeviceName":"Wohnzimmer-TV","DeviceId":"fixture-tv","SupportsRemoteControl":false,"PlayState":{{"LiveStreamId":"{OTHER_STREAM}","IsPaused":false}},"NowPlayingItem":{{"Id":"{}","Name":"{}","Type":"TvChannel"}}}}"#,
+        channel_id(OTHER_CHANNEL),
+        channel_name(OTHER_CHANNEL)
+    )
+}
+
+/// The sessions of the `busy-other` scenario: the plain list (what asks who holds the tuner) gets the other person's.
+fn sessions(method: &str, path: &str, query: &str, sc: Scenario) -> Option<Reply> {
+    if !sc.busy_other {
+        return None;
+    }
+    if method == "POST" && path == format!("/Sessions/{OTHER_SESSION}/Playing/Stop") {
+        st().close(OTHER_STREAM, sc);
+        return Some(no_content());
+    }
+    if method != "GET" || path != "/Sessions" || !query.is_empty() {
+        return None;
+    }
+    let holds = st()
+        .streams
+        .get(OTHER_STREAM)
+        .is_some_and(|s| s.consumers > 0);
+    let known = crate::fixture_sessions::list(query);
+    if !holds {
+        return Some(json(known));
+    }
+    let rest = known.trim_start_matches('[');
+    let glue = if rest == "]" { "" } else { "," };
+    Some(json(format!("[{}{glue}{rest}", other_session())))
 }
 
 /// The tester's view: mode, counters and the consumer count of every stream.
@@ -621,13 +826,19 @@ pub(crate) fn answer(method: &str, target: &str, body: &str) -> Option<Reply> {
     let path = path.trim_end_matches('/');
     match path {
         "/fixture/livetv" => return Some(debug()),
+        "/fixture/livetv/fail-guide" => {
+            st().guide_asked = None;
+            return Some(json(r#"{"failGuide":true}"#.into()));
+        }
         "/fixture/livetv/reset" => {
-            *st() = State::new();
+            *st() = State::started(scenario());
             return Some(json(r#"{"reset":true}"#.into()));
         }
         _ => {}
     }
-    plex(method, path, query).or_else(|| jellyfin(method, path, query, body))
+    sessions(method, path, query, scenario())
+        .or_else(|| plex(method, path, query))
+        .or_else(|| jellyfin(method, path, query, body))
 }
 
 // ---- Jellyfin ----
@@ -739,7 +950,7 @@ fn jellyfin(method: &str, path: &str, query: &str, body: &str) -> Option<Reply> 
     let sc = scenario();
     Some(match (method, segs.as_slice()) {
         ("GET", ["livetv", "info"]) => json(
-            r#"{"Services":[{"Name":"Fixture","Status":"Ok","HasUpdateAvailable":false,"IsVisible":false,"Tuners":[]}],"IsEnabled":true,"EnabledUsers":["u1","u-fx"]}"#
+            r#"{"Services":[{"Name":"Fixture","Status":"Ok","HasUpdateAvailable":false,"IsVisible":false,"Tuners":[]}],"IsEnabled":true,"EnabledUsers":["u1","u-fx","u-demo"]}"#
                 .into(),
         ),
         ("GET", ["livetv", "guideinfo"]) => json(format!(
@@ -751,10 +962,14 @@ fn jellyfin(method: &str, path: &str, query: &str, body: &str) -> Option<Reply> 
             let with_current = param(query, "addCurrentProgram").is_none_or(|v| v != "false");
             let only_fav = param(query, "isFavorite").is_some_and(|v| v == "true");
             let favs = st().favourites.clone();
-            let rows: Vec<String> = channels()
+            let numbers = channels()
                 .iter()
-                .filter(|(n, _)| !only_fav || favs.contains(n))
-                .map(|(n, _)| jf_channel(*n, favs.contains(n), with_current))
+                .map(|(n, _)| *n)
+                .filter(|n| !only_fav || favs.contains(n))
+                .collect();
+            let rows: Vec<String> = listed(numbers, double())
+                .into_iter()
+                .map(|n| jf_channel(n, favs.contains(&n), with_current))
                 .collect();
             let total = rows.len();
             let start = param(query, "startIndex")
@@ -777,14 +992,16 @@ fn jellyfin(method: &str, path: &str, query: &str, body: &str) -> Option<Reply> 
             let limit = param(query, "limit")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(usize::MAX);
-            let rows: Vec<String> = channels()
-                .iter()
-                .filter_map(|(n, _)| current(*n))
+            let numbers = channels().iter().map(|(n, _)| *n).collect();
+            let rows: Vec<String> = listed(numbers, double())
+                .into_iter()
+                .filter_map(current)
                 .take(limit)
                 .map(|p| jf_prog(p, true, false))
                 .collect();
             items(&rows, rows.len(), 0)
         }
+        ("GET" | "POST", ["livetv", "programs"]) if st().guide_fails(sc) => guide_fault(),
         (m @ ("GET" | "POST"), ["livetv", "programs"]) => {
             let (ids, min_end, max_start, limit) = if m == "POST" {
                 (
@@ -855,7 +1072,14 @@ fn jellyfin(method: &str, path: &str, query: &str, body: &str) -> Option<Reply> 
             }
             match *file {
                 "master.m3u8" => playlist_reply(format!(
-                    "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8192000,AVERAGE-BANDWIDTH=8192000,CODECS=\"avc1.42401F,mp4a.40.2\",RESOLUTION=320x180,FRAME-RATE=24\nlive.m3u8?{query}\n"
+                    "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8192000,AVERAGE-BANDWIDTH=8192000,CODECS=\"avc1.42401F,mp4a.40.2\",RESOLUTION={},FRAME-RATE=24\nlive.m3u8?{query}\n",
+                    if narrow(n) {
+                        "720x576"
+                    } else if many_tracks(n) || surround(n) {
+                        "1280x720"
+                    } else {
+                        "320x180"
+                    }
                 )),
                 "live.m3u8" => playlist_reply(playlist(opened, dead, &|k| format!("hls/{live}/{k}.ts"))),
                 _ => not_found(),
@@ -864,7 +1088,7 @@ fn jellyfin(method: &str, path: &str, query: &str, body: &str) -> Option<Reply> 
         ("GET", ["videos", guid, "hls", _, file])
             if channel_of_guid(guid).is_some() && file.ends_with(".ts") =>
         {
-            segment_reply()
+            segment_reply(channel_of_guid(guid)?, file)
         }
         ("POST", ["sessions", "playing"] | ["sessions", "playing", "progress"])
             if body_str(body, "LiveStreamId").is_some() =>
@@ -888,6 +1112,33 @@ fn jellyfin(method: &str, path: &str, query: &str, body: &str) -> Option<Reply> 
 
 fn channel_of_guid(guid: &str) -> Option<u32> {
     channel_of_id(&guid.replace('-', ""))
+}
+
+/// One sound as a probed channel lists it.
+fn jf_sound(index: u32, language: &str, name: &str, channels: u32) -> String {
+    let layout = if channels == 6 { "5.1" } else { "stereo" };
+    format!(
+        r#"{{"Codec":"aac","Language":"{language}","TimeBase":"1/90000","DisplayTitle":"{name} - AAC - {layout}","ChannelLayout":"{layout}","BitRate":192000,"Channels":{channels},"SampleRate":48000,"IsDefault":false,"IsForced":false,"Profile":"LC","Type":"Audio","Index":{index},"IsExternal":false,"IsTextSubtitleStream":false,"SupportsExternalStream":false}}"#
+    )
+}
+
+/// The open answer of a channel the server has looked into: the picture is stream 0, `rest` follows it.
+fn with_streams(rest: &[&str]) -> String {
+    let (head, tail) = OPEN_TEMPLATE
+        .split_once(r#",{"Codec":"aac""#)
+        .unwrap_or((OPEN_TEMPLATE, ""));
+    let tail = tail.split_once("}]").map_or("", |(_, t)| t);
+    format!("{head},{}]{tail}", rest.join(","))
+        .replace(r#""Index":-1"#, r#""Index":0"#)
+        .replace(
+            r#""DefaultAudioStreamIndex":-1"#,
+            r#""DefaultAudioStreamIndex":1"#,
+        )
+        .replace("AudioStreamIndex=-1", "AudioStreamIndex=1")
+        .replace(
+            "TranscodingMaxAudioChannels=2",
+            "TranscodingMaxAudioChannels=6",
+        )
 }
 
 fn jf_open(num: u32, body: &str, sc: Scenario) -> Reply {
@@ -918,8 +1169,27 @@ fn jf_open(num: u32, body: &str, sc: Scenario) -> Reply {
         return busy_reply();
     }
     let ps = format!("{:032x}", s.next());
-    json(
+    let shape = if narrow(num) {
         OPEN_TEMPLATE
+            .replace(
+                r#""Height":720,"Width":1280"#,
+                r#""Height":576,"Width":720"#,
+            )
+            .replace(r#""AspectRatio":"16:9""#, r#""AspectRatio":"4:3""#)
+            .replace("720p H264", "576p H264")
+    } else if many_tracks(num) {
+        with_streams(&[
+            &jf_sound(1, "ger", "Deutsch", 2),
+            &jf_sound(2, "eng", "English", 2),
+            r#"{"Codec":"DVBSUB","Language":"ger","TimeBase":"1/90000","DisplayTitle":"Deutsch - DVBSUB","IsDefault":false,"IsForced":false,"IsHearingImpaired":false,"Type":"Subtitle","Index":3,"IsExternal":false,"IsTextSubtitleStream":false,"SupportsExternalStream":false}"#,
+        ])
+    } else if surround(num) {
+        with_streams(&[&jf_sound(1, "ger", "Deutsch", 6)])
+    } else {
+        OPEN_TEMPLATE.to_owned()
+    };
+    json(
+        shape
             .replace("@MS@", &ms)
             .replace("@LS@", &ls)
             .replace("@PS@", &ps)
@@ -1007,7 +1277,8 @@ fn plex(method: &str, path: &str, query: &str) -> Option<Reply> {
             plex_container(&format!(r#""size":1,"Dvr":[{}]"#, plex_dvr()))
         }
         ("GET", ["livetv", "epg", "channelmap"]) => {
-            let rows: Vec<String> = (101..101 + PLEX_CHANNELS)
+            let rows: Vec<String> = listed((101..101 + PLEX_CHANNELS).collect(), double())
+                .into_iter()
                 .map(|n| {
                     format!(
                         r#"{{"channelKey":"{}","deviceIdentifier":"{n}","favorite":"0","lineupIdentifier":"{n}"}}"#,
@@ -1023,7 +1294,8 @@ fn plex(method: &str, path: &str, query: &str) -> Option<Reply> {
         }
         // The channel without guide data has no name here: a client falls back to its `deviceIdentifier`.
         ("GET", ["livetv", "epg", "channels"]) => {
-            let rows: Vec<String> = (101..101 + PLEX_CHANNELS)
+            let rows: Vec<String> = listed((101..101 + PLEX_CHANNELS).collect(), double())
+                .into_iter()
                 .filter(|n| *n != PLEX_DEAD)
                 .map(|n| {
                     format!(
@@ -1038,6 +1310,9 @@ fn plex(method: &str, path: &str, query: &str) -> Option<Reply> {
                 rows.len(),
                 rows.join(",")
             ))
+        }
+        ("GET", [p, "grid"]) if format!("/{p}") == PROVIDER && st().guide_fails(sc) => {
+            guide_fault()
         }
         ("GET", [p, "grid"]) if format!("/{p}") == PROVIDER => {
             // The grid is global: every channel with data in one answer, windowed by time and paged by container params.
@@ -1096,10 +1371,10 @@ fn plex(method: &str, path: &str, query: &str) -> Option<Reply> {
             Reply(200, "text/plain", Vec::new())
         }
         ("GET", ["livetv", "sessions", uuid, _, file]) => {
-            let (opened, alive) = st()
+            let (opened, alive, channel) = st()
                 .streams
                 .get(*uuid)
-                .map(|s| (s.opened, s.consumers > 0))?;
+                .map(|s| (s.opened, s.consumers > 0, s.channel))?;
             let dead = sc.dead
                 && st()
                     .streams
@@ -1109,7 +1384,7 @@ fn plex(method: &str, path: &str, query: &str) -> Option<Reply> {
                 return Some(not_found());
             }
             if file.ends_with(".ts") {
-                segment_reply()
+                segment_reply(channel, file)
             } else {
                 playlist_reply(playlist(opened, dead, &|k| format!("{k:05}.ts")))
             }
@@ -1149,10 +1424,36 @@ fn plex_tune(key: &str, sc: Scenario) -> Reply {
         ));
     }
     let dur = (ends - begins) * 1000;
-    plex_container(&format!(
+    let Reply(status, kind, body) = plex_container(&format!(
         r#""size":1,"MediaSubscription":[{{"key":"{n}","type":4,"createdAt":{now},"title":"This Episode","airingsType":"New Airings Only","channelIdentifier":"{key}","MediaGrabOperation":[{{"rolling":true,"mediaSubscriptionID":{n},"mediaIndex":0,"id":"{key}-sess{n}","key":"/media/grabbers/operations/{key}-sess{n}","grabberIdentifier":"tv.plex.grabbers.hdhomerun","grabberProtocol":"livetv","percent":-1.0,"currentSize":0,"deviceID":1,"status":"inprogress","provider":"tv.plex.providers.epg.xmltv:2","Metadata":{{"addedAt":{now},"duration":{dur},"key":"/livetv/sessions/{uuid}","onAir":"1","title":"{title}","type":"episode","Media":[{{"aspectRatio":"1.78","audioChannels":2,"audioCodec":"ac3","beginsAt":{begins},"channelCallSign":"{name}","channelIdentifier":"{key}","container":"mpegts","endsAt":{ends},"height":720,"id":"{n}","origin":"livetv","protocol":"hls","uuid":"{uuid}","videoCodec":"h264","videoResolution":"720","width":1280,"Part":[{{"container":"mpegts","id":"{n}","key":"/livetv/sessions/{uuid}/sessA/index.m3u8?offset=-1.000000","protocol":"hls","size":0,"Stream":[{{"codec":"h264","frameRate":25.0,"height":720,"id":"23","index":0,"level":31,"profile":"constrained baseline","streamType":1,"width":1280}},{{"audioChannelLayout":"stereo","bitrate":192,"channels":2,"codec":"ac3","id":"24","index":1,"samplingRate":48000,"selected":true,"streamType":2}}]}}]}}]}},"TranscodeSession":{{"key":"/transcode/sessions/{uuid}","throttled":false,"complete":false,"progress":-1.0,"size":0,"speed":1000.0,"error":false,"protocol":"hls","container":"mpegts","videoDecision":"copy","audioDecision":"copy"}}}}]}}]"#,
         name = channel_name(num)
-    ))
+    ));
+    let text = String::from_utf8_lossy(&body).into_owned();
+    Reply(status, kind, plex_streams(num, text).into_bytes())
+}
+
+/// The streams of a channel with more than one stereo sound, in the answer to its tune.
+fn plex_streams(num: u32, tuned: String) -> String {
+    let sound = |id: u32, index: u32, code: &str, name: &str, channels: u32| {
+        let layout = if channels == 6 { "5.1" } else { "stereo" };
+        format!(
+            r#"{{"audioChannelLayout":"{layout}","bitrate":192,"channels":{channels},"codec":"aac","displayTitle":"{name} (AAC)","id":"{id}","index":{index},"language":"{name}","languageCode":"{code}","samplingRate":48000,"selected":{},"streamType":2}}"#,
+            index == 1
+        )
+    };
+    let streams = if many_tracks(num) {
+        format!(
+            r#"{},{},{{"codec":"dvb_subtitle","displayTitle":"Deutsch (DVB)","id":"26","index":3,"language":"Deutsch","languageCode":"deu","streamType":3}}"#,
+            sound(24, 1, "deu", "Deutsch", 2),
+            sound(25, 2, "eng", "English", 2)
+        )
+    } else if surround(num) {
+        sound(24, 1, "deu", "Deutsch", 6)
+    } else {
+        return tuned;
+    };
+    let plain = r#"{"audioChannelLayout":"stereo","bitrate":192,"channels":2,"codec":"ac3","id":"24","index":1,"samplingRate":48000,"selected":true,"streamType":2}"#;
+    tuned.replace(plain, &streams)
 }
 
 fn prog_for_holder(ch: u32) -> String {
@@ -1162,6 +1463,61 @@ fn prog_for_holder(ch: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Per stream: its time stamps in file order; and the packet counters of every packet id.
+    fn clocks(ts: &[u8]) -> (BTreeMap<u16, Vec<u64>>, BTreeMap<u16, Vec<u8>>) {
+        let (mut stamps, mut counters) = (BTreeMap::new(), BTreeMap::new());
+        for p in ts.chunks(TS_PACKET) {
+            let pid = u16::from(p[1] & 0x1f) << 8 | u16::from(p[2]);
+            if pid == 0x1fff {
+                continue;
+            }
+            counters.entry(pid).or_insert_with(Vec::new).push(p[3] & 15);
+            let start = if p[3] & 0x20 != 0 {
+                5 + usize::from(p[4])
+            } else {
+                4
+            };
+            if p[1] & 0x40 != 0 && p[start..].starts_with(&[0, 0, 1]) {
+                stamps
+                    .entry(pid)
+                    .or_insert_with(Vec::new)
+                    .push(stamp(&p[start + 9..]));
+            }
+        }
+        (stamps, counters)
+    }
+
+    /// The subtitle stream of `SEGMENT_TRACKS`.
+    const SUBTITLE_PID: u16 = 0x103;
+
+    #[test]
+    fn the_clock_of_a_channel_runs_on_over_the_pieces() {
+        for clip in [SEGMENT, SEGMENT_43, SEGMENT_TRACKS, SEGMENT_51] {
+            let mut stream = restamp(clip, 7);
+            assert_eq!(stream.len(), clip.len());
+            stream.extend(restamp(clip, 8));
+            let (stamps, counters) = clocks(&stream);
+            assert!(stamps.len() >= 2);
+            for (pid, times) in stamps {
+                assert!(times[0] >= 7 * CLIP_TICKS, "{pid:x}");
+                assert!(*times.last().unwrap() >= 8 * CLIP_TICKS, "{pid:x}");
+                // The clip's subtitle packets are not in order themselves (1920, then 1830); they only move on by piece.
+                if pid == SUBTITLE_PID {
+                    let (one, two) = times.split_at(times.len() / 2);
+                    assert!(one.iter().zip(two).all(|(a, b)| a + CLIP_TICKS == *b));
+                } else {
+                    assert!(times.windows(2).all(|t| t[0] < t[1]), "{pid:x}");
+                }
+            }
+            for (pid, counts) in counters {
+                assert!(
+                    counts.windows(2).all(|c| (c[0] + 1) % 16 == c[1]),
+                    "{pid:x}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn dates_round_trip() {
@@ -1176,6 +1532,50 @@ mod tests {
         assert_eq!(Scenario::parse("").unwrap(), Scenario::default());
         assert!(Scenario::parse("busy,dead").unwrap().dead);
         assert!(Scenario::parse("nope").is_err());
+        assert!(Scenario::parse("busy-other").unwrap().one_tuner());
+        assert_eq!(
+            Scenario::parse("guide-first").unwrap().names(),
+            ["guide-first"]
+        );
+    }
+
+    #[test]
+    fn the_double_channel_stands_in_the_list_twice() {
+        assert_eq!(listed(vec![101, 102, 103], true), [101, 102, 103, 102]);
+        assert_eq!(listed(vec![101, 102], false), [101, 102]);
+        assert_eq!(listed(vec![101], true), [101], "not among the favourites");
+    }
+
+    #[test]
+    fn another_person_holds_the_tuner_until_it_is_ended() {
+        let sc = Scenario::parse("busy-other").unwrap();
+        let mut s = State::started(sc);
+        assert_eq!(s.open("mine", 102, sc, false), Err(OTHER_CHANNEL));
+        s.close(OTHER_STREAM, sc);
+        assert_eq!(s.open("mine", 102, sc, false), Ok(()));
+        let row = other_session();
+        assert!(
+            row.contains(r#""Type":"TvChannel""#) && row.contains(r#""UserId":"u-anna""#),
+            "{row}"
+        );
+    }
+
+    #[test]
+    fn only_the_first_time_of_the_guide_fails() {
+        let sc = Scenario::parse("guide-first").unwrap();
+        let mut s = State::new();
+        assert!(s.guide_fails(sc), "the first question");
+        assert!(s.guide_fails(sc), "its other parts");
+        s.guide_asked = Instant::now().checked_sub(guide_fails_for());
+        assert!(!s.guide_fails(sc), "later all is well");
+        assert!(!State::new().guide_fails(Scenario::default()));
+    }
+
+    #[test]
+    fn the_narrow_picture_is_720_by_576_with_wide_pixels() {
+        // MPEG-TS packets, and not the 16:9 piece.
+        assert!(SEGMENT_43.len().is_multiple_of(188) && SEGMENT_43[0] == 0x47);
+        assert_ne!(SEGMENT_43, SEGMENT);
     }
 
     #[test]

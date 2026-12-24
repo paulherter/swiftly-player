@@ -20,8 +20,9 @@ engine calls:
   stop false
 reports:
   Start item=ep1 seconds=61.5 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
-  Progress { paused: false } item=ep1 seconds=71.5 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
-  Progress { paused: false } item=ep1 seconds=81.5 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
+  Progress { paused: false } item=ep1 seconds=63.5 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
+  Progress { paused: false } item=ep1 seconds=73.5 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
+  Progress { paused: false } item=ep1 seconds=83.5 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
   Progress { paused: false } item=ep1 seconds=3490 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
   Progress { paused: false } item=ep1 seconds=3490 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
   Progress { paused: false } item=ep1 seconds=3490 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }

@@ -41,12 +41,16 @@ mod login;
 mod login_flow;
 mod looks;
 mod pages;
+mod picture_bars;
 mod play_start;
 mod player;
 mod player_menus;
 mod plex_live;
+mod plex_route;
 mod plex_sign_in;
 mod probe;
+#[cfg(feature = "profile-sync")]
+mod profile_sync;
 mod remote;
 mod rules;
 mod search;
@@ -55,6 +59,10 @@ mod server_admin;
 mod settings;
 mod settings_sync;
 mod settings_tree;
+#[cfg(feature = "share")]
+mod share;
+#[cfg(feature = "share-receive")]
+mod share_receive;
 mod state;
 mod state_more;
 mod subtitle_search;
@@ -73,6 +81,7 @@ mod seerr_lists_screen;
 mod seerr_remote;
 mod seerr_screen;
 mod seerr_setup_screen;
+mod seerr_stray;
 #[cfg(test)]
 mod seerr_tests;
 mod seerr_title_screen;
@@ -83,6 +92,8 @@ mod takeover_calls;
 mod transport;
 mod typed_store;
 mod update;
+#[cfg(test)]
+mod update_tests;
 
 pub use accounts::{
     AccountDefaultsInfo, AccountInfo, AccountsModel, PublicUserInfo, QuickCode,
@@ -94,7 +105,7 @@ pub use detail::{
     SeriesEffect, SeriesIntent, SeriesOptions, SeriesVm,
 };
 pub use diagnostics::{
-    DiscordAction, DiscordDisplayInfo, DiscordPresenceModel, DiscordSocketEnv,
+    DiscordAction, DiscordDisplayInfo, DiscordPresenceModel, DiscordReading, DiscordSocketEnv,
     DiscordSocketPlatform, DiscordStep, LogLinkAnswer, LogLinkModel, LogRingModel, LogoMeasurement,
     LogoSize, MarksFrame, log_redact, log_share_text, title_marks_density_factor,
     title_marks_is_dark, title_marks_measure, title_marks_size,
@@ -134,17 +145,17 @@ pub use login::{
 };
 pub use login_flow::{
     CodeWaitPart, LoginFlowCertificate, LoginFlowEffect, LoginFlowEntry, LoginFlowError,
-    LoginFlowIntent, LoginFlowModel, LoginFlowPoll, LoginFlowState, LoginFlowStep, LoginPinInput,
-    LoginPlexLink, LoginPlexProfile, LoginPlexServer, NeedsSignInInfo, ProfilePinPart,
-    ServerCardInfo, WhoUserInfo, quick_connect_expires_in,
+    LoginFlowIntent, LoginFlowModel, LoginFlowPoll, LoginFlowState, LoginFlowStep, LoginPinAnswer,
+    LoginPinInput, LoginPlexAnswer, LoginPlexLink, LoginPlexProfile, LoginPlexServer,
+    ProfilePinPart, ServerCardInfo, WhoUserInfo, quick_connect_expires_in,
 };
 pub use looks::{
     LookAccentInfo, LookEffectContext, LookEffectPage, LookInfo, LookKeep, LookModel,
     LookPaletteInfo, LookSelectionInfo, SubtitleColour, SubtitleLookInfo, SubtitleOption,
-    SubtitleOutline, SubtitlePosition, SubtitleSize, SupportDecision, SupportModel,
-    SupportPlatformKind, SupportStatusInfo, look_bat_block, look_bat_wait, look_catalog,
-    look_dock_icon_name, look_effect_details, look_gift_offer_id, look_icon_change, look_info,
-    look_palette, look_profile_row_shows, look_season_active, look_selection_read,
+    SubtitleOutline, SubtitlePosition, SubtitleSize, SubtitleStyleChoice, SupportDecision,
+    SupportModel, SupportPlatformKind, SupportStatusInfo, look_bat_block, look_bat_wait,
+    look_catalog, look_dock_icon_name, look_effect_details, look_gift_offer_id, look_icon_change,
+    look_info, look_palette, look_profile_row_shows, look_season_active, look_selection_read,
     look_selection_write, subtitle_look_is_standard, subtitle_look_mpv_options,
     subtitle_look_preview_points, subtitle_look_read, subtitle_look_sentence_keys,
     subtitle_look_standard, subtitle_look_text_scale_percent, subtitle_look_vlc_options,
@@ -154,17 +165,19 @@ pub use pages::{
     DateText, PersonInfo, PersonModel, PersonPage, PlaylistEmptyText, PlaylistModel, PlaylistPage,
     seerr_cast_person,
 };
+pub use picture_bars::{BarReader, PictureBars, PictureZoom, picture_zoom};
 pub use player::{PlayerEngine, PlayerIntent, PlayerStart, PlayerVm};
 pub use seerr::{
-    SeerrConnection, SeerrCookieJar, SeerrModel, own_header_name_suits, own_headers_cleaned,
-    own_headers_of, set_own_headers,
+    SeerrConnection, SeerrCookieJar, SeerrModel, SeerrMoveStart, SeerrMoved, own_header_name_suits,
+    own_headers_cleaned, own_headers_of, set_own_headers,
 };
 pub use settings_sync::{
-    CloudRanInfo, CloudSyncModel, ProfileSlotPlan, SeerrSyncOutcome, SettingsSyncModel,
-    SettingsSyncOutcome, SettingsSyncRound, SettingsSyncSettle, SettleKind, SlotMove, SyncEntry,
-    SyncEventInfo, SyncFailInfo, SyncKind, SyncReduced, SyncSetting, SyncStateInfo, SyncWhyInfo,
-    settings_sync_account_switched, settings_sync_entries, settings_sync_event,
-    settings_sync_profile_slots, settings_sync_settle,
+    CloudRanInfo, CloudSyncModel, InheritGroup, ProfileSlotKeys, ProfileSlotPlan, SeerrSyncOutcome,
+    SettingsSyncModel, SettingsSyncOutcome, SettingsSyncRound, SettingsSyncSettle, SettleKind,
+    SlotAccount, SlotCopy, SlotMove, SyncEntry, SyncEventInfo, SyncFailInfo, SyncKind, SyncReduced,
+    SyncSetting, SyncStateInfo, SyncWhyInfo, settings_sync_account_switched, settings_sync_entries,
+    settings_sync_event, settings_sync_inherit_groups, settings_sync_inherit_plan,
+    settings_sync_profile_slots, settings_sync_settle, settings_sync_slot_keys,
 };
 pub use settings_tree::{
     SettingsAccountCard, SettingsAddable, SettingsAppFacts, SettingsAppFactsNow, SettingsIdName,

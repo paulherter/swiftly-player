@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.smoothRoundedShape
 import kotlinx.coroutines.delay
@@ -19,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.layer.drawLayer
 import de.paulherter.swiftly.Phase
+import de.paulherter.swiftly.ProfilePickerRule
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.entrySwitch
 import de.paulherter.swiftly.shared.Theme
@@ -60,6 +60,7 @@ class TvActivity : ComponentActivity() {
         if (de.paulherter.swiftly.BuildConfig.DEBUG) intent?.getStringExtra("testPlexFixture")?.let { runCatching { android.system.Os.setenv("SWIFTLY_PLEX_FIXTURE", it, true) } }
         if (de.paulherter.swiftly.BuildConfig.DEBUG) intent?.getStringExtra("testPublicHosts")?.let { runCatching { android.system.Os.setenv("SWIFTLY_TEST_PUBLIC_HOSTS", it, true) } }
         val app = application as SwiftlyApplication
+        de.paulherter.swiftly.share.Share.launched(app, intent)
         app.deepLink.value = intent?.data
         setContent {
             var phase by remember { mutableStateOf<Phase>(when (app.startPhase()) { de.paulherter.swiftly.StartPhase.Main -> Phase.Start; de.paulherter.swiftly.StartPhase.SignInAgain -> Phase.SignInAgain; de.paulherter.swiftly.StartPhase.FirstRun -> Phase.Server }) }
@@ -99,10 +100,25 @@ class TvActivity : ComponentActivity() {
                             app.rk.embySignIn(intent.getStringExtra("testUser").orEmpty(), intent.getStringExtra("testPassword").orEmpty()).await()
                         }
                         app.rk.onboardingCancel()
-                        app.sessionRecord(session)
+                        check(app.sessionRecord(session)) { "not saved" }
                     }
                     phase = Phase.Start
                 }.onFailure { android.util.Log.w("Swiftly", "testServer sign-in failed: $it") }
+            }
+            // Debug builds only: queue downloads by launch extra (`testDownload` = comma separated item ids), as in `MainActivity`
+            // (a TV device always starts the TV activity, so the phone's extra never reaches the downloads).
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                val ids = intent?.getStringExtra("testDownload")?.split(',')?.filter { it.isNotBlank() }
+                if (!de.paulherter.swiftly.BuildConfig.DEBUG || ids.isNullOrEmpty()) return@LaunchedEffect
+                while (app.accountId().isEmpty()) kotlinx.coroutines.delay(500)
+                app.downloads.accountSet(app.accountId())
+                runCatching {
+                    val a = org.json.JSONArray(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.rk.downloadItem(ids.toTypedArray()).await() })
+                    val items = (0 until a.length()).map { de.paulherter.swiftly.DownloadItem.read(a.getJSONObject(it).getJSONObject("posten")) }
+                    val images = mutableMapOf<String, String>()
+                    for (i in 0 until a.length()) a.getJSONObject(i).optString("bild").takeIf { it.isNotEmpty() }?.let { images[items[i].id] = it }
+                    app.downloads.insert(items, images)
+                }.onFailure { android.util.Log.w("Swiftly", "testDownload failed: $it") }
             }
             // Debug builds only: connect Seerr to a fixture by launch extra (`testSeerr` = address), no sign-in screen.
             androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -142,22 +158,17 @@ class TvActivity : ComponentActivity() {
             val screen = androidx.compose.ui.graphics.rememberGraphicsLayer()
             SideEffect { de.paulherter.swiftly.AccountSwitchTransition.screen = screen }
             // The system's Reduce Motion reaches the design parts too (one provider, as on the phone).
-            de.paulherter.swiftly.shared.ProvideReduceMotion {
+            de.paulherter.swiftly.shared.ProvideSwiftlyDesignEnvironment {
             Box(Modifier.fillMaxSize().background(Theme.reason)) {
                 Box(Modifier.fillMaxSize().drawWithContent {
                     screen.record { this@drawWithContent.drawContent() }
                     drawLayer(screen)
                 }) {
                 when (val p = phase) {
-                    // Mirrors `RootView` on tvOS: real TV pages instead of the phone pages that stood here before
-                    // (`ServerPage`, `LoginPage`, `QuickConnectLogin`). See `TvLogin.kt`.
                     // The phone's revoked-start phases (`SignInAgainStart`): the same state, the same rows, the form with address and user name.
                     Phase.SignInAgain -> TvSignInAgainStart(app) { kind, address, user -> phase = Phase.SignInKind(kind, address, user) }
                     is Phase.SignInKind -> TvAddServerFlow(app, p.kind, p.address, { phase = Phase.SignInAgain }, presetUser = p.user, finished = {}) // success: the effect above starts the app
-                    Phase.Server -> TvFirstStartFlow(app, connected = { name, version -> phase = Phase.Login(name, version) },
-                        finished = { phase = Phase.Start })
-                    is Phase.Login -> TvLoginPage(app, p.serverName, p.version,
-                        otherServer = { phase = Phase.Server }) { phase = Phase.Start }
+                    Phase.Server -> TvFirstStartFlow(app, finished = { phase = Phase.Start })
                     // Fresh after an account switch: the stacks belong to the previous account.
                     Phase.Start -> {
                         // **Decided once per process** (`ProfilePickerRule`): a return, a switch or a sign-in never opens it.
@@ -178,7 +189,7 @@ class TvActivity : ComponentActivity() {
                 }
                 pickerNotice?.let { text ->
                     Box(Modifier.fillMaxWidth().padding(top = 40.dp), contentAlignment = Alignment.TopCenter) {
-                        Text(text, style = TvTheme.small, color = Theme.font,
+                        Text(text, style = TvTheme.small, color = Theme.fontText,
                              modifier = Modifier.background(Theme.area, smoothRoundedShape(TvTheme.corner)).padding(horizontal = 14.dp, vertical = 8.dp))
                     }
                 }

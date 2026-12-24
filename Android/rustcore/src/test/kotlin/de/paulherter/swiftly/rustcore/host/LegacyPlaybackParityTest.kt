@@ -37,7 +37,7 @@ class LegacyPlaybackParityTest {
         fun expand(text: String): JSONObject = JSONObject(text).also { o ->
             for (k in o.keys().asSequence().toList()) { val v = o.getString(k); if (v.startsWith("{")) o.put(k, JSONObject(v)) }
         }
-        return JsonParity.diff(expand(old).toString(), expand(new).toString())
+        return JsonParity.diff(GoldenSince.trackMemory(expand(old), "$url|u1").toString(), expand(new).toString())
     }
 
     @Test fun playbackAnswers() = runBlocking {
@@ -49,7 +49,7 @@ class LegacyPlaybackParityTest {
         fun same(name: String, new: String, memory: Boolean = false) {
             File("/tmp/andplay-new-$name.json").writeText(new)
             // The golden run on the Mac writes sizes with the Mac's decimal comma, the core with the app language's separator.
-            val old = File(golden!!, "$name.json").readText().let { if (name.startsWith("pl-tech")) it.replace(Regex("(\\d),(\\d)"), "$1.$2") else it }
+            val old = GoldenSince.old(name, File(golden!!, "$name.json").readText(), url!!).let { if (name.startsWith("pl-tech")) it.replace(Regex("(\\d),(\\d)"), "$1.$2") else it }
             val trimmed = old.trimStart()
             val diff = when {
                 memory -> memoryDiff(old, new)

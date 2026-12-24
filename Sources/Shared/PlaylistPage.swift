@@ -22,6 +22,9 @@ struct PlaylistView: View {
     @Environment(\.wide) private var wide
     @State private var core: PlaylistController?
     @State private var offset: CGFloat = 0
+    /// The finger's path for the title: the big one leaves with it and the small one takes its place in the bar. Only the
+    /// title reads it. Without it the big title stood on the posters (F-224).
+    @State private var titleTravel = ScrollDistance()
     @State private var prepares = false
     #if os(tvOS)
     /// The TV presents the player once, at the root (`playRequest` in the environment).
@@ -90,7 +93,7 @@ struct PlaylistView: View {
     private var header: some View {
         BlurHeader(offset: offset) {
             VStack(alignment: .leading, spacing: 0) {
-                SubpageHeader(title: playlist.name, back: { back() }, bottom: 0) {
+                ScrollingSubpageHeader(title: playlist.name, back: { back() }, distance: titleTravel, bottom: 0) {
                     if wide, !shown.isEmpty { CountMark(count: shown.count) }
                 }
                 .padding(.horizontal, -Theme.margin(wide: wide))
@@ -156,9 +159,11 @@ struct PlaylistView: View {
         .scrollDistance {
             let clamped = min(max($0, 0), Theme.valueRailsDistance)
             if clamped != offset { offset = clamped }
+            titleTravel.setDown($0, until: SwiftlyHeaderTheme.stackedTravel)
         }
         // The top edge is the veil's alone (the header draws it; no system shade under the status bar).
         .swiftlyTopEdgeIsOurs()
+        .modifier(SubpageTitleRest())
         .safeAreaInset(edge: .top, spacing: 0) { header }
     }
 }

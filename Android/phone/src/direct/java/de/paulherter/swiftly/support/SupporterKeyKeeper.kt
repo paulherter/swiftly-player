@@ -88,7 +88,8 @@ class SupporterKeyKeeper(
     }
 
     internal fun isDue(license: SupporterKeyCheck.License, nowMs: Long): Boolean {
-        val last = storage.get(CHECKED)?.toLongOrNull()?.times(1000) ?: Long.MIN_VALUE / 2
+        // A time in the future comes from a clock that was wrong then: it counts as never asked.
+        val last = storage.get(CHECKED)?.toLongOrNull()?.times(1000)?.takeIf { it <= nowMs + MONTHLY_INTERVAL } ?: (Long.MIN_VALUE / 2)
         license.expiresAtMs?.let { return nowMs >= it - RENEW_WINDOW && nowMs - last >= MONTHLY_INTERVAL }
         return nowMs - last >= LIFETIME_INTERVAL
     }

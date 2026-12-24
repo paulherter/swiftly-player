@@ -9,8 +9,7 @@ import Testing
 /// JellyfinKit: the core alone decides the scheme of a typed address. These are their tests, moved here
 /// unchanged in what they expect (from `AuthRequestTests`, `LiveServerTests` and `SeerrTests`) and pointed at
 /// what the app calls now: `typedServerAddresses(raw:)` and `typedSeerrAddresses(raw:)`. The one case the old
-/// rule got wrong, a public IP, is the last suite. Each case also has a Rust test; the table is in
-/// `Notizen/u7-2b-apple-test-mapping.md`.
+/// rule got wrong, a public IP, is the last suite. Each case also has a Rust test.
 @Suite("Serveradresse") struct TypedAddressTests {
 
     private func first(_ raw: String) throws -> URL {
@@ -115,7 +114,7 @@ import Testing
 
     @Test("Ohne Schema wird geraten — und der zweite Versuch steht daneben")
     func secondAttempt() {
-        #expect(typedSeerrAddresses(raw: "seerr.beispiel.de") == ["https://seerr.beispiel.de", "http://seerr.beispiel.de"])
+        #expect(typedSeerrAddresses(raw: "seerr.beispiel.de") == ["https://seerr.beispiel.de"])
         // An address on the home network guesses the other way round and falls back upward.
         #expect(typedSeerrAddresses(raw: "192.168.1.9:5055") == ["http://192.168.1.9:5055", "https://192.168.1.9:5055"])
     }

@@ -86,7 +86,7 @@ pub mod common {
     /// `size/TimeSlider/thicknessRaised`.
     pub const TIME_SLIDER_THICKNESS_RAISED: f32 = 6.0;
 
-    /// Shadows (`data/system.json`, `shadow`).
+    /// Shadows (the `shadow` section of the older design data).
     pub mod shadow {
         /// `shadow.card`.
         pub const CARD: crate::types::Shadow = crate::types::Shadow { colour: crate::types::Colour { r: 0.0, g: 0.0, b: 0.0, a: 0.6, rgba8: 0x00000099 }, blur: 17.0, y: 14.0, scales_with_rest: true };
@@ -232,7 +232,7 @@ pub mod touch {
     /// `size/JerkKind/valueRailsDistance`.
     pub const VALUE_RAILS_DISTANCE: f32 = 44.0;
 
-    /// Type ladder (`data/system.json`, `type`).
+    /// Type ladder (the `type` section of the older design data).
     pub mod text {
         /// `type.badge.ios`.
         pub const BADGE: crate::types::TextStyle = crate::types::TextStyle { size: 10.0, weight: 600, tracking: 1.0, uppercase: false };
@@ -258,7 +258,7 @@ pub mod touch {
         pub const TITLE_LARGE: crate::types::TextStyle = crate::types::TextStyle { size: 34.0, weight: 700, tracking: -0.7, uppercase: false };
     }
 
-    /// Motion curves (`data/system.json`, `motion`).
+    /// Motion curves (the `motion` section of the older design data).
     pub mod motion {
         /// `motion.change.all`.
         pub const CHANGE: crate::types::Curve = crate::types::Curve::Smooth(0.28);
@@ -312,7 +312,7 @@ pub mod desktop {
     /// `size/DetailPageMetric/primaryWidth`.
     pub const DETAIL_PRIMARY_WIDTH: f32 = 280.0;
     /// `size/DetailPageMetric/railBottom`.
-    pub const DETAIL_RAIL_BOTTOM: f32 = 361.0;
+    pub const DETAIL_RAIL_BOTTOM: f32 = 429.0;
     /// `size/DetailPageMetric/top`.
     pub const DETAIL_TOP: f32 = 172.0;
     /// `size/BodyShell/durationPagesPush`.
@@ -390,7 +390,7 @@ pub mod desktop {
     /// `size/BodyShell/windowMinWidth`.
     pub const WINDOW_MIN_WIDTH: f32 = 900.0;
 
-    /// Type ladder (`data/system.json`, `type`).
+    /// Type ladder (the `type` section of the older design data).
     pub mod text {
         /// `type.badge.macos`.
         pub const BADGE: crate::types::TextStyle = crate::types::TextStyle { size: 10.0, weight: 600, tracking: 1.0, uppercase: false };
@@ -422,7 +422,7 @@ pub mod desktop {
         pub const TITLE_LARGE: crate::types::TextStyle = crate::types::TextStyle { size: 30.0, weight: 700, tracking: -0.5, uppercase: false };
     }
 
-    /// Motion curves (`data/system.json`, `motion`).
+    /// Motion curves (the `motion` section of the older design data).
     pub mod motion {
         /// `motion.change.all`.
         pub const CHANGE: crate::types::Curve = crate::types::Curve::Smooth(0.28);
@@ -596,7 +596,7 @@ pub mod tv {
     /// `size/PressButton/titleSpacing`.
     pub const TITLE_SPACING: f32 = 28.0;
 
-    /// Type ladder (`data/system.json`, `type`).
+    /// Type ladder (the `type` section of the older design data).
     pub mod text {
         /// `type.badge.tvos`.
         pub const BADGE: crate::types::TextStyle = crate::types::TextStyle { size: 20.0, weight: 600, tracking: 2.0, uppercase: false };
@@ -628,13 +628,13 @@ pub mod tv {
         pub const TITLE_LARGE: crate::types::TextStyle = crate::types::TextStyle { size: 56.0, weight: 700, tracking: -1.176, uppercase: false };
     }
 
-    /// Shadows (`data/system.json`, `shadow`).
+    /// Shadows (the `shadow` section of the older design data).
     pub mod shadow {
         /// `shadow.lift.tvos`.
         pub const LIFT: crate::types::Shadow = crate::types::Shadow { colour: crate::types::Colour { r: 0.0, g: 0.0, b: 0.0, a: 0.12, rgba8: 0x0000001F }, blur: 6.0, y: 2.0, scales_with_rest: false };
     }
 
-    /// Motion curves (`data/system.json`, `motion`).
+    /// Motion curves (the `motion` section of the older design data).
     pub mod motion {
         /// `motion.change.all`.
         pub const CHANGE: crate::types::Curve = crate::types::Curve::Smooth(0.28);

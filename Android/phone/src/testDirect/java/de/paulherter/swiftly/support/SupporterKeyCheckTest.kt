@@ -190,8 +190,26 @@ class SupporterKeyCheckTest {
         assertEquals(32, SupporterKeyCheck.publicKey.size)
     }
 
-    @Test fun addressesMatchThePackage() {
-        assertEquals(swiftString("DirectSupportCopy.swift", "websiteURL"), FlavorSupport.WEBSITE.removeSuffix("/"))
+    @Test fun contactMatchesThePackage() {
         assertEquals(swiftString("DirectSupportCopy.swift", "contactEmail"), FlavorSupport.CONTACT)
+    }
+
+    /** Nothing in this build leads to a purchase: no address, and none of the sentences that spoke of one, in code or texts. */
+    @Test fun nothingLeadsToAPurchase() {
+        val files = java.io.File("src/direct").walkTopDown().filter { it.isFile && it.extension in setOf("kt", "json") }.toList()
+        assertTrue("only ${files.size} files read", files.size >= 6)
+        val words = listOf("swiftlyplayer.com/supporter", "checkout", "auf der Website", "on the website", "на сайте")
+        val hits = files.flatMap { f -> f.readText().let { text -> words.filter { text.contains(it, ignoreCase = true) } }.map { "${f.path}: $it" } }
+        assertTrue("found $hits", hits.isEmpty())
+    }
+
+    /** The field for a key somebody already has stays, under its plain name. */
+    @Test fun aKeyCanStillBeEntered() {
+        for (language in listOf("de", "en", "ru")) {
+            val texts = java.io.File("src/direct/assets/texts/$language.direct.json").readText()
+            assertTrue(language, texts.contains("\"Unterstützer-Schlüssel\": "))
+        }
+        val code = java.io.File("src/direct/java/de/paulherter/swiftly/support/FlavorSupport.kt").readText()
+        assertTrue(code.contains("override val keyEntry = \"Unterstützer-Schlüssel\""))
     }
 }

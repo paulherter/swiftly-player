@@ -211,17 +211,19 @@ impl<T: HttpTransport> JellyfinClient<T> {
 
     // ---- Lists --------------------------------------------------------------------------
 
-    /// `GET UserViews[?includeHidden=true]` (:441).
+    /// `GET UserViews[?includeHidden=true]` (:441), without the libraries of books and photos.
     pub async fn user_views(&self, hidden: bool) -> Result<Vec<Item>, ErrorKind> {
         let s = self.require_session()?;
         let mut q = Query::new().add("userId", &s.user_id);
         if hidden {
             q.push("includeHidden", "true");
         }
-        Ok(self
+        let mut views = self
             .send::<ItemsResponse>(self.get("UserViews", &q)?)
             .await?
-            .items)
+            .items;
+        views.retain(|v| !v.is_books_or_photos());
+        Ok(views)
     }
 
     /// `GET Items` with the generic list query (:449-531).

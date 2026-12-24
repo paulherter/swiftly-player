@@ -193,3 +193,38 @@ fn a_local_address_without_a_scheme_still_signs_in_over_http_unasked() {
         assert_eq!(http_traffic(&auth).len(), 1, "{typed}: {auth:?}");
     }
 }
+
+/// A server of the local network says its own address: a public one over http is asked about like a typed one.
+#[test]
+fn a_found_server_with_a_public_http_address_waits_for_the_answer() {
+    let found = |address: &str| {
+        let mut vm = vm();
+        vm.handle(LoginIntent::Discovered(vec![
+            swiftly_jellyfin::discovery::FoundServer {
+                id: "a1".into(),
+                name: "Wohnzimmer".into(),
+                address: address.into(),
+            },
+        ]));
+        let effects = vm.handle(LoginIntent::PickServer("a1".into()));
+        (vm, effects)
+    };
+    let (mut vm, effects) = found("http://8.8.8.8:8096");
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(vm.part().screen, LoginScreen::InsecureServer);
+    let mut yes = vm.handle(LoginIntent::AnswerInsecure(true));
+    assert_eq!(http_traffic(&yes).len(), 1, "{yes:?}");
+    yes = answer(&mut vm, &yes, Ok(info()));
+    assert!(yes.is_empty());
+    assert_eq!(vm.part().screen, LoginScreen::Credentials);
+
+    let (mut vm, _) = found("http://8.8.8.8:8096");
+    vm.handle(LoginIntent::AnswerInsecure(false));
+    assert_eq!(vm.part().screen, LoginScreen::Address);
+    let again = vm.handle(LoginIntent::Connect);
+    assert!(http_traffic(&again).is_empty(), "after a no: {again:?}");
+
+    let (vm, effects) = found("http://192.168.1.20:8096");
+    assert_eq!(http_traffic(&effects).len(), 1, "{effects:?}");
+    assert_ne!(vm.part().screen, LoginScreen::InsecureServer);
+}

@@ -1,7 +1,8 @@
 //! Android text tables generated from `translations/`.
 //!
 //! One JSON file per language (`<lang>.json`, the App group) plus one per language for the direct flavor
-//! (`<lang>.direct.json`, the Direct group, never shipped in the Play build). Keys and values are rewritten for
+//! (`<lang>.direct.json`, the Direct group, never shipped in the Play build) and one for connecting devices
+//! (`<lang>.share.json`, both Share groups, only in builds with that switch). Keys and values are rewritten for
 //! `String.format` (`%@` -> `%s`, `%lld` -> `%d`, `%1$@` -> `%1$s`). A plural entry stores its `other` form
 //! under the key and every other form that differs under `key#eins` (one), `key#two`, `key#few`, `key#many`.
 //! The file layout is the one `json.dumps(indent=1, sort_keys=True, ensure_ascii=False)` wrote before.
@@ -10,6 +11,19 @@ use crate::files::{Group, Table, Translations};
 use crate::plural::PluralCategory;
 use crate::source::RawText;
 use std::collections::BTreeMap;
+
+/// Texts of the Direct group that speak of buying or of the way to a key on the website. Android sells nothing outside
+/// Google Play and shows none of them, so the APK does not carry them. They go from `translations/` (and this list with
+/// them) once no other app looks them up.
+const NOT_ON_ANDROID: [&str; 7] = [
+    "Auf der Website unterstützen",
+    "Den Schlüssel bekommst du, nachdem du uns auf der Website unterstützt hast: auf der Danke-Seite und per E-Mail.",
+    "Dieser Schlüssel ist abgelaufen. Mit dem Monatsabo auf der Website bekommst du einen neuen.",
+    "Einfügen: In Swiftly für Windows, Linux oder Android unter Swiftly unterstützen › Ich habe einen Unterstützer-Schlüssel.",
+    "Ich habe einen Unterstützer-Schlüssel",
+    "Mit deinem Unterstützer-Schlüssel bekommst du ein Herz in „Über“ und zusätzliche App-Icons.",
+    "Öffnet swiftlyplayer.com/supporter im Browser.",
+];
 
 /// Generated file contents: language -> JSON text.
 pub type Files = BTreeMap<String, String>;
@@ -21,6 +35,8 @@ pub struct Output {
     pub main: Files,
     /// `<lang>.direct.json` for the direct flavor's assets.
     pub direct: Files,
+    /// `<lang>.share.json` for builds with the switch for connecting devices.
+    pub share: Files,
 }
 
 /// Plural forms stored besides `other`, with the key suffix Kotlin looks up.
@@ -128,14 +144,16 @@ fn quote(s: &str) -> String {
 pub fn generate(translations: &Translations) -> Output {
     let mut output = Output::default();
     for (lang, groups) in &translations.langs {
-        for (group, files) in [
-            (Group::App, &mut output.main),
-            (Group::Direct, &mut output.direct),
+        for (of, files) in [
+            (&[Group::App][..], &mut output.main),
+            (&[Group::Direct], &mut output.direct),
+            (&[Group::Share, Group::ShareReceive], &mut output.share),
         ] {
             let mut table = BTreeMap::new();
-            if let Some(source) = groups.get(&group) {
+            for source in of.iter().filter_map(|group| groups.get(group)) {
                 add(&mut table, source);
             }
+            table.retain(|key, _| !NOT_ON_ANDROID.contains(&key.as_str()));
             files.insert(lang.clone(), render(&table));
         }
     }
@@ -161,6 +179,27 @@ mod tests {
         t.insert("a\"b".to_owned(), "x\n\u{1}ü".to_owned());
         assert_eq!(render(&t), "{\n \"a\\\"b\": \"x\\n\\u0001ü\"\n}");
         assert_eq!(render(&BTreeMap::new()), "{}");
+    }
+
+    #[test]
+    fn texts_of_connecting_devices_are_in_a_file_of_their_own() {
+        let one = |key: &str| Table::from([(key.to_owned(), RawText::Simple(key.to_owned()))]);
+        let mut t = Translations::default();
+        t.langs.insert(
+            "de".to_owned(),
+            BTreeMap::from([
+                (Group::App, one("App")),
+                (Group::Share, one("Geben")),
+                (Group::ShareReceive, one("Nehmen")),
+            ]),
+        );
+        let out = generate(&t);
+        assert_eq!(out.main["de"], "{\n \"App\": \"App\"\n}");
+        assert_eq!(out.direct["de"], "{}");
+        assert_eq!(
+            out.share["de"],
+            "{\n \"Geben\": \"Geben\",\n \"Nehmen\": \"Nehmen\"\n}"
+        );
     }
 
     #[test]

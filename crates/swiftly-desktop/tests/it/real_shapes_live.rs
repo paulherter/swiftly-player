@@ -23,7 +23,7 @@ use swiftly_ui::{Cx, Env, Idiom};
 /// build it), so the live tests start their own fixture; when it cannot be built the test says so and passes.
 fn fixture_binary() -> Option<PathBuf> {
     let root = common::manifest_dir().join("../..");
-    let xtask = root.join("target/debug/xtask");
+    let xtask = common::xtask_binary();
     if !xtask.exists() {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let built = Command::new(cargo)
@@ -56,11 +56,19 @@ fn isolated(test: &str) -> bool {
     let dir = std::env::temp_dir().join(format!("swiftly-real-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let out = Command::new(std::env::current_exe().expect("exe"))
-        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            &swiftly_test_support::test_name(module_path!(), test),
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("SWIFTLY_CONFIG_DIR", &dir)
+        // 1 July 2026, outside every season window: the offer of a look would lie over Start and take the pointer.
+        .env("SWIFTLY_LOOK_DATE", "1782864000")
         .output()
         .expect("child");
     let _ = std::fs::remove_dir_all(&dir);
+    swiftly_test_support::assert_one_test_ran(&out);
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -299,6 +307,75 @@ fn c11_resting_on_a_tile_fetches_its_title_ahead() {
     );
 }
 
+/// A Seerr tile of the search is read ahead like a library tile, and its page starts from that answer.
+#[test]
+fn resting_on_a_seerr_search_tile_fetches_its_title_ahead() {
+    if !isolated("resting_on_a_seerr_search_tile_fetches_its_title_ahead") {
+        return;
+    }
+    let Some(mut app) = App::start() else {
+        swiftly_test_support::skip!(
+            "App::start() returned nothing: the machine lacks what this test needs"
+        );
+    };
+    app.core
+        .seerr_set(Some(&swiftly_seerr::models::SeerrAccess {
+            address: format!("http://127.0.0.1:{}", app.port),
+            cookie: "connect.sid=test".into(),
+            headers: Vec::new(),
+        }));
+    app.run(3.0);
+    let now = app.now();
+    assert!(app.suite.goto_tab(3, now));
+    app.run(0.5);
+    app.suite.type_text("Nordkap");
+    app.run(2.5);
+    // The film 2005 is not in the library: only Seerr answers with it.
+    let (_, tree) = app.suite.a11y_nodes();
+    let built = swiftly_desktop::a11y_bridge::build("", &tree, 1.0);
+    let (x, y) = built
+        .update
+        .nodes
+        .iter()
+        // The tile stands under the search field, which may carry the words too.
+        .rfind(|(_, n)| n.label().is_some_and(|l| l.contains("Nordkap")))
+        .and_then(|(i, _)| built.centres.get(&i.0).copied())
+        .unwrap_or_else(|| panic!("no Seerr tile: {:?}", app.texts()));
+    let reads = |app: &App| {
+        app.seen()
+            .iter()
+            .filter(|l| l.contains("/api/v1/movie/2005") && !l.contains("/movie/2005/"))
+            .count()
+    };
+    assert_eq!(reads(&app), 0, "{:?}", app.seen());
+    let now = app.now();
+    app.suite.pointer_move(x, y, now);
+    app.run(1.0);
+    assert_eq!(
+        reads(&app),
+        1,
+        "the rest reads the title once: {:?}",
+        app.seen()
+    );
+
+    let before = app.suite.pushes();
+    let now = app.now();
+    app.suite.touch_down(x, y, now);
+    app.suite.touch_up(x, y, now + 40.0);
+    // Two frames in a row, no time for an answer: what stands there was read ahead. The content of a title page fades in
+    // after its ground (`SwiftlyMacZoom`, 0.18 s and 0.3 s), so the second frame is drawn at the end of the fade.
+    let _ = app.suite.frame(now + 56.0);
+    let _ = app.suite.frame(now + 656.0);
+    assert!(app.suite.pushes() > before, "the Seerr title did not open");
+    let texts = app.page_texts();
+    // The description and the length come only with the title's own answer, the tile does not have them.
+    assert!(
+        texts.iter().any(|t| t.contains("Ein Fixture-Titel"))
+            && texts.iter().any(|t| t.contains("101 Min.")),
+        "the page starts empty: {texts:?}"
+    );
+}
+
 /// Clicks the control `key` of the page in front (window points).
 fn click_page(app: &mut App, key: &str) {
     let f = app
@@ -362,6 +439,8 @@ fn collection_page_has_filter_and_sort_pills_that_reload_its_shelf() {
     );
     // Nothing on the watchlist: the Mac's narrowed empty state, with its way out.
     assert!(texts.iter().any(|t| t == "Nichts gefunden"), "{texts:?}");
+    let sentence = "Mit diesem Filter liegt gerade nichts in der Liste.";
+    assert!(texts.iter().any(|t| t == sentence), "{texts:?}");
     assert!(
         texts.iter().any(|t| t == "Filter zurücksetzen"),
         "{texts:?}"
@@ -371,11 +450,20 @@ fn collection_page_has_filter_and_sort_pills_that_reload_its_shelf() {
     let texts = app.page_texts();
     assert!(texts.iter().any(|t| t == "Alle"), "{texts:?}");
     assert!(!texts.iter().any(|t| t == "Nichts gefunden"), "{texts:?}");
+    // The sort pill, "Reihenfolge": the newest first.
+    click_page(&mut app, "pill:sort");
+    // From the first row up is the last one, "Absteigend".
+    press(&mut app, NavKey::Arrow(Dir::Down));
+    press(&mut app, NavKey::Arrow(Dir::Up));
+    press(&mut app, NavKey::Enter);
+    app.run(3.0);
+    let turned = |l: &String| {
+        l.contains("ParentId=rc1") && l.contains("PremiereDate") && l.contains("Descending")
+    };
+    assert!(app.seen().iter().any(turned), "{:?}", app.seen());
     // The sort pill: Name.
     click_page(&mut app, "pill:sort");
-    for _ in 0..4 {
-        press(&mut app, NavKey::Arrow(Dir::Up));
-    }
+    press(&mut app, NavKey::Arrow(Dir::Down));
     press(&mut app, NavKey::Enter);
     app.run(3.0);
     assert!(

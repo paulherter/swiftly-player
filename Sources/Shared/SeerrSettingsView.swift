@@ -3,8 +3,10 @@ import SwiftlyCore
 import SwiftUI
 import SwiftlyDesign
 
-/// Connect Seerr. The core's sign-in screen decides what shows (`SeerrSetupFlow`): the admin types the address once per
-/// server, every other profile only signs in, with the way the server needs (Jellyfin account, Seerr e-mail, Plex).
+/// Connect Seerr. The core's sign-in screen decides what shows (`SeerrSetupFlow`). **Automatic** (the default): Swiftly
+/// finds Seerr next to the media server and signs in with the media server account, nothing to type; a status row
+/// says how it went (the core's `SeerrLinkInfo`). **Manual**: the address (everyone) and the login, with the way the
+/// server needs (Jellyfin account, Seerr e-mail, Plex).
 ///
 /// **The name is already filled in** for the Jellyfin way: it is the same account on both sides, Seerr asks Jellyfin
 /// itself whether name and password are right. The password is not stored for the e-mail way; of the Jellyfin way
@@ -26,6 +28,18 @@ struct SeerrSettingsView: View {
     @State private var headers: [HeaderRow] = []
     /// "Show arrival hints": the same device key the settings sync carries (`seerrArrivalHint`).
     @AppStorage(SeerrArrival.hintKey) private var arrivalHint = true
+    /// "Modus": `auto` (default) or `manual`, the core's words for the stored value.
+    /// "auto" or "manual": the profile's own choice, kept per media server and synced with the profile (`seerrModus` + the
+    /// server suffix), so every device of the profile opens this page in the same mode.
+    @State private var modeRaw = "auto"
+    private var modeKey: String { "seerrModus" + (model.session?.serverSuffix ?? "") }
+    /// "Erneut versuchen": counts up, the page opens again.
+    @State private var retry = 0
+
+    private var mode: SwiftlyCore.SeerrMode { SwiftlyCore.seerrModeFromSetting(value: modeRaw) }
+
+    /// A change of the mode or a retry opens the page again.
+    private struct OpenKey: Equatable { let mode: String; let retry: Int }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -46,21 +60,23 @@ struct SeerrSettingsView: View {
         #endif
         .task {
             if user.isEmpty { user = model.session?.userName ?? "" }
-            await seerr.lookUp()
+            modeRaw = UserDefaults.standard.string(forKey: modeKey) ?? "auto"
         }
-        // Not connected: the core's screen decides what shows. Connected, or after a disconnect, a fresh one.
-        .task(id: seerr.connected) {
-            guard !seerr.connected else { flow = nil; return }
+        .onChange(of: modeRaw) { _, new in
+            if UserDefaults.standard.string(forKey: modeKey) != new { UserDefaults.standard.set(new, forKey: modeKey) }
+        }
+        // The core's screen opens in the mode, checks the session, looks for Seerr, signs in; its status row follows.
+        .task(id: OpenKey(mode: modeRaw, retry: retry)) {
             if method == nil, model.session?.kind == .plex { method = .plex }
             let fresh = SeerrSetupFlow(seerr: seerr)
             flow = fresh
-            await fresh.open()
+            await fresh.openLinked(mode: mode)
         }
     }
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Jellyseerr oder Overseerr. Dann zeigt die Suche auch Titel, die noch nicht auf deinem Server sind, und du kannst sie anfragen.")
+            Text("Mit Seerr zeigt die Suche auch Titel, die noch nicht auf deinem Server sind, und du kannst sie anfragen.")
                 // **Growing, not fixed**: body text and settings follow
                 // the system font. The same level as `Theme.body`, only it scales.
                 .growing(15)
@@ -69,7 +85,12 @@ struct SeerrSettingsView: View {
                 .padding(.horizontal, Theme.margin(wide: wide))
                 .padding(.top, SwiftlyTokens.Spacing.sm)
 
-            if seerr.connected { connectedPart } else { formSheet }
+            // Until the first automatic attempt has ended the page says "Sucht Seerr…", never a half-way state.
+            if let flow, flow.opened, let link = flow.link { statusPart(link) } else { loadingLine }
+
+            // Automatic mode is one status line (plus the one field or button it needs): no address, no "disconnect".
+            // Those belong to the manual mode.
+            if mode == .manual { if seerr.connected { connectedPart } else { formSheet } }
 
             Spacer(minLength: 40)
         }
@@ -81,29 +102,104 @@ struct SeerrSettingsView: View {
 
     // MARK: Connected
 
-    private var sessionText: String {
-        switch seerr.sessionState {
-        case .valid: String(localized: "Aktiv")
-        case .invalid: String(localized: "Sitzung abgelaufen")
-        case .unreachable: String(localized: "Seerr nicht erreichbar")
+    // MARK: Status
+
+    private func symbol(_ state: SwiftlyCore.LinkState) -> String {
+        switch state {
+        case .signedIn: "checkmark.circle"
+        case .unreachable: "wifi.exclamationmark"
+        case .detecting: "magnifyingglass"
+        case .failed, .manual: "person.crop.circle.badge.xmark"
+        case .needsPassword: "lock"
+        case .needsAddress: "link"
         }
     }
+
+    /// The status row (what the core found out, checked live) and the mode picker.
+    @ViewBuilder
+    private func statusPart(_ link: SwiftlyCore.SeerrLinkInfo) -> some View {
+        SettingGroup(title: "Status") {
+            SwiftlyRow(.value, symbol: symbol(link.state), title: Text("Anmeldung"), value: link.status)
+            if link.state == .unreachable || (link.mode == .auto && link.state == .failed) {
+                SwiftlyRow(.action, symbol: "arrow.clockwise", title: Text("Erneut versuchen"),
+                           action: { retry += 1 })
+            }
+        }
+        .padding(.top, SwiftlyTokens.Spacing.xl)
+
+        // Why it did not work: a sentence under the row, not squeezed next to the value.
+        if let detail = link.detail {
+            Text(verbatim: detail)
+                .growing(12)
+                .foregroundStyle(Theme.fontQuiet)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, Theme.margin(wide: wide))
+                .padding(.top, SwiftlyTokens.Spacing.sm)
+        }
+
+        // Automatic mode asks only for what is missing: the address when no Seerr was found, the password when none is stored.
+        if link.mode == .auto, link.asksAddress || link.asksPassword, let flow {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
+                if link.asksAddress {
+                    SwiftlyField.app(text: $address, symbol: "link", placeholder: "seerr.example.de", address: true)
+                }
+                if link.asksPassword {
+                    SwiftlyField.app(text: $password, symbol: "lock", placeholder: "Passwort", secret: true, kind: .password)
+                }
+                if let error = flow.info.error {
+                    Text(verbatim: error).growing(12).foregroundStyle(Theme.error)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if (!link.asksAddress || !address.isEmpty) && (!link.asksPassword || !password.isEmpty) {
+                    Button("Anmelden") {
+                        Task {
+                            let name = model.session?.userName ?? user
+                            let word = link.asksPassword ? password : (seerr.passwordSource?.password() ?? "")
+                            await flow.signIn(.jellyfin, address: address, headers: [], name: name, password: word)
+                            if seerr.connected { password = ""; address = "" }
+                        }
+                    }
+                    .buttonStyle(.primary())
+                }
+            }
+            .padding(.horizontal, Theme.margin(wide: wide))
+            .padding(.top, SwiftlyTokens.Spacing.md)
+        }
+
+        SettingGroup(title: "Modus") {
+            ForEach(link.modes, id: \.title) { row in
+                SwiftlyRow(.listEntry, name: row.title,
+                           selected: link.mode == row.mode,
+                           action: { modeRaw = SwiftlyCore.seerrModeSetting(mode: row.mode) })
+            }
+        }
+        .padding(.top, SwiftlyTokens.Spacing.xl)
+    }
+
+    private var loadingLine: some View {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
+            SwiftlySpinner()
+            Text("Sucht Seerr…").growing(15).foregroundStyle(Theme.fontQuiet)
+        }
+        .padding(.horizontal, Theme.margin(wide: wide))
+        .padding(.top, SwiftlyTokens.Spacing.xl)
+    }
+
+    // MARK: Connected
 
     @ViewBuilder
     private var connectedPart: some View {
         SettingGroup(title: "Verbunden") {
-            SwiftlyRow(.value, symbol: "link", title: Text(verbatim: seerr.address ?? ""),
-                      value: sessionText)
+            SwiftlyRow(.value, symbol: "link", title: Text(verbatim: seerr.address ?? ""))
             // **Not "Sign out" but "Disconnect".** On Seerr's side everything stays as it
             // is; only this one access here is affected.
             SwiftlyRow(.navigation, symbol: "xmark.circle", title: Text("Verbindung trennen"),
-                      action: { seerr.disconnect(); address = ""; password = "" })
+                      action: { if let flow { flow.disconnect() } else { seerr.disconnect() }; address = ""; password = "" })
         }
         .padding(.top, SwiftlyTokens.Spacing.xl)
 
         SettingGroup(title: "Home") {
             SwiftlyRow(.toggle, symbol: "bell.badge", title: Text("Ankunft-Hinweise anzeigen"),
-                      under: Text("Auf Home steht, wenn ein angefragter Titel da ist."),
                       isOn: $arrivalHint)
         }
         .padding(.top, SwiftlyTokens.Spacing.xl)

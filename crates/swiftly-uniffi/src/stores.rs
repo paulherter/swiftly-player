@@ -47,8 +47,9 @@ pub trait SecretStore: Send + Sync {
     /// Stores (replaces) a secret. A vault that fails (Keystore error) throws
     /// [`SecretError::Unwritable`] instead of crashing the core; the old value then stays.
     fn set(&self, name: String, value: String) -> Result<(), SecretError>;
-    /// Removes a secret; a missing one is fine.
-    fn remove(&self, name: String);
+    /// Removes a secret; a missing one is fine. A vault that fails throws [`SecretError::Unwritable`]: the secret is still
+    /// there, and a sign-out must not look done.
+    fn remove(&self, name: String) -> Result<(), SecretError>;
 }
 
 /// Small values by key, as bytes. Apple: `UserDefaults`. The home page snapshot lives here,

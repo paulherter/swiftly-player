@@ -39,6 +39,9 @@ import android.view.Choreographer
 import kotlin.coroutines.resume
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.parts.LaunchEntrance
+import de.paulherter.swiftly.design.parts.launchRow
 
 /**
  * The account switch as a motion; mirrors `AccountSwitchTransition` in `Sources/iOS/Transitions.swift`.
@@ -112,9 +115,12 @@ object AccountSwitchTransition {
     /** The screen as a recorded layer (`MainActivity`), from which the still is made. */
     var screen: GraphicsLayer? = null
 
-    private var switchTo: (() -> Unit)? = null
+    private var switchTo: (suspend () -> Boolean)? = null
+    /** The switch is being saved. */
+    private var changing = false
     /** The account has already switched; before that the home page does not load (it would fetch the old account). */
-    val switched: Boolean get() = switchTo == null
+    val switched: Boolean get() = switchTo == null && !changing
+    private var app: SwiftlyApplication? = null
     private var runCount = 0
 
     /** Only if it really stands at the top right: in the middle of pushing a page it stands further left (measured: 846 instead of 949 px). */
@@ -124,6 +130,9 @@ object AccountSwitchTransition {
         if (frameRect.width > 0 && frameRect.right > width - margin) target = frameRect
     }
 
+    /** The wide layout has no landing spot; a foldable must not keep the one of its narrow screen. */
+    fun dropTarget() { target = Rect.Zero }
+
     private fun note(text: String) = AppLog.writeOut("[Kontowechsel] $text")
 
     /**
@@ -132,7 +141,7 @@ object AccountSwitchTransition {
      */
     fun start(app: SwiftlyApplication, identifier: String, name: String, image: String?, from: Rect, area: Color,
                 density: Float, calm: Boolean) =
-        play(app, identifier, name, image, from, area, density, calm) { app.switchAccount(identifier) }
+        play(app, identifier, name, image, from, area, density, calm) { app.switchAccountNow(identifier) }
 
     /**
      * **Signing in plays the same motion as the switch in the profile** (`signInTransition` in
@@ -147,17 +156,18 @@ object AccountSwitchTransition {
         val density = app.resources.displayMetrics.density
         val side = 96f * density
         val from = Rect((size.width - side) / 2, (size.height - side) / 2, (size.width + side) / 2, (size.height + side) / 2)
-        play(app, identifier, name, image, from, Color.Transparent, density, Motion.reduced(app), adopt)
+        play(app, identifier, name, image, from, Color.Transparent, density, Motion.reduced(app)) { adopt(); true }
         return true
     }
 
     private fun play(app: SwiftlyApplication, identifier: String, name: String, image: String?, from: Rect, area: Color,
-                       density: Float, calm: Boolean, adopt: () -> Unit) {
+                       density: Float, calm: Boolean, adopt: suspend () -> Boolean) {
         if (waits) { note("zweiter Tipp ignoriert"); return }
         runCount++
         val myOwn = runCount
         waits = true
         switchTo = adopt
+        this.app = app
         app.applicationRun.launch {
             val beginning = System.nanoTime()
             val stillImage = runCatching { screen?.toImageBitmap() }.getOrNull()
@@ -182,7 +192,10 @@ object AccountSwitchTransition {
             suspend fun until(t: Double) { delay(((t - (System.nanoTime() - beginning) / 1e9) * 1000).toLong().coerceAtLeast(0)) }
             until(curve?.change ?: (if (calm) 0.15 else 0.45))
             if (!applies()) return@launch
-            switchRun()
+            val kept = switchRun()
+            if (!applies()) return@launch
+            // Not saved: the account before stays, and nothing flies into its place.
+            if (!kept) { finish(); return@launch }
             if (curve != null) {
                 until(curve.swap)
                 if (!applies()) return@launch
@@ -200,12 +213,16 @@ object AccountSwitchTransition {
         }
     }
 
-    private fun switchRun() {
-        val w = switchTo ?: return
+    /** `false`: the switch could not be saved. The main view then starts again with the account before: it held its loads back. */
+    private suspend fun switchRun(): Boolean {
+        val w = switchTo ?: return true
         switchTo = null
+        changing = true
         val a = System.nanoTime()
-        w()
-        note("2: Konto gewechselt in ${(System.nanoTime() - a) / 1_000_000} ms")
+        val kept = try { w() } finally { changing = false }
+        if (!kept) app?.let { it.accountSwitch.intValue++ }
+        note("2: Konto ${if (kept) "gewechselt" else "nicht gewechselt"} in ${(System.nanoTime() - a) / 1_000_000} ms")
+        return kept
     }
 
     private fun share() {
@@ -229,9 +246,14 @@ object AccountSwitchTransition {
         if (stage == null && !waits) return
         note("Profil geoeffnet, Rest sofort")
         runCount++
-        switchRun()
-        transition = transition?.copy(replaced = true)
-        finish()
+        val myOwn = runCount
+        val app = app ?: return finish()
+        app.applicationRun.launch {
+            switchRun()
+            if (runCount != myOwn) return@launch
+            transition = transition?.copy(replaced = true)
+            finish()
+        }
     }
 }
 
@@ -306,10 +328,12 @@ fun AccountSwitchLayer() {
 
 /**
  * The home rows come staggered when an account switch releases them (`Reihenauftritt`): each row
- * 80 ms later, spring 0.55/0.82 from 14 dp lower and 96 %, opacity linear 0.22 s. Rows that do not
- * come from a switch simply appear.
+ * 80 ms later, the sheet's spring from 14 dp lower and 96 %, opacity linear 0.22 s. Rows that do not
+ * come from a switch simply appear. The other root pages come in as one row (`LocalPageEntrance`).
  */
 fun Modifier.railEntrance(index: Int): Modifier = composed {
+    // Behind the launch picker the rows come in on its timeline instead (`LaunchTiming`).
+    if (LaunchEntrance.entering) return@composed launchRow(index)
     val round = AccountSwitchTransition.sharing
     val freshValue = round > 0 && android.os.SystemClock.elapsedRealtime() - AccountSwitchTransition.sharingAround < 1500
     val calm = de.paulherter.swiftly.shared.motionReduced()
@@ -320,8 +344,7 @@ fun Modifier.railEntrance(index: Int): Modifier = composed {
         if (calm) { coverage.animateTo(1f, Motion.fadeReduced()); status.snapTo(1f); return@LaunchedEffect }
         delay(80L * index)
         launch { coverage.animateTo(1f, tween(220, easing = LinearEasing)) }
-        // response 0.55, damping 0.82: (2π / 0.55)² ≈ 130.
-        status.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = 130f))
+        status.animateTo(1f, SwiftlyMotion.spec(SwiftlyMotion.Role.Sheet, visibilityThreshold = SwiftlyMotion.ScaleThreshold))
     }
     graphicsLayer {
         val l = status.value

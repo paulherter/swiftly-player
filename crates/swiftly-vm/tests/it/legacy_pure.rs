@@ -205,6 +205,23 @@ fn download_numbers_and_rules() {
     assert!(download_estimated("original", 1234, 0) > 0);
 }
 
+/// The unit is text: Russian and English users must not read the German writing.
+#[test]
+fn rates_are_written_in_the_language_of_the_app() {
+    for (language, badge, mega, kilo) in [
+        ("de", "480p · 1,5 Mbit/s", "6,2 Mbit/s", "640 kbit/s"),
+        ("en", "480p · 1.5 Mbps", "6.2 Mbps", "640 kbit/s"),
+        ("ru", "480p · 1,5 Мбит/с", "6,2 Мбит/с", "640 кбит/с"),
+    ] {
+        let q = swiftly_rules::download_quality::DownloadQuality::Sd480.raw_value();
+        assert_eq!(download_badge(q, Locale::parse(language)), badge);
+        let t = swiftly_l10n::Translator::new(Locale::parse(language));
+        assert_eq!(rate_text(6_222_222.0, &t).as_deref(), Some(mega));
+        assert_eq!(rate_text(640_000.0, &t).as_deref(), Some(kilo));
+        assert_eq!(rate_text(0.0, &t), None);
+    }
+}
+
 #[test]
 fn download_qualities_follow_the_picker_rules() {
     let off = parse(&download_qualities(false, "[]", de()));

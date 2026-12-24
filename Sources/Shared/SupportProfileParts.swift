@@ -5,18 +5,6 @@ import SwiftlyDesign
 // **Support on the profile page** (design v6 "Mix", board 2): the looks card at the top,
 // the support status under it, and the pop-up on the first visit.
 
-/// **"Make Swiftly yours": glass over the page's glow, a fan of icons, the way to the
-/// looks.** The whole card is the button.
-struct SupportLooks: View {
-    var body: some View {
-        SwiftlyLookCard(invite: IconFan(), title: Text("Wähl deinen Look"),
-                        caption: Text("Looks und Icons für alle, die Swiftly am Laufen halten."),
-                        pill: Text("Look ausprobieren"), chevron: Image(icon: "chevron.right", size: 11), colors: .app) {
-            SupportFlow.shared.openLooks()
-        }
-    }
-}
-
 /// **Five icons in a fan, bobbing gently; the middle one gets a white ring now and then**
 /// (the design's `bob` and `pick`).
 ///
@@ -39,51 +27,6 @@ private struct IconFan: View {
 /// Loops stand still under Reduce Motion and in the gate runs (`GATES_OUT` is set), so two still frames of a page can be compared.
 private enum FanLoop {
     static var stopped: Bool { Theme.motionReduced || ProcessInfo.processInfo.environment["GATES_OUT"] != nil }
-}
-
-/// **What kind of supporter you are**, only for supporters.
-struct SupporterStanding: View {
-    var body: some View {
-        let support = SupportModel.shared
-        if support.isSupporter {
-            SwiftlyPlanCard(status: Text(verbatim: title), detail: Text(verbatim: detail(since: support.supporterSince ?? .now)),
-                            glyph: Image(icon: support.plan == .tip ? "cup.and.saucer.fill" : "heart.fill",
-                                         size: SwiftlyPlanMetric.statusGlyph),
-                            colors: .app)
-                .transition(.opacity)
-        }
-    }
-
-    private var title: String {
-        switch SupportModel.shared.plan {
-        case .monthly: String(localized: "Monatlich dabei")
-        case .tip: String(localized: "Danke für den Kaffee")
-        default: String(localized: "Unterstützer für immer")
-        }
-    }
-
-    private func detail(since: Date) -> String {
-        let day = since.formatted(.dateTime.day().month(.wide).year())
-        switch SupportModel.shared.plan {
-        case .monthly:
-            let support = SupportModel.shared
-            guard let renewsOn = support.renewsOn else {
-                return String(localized: "Unterstützer seit \(day). Danke, dass du dabeibleibst.")
-            }
-            let date = renewsOn.formatted(.dateTime.day().month(.wide))
-            if support.autoRenews == false {
-                return String(localized: "Läuft bis zum \(date). Danach verlängert sich nichts, deine Extras gehen zurück auf Standard.")
-            }
-            if let price = support.price(.monthly) {
-                return String(localized: "Verlängert sich am \(date) für \(price). Danke, dass du dabeibleibst.")
-            }
-            return String(localized: "Verlängert sich am \(date). Danke, dass du dabeibleibst.")
-        case .tip:
-            return String(localized: "Unterstützer seit \(day). Noch ein Trinkgeld freut uns immer, erwartet wird keins.")
-        default:
-            return String(localized: "Seit \(day). Nichts verlängert sich, deine Extras bleiben.")
-        }
-    }
 }
 
 // MARK: - First visit
@@ -137,7 +80,8 @@ private struct SupportProfileIntro: ViewModifier {
                 // **Not in the very first session** (same rule as the gift, `GiftFlow.evaluate`): someone who just signed in
                 // and opens Settings is not asked what Swiftly costs; it comes on a later launch, on the first visit.
                 guard !stored, !Self.shownThisLaunch, !SupportModel.shared.isSupporter,
-                      SupportModel.shared.usedBeforeThisLaunch, SupportModel.shared.launchCount >= SupportModel.introAfterLaunches else {
+                      SupportModel.shared.usedBeforeThisLaunch, SupportModel.shared.launchCount >= SupportModel.introAfterLaunches,
+                      SupportModel.shared.usedForAWhile else {
                     AppLog.writeOut("[Profil] Willkommensblatt: nicht gezeigt, Schlüssel \(stored), in dieser Sitzung \(Self.shownThisLaunch), schon benutzt \(SupportModel.shared.usedBeforeThisLaunch)")
                     return
                 }

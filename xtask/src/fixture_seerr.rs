@@ -1,4 +1,4 @@
-//! The Seerr side of `cargo xtask fixture-server` (`/api/v1/...`): a small stateful Jellyseerr.
+//! The Seerr side of `cargo xtask fixture-server` (`/api/v1/...`): a small stateful Seerr.
 //!
 //! One world behind a mutex: a normal user (`demo`, may only request and report issues; quota of
 //! 3 films and 3 series seasons a week, 1 and 2 used) and an admin, anchored on the library of the
@@ -12,6 +12,7 @@
 //!   answer of a Seerr in the other mode); `?jellyfin=on` etc. switches it back on; reset turns all on.
 //! * `POST /__seerr/reset` rebuilds the world; `GET /__seerr/log` lists every call made (for checks);
 //!   `POST /__seerr/fail?step=jellyfin[&times=N]` makes the next Jellyfin refresh fail (500);
+//!   `POST /__seerr/down` makes every `/api/v1` call answer 503 until `POST /__seerr/up` (the "Server nicht erreichbar" state);
 //!   `POST /__seerr/title-down` makes every title page answer 503 until `POST /__seerr/title-up` (the retry state);
 //!   `POST /__seerr/online` ends the 503 answer of the search term `__off` and of `/__seerr/offline`;
 //!   `POST /__seerr/offline` makes every search answer 503 (library results next to the offline line);
@@ -21,6 +22,9 @@
 //!   then hides it from the `--real-shapes` library. The running fixture server does this by itself
 //!   ([`follow_deletes`], called by `fixture-server`); the unit tests keep the library whole unless
 //!   `SWIFTLY_FIXTURE_SEERR_DELETE_JELLYFIN=1` is set.
+//! * `SWIFTLY_FIXTURE_SEERR_OWN_PENDING=1`: the administrator has a waiting request of their own ("Nordlicht Zwei", id 23),
+//!   as on a Seerr without automatic approval; `POST /__seerr/own-pending` adds it again for whoever is signed in.
+//! * `SWIFTLY_FIXTURE_SEERR_DOUBLE=1`: every list of titles (search, discover, similar) names its first title again at the end.
 //! * The old routes of the Android comparisons (Tmdb 603, 1399, 77, 88, person 7) keep their answers; a
 //!   search term that matches nothing of the new world still gets the old list (except `zzzz`).
 
@@ -30,6 +34,8 @@ use std::sync::Mutex;
 use crate::fixture_server::Reply;
 
 const ADMIN: i64 = 2;
+/// The id of the request [`World::add_pending`] makes.
+const OWN_PENDING: i64 = 23;
 /// REQUEST | REQUEST_MOVIE | REQUEST_TV | CREATE_ISSUES | VIEW_ISSUES.
 const USER_PERMS: i64 = 32 + 262_144 + 524_288 + 4_194_304 + 2_097_152;
 
@@ -207,6 +213,8 @@ struct World {
     search_down: bool,
     /// The title pages answer 503 (`POST /__seerr/title-down`, ended by `title-up` or a reset).
     title_down: bool,
+    /// `POST /__seerr/down`: every `/api/v1` call answers 503 (a Seerr that does not answer) until `/__seerr/up`.
+    api_down: bool,
     log: Vec<String>,
 }
 
@@ -263,6 +271,16 @@ fn season_requests() -> bool {
 /// ("Sommerregen", "Die Brücke"), so Start shows the arrival banners ("<Titel> ist da"); off by default (the counts stay).
 fn arrival_requests() -> bool {
     std::env::var("SWIFTLY_FIXTURE_SEERR_ARRIVALS").is_ok_and(|v| v == "1")
+}
+
+/// `SWIFTLY_FIXTURE_SEERR_OWN_PENDING=1`, see the module doc.
+fn own_pending() -> bool {
+    std::env::var("SWIFTLY_FIXTURE_SEERR_OWN_PENDING").is_ok_and(|v| v == "1")
+}
+
+/// `SWIFTLY_FIXTURE_SEERR_DOUBLE=1`, see the module doc.
+fn double() -> bool {
+    std::env::var("SWIFTLY_FIXTURE_SEERR_DOUBLE").is_ok_and(|v| v == "1")
 }
 
 fn catalogue() -> Vec<Def> {
@@ -460,7 +478,7 @@ impl World {
                 ],
             },
         ];
-        Self {
+        let mut world = Self {
             role,
             media: m,
             requests,
@@ -477,8 +495,29 @@ impl World {
             search_offline: true,
             search_down: false,
             title_down: false,
+            api_down: false,
             log: Vec::new(),
+        };
+        if own_pending() {
+            world.add_pending(1);
         }
+        world
+    }
+
+    /// A waiting request of `user` for a film nobody asked for yet (2009, "Nordlicht Zwei").
+    fn add_pending(&mut self, user: i64) {
+        self.requests.retain(|r| r.id != OWN_PENDING);
+        self.requests.push(Req {
+            id: OWN_PENDING,
+            tmdb: 2009,
+            status: 1,
+            is4k: false,
+            seasons: Vec::new(),
+            user,
+            counted: 0,
+            modified_by: None,
+        });
+        self.media.insert(2009, media(2, &[]));
     }
 
     fn admin(&self) -> bool {
@@ -712,6 +751,13 @@ fn card(w: &World, d: &Def) -> String {
 }
 
 fn page(cards: Vec<String>) -> String {
+    page_of(cards, double())
+}
+
+fn page_of(mut cards: Vec<String>, double: bool) -> String {
+    if double {
+        cards.extend(cards.first().cloned());
+    }
     format!(
         r#"{{"page":1,"totalPages":1,"totalResults":{},"results":[{}]}}"#,
         cards.len(),
@@ -854,6 +900,9 @@ fn handle(w: &mut World, method: &str, path: &str, query: &str, body: &str) -> O
         return Some((204, String::new()));
     }
     let rest = path.strip_prefix("/api/v1/")?;
+    if w.api_down {
+        return message(503, "Service Unavailable");
+    }
     let segs: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
     api(w, method, &segs, query, body)
 }
@@ -913,6 +962,10 @@ fn control(w: &mut World, method: &str, rest: &str, query: &str) -> Out {
             });
             ok(format!(r#"{{"arrival":{id}}}"#))
         }
+        (_, "own-pending") => {
+            w.add_pending(w.me());
+            ok(format!(r#"{{"pending":{OWN_PENDING}}}"#))
+        }
         // `POST /__seerr/clear`: the account has asked for nothing (the empty states).
         (_, "clear") => {
             w.requests.clear();
@@ -937,6 +990,14 @@ fn control(w: &mut World, method: &str, rest: &str, query: &str) -> Out {
         }
         (_, "title-down") => {
             w.title_down = true;
+            ok(r#"{"ok":true}"#.into())
+        }
+        (_, "down") => {
+            w.api_down = true;
+            ok(r#"{"ok":true}"#.into())
+        }
+        (_, "up") => {
+            w.api_down = false;
             ok(r#"{"ok":true}"#.into())
         }
         (_, "title-up") => {
@@ -984,6 +1045,8 @@ fn api(w: &mut World, method: &str, segs: &[&str], query: &str, body: &str) -> O
     match (method, segs) {
         ("POST", ["auth", way @ ("jellyfin" | "local" | "plex")]) => sign_in(w, way, body),
         ("GET", ["auth", "me"]) => ok(user_json(w.me())),
+        // What `GET status` of a real Seerr says; the app asks it to find Seerr next to the media server.
+        ("GET", ["status"]) => ok(r#"{"version":"2.0.0-fixture","commitTag":"fixture","updateAvailable":false,"commitsBehind":0,"restartRequired":false}"#.into()),
         ("GET", ["user", _, "quota"]) => ok(quota_json(w)),
         ("GET", ["settings", "public"]) => ok(r#"{"applicationTitle":"Fixture Seerr","movie4kEnabled":true,"series4kEnabled":true,"partialRequestsEnabled":true,"enableSpecialEpisodes":false,"hideAvailable":false,"hideBlocklisted":false,"mediaServerType":2}"#.into()),
         ("GET", ["settings", "discover"]) => ok(r#"[{"id":1,"type":2,"enabled":true},{"id":2,"type":4,"enabled":true},{"id":3,"type":5,"enabled":true},{"id":4,"type":9,"enabled":true},{"id":5,"type":7,"enabled":true},{"id":6,"type":3,"enabled":true},{"id":7,"type":6,"enabled":true}]"#.into()),
@@ -1672,6 +1735,38 @@ mod tests {
     }
 
     #[test]
+    fn the_administrator_can_have_a_waiting_request_and_take_it_back() {
+        let mut w = fresh(Role::Admin);
+        let waits = |w: &mut World| {
+            let (_, list) = call(
+                w,
+                "GET",
+                "/api/v1/request?filter=pending&take=50&skip=0",
+                "",
+            );
+            list.contains(r#""id":23,"status":1"#)
+        };
+        assert!(!waits(&mut w), "off by default");
+        call(&mut w, "POST", "/__seerr/own-pending", "");
+        assert!(waits(&mut w));
+        let mine = w.requests.iter().find(|r| r.id == 23).expect("request");
+        assert_eq!(mine.user, w.me());
+        assert_eq!(call(&mut w, "DELETE", "/api/v1/request/23", "").0, 204);
+        assert!(!waits(&mut w));
+        assert_eq!(w.media[&2009].status, 1, "can be asked for again");
+    }
+
+    #[test]
+    fn a_double_title_stands_at_the_end_again() {
+        let cards = vec![r#"{"id":1}"#.to_string(), r#"{"id":2}"#.to_string()];
+        let twice = page_of(cards.clone(), true);
+        assert_eq!(twice.matches(r#"{"id":1}"#).count(), 2, "{twice}");
+        assert!(twice.contains(r#""totalResults":3"#), "{twice}");
+        assert!(page_of(cards, false).contains(r#""totalResults":2"#));
+        assert!(page_of(Vec::new(), true).contains(r#""results":[]"#));
+    }
+
+    #[test]
     fn sign_in_ways_answer_like_seerr() {
         let mut w = fresh(Role::User);
         let post = |w: &mut World, way: &str, body: &str| {
@@ -2150,6 +2245,18 @@ mod tests {
         call(&mut w, "POST", "/__seerr/reset", "");
         assert_eq!(w.requests.len(), 7);
         assert!(w.log.is_empty());
+    }
+
+    #[test]
+    fn status_names_a_version_and_down_makes_every_call_answer_503() {
+        let mut w = fresh(Role::User);
+        let (s, body) = call(&mut w, "GET", "/api/v1/status", "");
+        assert_eq!((s, body.contains("\"version\"")), (200, true));
+        call(&mut w, "POST", "/__seerr/down", "");
+        assert_eq!(call(&mut w, "GET", "/api/v1/status", "").0, 503);
+        assert_eq!(call(&mut w, "POST", "/api/v1/auth/jellyfin", "{}").0, 503);
+        call(&mut w, "POST", "/__seerr/up", "");
+        assert_eq!(call(&mut w, "GET", "/api/v1/status", "").0, 200);
     }
 
     #[test]

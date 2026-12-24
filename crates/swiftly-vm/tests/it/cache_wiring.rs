@@ -5,14 +5,17 @@
 
 use crate::common;
 
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Waker};
 
 use common::account;
 use common::script::{Script, host, list, movie, param, wait_for};
 use swiftly_cache::{CacheConfig, EntityCache};
-use swiftly_library::{LibraryFilter, MemoryKeyValue, ShelfSource, Store};
-use swiftly_vm::{Host, LibraryIntent, LibrarySpec, LibraryStatus, LibraryVm, ViewCache};
+use swiftly_library::{LibraryFilter, MemoryKeyValue, RememberGenre, ShelfSource, Store};
+use swiftly_vm::{Host, LibraryIntent, LibrarySpec, LibraryStatus, LibraryVm, Spawner, ViewCache};
 
 const N: usize = 40;
 
@@ -271,4 +274,92 @@ fn the_strip_comes_with_the_cached_first_page_and_needs_no_fetch() {
         other.status().status != LibraryStatus::Loading
     });
     assert!(other.alphabet_known().is_none());
+}
+
+/// Tasks in the order they were started; the test runs them by hand, so their steps never overlap by chance.
+#[derive(Default)]
+struct ByHand(Mutex<Vec<Task>>);
+type Task = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+impl Spawner for ByHand {
+    fn spawn(&self, task: Task) {
+        self.0.lock().unwrap().push(task);
+    }
+}
+
+/// Runs the task as far as it gets; `true` when it has ended.
+fn step(task: &mut Task) -> bool {
+    task.as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_ready()
+}
+
+/// F-379: two loads of the same list right after each other (a page that sets its kind and its order). Both paint the stored
+/// copy, both get the new answer, and the first one stores it although it counts for nothing any more. The second must not
+/// take the store for what is on screen.
+fn two_loads_show_the_new_answer(first: fn(&LibraryVm<Script>)) {
+    let cache = cache();
+    let grown = Arc::new(AtomicBool::new(false));
+    let net = {
+        let grown = Arc::clone(&grown);
+        Script::new(move |r| {
+            if !r.url.path().ends_with("/Items") {
+                return Some("{}".into());
+            }
+            let count = if grown.load(Ordering::SeqCst) { N } else { 7 };
+            let all: Vec<_> = (0..count).map(movie).collect();
+            if let Some(ids) = param(r, "Ids") {
+                let asked = |m: &&serde_json::Value| ids.split(',').any(|id| m["Id"] == id);
+                let found: Vec<_> = all.iter().filter(asked).cloned().collect();
+                return Some(list(&found, found.len()));
+            }
+            Some(list(&all, count))
+        })
+    };
+    let make = |host: Host| {
+        let kv = Arc::new(MemoryKeyValue::new());
+        LibraryVm::new(net.clone(), host, kv, spec(), Some(account("A"))).unwrap()
+    };
+    let before = make(with_cache(&cache));
+    first(&before);
+    wait_for("the stored copy", || ready(&before));
+    assert_eq!(before.grid().tiles.len(), 7, "premise");
+    drop(before);
+
+    grown.store(true, Ordering::SeqCst);
+    let tasks = Arc::new(ByHand::default());
+    let page = make(Host {
+        spawner: tasks.clone(),
+        ..with_cache(&cache)
+    });
+    net.gate.close();
+    first(&page);
+    page.send(LibraryIntent::Load);
+    let mut loads = std::mem::take(&mut *tasks.0.lock().unwrap());
+    assert_eq!(loads.len(), 2, "premise: two loads");
+    for load in &mut loads {
+        assert!(!step(load), "premise: it waits for the server");
+    }
+    assert_eq!(page.grid().tiles.len(), 7, "premise: the stored copy shows");
+    net.gate.open();
+    for load in &mut loads {
+        assert!(step(load), "premise: the answer is there");
+    }
+    assert_eq!(
+        page.grid().tiles.len(),
+        N,
+        "the old titles stayed on screen"
+    );
+}
+
+#[test]
+fn two_loads_of_a_library_show_the_new_answer() {
+    two_loads_show_the_new_answer(|page| page.send(LibraryIntent::Load));
+}
+
+#[test]
+fn two_loads_of_the_watchlist_show_the_new_answer() {
+    two_loads_show_the_new_answer(|page| {
+        assert!(page.set_remember_kind(RememberGenre::All));
+    });
 }

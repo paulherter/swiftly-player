@@ -41,7 +41,7 @@ fn settings_and_accounts_are_real() {
         let out = std::process::Command::new(me)
             .args([
                 "--exact",
-                "settings_and_accounts_are_real",
+                &swiftly_test_support::test_name(module_path!(), "settings_and_accounts_are_real"),
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -49,6 +49,7 @@ fn settings_and_accounts_are_real() {
             .output()
             .expect("child");
         let _ = std::fs::remove_dir_all(&dir);
+        swiftly_test_support::assert_one_test_ran(&out);
         assert!(
             out.status.success(),
             "{}{}",

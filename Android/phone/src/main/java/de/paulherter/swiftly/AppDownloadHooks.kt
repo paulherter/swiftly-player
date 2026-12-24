@@ -8,8 +8,12 @@ import kotlinx.coroutines.future.await
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -18,6 +22,9 @@ import kotlinx.coroutines.withContext
  * **Plex still answers from the Swift core** until it is compared (`RustKern`), so its downloads work as before.
  */
 class AppDownloadHooks(private val app: SwiftlyApplication) : DownloadHooks {
+    /** A catch-up asks for every open title at once; the server gets a few of them at a time. */
+    private val atATime = Semaphore(3)
+
     override suspend fun address(id: String, source: String?, quality: String, audioIndex: Int?): String {
         val account = app.rk.account() ?: error("not signed in")
         app.rk.plexDetail()?.let { return it.downloadAddress(id, source, quality, audioIndex?.toLong()) }
@@ -30,14 +37,27 @@ class AppDownloadHooks(private val app: SwiftlyApplication) : DownloadHooks {
      * in `<file>.untertitel/<index>.<ending>`, a folder of its own so the player does not load them twice.
      */
     override suspend fun subtitles(id: String, source: String?) {
-        val item = app.downloads.entries(id) ?: return
+        // Throws, so the core keeps the title open: a return would settle it without having asked.
+        val item = app.downloads.entries(id) ?: error("not in the list")
+        val debts = app.downloads.subtitleDebts
+        debts.began()
+        var silent = false
+        try { atATime.withPermit { subtitlesTake(id, source, item) { silent = true } } } finally { debts.ended(id, silent) }
+    }
+
+    /** [onSilence]: a request got no answer at all, so asking again later makes sense. */
+    private suspend fun subtitlesTake(id: String, source: String?, item: DownloadItem, onSilence: () -> Unit) {
         val raw = runCatching {
             val chosen = item.source ?: source
             app.rk.plexDetail()?.downloadSubtitleFiles(id, chosen, item.streamed)
                 ?: app.rk.detail()?.downloadSubtitleFiles(id, chosen, item.streamed)
         }.getOrNull().orEmpty()
-        // A listing that cannot be read throws: the core keeps the title open and asks again on the next online start.
-        val rows = runCatching { JSONArray(raw) }.getOrNull() ?: error("subtitle list unavailable")
+        // A listing that cannot be read throws: the core keeps the title open and asks again when the server is back.
+        val rows = runCatching { JSONArray(raw) }.getOrNull() ?: run {
+            // The same empty text also stands for a server that answered and has no plan (a title that is gone): asking on would never end.
+            if (app.downloads.serverSilent(id)) onSilence()
+            error("subtitle list unavailable")
+        }
         if (rows.length() == 0) return
         val target = DownloadSubtitles.folder(app.downloads.folder, item)
         target.mkdirs()
@@ -45,7 +65,9 @@ class AppDownloadHooks(private val app: SwiftlyApplication) : DownloadHooks {
         val facts = JSONArray()
         for (i in 0 until rows.length()) {
             val o = rows.getJSONObject(i)
-            val bytes = runCatching { withContext(Dispatchers.IO) { fetch(o.getString("adresse")) } }.getOrNull() ?: continue
+            val bytes = try { withContext(Dispatchers.IO) { fetch(o.getString("adresse")) } }
+                        catch (e: CancellationException) { throw e } catch (_: IOException) { onSilence(); null } catch (_: Exception) { null }
+            if (bytes == null) continue
             val out = File(target, "${o.getLong("index")}.${o.getString("endung")}")
             if (runCatching { withContext(Dispatchers.IO) { out.writeBytes(bytes) } }.isSuccess) {
                 loaded++
@@ -59,7 +81,7 @@ class AppDownloadHooks(private val app: SwiftlyApplication) : DownloadHooks {
     }
 
     private fun fetch(address: String): ByteArray? {
-        val c = java.net.URL(address).openConnection() as HttpURLConnection
+        val c = java.net.URL(HeldPicture.real(address)).openConnection() as HttpURLConnection
         return try {
             prepare(c)
             c.connectTimeout = 15000; c.readTimeout = 30000

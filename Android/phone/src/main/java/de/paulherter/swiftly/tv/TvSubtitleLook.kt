@@ -1,5 +1,10 @@
 package de.paulherter.swiftly.tv
 
+import androidx.compose.ui.unit.dp
+import de.paulherter.swiftly.design.SwiftlyTokens
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawBehind
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -46,7 +51,6 @@ import de.paulherter.swiftly.SubtitlePreview
 import de.paulherter.swiftly.SubtitleSteps
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.entryValue
-import de.paulherter.swiftly.fileStyleLine
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
@@ -137,15 +141,14 @@ fun TvSubtitleLook(app: SwiftlyApplication, back: () -> Unit) {
     val shown = trial ?: look
     // Same focus as the Profile page the user came from: a solid white row (the 12 % grey of the plain rows was hard to see at
     // three meters on the dark page).
-    androidx.compose.runtime.CompositionLocalProvider(LocalSettingsLook provides true) {
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
         Row(Modifier.fillMaxSize().padding(horizontal = TvTheme.edgePage, vertical = TvTheme.edgeTop),
-            horizontalArrangement = Arrangement.spacedBy(TvSpec.subtitleColumnGap), verticalAlignment = Alignment.Top) {
+            horizontalArrangement = Arrangement.spacedBy(tvDp(gaps.xl + gaps.xs)), verticalAlignment = Alignment.Top) {
             // MARK: Left
             Column(Modifier.width(TvSpec.subtitleLeftWidth), verticalArrangement = Arrangement.spacedBy(TvSpec.subtitleLeftSpacing)) {
                 Text(translated("Untertitel"), style = TvTheme.body.copy(fontSize = TvSpec.subtitleTitleFont.value.sp, fontWeight = FontWeight.Bold),
-                     color = Theme.font)
-                SubtitlePreview(SubtitleFacts.of(shown, true), TvSpec.subtitlePreviewHeight, cornerRadius = TvSpec.cornerArea,
+                     color = Theme.fontText)
+                SubtitlePreview(SubtitleFacts.of(shown, true), TvSpec.subtitlePreviewHeight, cornerRadius = tvDp(SwiftlyTokens.TV.Radius.tile),
                                 bottomGap = TvSpec.subtitleBottomGap)
                 Column(verticalArrangement = Arrangement.spacedBy(TvSpec.subtitleNotesSpacing)) {
                     if (app.play.value != null) Note(translated("Gilt ab dem nächsten Video."), Theme.fontVeryQuiet)
@@ -191,17 +194,17 @@ fun TvSubtitleLook(app: SwiftlyApplication, back: () -> Unit) {
                              trialSet = { owner, value -> trialOwner = owner; trial = value },
                              trialLost = { owner -> if (trialOwner == owner) { trialOwner = null; trial = null } })
 
-                Box(Modifier.padding(top = TvSpec.subtitleGroupTop)) { GroupTitle(translated("Aufwendige Untertitel")) }
+                Box(Modifier.padding(top = tvDp(gaps.lg))) { GroupTitle(translated("Aufwendige Untertitel")) }
                 val adjustable = app.rk.subtitleFileStyleAdjustable()
                 TvToggleRow(translated("Gestaltung aus der Datei übernehmen"), facts.keepFileStyle || !adjustable, enabled = adjustable) {
                     set("keepFileStyle", (!facts.keepFileStyle).toString())
                 }
-                Text(if (adjustable) facts.fileStyleLine() else translated("Bei Plex-Servern kommt die Gestaltung immer aus der Datei."),
+                if (!adjustable) Text(translated("Bei Plex-Servern kommt die Gestaltung immer aus der Datei."),
                      style = TvTheme.body.copy(fontSize = TvSpec.subtitleNoteFont.value.sp), color = Theme.fontQuiet,
-                     modifier = Modifier.padding(horizontal = TvSpec.rowInset).padding(top = TvSpec.subtitleLineTop))
+                     modifier = Modifier.padding(horizontal = TvSpec.rowInset).padding(top = tvDp(gaps.xs)))
 
-                Box(Modifier.padding(top = TvSpec.subtitleResetTop)) { Hairline() }
-                TvAction(translated("Zurücksetzen"), enabled = !facts.standard, modifier = Modifier.focusRequester(resetRow)) { reset() }
+                Box(Modifier.padding(top = tvDp(gaps.sm))) { Hairline() }
+                TvAction(translated("Zurücksetzen"), enabled = !facts.standard, modifier = Modifier.focusRequester(resetRow)) { askReset(app) { reset() } }
                 if (undo != null) {
                     TvAction(translated("Zurückgesetzt · Rückgängig"),
                              modifier = Modifier.focusRequester(undoRow).onFocusChanged { undoFocused = it.isFocused }) { takeBack() }
@@ -209,7 +212,19 @@ fun TvSubtitleLook(app: SwiftlyApplication, back: () -> Unit) {
             }
         }
     }
-    }
+}
+
+/** "Zurücksetzen" asks first in the action panel; the focus starts on "Abbrechen", as in every question that takes something away. */
+private fun askReset(app: SwiftlyApplication, confirm: () -> Unit) {
+    app.sheet.value = de.paulherter.swiftly.SheetRequest(translated("Untertitel-Aussehen zurücksetzen?"), emptyList(), null, content = { close ->
+        val start = remember { FocusRequester() }
+        TvFocusOn(Unit, start)
+        TvMenuRow(translated("Zurücksetzen"), symbol = de.paulherter.swiftly.shared.Glyph.Ruecksetzen, cautionary = true) {
+            // The way back takes the focus; the reset row is locked from now on.
+            close(); FocusRemember.lastOne = null; confirm()
+        }
+        TvMenuRow(translated("Abbrechen"), Modifier.focusRequester(start), symbol = de.paulherter.swiftly.shared.Glyph.Cross) { close() }
+    }) {}
 }
 
 private class Step(val word: String, val name: String, val swatch: androidx.compose.ui.graphics.Color?, val current: Boolean)
@@ -227,8 +242,13 @@ private fun GroupTitle(text: String) {
 
 @Composable
 private fun Hairline() {
-    Box(Modifier.fillMaxWidth().padding(horizontal = TvSpec.rowInset).height(TvSpec.hairline).background(Theme.line))
+    // Takes no room of its own, so the rows keep their rhythm (tvOS `SeparatorLine` in the settings: an overlay, 1 pt, full width).
+    Box(Modifier.fillMaxWidth().height(0.dp).drawBehind {
+        val line = tvDp(1f).toPx()
+        drawRect(Theme.line, topLeft = Offset(0f, -line), size = Size(size.width, line))
+    })
 }
+private val gaps = SwiftlyTokens.TV.Spacing
 
 /**
  * A row that unfolds its steps below it (same motion as `TvValueRow`). **Focus on a step reports the look
@@ -265,7 +285,7 @@ private fun UnfoldingRow(key: String, title: String, value: String, opened: Stri
                             }
                             step.swatch?.let { Box(Modifier.size(TvSpec.subtitleSwatch).clip(CircleShape).background(it)) }
                             Text(step.name, style = TvTheme.body.copy(fontWeight = if (focus) FontWeight.SemiBold else FontWeight.Medium),
-                                 color = if (focus) Theme.reason else Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                 color = if (focus) Theme.reason else Theme.fontText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         }
                     }
                 }

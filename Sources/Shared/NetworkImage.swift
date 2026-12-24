@@ -59,6 +59,8 @@ final class ImageCache {
     var onDecoded: ((URL, CGImage) -> Void)?
 
     private var known: [URL: Record] = [:]
+    /// Pictures whose last fetch failed for a reason that can pass (no connection, a busy server), see ``mayComeBack(_:)``.
+    private var missed: Set<URL> = []
     /// Profile pictures whose stored copy was already looked up this launch (once each, hit or miss).
     private var storedTried: Set<URL> = []
     private var railsEpisode: [URL] = []
@@ -357,15 +359,18 @@ final class ImageCache {
                 data = stored
                 Task.detached(priority: .utility) { await DevicesStore.refresh(url, attribute) }
             } else {
-                if !preRank { await admission(); admitted = true }
                 let fetchedAnswer: (Data, URLResponse)
                 do {
-                    fetchedAnswer = try await URLSession.shared.data(for: .withOwnHeaders(url))
+                    // Before the gate: an address that waits must not keep one of its places.
+                    let request = try await URLRequest.settled(url)
+                    if !preRank { await admission(); admitted = true }
+                    fetchedAnswer = try await URLSession.shared.data(for: request)
                 } catch {
                     // Into the shared log (Profile -> "Share log"): an image that never comes must
                     // say why. Only the path, never the query, which carries the token.
                     if !(error is CancellationError), (error as? URLError)?.code != .cancelled {
                         AppLog.writeOut("Bild nicht geladen: \((error as? URLError)?.code.rawValue ?? -1) · \(url.path)")
+                        if !url.isFileURL { missed.insert(attribute) }
                     }
                     if admitted { inLetBack() }
                     return nil
@@ -374,6 +379,7 @@ final class ImageCache {
                 data = fetched
                 let status = (answer as? HTTPURLResponse)?.statusCode
                 let ok = status == 200
+                if let status, PictureMiss.mayPass(status: status) { missed.insert(attribute) } else { missed.remove(attribute) }
                 if !ok {
                     // 401 = the server or a proxy wants a login for images, 404 = the tag names no image.
                     AppLog.writeOut("Bild nicht geladen: HTTP \(status ?? -1) · \(url.path)")
@@ -410,6 +416,7 @@ final class ImageCache {
                 return ImageBox(image: raw)
             }.value
             guard let container else { return nil }
+            missed.remove(attribute)
             onDecoded?(url, container.image)
             // Four bytes per pixel. The decoded image occupies this much regardless of how
             // small the file was, which is why file size says nothing here.
@@ -445,6 +452,9 @@ final class ImageCache {
         if let result { remember(result, for: attribute) }
         return result?.image
     }
+
+    /// Whether the picture failed for a reason that can pass, so it is worth asking again once the server is back.
+    func mayComeBack(_ url: URL) -> Bool { missed.contains(key(url)) }
 
     private func remember(_ entryRecord: Record, for url: URL) {
         if let alt = known[url] {
@@ -488,6 +498,7 @@ final class ImageCache {
         known.removeAll()
         railsEpisode.removeAll()
         keyCache.removeAll()
+        missed.removeAll()
         used = 0
     }
 }
@@ -514,6 +525,45 @@ extension View {
 extension Animation {
     /// `Theme.reveal` for content that may fade in, `nil` (no animation at all) where `arrivalFades` is off.
     @MainActor static func arrival(_ fades: Bool) -> Animation? { fades ? Theme.reveal : nil }
+}
+
+/// **The server is back**: counts up when a page whose server was silent has its answer (`asksWhenServerSilent`, F-341). It
+/// asks nothing itself; the pictures that failed meanwhile listen (``PictureTask``).
+@MainActor @Observable
+final class ServerReturn {
+    static let shared = ServerReturn()
+    private(set) var round = 0
+    func happened() { round += 1 }
+}
+
+/// `.task(id: url)` for a view that loads a picture, run once more when the server is back and the picture had failed (F-355).
+/// Pictures that are there, or that the server does not have, ask nothing.
+private struct PictureTask: ViewModifier {
+    let url: URL?
+    let load: @MainActor () async -> Void
+
+    private struct Ask: Equatable { let url: URL?; let tries: Int }
+    @State private var tries = 0
+    @State private var miss = PictureMiss()
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: Ask(url: url, tries: tries)) {
+                if miss != PictureMiss() { miss = PictureMiss() }
+                let round = ServerReturn.shared.round
+                await load()
+                guard !Task.isCancelled, let url, ImageCache.shared.mayComeBack(url) else { return }
+                miss = PictureMiss(in: round)
+            }
+            .onChange(of: miss.isDue(ServerReturn.shared.round)) { _, due in if due { tries += 1 } }
+    }
+}
+
+extension View {
+    /// Loads the picture at `url` with `load`, and again when the server is back after the fetch failed.
+    func pictureTask(_ url: URL?, _ load: @escaping @MainActor () async -> Void) -> some View {
+        modifier(PictureTask(url: url, load: load))
+    }
 }
 
 struct NetworkImage: View {
@@ -582,7 +632,7 @@ struct NetworkImage: View {
             }
         }
         .onChange(of: withoutImage, initial: true) { _, now in onWithoutImage?(now) }
-        .task(id: url) {
+        .pictureTask(url) {
             guard let url else { image = nil; withoutImage = true; return }
             withoutImage = false
             // **A new URL replaces the old image**, as in `Picture`. This used to be
@@ -656,7 +706,7 @@ enum DevicesStore {
     /// Fresh from the server, only on a real response: an error page must not
     /// overwrite a profile picture.
     static func refresh(_ url: URL, _ attribute: URL) async {
-        guard let (data, answer) = try? await URLSession.shared.data(for: .withOwnHeaders(url)) else { return }
+        guard let (data, answer) = try? await URLSession.shared.data(for: .settled(url)) else { return }
         let status = (answer as? HTTPURLResponse)?.statusCode
         guard status == 200 else {
             AppLog.writeOut("Profilbild nicht geladen: HTTP \(status ?? -1) · \(url.path)")
@@ -702,11 +752,25 @@ enum ImageStore {
     static func name(_ attribute: URL) -> String? { ImagePlate.name(attribute) }
 
     /// Reads and refreshes the date. Do not call on the main thread.
-    nonisolated static func read(_ name: String) -> Data? { slab?.read(name) }
+    /// A stored file that is no picture (see `write`) is removed and counts as missing, so the server is asked again.
+    nonisolated static func read(_ name: String) -> Data? {
+        guard let data = slab?.read(name) else { return nil }
+        guard isPicture(data) else { slab?.remove(name); return nil }
+        return data
+    }
 
+    /// **Pictures only.** A proxy or a Wi-Fi sign-in page answers a poster request with HTTP 200 and HTML. Stored under the
+    /// poster's name, that page was read back on every later launch and the poster never came again.
     nonisolated static func write(_ data: Data, _ name: String) {
+        guard isPicture(data) else { return }
         slab?.write(data, name)
         _ = cleanedUp
+    }
+
+    /// Whether the bytes hold a picture the system can read (header only, nothing is decoded).
+    nonisolated private static func isPicture(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        return CGImageSourceGetType(source) != nil && CGImageSourceGetCount(source) > 0
     }
 
     /// Once per launch, on the first write.

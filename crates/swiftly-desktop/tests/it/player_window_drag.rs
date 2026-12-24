@@ -52,8 +52,8 @@ fn a_tap_or_a_tiny_wobble_is_no_window_drag() {
 #[test]
 fn a_press_on_the_bar_or_in_a_layer_never_moves_the_window() {
     let (mut s, mut now) = screen();
-    // The scrubber sits near the bottom edge, centred.
-    assert!(!drag(&mut s, (640.0, 742.0), (80.0, 6.0), &mut now));
+    // The scrubber sits near the bottom edge, centred (reference is now Catalyst build 61: its centre is 96 over the edge, y 704).
+    assert!(!drag(&mut s, (640.0, 704.0), (80.0, 6.0), &mut now));
     s.send_intent(PlayerIntent::Layer(Some(PlayerLayer::Settings)), now);
     for _ in 0..40 {
         now += STEP;

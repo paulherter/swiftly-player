@@ -9,7 +9,7 @@ import java.net.URL
  * changes server state (remember, watched, ...) must not change what a later class sees, whatever order the classes run in.
  * Every test class that reads `SWIFTLY_FIXTURE_URL` declares `@get:Rule val fresh = FreshFixture()`
  * (`FixtureIsolationGuardTest` fails for one that does not). The server forgets the titles taken out of Continue Watching
- * on `POST /fixture/resume/reset`.
+ * on `POST /fixture/resume/reset` and the watched marks on `POST /fixture/watched/reset`.
  */
 class FreshFixture : ExternalResource() {
     override fun before() = reset()
@@ -18,7 +18,7 @@ class FreshFixture : ExternalResource() {
     private fun reset() {
         val base = System.getenv("SWIFTLY_FIXTURE_URL") ?: return
         // The plex.tv watchlist is state too (a Merken adds to it); without this a test that ran remember() changed the Merkliste of the next one.
-        for (path in listOf("/fixture/resume/reset", "/__plextv/reset")) post(base, path)
+        for (path in listOf("/fixture/resume/reset", "/fixture/watched/reset", "/__plextv/reset")) post(base, path)
     }
 
     private fun post(base: String, path: String) {

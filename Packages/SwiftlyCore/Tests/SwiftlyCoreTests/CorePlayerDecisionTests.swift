@@ -38,7 +38,7 @@ import JellyfinKit
 
     @MainActor func run(
         _ server: Server, itemId: String = "ep1", session: String = "s1", startAt: Double, autoSkip: Bool,
-        next: Bool, sections: [PlayerSection], reuse existing: Run? = nil
+        next: Bool, sections: [PlayerSection], locale: String = "de", reuse existing: Run? = nil
     ) throws -> Run {
         let c = existing?.core ?? Core(platform: FakePlatform(), secrets: FakeSecrets(), store: MemoryKeyValue(), http: server)
         let reporter = try existing?.reporter ?? c.playReporter(
@@ -55,7 +55,7 @@ import JellyfinKit
         prefs.autoSkip = autoSkip
         prefs.nextAutomatic = true
         let vm = try c.playerVmShared(
-            account: CorePlaybackReportTests.account, accountKey: "u1", locale: "de", start: start, prefs: prefs,
+            owner: PlayerAccount(account: CorePlaybackReportTests.account, key: "u1", locale: locale), start: start, prefs: prefs,
             engine: driver, reporter: reporter)
         let model = PlayerModel(vm: vm)
         driver.connect { model.engineEvent($0) }

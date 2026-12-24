@@ -63,39 +63,36 @@ fn boxes(n: &[swiftly_ui::a11y::A11yNode], out: &mut Vec<[f32; 4]>) {
     }
 }
 
-/// The icon row sits at the Mac's `iconTop` 35.5 (level with the title's first line), 44 pt high.
+/// Reference is now Catalyst build 61: the glass circles of the top right are 40 x 40 with their centre 52 under the top
+/// (`BarTop`; hand over only with a device to hand over to).
 #[test]
-fn the_icon_rail_sits_at_the_mac_icon_top() {
+fn the_circles_sit_on_the_catalyst_line() {
     let mut s = screen();
     for t in 0..120 {
         let _ = s.frame(f64::from(t) * 16.0);
     }
     let mut all = Vec::new();
     boxes(&s.a11y_nodes(), &mut all);
-    // Volume and fullscreen are 44 pt buttons; the capsule's halves are 40 x 36 on the same centre line.
     let rail: Vec<_> = all
         .iter()
-        .filter(|b| {
-            b[1] < 100.0
-                && ((b[2] - 44.0).abs() < 0.1 && (b[3] - 44.0).abs() < 0.1
-                    || (b[2] - 40.0).abs() < 0.1 && (b[3] - 36.0).abs() < 0.1)
-        })
+        .filter(|b| b[1] < 100.0 && (b[2] - 40.0).abs() < 0.1 && (b[3] - 40.0).abs() < 0.1)
         .collect();
-    assert!(rail.len() >= 4, "the rail buttons: {rail:?}");
+    assert!(rail.len() >= 2, "the circles: {rail:?}");
     for b in rail {
         let mid = b[1] + b[3] / 2.0;
-        assert!((mid - 57.5).abs() < 0.6, "rail button centre {mid}");
+        assert!((mid - 52.0).abs() < 0.6, "circle centre {mid}");
     }
 }
 
-/// A film has no episodes button; a transcode shows its warning line under the title (`hasEpisodes`, `plan.isLossless`).
+/// A film keeps its Folgen pill (it opens the chapters) and has no line under the title; the transcode warning is not part of
+/// Catalyst's header (reference is now Catalyst build 61).
 #[test]
-fn a_film_has_no_episodes_button_and_a_transcode_is_named() {
+fn a_film_keeps_the_pill_and_the_header_has_no_transcode_line() {
     let count = |s: &PlayerScreen| {
         let mut all = Vec::new();
         boxes(&s.a11y_nodes(), &mut all);
         all.iter()
-            .filter(|b| (b[2] - 40.0).abs() < 0.1 && (b[3] - 36.0).abs() < 0.1 && b[1] < 100.0)
+            .filter(|b| (b[3] - 40.0).abs() < 0.1 && b[1] > 600.0)
             .count()
     };
     let mut s = screen();
@@ -103,12 +100,12 @@ fn a_film_has_no_episodes_button_and_a_transcode_is_named() {
         let _ = s.frame(f64::from(t) * 16.0);
     }
     let with = count(&s);
+    assert!(with >= 2, "Untertitel & Ton and Einstellungen at least");
     s.set_title_kind(false, false);
     for t in 120..240 {
         let _ = s.frame(f64::from(t) * 16.0);
     }
-    // The capsule keeps its Folgen half for a film: it opens the Kapitel level (the core decides what the box lists).
-    assert_eq!(count(&s), with, "the Folgen half stays for a film");
+    assert_eq!(count(&s), with, "the Folgen pill stays for a film");
     let lines = |s: &PlayerScreen| {
         let mut all = Vec::new();
         boxes(&s.a11y_nodes(), &mut all);
@@ -121,7 +118,7 @@ fn a_film_has_no_episodes_button_and_a_transcode_is_named() {
     for t in 240..360 {
         let _ = s.frame(f64::from(t) * 16.0);
     }
-    assert!(lines(&s) > before, "the Transcode label adds a text");
+    assert_eq!(lines(&s), before, "no transcode label in the header");
 }
 
 fn labels(n: &[swiftly_ui::a11y::A11yNode], out: &mut Vec<String>) {

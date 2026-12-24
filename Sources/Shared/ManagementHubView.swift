@@ -67,9 +67,13 @@ struct ManagementHubView: View {
         #endif
         .accessibilityIdentifier("management-hub")
         .task {
-            guard resolution.isLoading else { return }
-            // No entry any more (signed out, rights gone): there is nothing to show behind the row.
-            if let ready = await ManagementHubResolution.load(model) { resolution = .ready(ready) } else { back() }
+            if resolution.isLoading {
+                // No entry any more (signed out, rights gone): there is nothing to show behind the row.
+                guard let ready = await ManagementHubResolution.load(model) else { back(); return }
+                resolution = .ready(ready)
+            }
+            // The numbers on the tabs follow every verdict and withdrawal below them.
+            await ManagementEntryFlow.changes(model) { resolution = .ready(ManagementHubRoute($0)) }
         }
         #if DEBUG
         .onAppear {

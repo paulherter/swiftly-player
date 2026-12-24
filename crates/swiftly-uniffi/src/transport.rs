@@ -8,7 +8,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use futures_util::future::Either;
 use swiftly_net::{
     ErrorKind, HttpRequest, HttpResponse, HttpTransport, LayerConfig, LayeredTransport, Method,
     RequestOptions, Timer, Url,
@@ -55,9 +54,12 @@ pub struct NetRequest {
     /// answer instead (`KeepPostRedirects`; the Seerr sign-in sets it).
     #[uniffi(default = false)]
     pub keep_method: bool,
+    /// Follow no redirect at all and return the 3xx answer (a proof of purchase goes to one service only).
+    #[uniffi(default = false)]
+    pub no_redirects: bool,
 }
 
-/// The complete answer. Redirects are followed by the host; `url` is the final address.
+/// The complete answer. Redirects are followed by the host (unless the request says otherwise); `url` is the final address.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct NetResponse {
     /// Status code (any, also non-2xx).
@@ -136,6 +138,7 @@ impl HttpTransport for ForeignTransport {
                 .timeout
                 .map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX)),
             keep_method: request.keep_method,
+            no_redirects: request.no_redirects,
         };
         let answer = self.0.send(net).await.map_err(map_failure)?;
         Ok(HttpResponse {
@@ -161,11 +164,14 @@ fn map_failure(failure: HttpFailure) -> ErrorKind {
 }
 
 /// Sleeps on the core's tokio runtime (the layer's retry delays and deadline).
-struct CoreTimer;
+pub(crate) struct CoreTimer;
 
 impl Timer for CoreTimer {
     fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        Box::pin(tokio::time::sleep(duration))
+        // `Compat`: the picture loader waits for an address on its own threads, which have no runtime.
+        Box::pin(async_compat::Compat::new(async move {
+            tokio::time::sleep(duration).await;
+        }))
     }
 }
 
@@ -176,7 +182,11 @@ impl Timer for CoreTimer {
 /// One per core, so Home, Library and Detail share dedup and limits; the dedup key includes
 /// the headers, so two accounts never share an answer.
 #[derive(Clone)]
-pub struct CoreTransport(LayeredTransport<ForeignTransport>);
+pub struct CoreTransport {
+    layer: LayeredTransport<ForeignTransport>,
+    /// The Seerr sessions that wait for their move, or are not used over http any more; every request passes here.
+    pub(crate) moved: Arc<swiftly_seerr::MovedSessions>,
+}
 
 impl CoreTransport {
     pub(crate) fn new(http: Arc<dyn HttpClient>) -> Self {
@@ -187,25 +197,28 @@ impl CoreTransport {
             deadline: Duration::from_secs(21),
             ..LayerConfig::default()
         };
-        Self(LayeredTransport::with_config(
-            ForeignTransport(http),
-            Arc::new(CoreTimer),
-            config,
-        ))
+        Self {
+            layer: LayeredTransport::with_config(
+                ForeignTransport(http),
+                Arc::new(CoreTimer),
+                config,
+            ),
+            moved: Arc::default(),
+        }
     }
 
     /// The bare host transport, for the player (live position reports must not queue behind a
     /// host limit and are POSTs the layer would not touch anyway).
     pub(crate) fn foreign(&self) -> &ForeignTransport {
-        self.0.inner()
+        self.layer.inner()
     }
 }
 
 impl HttpTransport for CoreTransport {
-    fn send(
-        &self,
-        request: HttpRequest,
-    ) -> impl Future<Output = Result<HttpResponse, ErrorKind>> + Send {
+    async fn send(&self, mut request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        self.moved
+            .settle(&mut request, || CoreTimer.sleep(swiftly_seerr::MOVE_WAIT))
+            .await?;
         if request.timeout.is_some() {
             // A request with its own short timeout is a probe (address check, Plex connection
             // race): it is answered as given, not retried.
@@ -213,9 +226,9 @@ impl HttpTransport for CoreTransport {
                 retry: false,
                 ..RequestOptions::with_priority(swiftly_net::Priority::Visible)
             };
-            Either::Left(self.0.send_with(request, options))
+            self.layer.send_with(request, options).await
         } else {
-            Either::Right(self.0.send(request))
+            self.layer.send(request).await
         }
     }
 }

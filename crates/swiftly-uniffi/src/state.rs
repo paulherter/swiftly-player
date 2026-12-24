@@ -187,6 +187,21 @@ pub enum LoadFailKind {
     Server,
     Unreadable,
     Denied,
+    /// 403: the sign-in is fine, the server does not allow this now ([`refusal_sentence`] says why).
+    Forbidden,
+}
+
+/// Our sentence for the server's last 403, in the language of the app; `None` when the reason is not one we know. The
+/// server's own text (English) never comes through here.
+#[uniffi::export]
+pub fn refusal_sentence() -> Option<String> {
+    swiftly_net::refusal_sentence().map(|key| swiftly_l10n::tr(key).to_owned())
+}
+
+/// The same from the body of a 403 a host's own client got.
+#[uniffi::export]
+pub fn refusal_sentence_in(body: String) -> Option<String> {
+    swiftly_net::refusal_sentence_in(&body).map(|key| swiftly_l10n::tr(key).to_owned())
 }
 
 /// Where a screen's load stands (`swiftly_vm::Load`).
@@ -218,6 +233,7 @@ impl From<Load> for LoadState {
                     FailKind::Server => LoadFailKind::Server,
                     FailKind::Unreadable => LoadFailKind::Unreadable,
                     FailKind::Denied => LoadFailKind::Denied,
+                    FailKind::Forbidden => LoadFailKind::Forbidden,
                 },
             },
             Load::Offline => Self::Offline,
@@ -483,6 +499,28 @@ mod tests {
     }
 
     #[test]
+    fn the_hosts_get_the_sentence_of_a_403_in_the_language_of_the_app() {
+        let said = "User is not allowed access at this time.".to_owned();
+        for (language, sentence) in [
+            (
+                "de",
+                "Zu dieser Zeit darfst du nicht auf Swiftly zugreifen.",
+            ),
+            (
+                "en",
+                "You\u{2019}re not allowed to use Swiftly at this time.",
+            ),
+        ] {
+            swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse(language)));
+            let known = refusal_sentence_in(said.clone());
+            let unknown = refusal_sentence_in("No access for you today.".to_owned());
+            swiftly_l10n::set_thread_locale(None);
+            assert_eq!(known.as_deref(), Some(sentence));
+            assert_eq!(unknown, None);
+        }
+    }
+
+    #[test]
     fn load_values_and_flags_equal_the_core() {
         let all = [
             Load::Idle,
@@ -493,6 +531,7 @@ mod tests {
             Load::Failed(FailKind::Server),
             Load::Failed(FailKind::Unreadable),
             Load::Failed(FailKind::Denied),
+            Load::Failed(FailKind::Forbidden),
             Load::Offline,
         ];
         for load in all {

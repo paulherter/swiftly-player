@@ -1,5 +1,5 @@
 //! **"What's new": one sheet after an update, filled from one JSON per version**
-//! (`WhatsNew.swift`). Shape and rules: `Notizen/Supporter/WHATS-NEW-SYSTEM.md`.
+//! (`WhatsNew.swift`).
 
 use serde::Deserialize;
 

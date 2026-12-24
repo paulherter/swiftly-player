@@ -112,10 +112,12 @@ struct SeriesView: View {
             }))
             .task(id: current.id) { hasTrailer = !(await model.trailerCandidates(for: current, canOpenWeb: false)).isEmpty }
             .onChange(of: model.pagesRefresh) { _, _ in page?.model.refresh() }
+            .asksWhenServerSilent(model, silent: page?.model.waitsForServer == true) { page?.model.askAgain() }
             .onChange(of: button?.effectSeq) { _, _ in drain() }
             .onChange(of: button?.message) { _, new in if let new { message = new } }
             .onChange(of: button?.toggleError) { _, new in if let new { message = new } }
             .onChange(of: model.watchersShown) { _, _ in page?.send(options: model) }
+            .onChange(of: model.downloads.entries) { _, _ in page?.send(downloads: model) }
             .onChange(of: PlayOutputs.shared.targets.map(\.id)) { _, _ in page?.send(options: model) }
     }
 
@@ -162,8 +164,13 @@ struct SeriesView: View {
                         railsSection {
                             RailTitle(text: "Ähnliches")
                         } content: {
-                            DisturbState(model: model, retry: { page?.model.refresh() })
-                                .frame(height: Theme.posterHeight)
+                            // As high as its words and its button need, never cut at the row's height; below it the room a tile row
+                            // leaves, so the button ends inside the safe area (F-449).
+                            DisturbState(model: model, retry: { page?.model.askAgain() })
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(minHeight: Theme.posterHeight, alignment: .top)
+                                .padding(.bottom, Theme.railsPadding)
+                                .focusSection()
                         }
                     } else if !similar.isEmpty {
                         railsSection {
@@ -191,7 +198,7 @@ struct SeriesView: View {
                     WatchersStrip(model: model, item: series,
                                   fromCore: (more?.watchers ?? []).map(Watcher.init(core:)))
                 }
-                .entersAfterHeader(revealed: revealed)
+                .entersAfterHeader(revealed: revealed, rises: !entersWhole)
             }
             .padding(.bottom, Theme.completionPadding)
         }
@@ -212,9 +219,9 @@ struct SeriesView: View {
         .ignoresSafeArea()
         .imageReason(url: model.landscapeImageURL(for: current, width: 1600)
                         ?? model.headerImageURL(for: current), title: .series)
-        .entersWhole(entersWhole, revealed: revealed)
+        // Not `entersWhole` on the whole page (see `DetailView`): the black window showed through at opacity 0. The header fades (above).
         .revealsWhenReady($revealed, ready: more != nil && !episodes.isEmpty)
-        .disabled(moreOpen || seasonSelectionOpen)
+        .disabled(moreOpen || seasonSelectionOpen || devicesOpen)
         .panel(under: seasonSelectionOpen ? "staffel" : nil) {
             // A choice, like the iPad's "Staffel wählen": the check stands before the chosen row only.
             let chosen = seasonList.firstIndex { $0.id == selectedSeason?.id } ?? 0
@@ -225,8 +232,14 @@ struct SeriesView: View {
             ActionPanel(actions: moreActions, opened: $moreOpen)
                 .transition(.opacity)
         }
-        .animation(Theme.motion(.timingCurve(0.23, 1, 0.32, 1, duration: 0.22)), value: moreOpen)
-        .animation(Theme.motion(.timingCurve(0.23, 1, 0.32, 1, duration: 0.22)), value: seasonSelectionOpen)
+        .panel(under: devicesOpen ? "mehr" : nil) {
+            ActionPanel(actions: deviceActions, opened: $devicesOpen)
+                .transition(.opacity)
+        }
+        .onChange(of: devicesOpen) { _, opened in if !opened { atMoreButton = true } }
+        .animation(Theme.motion(SwiftlyMotion.menu), value: devicesOpen)
+        .animation(Theme.motion(SwiftlyMotion.menu), value: moreOpen)
+        .animation(Theme.motion(SwiftlyMotion.menu), value: seasonSelectionOpen)
         .overlay(alignment: .top) {
             if let message {
                 SwiftlyToast(text: message) { self.message = nil; page?.model.dismissMessage() }
@@ -316,7 +329,7 @@ struct SeriesView: View {
         ZStack(alignment: .topLeading) {
             if page?.model.seasons.disturbed == true && seasonList.isEmpty {
                 DisturbState(model: model, retry: { page?.model.load() })
-                    .frame(height: height)
+                    .modifier(EpisodesNotice(height: height))
             } else {
             switch page?.model.episodes.status {
             case .ready:
@@ -329,12 +342,12 @@ struct SeriesView: View {
                 .transition(.opacity)
             case .disturbed:
                 DisturbState(model: model, retry: { page?.model.retryEpisodes() })
-                    .frame(height: height)
+                    .modifier(EpisodesNotice(height: height))
             case .empty:
                 SwiftlyStatusPage(symbol: "rectangle.stack",
                            title: seasonList.isEmpty ? "Keine Folgen" : "Keine Folgen in dieser Staffel",
                            primary: ("Erneut versuchen", { page?.model.retryEpisodes() }))
-                    .frame(height: height)
+                    .modifier(EpisodesNotice(height: height))
             default:
                 // The same strip and tiles as the real one, empty: nothing moves when the episodes arrive.
                 EpisodesStripPlaceholder()
@@ -343,6 +356,23 @@ struct SeriesView: View {
         }
         .animation(Theme.reveal, value: page?.model.episodes.status == .ready)
         .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    /// **A notice in the place of the episodes** (F-446): as high as its words and its button need, never cut at the row's height,
+    /// and drawn a little higher, beside the season title, so the button ends inside the safe area. Its button takes the focus.
+    /// Its own focus section over the whole width, starting where the episodes' pictures start and so wholly below the season
+    /// title: Down from the title on the left finds the button in the middle.
+    private struct EpisodesNotice: ViewModifier {
+        let height: CGFloat
+        func body(content: Content) -> some View {
+            content
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: height, alignment: .top)
+                .environment(\.swiftlyStatusTakesFocus, true)
+                .padding(.top, -SwiftlyTokens.TV.Spacing.xl - Theme.railsPadding)
+                .focusSection()
+                .padding(.top, Theme.railsPadding)
+        }
     }
 
     /// The next episode's id when it is in the open season: it gets the initial focus.
@@ -381,24 +411,42 @@ struct SeriesView: View {
     @State private var descriptionCut = false
     @State private var hasTrailer = false
     @State private var descriptionOpen = false
+    /// The device picker "Woanders abspielen" opens from the "…" panel.
+    @State private var devicesOpen = false
 
     private var moreActions: [TitleAction] {
         guard let page else { return [] }
         let watched = button?.watched ?? false
         let menu = page.model.moreMenu()
         var actions = TitleAction.withWatched(menu, watched: watched,
-                                              toggle: { page.model.setWatched(!watched) }, trailer: hasTrailer ? { page.model.trailer() } : nil) { entry in
+                                              toggle: { page.model.setWatched(!watched) }, trailer: hasTrailer ? { page.model.trailer() } : nil,
+                                              elsewhere: devices(of: menu).isEmpty ? nil : { devicesOpen = true }) { entry in
             TitleAction(symbol: Self.symbol(of: entry.kind), wording: entry.text) {
                 page.model.menu(entry.kind)
             }
         }
         if begun, !menu.contains(where: { $0.kind == .playFromStart || $0.kind == .playEpisodeFromStart }) {
-            let at = (hasTrailer || menu.contains(where: { $0.kind == .trailer })) ? 1 : 0   // right after the trailer, when there is one
-            actions.insert(TitleAction(symbol: "gobackward", text: "Von vorn") { launch(page.model.playNext(), since: 0) }, at: at)
+            // Rank "from start", in front of its ties (the core's "next episode").
+            var a = TitleAction(symbol: "gobackward", text: "Von vorn") { launch(page.model.playNext(), since: 0) }
+            a.rank = TitleActionRank.fromStart
+            actions.insert(a, at: 0)
         }
-        // A cut description opens whole from here (right after the trailer), as the iPad's "Mehr" under the text.
-        actions.insert(contentsOf: TitleAction.descriptionFirst(cut: descriptionCut, open: { descriptionOpen = true }), at: hasTrailer ? min(1, actions.count) : 0)
-        return actions
+        // A cut description opens whole from here (rank order, `TitleActionRank`), as the iPad's "Mehr" under the text.
+        actions.append(contentsOf: TitleAction.descriptionFirst(cut: descriptionCut, open: { descriptionOpen = true }).map { var a = $0; a.rank = TitleActionRank.description; return a })
+        return actions.ranked()
+    }
+
+    private func devices(of menu: [MenuEntry]) -> [MenuEntry] {
+        menu.filter { if case .playOn = $0.kind { return true } else { return false } }
+    }
+
+    private var deviceActions: [TitleAction] {
+        guard let page else { return [] }
+        return devices(of: page.model.moreMenu()).map { entry in
+            var name = entry.text
+            if case .playOn(_, let device) = entry.kind { name = device }
+            return TitleAction(symbol: "tv", wording: name) { page.model.menu(entry.kind) }
+        }
     }
 
     private static func symbol(of kind: MenuKind) -> String {

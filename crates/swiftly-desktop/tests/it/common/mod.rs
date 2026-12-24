@@ -17,6 +17,20 @@ pub fn manifest_dir() -> std::path::PathBuf {
     )
 }
 
+/// The fixture server binary (`xtask`): `target/debug` of the checkout, else beside the test binary (a build with its own
+/// target folder has it only there, and the live tests skipped without a word).
+pub fn xtask_binary() -> std::path::PathBuf {
+    let name = format!("xtask{}", std::env::consts::EXE_SUFFIX);
+    let checkout = manifest_dir().join("../../target/debug").join(&name);
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join(&name)));
+    match beside {
+        Some(beside) if !checkout.exists() && beside.exists() => beside,
+        _ => checkout,
+    }
+}
+
 /// The largest allowed difference in levels.
 pub const TOLERANCE: u8 = 12;
 /// On macOS: the share of pixels that may differ by more than 2 levels.
@@ -40,4 +54,27 @@ pub const OTHER_EDGE_TOLERANCE: u8 = 24;
 /// first instead of relying on whatever language another test of the parallel `it` binary left process-wide.
 pub fn pin_german() {
     swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse("de")));
+}
+
+/// The language of this test's thread only, given back when it ends, also by a failure.
+pub struct ThreadLanguage;
+
+impl ThreadLanguage {
+    pub fn set(language: &str) -> ThreadLanguage {
+        swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse(language)));
+        ThreadLanguage
+    }
+}
+
+impl Drop for ThreadLanguage {
+    fn drop(&mut self) {
+        swiftly_l10n::set_thread_locale(None);
+    }
+}
+
+/// Leaves a picture that is not its golden in `$GOLDEN_ACTUAL_DIR`, to be looked at beside the golden.
+pub fn keep_drawn(name: &str, img: &swiftly_render::RgbaImage, max: u8) {
+    if let (true, Some(dir)) = (max > 0, std::env::var_os("GOLDEN_ACTUAL_DIR")) {
+        let _ = img.write_png(&std::path::PathBuf::from(dir).join(format!("{name}.png")));
+    }
 }

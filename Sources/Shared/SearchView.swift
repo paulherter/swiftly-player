@@ -16,13 +16,10 @@ struct SearchView: View {
     /// The area is currently open. The tab persists after the first visit, so
     /// `onAppear` is not enough - the field would only get focus the very first time.
     var active: Bool = true
-    /// Swipe right when the keyboard is already closed: back to where you were.
-    var back: (() -> Void)? = nil
 
-    init(model: AppModel, active: Bool = true, back: (() -> Void)? = nil) {
+    init(model: AppModel, active: Bool = true) {
         self.model = model
         self.active = active
-        self.back = back
         _seerr = State(initialValue: SeerrSearchFlow(model: model))
         #if DEBUG
         // Gate cells: the page stands in one state without a server round trip (`SearchDebug`).
@@ -160,10 +157,11 @@ struct SearchView: View {
         return max(Theme.stripHeight + SwiftlyTokens.Spacing.floatGap - keyboard, SwiftlyTokens.Spacing.sm)
     }
 
-    /// Scroll clearance under the content: bar, gap, field, gap - so the last row is never behind the capsule.
+    /// Scroll clearance under the content: bar, gap, field, gap - so the last row is never behind the capsule
+    /// nor in the bar's veil, which reaches past it.
     private var floatingClearance: CGFloat {
         #if os(iOS)
-        Theme.stripHeight + SwiftlyTokens.Size.searchField + 2 * SwiftlyTokens.Spacing.floatGap
+        max(Theme.stripHeight + SwiftlyTokens.Size.searchField + 2 * SwiftlyTokens.Spacing.floatGap, Theme.scrollRoom())
         #else
         0
         #endif
@@ -241,7 +239,9 @@ struct SearchView: View {
                         glowImage: hit.first.flatMap { model.gridTileImageURL($0) } ?? StartGlow.image) {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        if shown.isEmpty {
+                        // Below two letters nothing is asked, so nothing can be missing: the page stays what it was, as on the
+                        // Apple TV, instead of saying "Nichts gefunden" after the first letter (F-407).
+                        if !DisplayRules.searchTermFits(shown.trimmingCharacters(in: .whitespaces)) {
                             // **Connected to Seerr: its genres and rails, never "Zuletzt gesucht"** (decision 02.12.).
                             // Without Seerr (or while it is out of reach) the page is what it always was.
                             if model.seerr.connected, !seerr.unreachable {
@@ -251,7 +251,7 @@ struct SearchView: View {
                                 } else if seerr.ready, seerr.rails != nil { emptyHint }
                                 else { SwiftlySpinner().frame(maxWidth: .infinity).padding(.top, Self.spinnerTop) }
                             } else if last.isEmpty { emptyHint } else { recent }
-                        } else if hunts || (seerrPending && seerr.found == nil && seerr.ready), hit.isEmpty, !outsideShows {
+                        } else if hunts || (seerrPending && seerr.found == nil && seerr.ready) || (channelsWait && !disrupted), hit.isEmpty, !outsideShows {
                             // **No spinner.** While nothing is there yet, the grid stays in its shape;
                             // if results are already there, they stay instead of yielding to a spinner.
                             GridPlaceholder(
@@ -374,7 +374,7 @@ struct SearchView: View {
             }
             #endif
         }
-        // First the keyboard, then the way back - as everywhere in iOS.
+        // **A swipe to the right only closes the keyboard.** Search is a tab of the bar, so no swipe leaves it.
         //
         // Simultaneous, not exclusive: with `.gesture` the list below wins and the
         // swipe never arrived. So the gesture may run along without taking anything
@@ -385,7 +385,7 @@ struct SearchView: View {
                     // A quick flick counts too: the farther of the finger's end and where it was heading.
                     guard max(gesture.translation.width, gesture.predictedEndTranslation.width) > 55,
                           abs(gesture.translation.height) < 55 else { return }
-                    if inField { inField = false } else { back?() }
+                    inField = false
                 }
         )
         // **Swipe down closes the search** when nothing is typed (with a word the grid scrolls under the finger).
@@ -427,17 +427,25 @@ struct SearchView: View {
         .task(id: active) {
             guard active, wide else { return }
             // The letters typed into the top bar of the page before (`PadSearchHandoff`).
-            if !PadSearchHandoff.term.isEmpty {
-                // On the page's first visit this runs before `onAppear` (measured on the Mac: the callback was not set yet),
-                // so the word reached the field but not the page, which went on showing the rails of the empty search
-                word.onChange = { wordChanged($0) }
-                term = PadSearchHandoff.term
-                PadSearchHandoff.term = ""
-                caretToEnd = true
-            }
+            let handoff = PadSearchHandoff.shared
+            let handed = handoff.running
+            if handed { takeOver(); caretToEnd = true }
             try? await Task.sleep(for: .milliseconds(120))
-            if active { inField = true }
+            if !Task.isCancelled { inField = true }
+            guard handed else { return }
+            // The field before keeps the keyboard until this one begins editing (below). Should the focus be dropped, it is asked for again,
+            // and after a second the hand-over is over either way.
+            for _ in 0..<8 where handoff.running && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(120))
+                guard handoff.running, !Task.isCancelled else { continue }
+                // Asked for but not given: a value that is `true` already asks for nothing.
+                if inField { inField = false; await Task.yield() }
+                inField = true
+            }
+            if handoff.running { caretToEnd = false; handoff.end() }
         }
+        // What is still typed into the field before while this page opens, deletions too.
+        .modifier(FollowsTopSearch { if active, wide { takeOver() } })
         #endif
         // **The second tap on the tab closes an open search, else opens the field.** The first only brings you
         // here - see `tabStillTimes`.
@@ -452,6 +460,8 @@ struct SearchView: View {
         .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { note in
             guard caretToEnd, active, let field = note.object as? UITextField else { return }
             caretToEnd = false
+            // From here on this field gets the keys itself; the last one may not have been read yet.
+            if PadSearchHandoff.shared.running { takeOver(); PadSearchHandoff.shared.end() }
             DispatchQueue.main.async {
                 let end = field.endOfDocument
                 field.selectedTextRange = field.textRange(from: end, to: end)
@@ -497,11 +507,12 @@ struct SearchView: View {
         #if os(iOS)
         // Live TV for the "Sender" block: the same shared store the Live tab and Start use.
         .task(id: "\(model.session?.accountKey ?? "")|\(model.liveTvOn)") {
-            guard model.liveTvOn else { liveStore?.stopObserving("search"); liveStore = nil; return }
+            guard model.liveTvOn else { liveStore?.stopObserving("search"); liveStore?.listInSight("search", false); liveStore = nil; return }
             liveStore = LiveStore.shared(app: model)
             liveStore?.startObserving("search"); liveStore?.open()
         }
         .onDisappear { liveStore?.stopObserving("search") }
+        .showsChannelList("search", host: liveStore)
         #endif
         // The field's callback holds this page: drop it when the page goes, or a rebuilt search page keeps the old one alive.
         .onDisappear { word.onChange = nil }
@@ -646,15 +657,23 @@ struct SearchView: View {
     /// The page has something from Seerr to draw: tiles, a person or a collection the library has.
     private var seerrShows: Bool { seerr.shows(known: knownTmdb) }
 
-    /// The Live TV channels the core found for the typed word, best match first (the same core search the Live page had).
+    /// The Live TV channels the core found for the typed word, best match first: from every group, not only the one chosen on
+    /// the Live tab (SP-178, a chosen group hid all other channels here).
     private var liveChannelRows: [LiveChannelRow] {
         #if os(iOS)
         guard let liveStore, !shown.isEmpty else { return [] }
-        return liveStore.hits.channels.compactMap { index in
-            liveStore.channelRows.indices.contains(Int(index)) ? liveStore.channelRows[Int(index)] : nil
-        }
+        return liveStore.searchRows
         #else
         return []
+        #endif
+    }
+
+    /// No channel is found so far, but they are still loading: the page waits instead of saying "Nichts gefunden".
+    private var channelsWait: Bool {
+        #if os(iOS)
+        !shown.isEmpty && liveStore?.hits.waiting == true
+        #else
+        false
         #endif
     }
 
@@ -799,7 +818,9 @@ struct SearchView: View {
                 .accessibilityAddTraits(.isHeader)
             ForEach(liveChannelRows, id: \.channel.id) { row in
                 Button { remember(term); liveStore.select(row.channel.id) } label: {
+                    // The row is built for the narrow margin; on a wide page it moves in, so the number stands under the heading.
                     LivePortraitRow(row: row, store: liveStore)
+                        .padding(.leading, Theme.margin(wide: wide) - Theme.margin(wide: false))
                 }
                 .buttonStyle(Theme.PressRow())
             }
@@ -839,6 +860,15 @@ struct SearchView: View {
         .padding(.top, (SwiftlyTokens.Spacing.xl * 3))
     }
 
+
+    #if os(iOS)
+    /// The word as the top bar of the page before has it now. On the page's first visit this runs before `onAppear` (measured on the
+    /// Mac: the callback was not set yet), so the word reached the field but not the page, which went on showing the empty search.
+    private func takeOver() {
+        word.onChange = { wordChanged($0) }
+        term = PadSearchHandoff.shared.term
+    }
+    #endif
 
     /// A letter arrived. The first letter and the empty word take effect at once; letters inside a burst of typing
     /// wait 120 ms, so the page below the field is rebuilt once per pause, not once per keystroke.
@@ -933,6 +963,16 @@ enum SearchDebug {
     nonisolated(unsafe) static var gate: String?
     static let keyboardHeight: CGFloat = 291
     nonisolated(unsafe) static var hits: [Item] = []
+}
+#endif
+
+#if os(iOS)
+/// Reads the word on its way from the top bar of another page in a place of its own, so a key redraws nothing of the search page.
+private struct FollowsTopSearch: ViewModifier {
+    let changed: () -> Void
+    func body(content: Content) -> some View {
+        content.onChange(of: PadSearchHandoff.shared.term) { if PadSearchHandoff.shared.running { changed() } }
+    }
 }
 #endif
 

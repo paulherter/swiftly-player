@@ -22,7 +22,10 @@ struct TVManagementEntry: View {
             }
         }
         .animation(Theme.reveal, value: flow.shown(model.session))
-        .task(id: "\(model.seerr.connected)-\(model.seerr.carries)") { await flow.load(model) }
+        .task(id: "\(model.seerr.connected)-\(model.seerr.carries)") {
+            await flow.load(model)
+            await flow.follow(model)
+        }
     }
 }
 
@@ -99,8 +102,12 @@ struct TVManagementHub: View {
         }
         .onExitCommand { close() }
         .task {
-            guard resolution.isLoading else { return }
-            if let ready = await ManagementHubResolution.load(model) { resolution = .ready(ready) } else { close() }
+            if resolution.isLoading {
+                guard let ready = await ManagementHubResolution.load(model) else { close(); return }
+                resolution = .ready(ready)
+            }
+            // The numbers on the tabs follow every verdict and withdrawal below them.
+            await ManagementEntryFlow.changes(model) { resolution = .ready(ManagementHubRoute($0)) }
         }
         .defaultFocus($focusedTab, current.sections.count > 1 ? 0 : nil)
         #if DEBUG
@@ -122,34 +129,23 @@ struct HubTabStyle: ButtonStyle {  // lint-components: allow tv focus style, pac
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(selected && !focused ? Theme.reason : Theme.font)
-            .background(Capsule().fill(selected ? Theme.font.opacity(focused ? 0.9 : 1) : (focused ? Theme.focusArea : Theme.area)))
-            // The same focus light as tiles and Android's tvFocusLight: bright on top, faint below, no white ring.
-            .overlay {
-                Capsule().strokeBorder(
-                    // glass-check: allow the TV focus light (edge of light and sweep from tv-spec.json, same as Android TV), not a glass surface.
-                    LinearGradient(colors: [.white.opacity(TVSpec.focusRimTopOpacity), .white.opacity(TVSpec.focusRimBottomOpacity)],
-                                   startPoint: .top, endPoint: .bottom),
-                    lineWidth: TVSpec.focusRim)
-                .opacity(focused ? 1 : 0)
-            }
+            // **White means the focus, and only the focus**: the open tab rests on the grey of a chosen choice, so two white
+            // tabs never stand side by side.
+            .foregroundStyle(focused ? Theme.reason : Theme.font)
+            .background(Capsule().fill(focused ? SwiftlyTokens.Colors.stateFocusFill.color
+                                               : (selected ? SwiftlyTokens.Colors.glassPlayerOpen.color : Theme.area)))
             .shadow(color: .black.opacity(focused ? 0.35 : 0), radius: focused ? 18 : 0, y: focused ? 8 : 0)
-            .scaleEffect(focused ? 1.06 : 1)
+            .scaleEffect(focused ? Theme.focusMagnifier : 1)
             .animation(Theme.focusAnimation, value: focused)
     }
 }
 
-/// A focusable request row: the remote can move through the list and the page scrolls with the focus.
-struct HubRowStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
-    @Environment(\.isFocused) private var focused
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
-                .fill(Theme.font.opacity(focused ? 0.14 : 0)))
-            .scaleEffect(focused ? 1.015 : 1)
-            .animation(Theme.focusAnimation, value: focused)
+/// The poster of a hub row. Its stand-in symbol turns dark with the row, which is white in focus.
+@MainActor func hubPoster(_ address: String?) -> some View {
+    Picture(url: address.flatMap { URL(string: $0) }, width: 80, height: 120) {
+        Image(icon: "film", size: 44).tvRowInk(Theme.font)
     }
+    .accessibilityHidden(true)
 }
 
 private struct TVRequestEntryView: View {
@@ -158,12 +154,11 @@ private struct TVRequestEntryView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: SwiftlyTokens.TV.Spacing.md) {
-            Picture(url: row.poster.flatMap { URL(string: $0) }, width: 80, height: 120, symbolText: "film")
-                .accessibilityHidden(true)
+            hubPoster(row.poster)
             VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
-                Text(verbatim: row.title).font(Theme.rail).foregroundStyle(Theme.font).lineLimit(1)
-                Text(verbatim: meta).font(Theme.body).foregroundStyle(Theme.fontVeryQuiet).lineLimit(1)
-                Text(verbatim: row.badge.line).font(Theme.body).foregroundStyle(row.badge.kind.tint).lineLimit(2)
+                Text(verbatim: row.title).font(Theme.rail).tvRowInk(Theme.font).lineLimit(1)
+                Text(verbatim: meta).font(Theme.body).tvRowInk(Theme.fontVeryQuiet, quiet: true).lineLimit(1)
+                Text(verbatim: row.badge.line).font(Theme.body).tvRowInk(row.badge.kind.tint).lineLimit(2)
             }
             Spacer(minLength: 0)
         }
@@ -262,7 +257,7 @@ struct TVMyRequests: View {
                             Button {
                                 card = TVRequestCard(id: row.id)
                             } label: { TVRequestEntryView(row: row) }
-                                .buttonStyle(HubRowStyle())
+                                .buttonStyle(.tvRow(tall: true))
                         }
                     }
                     .padding(.bottom, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.lg)
@@ -273,8 +268,8 @@ struct TVMyRequests: View {
                            text: "Was du bei Seerr anfragst, steht hier mit seinem Stand.")
             }
         }
-        .opacity(flow.settled ? 1 : 0)
-        .animation(Theme.reveal, value: flow.settled)
+        .arrives(flow.settled, height: 240)
+        // lint-components: allow full page of a request on TV, not a sheet
         .fullScreenCover(item: $card) { open in
             RequestDetailView(model: model, flow: detailFlow, id: open.id, changed: { Task { await flow.load(model) } })
         }
@@ -293,18 +288,25 @@ struct TVAdminQueue: View {
     var body: some View {
         // A stack, not a `Group`: the content is empty until the first answer, and a modifier on an empty view never appears, so its `.task` never ran.
         VStack(alignment: .leading, spacing: 0) {
-            if flow.settled, !flow.connected || flow.tabs.isEmpty {
+            if flow.settled, !flow.connected || flow.tabs.isEmpty || flow.queue == nil {
                 SwiftlyStatusPage(symbol: "tray", title: "Nichts zu verwalten",
                            text: "Hier erscheint, worüber du bei Seerr entscheidest.")
+            } else if let error = flow.queueError {
+                SwiftlyStatusPage(.offline, symbol: "wifi.slash", title: "Seerr antwortet gerade nicht", text: LocalizedStringKey(error),
+                           quiet: ("Erneut versuchen", { Task { await flow.load(model) } }))
             } else if let info = flow.queue {
                 ScrollView {
                     VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                         TVPills(pills: info.pills) { flow.selectPill($0) }.padding(.bottom, SwiftlyTokens.TV.Spacing.xs)
+                        if info.rows.isEmpty {
+                            SwiftlyStatusPage(symbol: "checkmark.circle", title: "Nichts zu entscheiden", text: "Neue Anfragen erscheinen hier.")
+                                .frame(maxWidth: .infinity, minHeight: 360)
+                        }
                         ForEach(info.rows) { row in
                             Button {
                                 card = TVRequestCard(id: row.id)
                             } label: { TVRequestEntryView(row: row, withAsker: true) }
-                                .buttonStyle(HubRowStyle())
+                                .buttonStyle(.tvRow(tall: true))
                         }
                     }
                     .padding(.bottom, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.lg)
@@ -312,8 +314,8 @@ struct TVAdminQueue: View {
                 .scrollClipDisabled()
             }
         }
-        .opacity(flow.settled ? 1 : 0)
-        .animation(Theme.reveal, value: flow.settled)
+        .arrives(flow.settled, height: 240)
+        // lint-components: allow full page of a request on TV, not a sheet
         .fullScreenCover(item: $card) { open in
             RequestDetailView(model: model, flow: flow, id: open.id)
         }

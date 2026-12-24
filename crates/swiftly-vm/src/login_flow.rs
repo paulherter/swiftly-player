@@ -5,7 +5,7 @@
 //! shows; secrets (the password) are wrapped in [`Secret`], which never prints its value.
 
 use crate::code_wait::{CodeEffect, CodeEvent, CodeWait, PollAnswer, WaitState};
-use crate::insecure::insecure_host;
+use crate::insecure::{found_needs_asking, insecure_host};
 use crate::plex_sign_in::{
     Placeholder, PlexAnswer, PlexPinPrompt, PlexProfileChoice, PlexServerChoice, PlexSignInProblem,
 };
@@ -55,10 +55,12 @@ pub enum Entry {
     FirstRun,
     /// "Add server": welcome without the icon.
     AddServer,
-    /// "Add account" on a known server: starts at "who".
+    /// "Add account" on a known server: starts at "who"; Plex has no address and starts at its link.
     AddAccount {
         /// The server address.
         server: String,
+        /// The server kind.
+        kind: ServerKind,
     },
     /// The token of a stored account is gone: sign in again.
     SignInAgain {
@@ -216,12 +218,10 @@ fn kind_name(kind: ServerKind) -> &'static str {
 /// Where the sign-in stands (`CORE-PLAN` 3.3).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
-    /// First page: found servers, accounts that need a sign-in, the three kinds.
+    /// First page: found servers and the kinds.
     Welcome {
         /// Servers found on the network.
         found: Vec<ServerCard>,
-        /// Accounts whose token is gone: (user, address, kind).
-        needs_sign_in: Vec<(String, String, ServerKind)>,
         /// The kind the user already chose.
         kind: Option<ServerKind>,
     },
@@ -388,15 +388,6 @@ pub enum Event {
     PickKind(ServerKind),
     /// A found or remembered server was tapped.
     PickFound(ServerCard),
-    /// An account that needs a sign-in was tapped.
-    PickNeedsSignIn {
-        /// The user.
-        user: String,
-        /// The address.
-        address: String,
-        /// The kind.
-        kind: ServerKind,
-    },
     /// Discovery found these.
     Discovered(Vec<ServerCard>),
     /// The address field changed.
@@ -423,7 +414,7 @@ pub enum Event {
         /// What came back.
         result: Result<CheckedServer, ErrorKind>,
     },
-    /// The 600 ms of the found card are over.
+    /// The found card stood long enough. The flow goes on once [`Event::UsersLoaded`] is in as well.
     FoundShown,
     /// "Cancel" while checking.
     Cancel,
@@ -437,7 +428,7 @@ pub enum Event {
     AdoptFailed,
     /// "Other address".
     OtherAddress,
-    /// The users of the server.
+    /// The users of the server; the host always answers, with none when the list is off or did not come in time.
     UsersLoaded(Vec<WhoUser>),
     /// The server offers Quick Connect.
     QuickOffered(bool),
@@ -518,6 +509,8 @@ pub enum Event {
     PlexOtherAccount,
     /// "Search again" in the empty server list.
     PlexSearchAgain,
+    /// The time of a Plex wait ([`LoginFlow::take_plex_watch`]) is over; only the ticket of the running wait counts.
+    PlexOverdue(u32),
     /// Plex signed in and connected a server; the session goes out with `Effect::Done` after the welcome.
     PlexSignedIn(Session),
     /// "Sign in again" was tapped for a stored account.
@@ -590,6 +583,10 @@ pub enum Effect {
     Done(Session),
 }
 
+/// The longest a Plex step may wait for an answer, in seconds. Every single request ends earlier by itself (20 s); this
+/// is for a wait whose answer never comes at all. An answer that comes later still counts.
+pub const PLEX_WAIT_SECONDS: u32 = 30;
+
 /// The sign-in flow.
 #[derive(Debug, Clone)]
 pub struct LoginFlow {
@@ -603,6 +600,10 @@ pub struct LoginFlow {
     allowed_hosts: Vec<String>,
     pending_http: Option<String>,
     users: Vec<WhoUser>,
+    /// The list of the server checked last has come (it may be empty).
+    users_known: bool,
+    /// The found card stood long enough and only waits for the list.
+    found_shown: bool,
     quick_offered: bool,
     preset_user: Option<String>,
     address: String,
@@ -613,7 +614,17 @@ pub struct LoginFlow {
     kind: ServerKind,
     session: Option<Session>,
     account: Option<String>,
+    /// The Plex profile that was chosen (and whose PIN fits): the welcome greets this person, not the account's owner.
+    plex_person: Option<String>,
     last_profiles: Option<Vec<PlexProfileChoice>>,
+    /// Plex answered with profiles or servers: an account is signed in, so its servers can be searched again.
+    plex_signed_in: bool,
+    /// The number of the latest Plex wait.
+    plex_wait: u32,
+    /// A Plex wait began and the host does not know yet.
+    plex_watch: Option<u32>,
+    /// The PIN check of this profile never came back: trying again asks for the PIN again.
+    plex_pin_retry: Option<PlexProfileChoice>,
     found_cards: Vec<ServerCard>,
     locale: Locale,
     side_code: bool,
@@ -670,7 +681,6 @@ impl LoginFlow {
         let mut flow = Self {
             step: Step::Welcome {
                 found: Vec::new(),
-                needs_sign_in: Vec::new(),
                 kind: None,
             },
             entry: entry.clone(),
@@ -682,6 +692,8 @@ impl LoginFlow {
             allowed_hosts: Vec::new(),
             pending_http: None,
             users: Vec::new(),
+            users_known: false,
+            found_shown: false,
             quick_offered: false,
             preset_user: None,
             address: String::new(),
@@ -690,7 +702,12 @@ impl LoginFlow {
             kind: ServerKind::Jellyfin,
             session: None,
             account: None,
+            plex_person: None,
             last_profiles: None,
+            plex_signed_in: false,
+            plex_wait: 0,
+            plex_watch: None,
+            plex_pin_retry: None,
             found_cards: Vec::new(),
             locale,
             side_code: false,
@@ -709,9 +726,13 @@ impl LoginFlow {
         let mut effects = Vec::new();
         match entry {
             Entry::FirstRun | Entry::AddServer => {}
-            Entry::AddAccount { server } => {
-                effects = flow.check(ServerKind::Jellyfin, &server, true);
+            // No address to check: the page of the kind itself (the Plex link, or the empty address field).
+            Entry::AddAccount { server, kind }
+                if kind == ServerKind::Plex || server.trim().is_empty() =>
+            {
+                effects = flow.reduce(Event::PickKind(kind));
             }
+            Entry::AddAccount { server, kind } => effects = flow.check(kind, &server, true),
             Entry::SignInAgain {
                 user,
                 address,
@@ -790,6 +811,10 @@ impl LoginFlow {
             Step::PlexLoading(Placeholder::Profiles) | Step::PlexProfiles { .. } => {
                 tr.t("Wer schaut?")
             }
+            // The account has none: a problem page with "Noch mal suchen" and "Anderes Plex-Konto".
+            Step::PlexServers { servers, .. } if servers.is_empty() => {
+                tr.t("Kein Server auf diesem Konto")
+            }
             Step::PlexLoading(Placeholder::Servers) | Step::PlexServers { .. } => {
                 tr.t("Welcher Server?")
             }
@@ -837,6 +862,9 @@ impl LoginFlow {
                 Some(tr.t("Oder gib ihn am Laptop auf plex.tv/link ein."))
             }
             Step::PlexFailed(problem) => Some(problem.texts(tr).1),
+            Step::PlexServers { servers, .. } if servers.is_empty() => Some(tr.t(
+                "Richte Plex Media Server ein oder lass dir einen freigeben. Danach hier noch mal suchen.",
+            )),
             Step::PlexPin { .. } => Some(tr.t("PIN eingeben")),
             _ => None,
         }
@@ -918,7 +946,8 @@ impl LoginFlow {
         }
     }
 
-    fn back(&mut self) {
+    /// One step back; the effects are those of a flow opened afresh.
+    fn back(&mut self) -> Vec<Effect> {
         if matches!(self.step, Step::Checking { .. }) {
             self.checks += 1;
         }
@@ -927,16 +956,16 @@ impl LoginFlow {
         // sign-in that is dropped, so they are not walked back one by one.
         if matches!(self.step, Step::SaveFailed) {
             // The trail was cleared when the sign-in went through, so this opens the flow afresh, keeping the servers found.
-            let (mut fresh, _) = Self::start_in(self.entry.clone(), self.locale.clone());
+            let (mut fresh, effects) = Self::start_in(self.entry.clone(), self.locale.clone());
             fresh.found_cards = self.found_cards.clone();
             if let Step::Welcome { found, .. } = &mut fresh.step {
                 *found = fresh.found_cards.clone();
             }
             *self = fresh;
-            return;
+            return effects;
         }
         if matches!(self.step, Step::WelcomeIn { .. } | Step::Done) {
-            return;
+            return Vec::new();
         }
         if let Some(mut earlier) = self.trail.pop() {
             if let Step::Welcome { found, .. } = &mut earlier {
@@ -944,6 +973,7 @@ impl LoginFlow {
             }
             self.step = earlier;
         }
+        Vec::new()
     }
 
     fn check(&mut self, kind: ServerKind, address: &str, explicit: bool) -> Vec<Effect> {
@@ -970,8 +1000,32 @@ impl LoginFlow {
         &self.headers
     }
 
+    /// Found -> who or password, once the card was seen and the list is in: without it a slow server's people were
+    /// skipped and the page asked for a name. A stored account knows its user and does not wait.
+    fn leave_found(&mut self) {
+        if !matches!(self.step, Step::Found { .. }) || !self.found_shown {
+            return;
+        }
+        if let Some(user) = self.preset_user.clone() {
+            self.go(Self::password_step(user, false));
+        } else if !self.users_known {
+            // The card stays until the list is in.
+        } else if self.users.is_empty() {
+            self.go(Self::password_step(String::new(), true));
+        } else {
+            self.go(Step::Who {
+                users: self.users.clone(),
+                preselected: (self.users.len() == 1).then(|| self.users[0].id.clone()),
+            });
+        }
+    }
+
     fn begin_check(&mut self, kind: ServerKind, url: String) -> Vec<Effect> {
         self.checks += 1;
+        // The list belongs to one server: the next one is asked for its own.
+        self.users.clear();
+        self.users_known = false;
+        self.found_shown = false;
         let mark = self.checks;
         self.go(Step::Checking {
             kind,
@@ -1000,11 +1054,20 @@ impl LoginFlow {
 
     fn return_to_address(&mut self) {
         let mut found = None;
+        let mut first = None;
         while let Some(step) = self.trail.pop() {
-            if matches!(step, Step::Address { .. }) {
-                found = Some(step);
-                break;
+            match step {
+                Step::Address { .. } => {
+                    found = Some(step);
+                    break;
+                }
+                Step::Welcome { .. } => first = Some(step),
+                _ => {}
             }
+        }
+        // A server tapped on the first page never had an address page: this one leads back there.
+        if found.is_none() {
+            self.trail.extend(first);
         }
         self.step = found.unwrap_or(Step::Address {
             kind: self.kind,
@@ -1028,6 +1091,15 @@ impl LoginFlow {
             && self.quick_offered
             && self.kind.is_jellyfin_wire()
             && matches!(self.step, Step::Who { .. } | Step::Password { .. })
+    }
+
+    /// Whether the page shows its "Quick Connect" button: the server offers it, the step asks for a person, and no code
+    /// stands beside it already (F-263: the button stood there with Quick Connect switched off and did nothing).
+    pub fn offers_code(&self) -> bool {
+        self.quick_offered
+            && self.kind.is_jellyfin_wire()
+            && matches!(self.step, Step::Who { .. } | Step::Password { .. })
+            && !self.side_active()
     }
 
     fn code_active(&self) -> bool {
@@ -1127,9 +1199,78 @@ impl LoginFlow {
 
     /// The one place that moves the flow.
     pub fn reduce(&mut self, event: Event) -> Vec<Effect> {
+        let waited = self.waits_for_plex();
         let mut effects = self.reduce_step(event);
         self.settle_code(&mut effects);
+        self.time_plex_wait(waited, &effects);
         effects
+    }
+
+    /// The page shows that something is on its way from Plex.
+    fn waits_for_plex(&self) -> bool {
+        match &self.step {
+            Step::PlexOpening | Step::PlexLoading(_) => true,
+            Step::PlexPin { checking, .. } => *checking,
+            Step::PlexServers { probing, .. } => probing.connecting().is_some(),
+            _ => false,
+        }
+    }
+
+    /// Every Plex wait gets its end here, by what the page shows and not by what was asked: a wait nobody started a
+    /// request for ends as well.
+    fn time_plex_wait(&mut self, waited: bool, effects: &[Effect]) {
+        let asked = effects.iter().any(|e| {
+            matches!(
+                e,
+                Effect::StartPlexPin
+                    | Effect::SearchPlexServers
+                    | Effect::CheckPlexPin
+                    | Effect::CheckPlexPinDigits(_)
+                    | Effect::ConnectPlexServer { .. }
+            )
+        });
+        if self.waits_for_plex() && (asked || !waited) {
+            self.plex_wait = self.plex_wait.wrapping_add(1);
+            self.plex_watch = Some(self.plex_wait);
+        }
+    }
+
+    /// The Plex wait that began with the last event: the host sends [`Event::PlexOverdue`] with this ticket after
+    /// [`PLEX_WAIT_SECONDS`].
+    pub fn take_plex_watch(&mut self) -> Option<u32> {
+        self.plex_watch.take()
+    }
+
+    /// The wait took too long: the page that says so, or for a server row the mark that it did not answer.
+    fn plex_overdue(&mut self, ticket: u32) {
+        if ticket != self.plex_wait || !self.waits_for_plex() {
+            return;
+        }
+        if let Step::PlexServers { probing, .. } = &mut self.step {
+            if let Some(row) = probing.connecting() {
+                probing.apply(row, ProbeEvent::AllFailed);
+            }
+            return;
+        }
+        self.plex_fails(PlexSignInProblem::PlexUnreachable);
+    }
+
+    /// The page that says what went wrong. A PIN that could not be checked is asked for again by "try again": it was neither
+    /// right nor wrong, and without the switch the servers would be the account owner's.
+    fn plex_fails(&mut self, problem: PlexSignInProblem) {
+        if let Step::PlexPin { profile, .. } = &self.step {
+            self.plex_pin_retry = Some(profile.clone());
+        }
+        self.step = Step::PlexFailed(problem);
+    }
+
+    fn ask_plex_pin(&mut self, profile: PlexProfileChoice) {
+        self.pin = ProfilePin::new();
+        self.go(Step::PlexPin {
+            profile,
+            wrong: false,
+            checking: false,
+        });
     }
 
     /// Leaving the code (or its side field) stops the wait: a late answer is dropped, the host stops asking.
@@ -1263,8 +1404,14 @@ impl LoginFlow {
             PinEvent::Answer(a) => Some(a.clone()),
             _ => None,
         };
-        let settled = event == PinEvent::Settled;
+        let before = self.pin.filled();
         let effect = self.pin.reduce(event);
+        // The sentence about a wrong PIN stays until the next digit is in, not only while the cells shake.
+        if self.pin.filled() > before
+            && let Step::PlexPin { wrong, .. } = &mut self.step
+        {
+            *wrong = false;
+        }
         if let Some(PinEffect::Check(pin)) = effect
             && let Step::PlexPin {
                 checking, wrong, ..
@@ -1296,16 +1443,13 @@ impl LoginFlow {
             }
             None => {}
         }
-        if settled && let Step::PlexPin { wrong, .. } = &mut self.step {
-            *wrong = false;
-        }
         Vec::new()
     }
 
     fn reduce_plain(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Offline(offline) => self.banner_offline = offline,
-            Event::Back => self.back(),
+            Event::Back => return self.back(),
             Event::Discovered(list) => {
                 for card in list {
                     if !self.found_cards.iter().any(|c| c.id == card.id) {
@@ -1319,6 +1463,7 @@ impl LoginFlow {
             Event::PickKind(kind) => {
                 self.kind = kind;
                 if kind == ServerKind::Plex {
+                    self.plex_signed_in = false;
                     self.go(Step::PlexOpening);
                     return vec![Effect::StartPlexPin];
                 }
@@ -1330,17 +1475,19 @@ impl LoginFlow {
             Event::PickFound(card) => {
                 if matches!(self.step, Step::Welcome { .. }) {
                     self.preset_user = None;
+                    let url = url_of(&card.address);
+                    if let Some(bare) = found_needs_asking(&url) {
+                        let host = insecure_host(&url).unwrap_or_default();
+                        if !self.allowed_hosts.contains(&host) {
+                            self.kind = card.kind;
+                            self.address = bare;
+                            self.explicit_scheme = false;
+                            self.pending_http = Some(url);
+                            self.go(Step::Insecure { host });
+                            return Vec::new();
+                        }
+                    }
                     return self.check(card.kind, &card.address, true);
-                }
-            }
-            Event::PickNeedsSignIn {
-                user,
-                address,
-                kind,
-            } => {
-                if matches!(self.step, Step::Welcome { .. }) {
-                    self.preset_user = Some(user).filter(|u| !u.is_empty());
-                    return self.check(kind, &address, true);
                 }
             }
             Event::Continue => {
@@ -1420,31 +1567,21 @@ impl LoginFlow {
             Event::OtherAddress => {
                 if matches!(
                     self.step,
-                    Step::Certificate { .. } | Step::Unreachable { .. }
+                    Step::WrongKind { .. } | Step::Certificate { .. } | Step::Unreachable { .. }
                 ) {
                     self.return_to_address();
                 }
             }
             Event::FoundShown => {
-                if matches!(self.step, Step::Found { .. }) {
-                    let preset = self.preset_user.clone();
-                    if self.users.is_empty() {
-                        self.go(Self::password_step(
-                            preset.clone().unwrap_or_default(),
-                            preset.is_none(),
-                        ));
-                    } else if let Some(user) = preset {
-                        self.go(Self::password_step(user, false));
-                    } else {
-                        self.go(Step::Who {
-                            users: self.users.clone(),
-                            preselected: (self.users.len() == 1).then(|| self.users[0].id.clone()),
-                        });
-                    }
-                }
+                self.found_shown = matches!(self.step, Step::Found { .. });
+                self.leave_found();
             }
+            // The host sends the list after its check was answered: one that comes during a check is of an older one.
+            Event::UsersLoaded(_) if matches!(self.step, Step::Checking { .. }) => {}
             Event::UsersLoaded(users) => {
                 self.users = users.clone();
+                self.users_known = true;
+                self.leave_found();
                 if let Step::Who {
                     users: shown,
                     preselected,
@@ -1734,7 +1871,7 @@ impl LoginFlow {
                     )),
                 });
             }
-            (Step::Code { .. }, Err(_)) => self.back(),
+            (Step::Code { .. }, Err(_)) => return self.back(),
             // The code beside the list (TV, desktop, tablet) has no page of its own: its approval signs in while the
             // flow stands on "Who" or on an idle password page. The session ends the flow there too; a refused
             // sign-in drops the dead code and offers a new one instead of leaving the panel on "getting a code".
@@ -1768,8 +1905,9 @@ impl LoginFlow {
                     Step::PlexServers { .. } | Step::PlexLoading(_) | Step::PlexProfiles { .. }
                 ) {
                     let name = self
-                        .account
+                        .plex_person
                         .clone()
+                        .or_else(|| self.account.clone())
                         .unwrap_or_else(|| session.user_name.clone());
                     self.session = Some(session);
                     self.trail.clear();
@@ -1789,18 +1927,12 @@ impl LoginFlow {
                 if let Step::PlexProfiles { profiles } = &self.step
                     && let Some(p) = profiles.iter().find(|p| p.id == id).cloned()
                 {
-                    {
-                        if p.protected {
-                            self.pin = ProfilePin::new();
-                            self.go(Step::PlexPin {
-                                profile: p,
-                                wrong: false,
-                                checking: false,
-                            });
-                        } else {
-                            self.go(Step::PlexLoading(Placeholder::Servers));
-                        }
+                    self.plex_pin_retry = None;
+                    if !p.protected {
+                        self.plex_person = Some(p.name);
+                        return self.search_plex_servers();
                     }
+                    self.ask_plex_pin(p);
                 }
             }
             Event::PlexSubmitPin => {
@@ -1822,14 +1954,17 @@ impl LoginFlow {
                 if wrong && !had_pin {
                     self.step = Step::PlexFailed(PlexSignInProblem::Other(refused));
                 } else if let Step::PlexPin {
-                    checking, wrong: w, ..
+                    checking,
+                    wrong: w,
+                    profile,
                 } = &mut self.step
                 {
                     *checking = false;
                     if wrong {
                         *w = true;
                     } else {
-                        self.go(Step::PlexLoading(Placeholder::Servers));
+                        self.plex_person = Some(profile.name.clone());
+                        return self.search_plex_servers();
                     }
                 }
             }
@@ -1851,19 +1986,45 @@ impl LoginFlow {
                 }
             }
             Event::PlexOtherAccount => {
-                self.trail.truncate(1);
-                self.last_profiles = None;
-                self.account = None;
-                self.step = Step::PlexOpening;
-                return vec![Effect::StartPlexPin];
+                return self.new_plex_code();
+            }
+            Event::PlexOverdue(ticket) => self.plex_overdue(ticket),
+            // Without a signed-in account there are no servers to search: a code that ran out, or plex.tv failing before
+            // the sign-in, needs a new code.
+            Event::PlexSearchAgain
+                if !self.plex_signed_in
+                    || matches!(self.step, Step::PlexFailed(PlexSignInProblem::Expired)) =>
+            {
+                return self.new_plex_code();
             }
             Event::PlexSearchAgain => {
-                self.step = Step::PlexLoading(Placeholder::Servers);
-                return vec![Effect::SearchPlexServers];
+                if let Some(profile) = self.plex_pin_retry.take() {
+                    self.ask_plex_pin(profile);
+                    return Vec::new();
+                }
+                return self.search_plex_servers();
             }
             _ => {}
         }
         Vec::new()
+    }
+
+    /// The only way onto the page that waits for the servers: the wait and the request that ends it belong together.
+    fn search_plex_servers(&mut self) -> Vec<Effect> {
+        self.go(Step::PlexLoading(Placeholder::Servers));
+        vec![Effect::SearchPlexServers]
+    }
+
+    /// The Plex sign-in from its start: a new code, nothing kept of an account before it.
+    fn new_plex_code(&mut self) -> Vec<Effect> {
+        self.trail.truncate(1);
+        self.last_profiles = None;
+        self.account = None;
+        self.plex_person = None;
+        self.plex_signed_in = false;
+        self.plex_pin_retry = None;
+        self.step = Step::PlexOpening;
+        vec![Effect::StartPlexPin]
     }
 
     fn plex_answer(&mut self, answer: PlexAnswer) -> Vec<Effect> {
@@ -1890,6 +2051,8 @@ impl LoginFlow {
                 if account.is_some() {
                     self.account = account;
                 }
+                self.plex_person = None;
+                self.plex_signed_in = true;
                 self.last_profiles = Some(profiles.clone());
                 self.step = Step::PlexProfiles { profiles };
             }
@@ -1899,22 +2062,27 @@ impl LoginFlow {
                 if account.is_some() {
                     self.account = account;
                 }
+                self.plex_signed_in = true;
                 let probing = ProbeBoard::new(servers.len());
                 self.step = Step::PlexServers { servers, probing };
             }
             PlexAnswer::PlexUnreachable => {
-                self.step = Step::PlexFailed(PlexSignInProblem::PlexUnreachable)
+                self.plex_fails(PlexSignInProblem::PlexUnreachable);
             }
             PlexAnswer::Expired => self.step = Step::PlexFailed(PlexSignInProblem::Expired),
             PlexAnswer::Error(error) => {
                 let tr = Translator::new(self.locale.clone());
-                self.step = Step::PlexFailed(PlexSignInProblem::from_kind(&error, &tr));
+                self.plex_fails(PlexSignInProblem::from_kind(&error, &tr));
             }
             PlexAnswer::Failed(message) => {
-                self.step = Step::PlexFailed(PlexSignInProblem::Other(message))
+                self.plex_fails(PlexSignInProblem::Other(message));
             }
             PlexAnswer::Done => {
-                let name = self.account.clone().unwrap_or_else(|| "Plex".into());
+                let name = self
+                    .plex_person
+                    .clone()
+                    .or_else(|| self.account.clone())
+                    .unwrap_or_else(|| "Plex".into());
                 self.trail.clear();
                 self.step = Step::WelcomeIn { name };
             }

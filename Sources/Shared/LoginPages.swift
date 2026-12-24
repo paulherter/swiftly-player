@@ -150,7 +150,7 @@ struct LoginWelcomePage: View {
     @Environment(\.wide) private var wide
     #endif
 
-    private var hasFound: Bool { !s.found.isEmpty || !s.needsSignIn.isEmpty }
+    private var hasFound: Bool { !s.found.isEmpty }
 
     private func foundSubtitle(_ card: SwiftlyCore.ServerCardInfo) -> String {
         [card.kind.name, card.version].compactMap { $0 }.joined(separator: " ")
@@ -159,20 +159,9 @@ struct LoginWelcomePage: View {
     @ViewBuilder private var foundRows: some View {
         if !s.found.isEmpty {
             SettingGroup(title: "Im WLAN gefunden") {
-                ForEach(s.found, id: \.id) { card in
+                ForEach(s.found, id: \.rowKey) { card in
                     SwiftlyRow(.navigation, symbol: "server.rack", name: card.name, under: Text(verbatim: foundSubtitle(card)),
                                action: { send(.pickFound(card: card)) })
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private var signInRows: some View {
-        if !s.needsSignIn.isEmpty {
-            SettingGroup(title: "Neu anmelden") {
-                ForEach(s.needsSignIn, id: \.address) { n in
-                    SwiftlyRow(.navigation, symbol: "person.crop.circle", name: n.user, under: Text(verbatim: n.address),
-                               action: { send(.pickNeedsSignIn(user: n.user, address: n.address, kind: n.kind)) })
                 }
             }
         }
@@ -229,13 +218,50 @@ struct LoginWelcomePage: View {
         Subpage(form: nil, glow: .bright, back: leaveAction, leavesBySwipe: true) {
             LoginSlot { if showsIcon { AppIconMark(height: hasFound ? 56 : 72) } }
             LoginTitle(text: s.title, line: s.line, note: s.note, account: s.account).padding(.top, Gap.title)
-            foundRows
-            signInRows
-            if let unreadableSignIn { UnreadableAccountsSection(signIn: unreadableSignIn) }
-            kindGrid
+            Group {
+                foundRows
+                if let unreadableSignIn { UnreadableAccountsSection(signIn: unreadableSignIn) }
+                kindGrid
+            }
+            .holdsTapsAfterMove(of: s.found.map(\.id))
         } dock: {
             LoginDock.quiet("Adresse eingeben") { send(.pickKind(kind: .swiftly)) }
         }
+        .task { if unreadableSignIn != nil { UnreadableAccounts.shared.refresh() } }
+    }
+}
+
+extension View {
+    /// A server that answers late pushes the tiles down under the finger: for a short moment after `what` changes, taps and clicks
+    /// here do nothing. Keyboard focus is not touched, it stays on its tile. The look does not change.
+    func holdsTapsAfterMove<What: Equatable>(of what: What) -> some View { modifier(TapsHeldAfterMove(what: what)) }
+}
+
+private struct TapsHeldAfterMove<What: Equatable>: ViewModifier {
+    let what: What
+    /// Counts the moves; every one starts the moment anew.
+    @State private var moves = 0
+    @State private var held = false
+
+    /// Half a second, and never shorter than the app's own movement (`Theme.reveal`).
+    private static var moment: Duration {
+        #if DEBUG
+        // `-SwiftlyTestTapHold <seconds>`: a UI test is too slow to tap within half a second.
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-SwiftlyTestTapHold"), i + 1 < args.count, let s = Double(args[i + 1]) { return .seconds(s) }
+        #endif
+        return .milliseconds(500)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .allowsHitTesting(!held)
+            .onChange(of: what) { held = true; moves += 1 }
+            .task(id: moves) {
+                guard held else { return }
+                try? await Task.sleep(for: Self.moment)
+                if !Task.isCancelled { held = false }
+            }
     }
 }
 
@@ -251,10 +277,12 @@ struct LoginAddressPage: View {
         Subpage(form: nil, back: { send(.back) }) {
             LoginSlot { if let kind = s.kind { AppParts.kindPill(kind) } }
             LoginTitle(text: s.title, line: s.line, note: s.note, account: s.account).padding(.top, Gap.title)
-            loginField($address, icon: "globe", placeholder: "Adresse", address: true) { connect(headers) }
-                .onChange(of: address) { _, v in send(.editAddress(text: v)) }
-                .padding(.top, Gap.block).swiftlyShake(on: s.shake)
-            SwiftlyLoginText(s.error, role: .error, look: .app)
+            FormFields(active: headers.isEmpty) {
+                loginField($address, icon: "globe", placeholder: "Adresse", address: true) { connect(headers) }
+                    .onChange(of: address) { _, v in send(.editAddress(text: v)) }
+                    .padding(.top, Gap.block).swiftlyShake(on: s.shake)
+                SwiftlyLoginText(s.error, role: .error, look: .app)
+            }
             AdvancedSection(rows: $headers, intro: s.headersIntro).padding(.top, Gap.small)
         } dock: {
             LoginDock.primary("Verbinden", busy: s.working) { connect(headers) }
@@ -297,11 +325,11 @@ struct LoginProblemPage: View {
     let send: LoginSend
 
     var body: some View {
-        let kind = s.wrongKind ?? s.kind
+        let kind = s.wrongKind ?? s.kind ?? (s.step == .plexFailed || s.noPlexServer ? .plex : nil)
         // Every step has a way back; after a failed save it opens the server choice again (core `back`).
-        Subpage(form: nil, back: { send(.back) }, centered: s.step == .plexFailed || s.step == .saveFailed) {
+        Subpage(form: nil, back: { send(.back) }, centered: s.step == .plexFailed || s.step == .saveFailed || s.noPlexServer) {
             LoginSlot { if let kind { AppParts.kindPill(kind) } }
-            // Unreachable and certificate: the cause sits inside the card (design), so the title stands alone.
+            // Unreachable, certificate and the Plex problems: the cause sits inside the card (design), so the title stands alone.
             LoginTitle(text: s.title, line: cardHoldsCause ? nil : s.line, note: cardHoldsCause ? nil : s.note, account: s.account).padding(.top, Gap.title)
             if s.step == .wrongKind, let card = s.serverCard {
                 serverCard(kind: kind ?? .jellyfin, info: card, address: s.address).padding(.top, Gap.block)
@@ -314,18 +342,21 @@ struct LoginProblemPage: View {
                 LoginDock.primary("Weiter") { send(.switchKind) }
                 LoginDock.quiet("Andere Adresse") { send(.otherAddress) }
             case .plexFailed:
-                LoginDock.primary("Noch mal versuchen") { send(.plexSearchAgain) }
+                LoginDock.primary("Erneut versuchen") { send(.plexSearchAgain) }
+            case .plexServers:
+                LoginDock.primary("Noch mal suchen") { send(.plexSearchAgain) }
+                LoginDock.quiet("Anderes Plex-Konto") { send(.plexOtherAccount) }
             case .saveFailed:
-                LoginDock.primary("Noch mal versuchen") { send(.retry) }
+                LoginDock.primary("Erneut versuchen") { send(.retry) }
             default:
                 // The design's text link for unreachable and certificate: "Adresse ändern" in the accent colour.
-                LoginDock.primary("Noch mal versuchen") { send(.retry) }
+                LoginDock.primary("Erneut versuchen") { send(.retry) }
                 LoginDock.quiet("Adresse ändern", accent: true) { send(.otherAddress) }
             }
         }
     }
 
-    private var cardHoldsCause: Bool { s.step == .unreachable || s.step == .certificate }
+    private var cardHoldsCause: Bool { s.step == .unreachable || s.step == .certificate || s.step == .plexFailed || s.noPlexServer }
     private var icon: String {
         switch s.step { case .unreachable: "wifi.exclamationmark"; case .certificate: "exclamationmark.triangle"; default: "exclamationmark.circle" }
     }
@@ -365,7 +396,7 @@ struct LoginWhoPage: View {
                 .appParts()
                 .padding(.top, Gap.block)
             LoginSideCode(s: s).padding(.top, SwiftlyTokens.Spacing.xl)
-            if kind == .jellyfin, s.code == nil {
+            if s.quickConnect {
                 // The same control in the same place as on the password page: one accent link directly under the content.
                 LoginDock.quiet("Mit Quick Connect anmelden", accent: true) { send(.useQuickConnect) }
                     .padding(.top, SwiftlyTokens.Spacing.xl)
@@ -391,20 +422,26 @@ struct LoginPasswordPage: View {
             LoginSlot { if s.userEditable { if let kind { AppParts.kindPill(kind) } } else { SwiftlyLoginAvatar(name: s.user, size: 112, look: .app) } }
             if s.userEditable {
                 LoginTitle(text: s.title, line: s.line, note: s.note, account: s.account).padding(.top, Gap.title)
-                loginField($user, icon: "person.crop.circle", placeholder: "Benutzername", kind: .username, focus: jumpUser)
-                    .onChange(of: user) { _, v in send(.editUser(text: v)) }
-                    .padding(.top, Gap.block)
             } else {
                 LoginTitle(text: s.user, centred: true).padding(.top, Gap.title)
             }
-            loginField($password, icon: "lock", placeholder: "Passwort", kind: .password, secret: true, focus: jumpPassword, onSubmit: signIn)
-                .onChange(of: password) { _, v in send(.editPassword(text: v)) }
-                .disabled(s.working)
-                .padding(.top, s.userEditable ? Gap.field : Gap.big)
-                .swiftlyShake(on: s.shake)
-            SwiftlyLoginText(s.error, role: .error, look: .app)
+            FormFields {
+                if s.userEditable {
+                    loginField($user, icon: "person.crop.circle", placeholder: "Benutzername", kind: .username, focus: jumpUser)
+                        .onChange(of: user) { _, v in send(.editUser(text: v)) }
+                        .formFirstField()
+                        .padding(.top, Gap.block)
+                }
+                loginField($password, icon: "lock", placeholder: "Passwort", kind: .password, secret: true, focus: jumpPassword, onSubmit: signIn)
+                    .onChange(of: password) { _, v in send(.editPassword(text: v)) }
+                    .disabled(s.working)
+                    .formFirstField(!s.userEditable)
+                    .padding(.top, s.userEditable ? Gap.field : Gap.big)
+                    .swiftlyShake(on: s.shake)
+                SwiftlyLoginText(s.error, role: .error, look: .app)
+            }
             LoginSideCode(s: s).padding(.top, Gap.big)
-            if kind == .jellyfin, s.code == nil { LoginDock.quiet("Mit Quick Connect anmelden", accent: true) { send(.useQuickConnect) }.padding(.top, Gap.small) }
+            if s.quickConnect { LoginDock.quiet("Mit Quick Connect anmelden", accent: true) { send(.useQuickConnect) }.padding(.top, Gap.small) }
         } dock: {
             LoginDock.primary("Anmelden", busy: s.working, action: signIn)
         }
@@ -503,7 +540,7 @@ struct LoginPlexPage: View {
                 }
             case .plexProfiles:
                 SwiftlyPeople {
-                    ForEach(s.profiles, id: \.id) { p in
+                    ForEach(s.profiles, id: \.rowKey) { p in
                         SwiftlyPerson(name: p.name, lock: p.protected ? Image(icon: "lock", size: 12) : nil, look: .app) {
                             send(.plexPickProfile(id: p.id))
                         }
@@ -511,16 +548,25 @@ struct LoginPlexPage: View {
                 }
                 .padding(.top, Gap.block)
             case .plexPin:
-                if let p = s.pin {
-                    LoginPinEntry(pin: p, digit: { send(.plexPinDigit(digit: $0)) }, delete: { send(.plexPinDelete) }, settled: { send(.plexPinSettled) })
-                        .padding(.top, Gap.block)
+                FormFields {
+                    if let p = s.pin {
+                        LoginPinEntry(pin: p, digit: { send(.plexPinDigit(digit: $0)) }, delete: { send(.plexPinDelete) }, settled: { send(.plexPinSettled) })
+                            .padding(.top, Gap.block)
+                    }
+                    // The core's line: the wrong PIN until the next digit, or that it is being checked.
+                    if let p = s.pin, let text = p.locked ?? (p.hint.isEmpty ? nil : p.hint) {
+                        SwiftlyLoginText(text, role: p.wrong || p.locked != nil ? .error : .line, look: .app)
+                    }
                 }
-                SwiftlyLoginText(s.error, role: .error, look: .app)
             case .plexServers:
                 SettingGroup(title: "") {
-                    ForEach(Array(s.servers.enumerated()), id: \.element.id) { i, srv in
-                        SwiftlyRow(.navigation, symbol: "server.rack", name: srv.name, under: srv.sharedBy.map { Text(verbatim: $0) },
-                                   action: { send(.plexTapServer(index: UInt32(i))) })
+                    ForEach(Array(s.servers.enumerated()), id: \.element.rowKey) { i, srv in
+                        // While a server is tried its spinner stands where the arrow was and the other rows wait.
+                        SwiftlyRow(srv.connecting ? .action : .navigation, symbol: "server.rack", title: Text(verbatim: srv.name),
+                                   under: srv.unreachable ? srv.rowLine.foregroundStyle(Theme.error) : srv.rowLine,
+                                   action: { send(.plexTapServer(index: UInt32(i))) },
+                                   custom: { if srv.connecting { SwiftlySpinner(diameter: 20).accessibilityHidden(true) } })
+                            .disabled(!srv.connecting && s.servers.contains { $0.connecting })
                     }
                 }
                 .padding(.top, Gap.block)
@@ -556,15 +602,17 @@ struct LoginPinEntry: View {
                 .keyboardType(.numberPad)
                 #endif
                 // No content type: the PIN is neither a password to save nor a one-time code to fill.
-                .focused($focused).opacity(0.011).disabled(pin.checking)
+                .focused($focused).opacity(0.011)
                 .accessibilityIdentifier("login-pin-input")
                 .accessibilityLabel(Text("PIN"))
-                .accessibilityValue(Text("\(Int(pin.filled)) von 4"))
+                .accessibilityValue(Text("\(Int(pin.filled)) von \(4)"))
         }
         .contentShape(Rectangle())
         .onTapGesture { focused = true }
         .onAppear { focused = true }
         .onChange(of: text) { _, new in
+            // The field is never disabled: that would take the keyboard away, and after a wrong PIN it would not come back. While the
+            // core checks or the cells shake it takes no key, and the field empties with the cells.
             let digits = String(new.filter(\.isNumber).prefix(4))
             if digits != new { text = digits; return }
             let have = Int(pin.filled)
@@ -588,7 +636,9 @@ struct LoginSignInAgainPage: View {
         Subpage(form: nil, back: { send(.back) }) {
             LoginSlot { if let kind = s.kind { AppParts.kindPill(kind) } }
             LoginTitle(text: s.title, line: s.line, note: s.note, account: s.account).padding(.top, Gap.title)
-            SwiftlyStatusPage(card: "person.crop.circle", head: s.user, text: s.address).padding(.top, Gap.block)
+            // A new account has no name yet: the address stands alone, not under an empty line (F-263).
+            SwiftlyStatusPage(card: "person.crop.circle", head: s.user.isEmpty ? s.address : s.user,
+                              text: s.user.isEmpty ? nil : s.address).padding(.top, Gap.block)
         } dock: {
             LoginDock.primary("Anmelden") { send(.continue) }
         }

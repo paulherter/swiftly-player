@@ -3,20 +3,35 @@ package de.paulherter.swiftly
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.LocalSwiftlySheetLook
+import de.paulherter.swiftly.design.parts.SwiftlySheetCancel
+import de.paulherter.swiftly.design.parts.SwiftlySheetCarrier
+import de.paulherter.swiftly.design.parts.SwiftlySheetLine
+import de.paulherter.swiftly.design.parts.SwiftlySheetTitle
 import de.paulherter.swiftly.rustcore.CrashNoticeModel
 import de.paulherter.swiftly.rustcore.crashReportCompose
 import de.paulherter.swiftly.rustcore.crashReportFileName
+import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
 import java.io.File
 
@@ -71,24 +86,37 @@ object CrashReport {
     }
 }
 
-/** The phone's notice after a crash: the dialog of the other confirmations, shown once per pending report. */
+/**
+ * The phone's question after a crash, in the shared sheet like the other questions. Only the two rows answer: closed any other way
+ * (the scrim, a swipe, back) the report stays and the next start asks again.
+ */
 @Composable
 fun CrashNotice() {
     val context = LocalContext.current
     var notice by remember { mutableStateOf<CrashNoticeModel?>(null) }
-    var report by remember { mutableStateOf<String?>(null) }
+    var open by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { CrashReport.read(context) }.getOrNull() }
-        notice = found; report = found?.report()
+        notice = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { CrashReport.read(context) }.getOrNull() }
+        open = notice != null
     }
-    val text = report ?: return
-    val answer = { notice?.let { CrashReport.close(context, it) }; report = null }
-    AlertDialog(
-        // Tapping outside must not throw the report away; only the two buttons answer.
-        onDismissRequest = {},
-        properties = androidx.compose.ui.window.DialogProperties(dismissOnClickOutside = false),
-        title = { Text(translated("Swiftly ist beim letzten Mal abgestürzt")) },
-        text = { Text(translated("Den Bericht kannst du teilen. Er enthält Version, System und Fehlerort, keine Zugangsdaten.")) },
-        confirmButton = { TextButton(onClick = { answer(); CrashReport.share(context, text) }) { Text(translated("Bericht teilen")) } },
-        dismissButton = { TextButton(onClick = answer) { Text(translated("Nicht teilen")) } })
+    val asked = notice ?: return
+    CompositionLocalProvider(LocalSwiftlySheetLook provides appSheetLook()) {
+        SwiftlySheetCarrier(open, { open = it }) {
+            SwiftlySheetTitle(translated("Swiftly ist beim letzten Mal abgestürzt"), lines = 4)
+            Text(translated("Den Bericht kannst du teilen. Er enthält Version, System und Fehlerort, keine Zugangsdaten."), style = Theme.small,
+                 color = Theme.fontQuiet, modifier = Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(bottom = SwiftlyTokens.Spacing.md.dp))
+            SwiftlySheetLine()
+            Box(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight).pressRow {
+                    if (!open) return@pressRow
+                    open = false
+                    val text = asked.report()
+                    CrashReport.close(context, asked)
+                    text?.let { CrashReport.share(context, it) }
+                }.semantics { contentDescription = "crash-share" }, contentAlignment = Alignment.Center) {
+                Text(translated("Bericht teilen"), style = Theme.buttonText, color = Theme.font)
+            }
+            SwiftlySheetLine()
+            SwiftlySheetCancel(text = translated("Nicht teilen")) { if (open) { open = false; CrashReport.close(context, asked) } }
+        }
+    }
 }

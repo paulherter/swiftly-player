@@ -22,6 +22,9 @@ pub struct CheckState {
     pub result: Option<String>,
     /// The last check got an answer from the server (the core composes the sentence from it).
     pub reachable: bool,
+    /// The measured round trip of the server's public info request, in milliseconds (`SettingsView.measureConnection`:
+    /// "Verbindung: 38 ms · Jellyfin"); `None` until the first answer.
+    pub ms: Option<u64>,
 }
 
 /// The check as the Settings page uses it.
@@ -42,7 +45,10 @@ pub fn reachable(kind: ServerKind, version: Option<&str>) -> String {
         ServerKind::Plex => "Plex",
         ServerKind::Swiftly => "Swiftly",
     };
-    format!("Erreichbar — {name} {}", version.unwrap_or("?"))
+    swiftly_l10n::t_args(
+        "Erreichbar — %@ %@",
+        &[name.into(), version.unwrap_or("?").into()],
+    )
 }
 
 /// The scripted check of the demo: answers 600 ms after the start with the demo server.
@@ -55,6 +61,8 @@ impl ScriptedCheck {
             CheckState {
                 name: Some(name.to_owned()),
                 version: Some(version.to_owned()),
+                // The demo has no network: a fixed, plausible round trip.
+                ms: Some(38),
                 ..CheckState::default()
             },
             0.0,
@@ -134,6 +142,7 @@ impl LiveCheck {
         let kind = account.server_kind;
         let worker = Arc::clone(&core);
         core.spawn(async move {
+            let started = std::time::Instant::now();
             let answer = match worker.client_for(&account) {
                 Ok(client) => match tokio::time::timeout(
                     std::time::Duration::from_secs_f64(DEADLINE),
@@ -147,9 +156,11 @@ impl LiveCheck {
                 },
                 Err(e) => Err(swiftly_l10n::error_text::readable_error(&tr, &e)),
             };
+            let took = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             let Ok(mut s) = out.lock() else { return };
             match answer {
                 Ok(info) => {
+                    s.ms = Some(took);
                     if info.server_name.is_some() {
                         s.name = info.server_name.clone();
                     }

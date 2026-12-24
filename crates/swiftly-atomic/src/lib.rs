@@ -37,6 +37,67 @@ pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
     write_with_mode(target, bytes, Some(0o600))
 }
 
+/// Writes of one file that never hold up the code that owns the data. A store keeps its values behind a mutex; writing
+/// the file (`fsync`, a rename and a folder flush: hundreds of milliseconds while the disk is busy) under that mutex made
+/// every reader wait for the disk, and the window's start-up stood still. With a `LatestWriter` the store takes a
+/// [`ticket`](Self::ticket) while it holds its mutex, lets go of it, and writes afterwards: the writes of one file run one
+/// after the other (they shared one temp file before), and a write whose content was already replaced by a newer one is
+/// skipped.
+#[derive(Debug, Default)]
+pub struct LatestWriter {
+    issued: std::sync::atomic::AtomicU64,
+    /// The newest ticket that reached the disk (held for the whole write: the writes of one file run one after the other).
+    done: std::sync::Mutex<u64>,
+    /// Whether the last write failed (read without waiting for a write that is running).
+    failed: std::sync::atomic::AtomicBool,
+}
+
+impl LatestWriter {
+    /// A writer with no ticket issued.
+    pub fn new() -> LatestWriter {
+        LatestWriter::default()
+    }
+
+    /// The ticket of the content the caller just built; take it while the data's lock is held, so tickets follow the order
+    /// of the changes.
+    pub fn ticket(&self) -> u64 {
+        self.issued
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1
+    }
+
+    /// Whether the last write reached the disk. A store may leave out a write of a value it already holds only while this
+    /// is true (a failed write must be tried again by the next change, even to the same value).
+    pub fn is_clean(&self) -> bool {
+        !self.failed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Writes `bytes` to `target` (`private`: mode 0600) unless a newer ticket was written already.
+    ///
+    /// # Errors
+    /// As [`write`].
+    pub fn write(&self, ticket: u64, target: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+        let mut done = self
+            .done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if ticket <= *done {
+            return Ok(());
+        }
+        let result = if private {
+            write_private(target, bytes)
+        } else {
+            write(target, bytes)
+        };
+        if result.is_ok() {
+            *done = ticket;
+        }
+        self.failed
+            .store(result.is_err(), std::sync::atomic::Ordering::SeqCst);
+        result
+    }
+}
+
 fn write_with_mode(target: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
     if let Some(dir) = target.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;

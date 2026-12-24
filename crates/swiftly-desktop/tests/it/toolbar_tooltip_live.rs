@@ -1,5 +1,6 @@
-//! A click on a toolbar arrow hides its help tag until the pointer leaves it (AppKit hides a tag on mouse down). The
-//! arrows decide a click by geometry, so the tag used to stay over "Zurück" after the page had gone back.
+//! The window's toolbar has no history arrows since the Catalyst port (`desk::ARROWS_SHOWN` is false: the Catalyst app has none, a
+//! page has its own back disc, the keys and mouse buttons keep the history). This file used to pin the help tag of the arrows; it
+//! now pins that nothing stands where they were: no tag, no click.
 #![allow(clippy::unwrap_used)]
 
 use swiftly_desktop::a11y_bridge;
@@ -8,7 +9,7 @@ use swiftly_ui::{Cx, Idiom};
 
 const STEP: f64 = 1000.0 / 60.0;
 const SCALE: f32 = 1.5;
-/// The arrows' pointer targets in points (`desk::ARROWS_RECT`: 30 wide buttons 2 apart from x 241, 28 high from y 12).
+/// Where the arrows stood (`desk::ARROWS_RECT`: 30 wide buttons 2 apart from x 241, 28 high from y 12).
 const BACK: (f64, f64) = (256.0, 26.0);
 const FORWARD: (f64, f64) = (287.0, 26.0);
 
@@ -41,7 +42,7 @@ fn tip(s: &mut Shell, now: f64) -> Option<String> {
 }
 
 #[test]
-fn a_click_on_back_hides_its_help_tag_until_the_pointer_leaves() {
+fn nothing_stands_where_the_history_arrows_were() {
     let mut s = Shell::new_suite((1920, 1200), SCALE, Cx::deterministic(), Idiom::Desktop);
     let mut now = 0.0;
     frames(&mut s, &mut now, 600.0);
@@ -63,38 +64,24 @@ fn a_click_on_back_hides_its_help_tag_until_the_pointer_leaves() {
     frames(&mut s, &mut now, 600.0);
     assert_eq!(s.suite_mut().unwrap().tab(), 1);
 
-    // Rest on "Zurück": the tag appears.
+    // Rest on the old "Zurück" spot: no tag appears.
     at(&mut s, &mut now, BACK);
     frames(&mut s, &mut now, 900.0);
-    assert_eq!(
-        tip(&mut s, now).as_deref(),
-        Some("Zurück"),
-        "the rest earns it"
-    );
+    assert_eq!(tip(&mut s, now), None, "no tag over the old back arrow");
 
-    // Click: the page goes back, the tag goes away and stays away while the pointer rests (even with repeated moves).
+    // A click there goes nowhere: the page stays on Filme.
     s.primary_button(true, now);
     now += 80.0;
     s.primary_button(false, now);
-    assert_eq!(s.suite_mut().unwrap().tab(), 0, "the click went back");
-    let end = now + 3000.0;
-    let mut n = 0;
-    while now < end {
-        now += STEP;
-        n += 1;
-        if n % 20 == 0 {
-            s.cursor_moved((BACK.0 * f64::from(SCALE), BACK.1 * f64::from(SCALE)), now);
-        }
-        let _ = s.frame(now);
-        assert_eq!(
-            tip(&mut s, now),
-            None,
-            "the tag stays hidden at {now:.0} ms"
-        );
-    }
+    frames(&mut s, &mut now, 300.0);
+    assert_eq!(s.suite_mut().unwrap().tab(), 1, "the click did not go back");
 
-    // Another arrow earns its own tag again.
+    // The key still goes back.
+    assert!(s.command(swiftly_desktop::shell::Command::Back, now));
+    assert_eq!(s.suite_mut().unwrap().tab(), 0);
+
+    // And nothing at the old forward spot either.
     at(&mut s, &mut now, FORWARD);
     frames(&mut s, &mut now, 900.0);
-    assert_eq!(tip(&mut s, now).as_deref(), Some("Vorwärts"));
+    assert_eq!(tip(&mut s, now), None);
 }

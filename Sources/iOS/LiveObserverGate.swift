@@ -13,6 +13,18 @@ struct LiveObserverGate: Equatable {
     @discardableResult mutating func release(_ owner: String) -> Bool { change { $0.holders.remove(owner) } }
     @discardableResult mutating func setForeground(_ on: Bool) -> Bool { change { $0.foreground = on } }
 
+    // MARK: The guide in the core
+
+    /// The pages that show the guide. Its clock (the now line, the time left, the refresh) runs only while one of them is on
+    /// screen. "Programm" pushed over the Live TV page is a second one: the page under it goes away after it came.
+    private(set) var guidePages: Set<String> = []
+
+    mutating func guideOpened(_ page: String) { guidePages.insert(page) }
+    /// A page with the guide went away. Returns whether the core has to hear "not visible": not while another one shows it.
+    mutating func guideClosed(_ page: String) -> Bool {
+        guidePages.remove(page) != nil && guidePages.isEmpty
+    }
+
     private mutating func change(_ edit: (inout Self) -> some Any) -> Bool {
         let before = shouldRun
         _ = edit(&self)

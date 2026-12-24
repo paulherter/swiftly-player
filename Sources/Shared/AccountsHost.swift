@@ -5,6 +5,8 @@ import SwiftlyCore
 /// A failure of the core with its sentence already readable (`readableError` shows `errorDescription`).
 struct AccountFailure: LocalizedError {
     let text: String
+    /// The server has Quick Connect switched off: a page that also has name and password goes there.
+    var quickConnectOff = false
     var errorDescription: String? { text }
 }
 
@@ -23,6 +25,8 @@ final class AccountsHost {
     static let shared = AccountsHost()
 
     private var model: AccountsModel?
+    /// The round over old Seerr passwords ran in this launch.
+    private var clearingSeerr = false
     /// The core's server and sign-in calls; one object, because it remembers the server it checked.
     private var login: LegacyLogin?
 
@@ -33,13 +37,9 @@ final class AccountsHost {
     /// The single session of the time before multiple accounts: the core does not read it, so it goes into
     /// the Jellyfin bundle first (what `AppModel.loadBundles` adopts in memory); the old entry stays.
     private static func adoptSingleSession() {
-        var stored = ServerBundles.load { Keychain.load(key: $0) }
-        guard stored.bundle(for: .jellyfin) == nil,
-            let old = AccountBundle.outStore(bundle: nil, individual: Keychain.load(key: "session"))
-        else { return }
-        let active = stored.activeKind
-        stored.set(old, for: .jellyfin)
-        if stored.bundle(for: active) != nil { stored.switchTo(active) }
+        // Only when every entry could be read: this write replaces all bundles, so an unreadable one would be lost.
+        guard let (stored, adopted) = try? ServerBundles.stored(singleSession: "session", read: { try Keychain.find(key: $0) }),
+            adopted else { return }
         try? stored.save { key, data in
             if let data { try Keychain.save(data, key: key) } else { Keychain.delete(key: key) }
         }
@@ -55,6 +55,32 @@ final class AccountsHost {
         return ImageAddress(base: base, token: nil, kind: a.kind == .emby ? .emby : .jellyfin).user(a.userId, border: AppModel.userImageEdge)
     }
 
+    /// An account signed in while the Keychain was locked joins the stored ones (F-15). The app reads the bundles itself, so it asks
+    /// for this first; without such an account nothing happens.
+    func adoptWaiting() {
+        let waits = model != nil || JellyfinKit.ServerKind.allCases.contains { Self.waiting(key: $0.bundleStorageKey) != nil }
+        if waits { _ = try? fresh() }
+    }
+
+    /// The accounts signed in while the entry `key` could not be read: the core keeps them next to it (`waiting_key` in
+    /// swiftly-accounts/src/store.rs). `nil` when there are none or they cannot be read either.
+    static func waiting(key: String) -> Data? {
+        ["\(key).neu", "\(key).neu.2", "\(key).neu.3", "\(key).neu.4"].lazy.compactMap { Keychain.load(key: $0) }.first
+    }
+
+    /// Once per device, a moment after the launch: the Seerr passwords earlier versions kept under names of nobody signed in
+    /// here go (the core's rule, which keeps everything while names or accounts cannot be read). Later launches do nothing.
+    func clearStraySeerrPasswords() {
+        guard !clearingSeerr else { return }
+        clearingSeerr = true
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            if model == nil { model = try? AppCore.shared.accounts() }
+            guard let model else { return }
+            Task.detached(priority: .utility) { _ = model.clearStraySeerrPasswords(names: KeychainSeerrNames()) }
+        }
+    }
+
     private func fresh() throws -> AccountsModel {
         Self.adoptSingleSession()
         let m: AccountsModel
@@ -68,18 +94,21 @@ final class AccountsHost {
 
     /// u7-1b (UNBUILT, no xcodebuild): the core's one-time notice when saved accounts could not be read, naming the
     /// server ("Dein Konto bei Emby konnte nicht gelesen werden."), nil when all could be read.
-    /// The profile list shows it above the accounts and lists `needsSignInKinds()` as rows with `needsSignInLabel()`.
+    /// The profile list shows it with one row per server (`signInRows()`).
     func unreadableNotice() -> String? { try? fresh().unreadableNotice() }
 
-    /// u7-1b (UNBUILT): the server kinds whose accounts could not be read; never switched to, still stored.
-    func needsSignInKinds() -> [SwiftlyCore.ServerKind] { (try? fresh().needsSignIn()) ?? [] }
+    /// Every server that needs a new sign-in, one row each with its own address and second line (F-52).
+    func signInRows() -> [SwiftlyCore.SignInRowInfo] { (try? fresh().signInRows(elsewhere: [])) ?? [] }
 
-    /// u7-1b (UNBUILT): the label of such a row ("Neu anmelden nötig").
-    func needsSignInLabel() -> String { (try? fresh().needsSignInLabel()) ?? "" }
+    /// The server refused an account the app has signed out: that server is listed as needing a new sign-in, with the address
+    /// it had. The other accounts of its kind stay.
+    func noteRefused(kind: JellyfinKit.ServerKind, address: String, userName: String) {
+        try? fresh().noteRefused(kind: Self.coreKind(kind), serverUrl: address, userName: userName)
+    }
 
-    /// r12-r8: the page said "Neu anmelden": the kind is listed as needing a new sign-in, with the address it had.
-    func markRevoked(kind: JellyfinKit.ServerKind, address: String, userName: String) {
-        try? fresh().markRevoked(kind: Self.coreKind(kind), serverUrl: address, userName: userName)
+    /// The sign-in a row opened is done: the row goes, also when the server has another address by now.
+    func forgetSignIn(kind: SwiftlyCore.ServerKind, address: String) {
+        try? fresh().forgetSignIn(kind: kind, serverUrl: address)
     }
 
     /// u7-5: where this kind was signed in before, so its sign-in form opens with the address filled in; nil when unknown.
@@ -147,7 +176,9 @@ final class AccountsHost {
         } catch { throw Self.failure(error, in: m) }
         // Seerr signs in with this account without asking: the password goes to the Keychain, nowhere else.
         if kind != .plex {
-            KeychainSeerrPassword(server: Session.serverIdentity(of: address), user: user).remember(password: password)
+            let server = Session.serverIdentity(of: address)
+            KeychainSeerrPassword(server: server, user: user).remember(password: password)
+            SeerrCore.moveRetry(server: server, user: user, core: AppCore.shared.raw)
         }
         return signed
     }
@@ -157,10 +188,14 @@ final class AccountsHost {
     func quickStart(address: URL) async throws -> LoginCode {
         let m = try fresh()
         NetworkMemory.shared.clear()
+        let answer: SwiftlyCore.QuickConnectStart
         do {
-            let code = try await m.quickConnectStart(address: address.absoluteString)
-            return LoginCode(code: code.code, confidential: code.confidential)
+            answer = try await m.quickConnectBegin(address: address.absoluteString)
         } catch { throw Self.failure(error, in: m) }
+        switch answer {
+        case .code(let code): return LoginCode(code: code.code, confidential: code.confidential)
+        case .switchedOff(let text): throw AccountFailure(text: text, quickConnectOff: true)
+        }
     }
 
     /// How a wait for approval ended.
@@ -322,22 +357,33 @@ final class AccountsHost {
         return info.isAdministrator
     }
 
-    /// Makes the saved account `key` the one in use.
-    func switchTo(key: String) {
-        guard let m = try? fresh() else { return }
-        _ = m.switchTo(key: key)
+    /// Makes the saved account `key` the one in use. The sentence for the user when it could not be saved: then the account
+    /// before is still the one in use.
+    @discardableResult
+    func switchTo(key: String) -> String? {
+        do { _ = try fresh().switchTo(key: key) } catch { return Self.sentence(error, else: String(localized: "Das hat nicht geklappt.")) }
+        return nil
     }
 
-    /// Removes the saved account `key` (and what the core cached for it).
-    func remove(key: String) {
-        guard let m = try? fresh() else { return }
-        _ = m.remove(key: key)
+    /// Removes the saved account `key` (and what the core cached for it). The sentence for the user when that failed.
+    @discardableResult
+    func remove(key: String) -> String? {
+        do { _ = try fresh().remove(key: key) } catch { return Self.sentence(error, else: String(localized: "Das hat nicht geklappt.")) }
+        return nil
     }
 
-    /// Signs the account out for real: gone locally at once, the server told afterwards.
-    func removeAndSignOff(key: String) {
-        guard let m = try? fresh() else { return }
-        _ = m.removeAndSignOffLater(key: key)
+    /// Signs the account out for real: gone locally at once, the server told afterwards. The sentence for the user when it
+    /// could not be saved: then the account is still signed in, here and at the server.
+    @discardableResult
+    func removeAndSignOff(key: String) -> String? {
+        do { _ = try fresh().removeAndSignOffLater(key: key) } catch { return Self.sentence(error, else: String(localized: "Das hat nicht geklappt.")) }
+        return nil
+    }
+
+    /// The core's own sentence, else `other`.
+    private static func sentence(_ error: any Error, else other: String) -> String {
+        if case CoreError.Failed(let message) = error { return message }
+        return other
     }
 
     // MARK: Plex
@@ -385,6 +431,24 @@ final class AccountsHost {
     /// The resolver the Plex client gets (`MediaServerFactory`).
     nonisolated static let plexResolver: PlexClient.Resolver = { details in
         try await AccountsHost.plexRoute(details)
+    }
+
+    /// Lets a request of the Plex client out, once the core knows where the server is asked (`SharedRoute`: the same rule and
+    /// the same search as the core's own pages). Never lets one out because the core could not be asked.
+    nonisolated static let plexGate: PlexClient.Gate = { session in
+        guard let way = await AppCore.shared.plexRoute(session) else { throw JellyfinError.network(code: -1004) }
+        let found: PlexRouteInfo?
+        do { found = try await way.settle() } catch {
+            try Task.checkCancellation()
+            throw JellyfinError.network(code: "\(error)".contains("-1001") ? -1001 : -1004)
+        }
+        guard let found else { return nil }
+        guard let uri = URL(string: found.uri) else { throw JellyfinError.network(code: -1004) }
+        return PlexResolvedRoute(
+            connection: PlexChosenConnection(
+                machineIdentifier: session.plex?.machineIdentifier ?? "", uri: uri, isLocal: found.isLocal,
+                isRelay: found.isRelay),
+            token: found.token)
     }
 
     /// A Plex client moved to another address: keeps it in the saved account.

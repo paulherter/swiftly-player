@@ -3,6 +3,7 @@ package de.paulherter.swiftly.rustcore.host
 import de.paulherter.swiftly.rustcore.Core
 import de.paulherter.swiftly.rustcore.DatagramHost
 import de.paulherter.swiftly.rustcore.DiscoverInterface
+import de.paulherter.swiftly.rustcore.setAppLanguage
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -24,8 +25,8 @@ class LegacyLoginParityTest {
         override fun remove(key: String) { m.remove(key) }
     }
 
-    private fun login() = Core(AndroidPlatform("Golden", null) {}, AndroidSecretStore(Mem, GcmSealer { SecretKeySpec(ByteArray(32), "AES") }),
-        AndroidKeyValueStore(Mem), AndroidHttpClient()).accountsModel("golden-device", "en").legacyLogin().also {
+    private fun login(language: String = "en") = Core(AndroidPlatform("Golden", null) {}, AndroidSecretStore(Mem, GcmSealer { SecretKeySpec(ByteArray(32), "AES") }),
+        AndroidKeyValueStore(Mem), AndroidHttpClient()).accountsModel("golden-device", language).legacyLogin().also {
         it.sessionSet("""{"accessToken":"fixture-token","userID":"u1","userName":"demo","serverURL":"$url"}""")
     }
 
@@ -58,7 +59,12 @@ class LegacyLoginParityTest {
     @Test fun sessionShareAndEmbyCheck() = runBlocking {
         ready(); val l = login()
         assertEquals(old("lg-session-applies").trim(), l.sessionApplies().toString())
-        assertEquals(old("lg-qc-share-short"), l.quickConnectShare("12"))
+        // The sentence follows the app's language. The old answer is the German catalogue key (that run found no English entry), so it is asked for in German,
+        // by a model of a German app: a model speaks the language it was made with (f28997c77c).
+        setAppLanguage("de")
+        assertEquals(old("lg-qc-share-short"), login("de").quickConnectShare("12"))
+        setAppLanguage("en")
+        assertEquals("The code is too short.", l.quickConnectShare("12"))
         assertEquals(old("lg-qc-share"), l.quickConnectShare("123456"))
         check("lg-emby-check", l.embyCheck(url!!, "[]"))
         check("lg-emby-bad", l.embyCheck("", "[]"))

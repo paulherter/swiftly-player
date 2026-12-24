@@ -27,7 +27,7 @@ GESTALTUNG.md
 # belong in the working directory, not in the public repository.
 ABLAUF.md
 # **No trailing slash**, like the lines above: a directory turned into a
-# symlink is no longer matched by `Fallen/`.
+# symlink is no longer matched by a pattern with a slash.
 Fallen
 
 # **Guard, not cleanup.** These paths live outside this repository and are
@@ -67,11 +67,6 @@ __pycache__/
 
 # Copied from LICENSES/ during the build (Linux/build.sh) - never edit by hand.
 Linux/Resources/Licenses/
-Assets/SupporterIcons/ios/
-Assets/SupporterIcons/macos/
-Assets/SupporterIcons/tvos/
-Assets/SupporterIcons/android/
-Assets/SupporterIcons/preview/
 target/
 # Machine hardening scratch (coverage report, files pulled back from the PC)
 /cov.json

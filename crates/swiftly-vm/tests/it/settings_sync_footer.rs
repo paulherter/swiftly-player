@@ -53,7 +53,7 @@ fn just_synced() {
     assert_eq!(last_synced(&synced(5.0)), Some(NOW - 5.0));
     assert_eq!(
         footer_text(synced(5.0), "de", ServerKind::Jellyfin).as_deref(),
-        Some("Auf deinem Server gespeichert. Zuletzt abgeglichen: gerade eben")
+        Some("Zuletzt abgeglichen: gerade eben")
     );
 }
 
@@ -61,18 +61,18 @@ fn just_synced() {
 fn minutes_and_hours_ago_in_every_language() {
     assert_eq!(
         footer_text(synced(120.0), "de", ServerKind::Jellyfin).as_deref(),
-        Some("Auf deinem Server gespeichert. Zuletzt abgeglichen: vor 2 Min.")
+        Some("Zuletzt abgeglichen: vor 2 Min.")
     );
     assert_eq!(
         footer_text(synced(120.0), "en", ServerKind::Emby).as_deref(),
-        Some("Stored on your server. Last synced: 2 min ago")
+        Some("Last synced: 2 min ago")
     );
     assert_eq!(
         footer_text(synced(3.0 * 3600.0), "de", ServerKind::Jellyfin).as_deref(),
-        Some("Auf deinem Server gespeichert. Zuletzt abgeglichen: vor 3 Std.")
+        Some("Zuletzt abgeglichen: vor 3 Std.")
     );
     let ru = footer_text(synced(120.0), "ru", ServerKind::Jellyfin).expect("ru text");
-    assert!(ru.starts_with("Хранится на твоём сервере."), "{ru}");
+    assert!(ru.starts_with("Последняя синхронизация:"), "{ru}");
 }
 
 #[test]

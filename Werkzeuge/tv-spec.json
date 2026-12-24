@@ -1,8 +1,14 @@
 {
-  "_focusPill": "focusPillMagnifier + focusPillWhite: a focused WHITE pill (tab, chip, button, key, row) does not grow and its white is a calmer 88 %. Android uses them now; tvOS takes them over 1:1 next round.",
+  "_focusPill": "focusPillMagnifier + focusPillWhite: a focused WHITE pill (tab, chip, button, key, row) does not grow and its white is pure white (as on Apple TV).",
   "_comment": "Single source for the TV measures. Apple TV points; Android TV dp = pt / 2. Edit here, then run Werkzeuge/gen-tv-spec.sh. Never type these numbers into a view.",
+  "kotlinDocs": {
+    "sectionColumnWidth": "tvOS `TVSpec.sectionColumnWidth` (560 pt): the grouped profile list with values beside the names.",
+    "castWidth": "The cast circle: `tvPersonWidth` (person tile 88 pt x the TV step 1.5 = 132 pt), halved.",
+    "focusPillMagnifier": "A focused white pill does not grow; also in tv-spec.json, tvOS takes it over next round.",
+    "focusPillWhiteOpacity": "The focused white pill's white, pure white as on Apple TV."
+  },
   "lengths": {
-    "edgePage": 90,
+    "edgePage": 80,
     "edgeTop": 60,
     "stripHeight": 68,
     "rowsHeight": 84,
@@ -16,12 +22,13 @@
     "rowSymbolColumn": 52,
     "listCardInset": 10,
     "groupGap": 36,
-    "sectionColumnWidth": 460,
+    "sectionColumnWidth": 560,
     "columnGap": 72,
     "headerProfileImage": 60,
     "headerProfileRingGap": 4,
     "headerProfileRingWidth": 4,
     "accountStripCircle": 60,
+    "castWidth": 132,
     "pickerRingGap": 8,
     "pickerRingWidth": 6,
     "accountAvatar": 84,
@@ -71,10 +78,6 @@
     "onboardingFormTop": 24,
     "onboardingButtonSpacing": 24,
     "iconButtonHeight": 56,
-    "pickerSizeFew": 280,
-    "pickerSizeMany": 220,
-    "pickerGapFew": 80,
-    "pickerGapMany": 64,
     "pickerServerOffset": 4,
     "valueIcon": 26,
     "supporterGapStart": 12,
@@ -113,6 +116,15 @@
     "plexCodeSpacing": 20,
     "plexCodeFont": 92,
     "plexCodeWidth": 120,
+    "plexLinkGap": 120,
+    "plexTitleTop": 28,
+    "plexBlockTop": 40,
+    "plexStatusTop": 32,
+    "plexQrFrame": 80,
+    "plexSectionTop": 44,
+    "plexPinProfile": 160,
+    "plexMessageHeight": 40,
+    "plexNoticeButtonSpacing": 28,
     "plexCodeHeight": 160,
     "subtitlePreviewHeight": 1080,
     "subtitleLeftWidth": 1000,
@@ -150,7 +162,7 @@
   },
   "opacities": {
     "focusArea": 0.12,
-    "focusPillWhite": 0.88,
+    "focusPillWhite": 1.0,
     "focusRimTop": 0.55,
     "focusRimBottom": 0.12,
     "tileRimTop": 0.08,
@@ -186,13 +198,10 @@
   },
   "guarded": {
     "_comment": "Views that must not repeat a spec number as a literal (checked by Werkzeuge/gen-tv-spec.sh --check).",
-    "kotlin": ["Android/phone/src/main/java/de/paulherter/swiftly/tv/TvProfile.kt", "Android/phone/src/main/java/de/paulherter/swiftly/tv/TvServer.kt",
-      "Android/phone/src/main/java/de/paulherter/swiftly/tv/TvServerKindPicker.kt",
-      "Android/phone/src/main/java/de/paulherter/swiftly/tv/TvEmbySignIn.kt",
-      "Android/phone/src/main/java/de/paulherter/swiftly/tv/TvPlexSignIn.kt",
+    "kotlin": ["Android/phone/src/main/java/de/paulherter/swiftly/tv/TvProfile.kt",
       "Android/phone/src/main/java/de/paulherter/swiftly/tv/TvServerFlows.kt",
       "Android/phone/src/main/java/de/paulherter/swiftly/tv/TvSubtitleLook.kt",
       "Android/phone/src/main/java/de/paulherter/swiftly/tv/TvSearchKeyboard.kt"],
-    "swift": ["Sources/tvOS/ProfileView.swift", "Sources/tvOS/ServerOnboardingView.swift", "Sources/tvOS/TVServerKindPicker.swift", "Sources/tvOS/TVEmbySignInView.swift", "Sources/tvOS/TVPlexSignInView.swift", "Sources/tvOS/TVServerFlows.swift", "Sources/tvOS/TVSearchKeyboard.swift"]
+    "swift": ["Sources/tvOS/ProfileView.swift", "Sources/tvOS/TVServerKindPicker.swift", "Sources/tvOS/TVServerFlows.swift", "Sources/tvOS/TVSearchKeyboard.swift"]
   }
 }

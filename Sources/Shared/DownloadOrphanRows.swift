@@ -28,13 +28,12 @@ struct DownloadOrphanBlock: View {
                     ) { confirm = true }
                 }
             }
-            .padding(.vertical, CGFloat(SwiftlyDesignTokens.Touch.spaceTileGap))
+            .padding(.vertical, SwiftlyTokens.Spacing.tileGap)
             .swiftlyActionList(
                 Text("\(found.unknown.count) Dateien löschen? Das geht nicht rückgängig."),
                 isPresented: $confirm
             ) {
                 Button("Löschen", role: .destructive) { management.removeUnknownFiles() }
-                Button("Abbrechen", role: .cancel) {}
             }
         }
     }
@@ -43,7 +42,7 @@ struct DownloadOrphanBlock: View {
         title: LocalizedStringKey, explain: LocalizedStringKey, button: LocalizedStringKey,
         role: ButtonRole?, action: @escaping () -> Void
     ) -> some View {
-        HStack(alignment: .center, spacing: CGFloat(SwiftlyDesignTokens.Touch.spaceTileGap)) {
+        HStack(alignment: .center, spacing: SwiftlyTokens.Spacing.tileGap) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(title).font(.appScaled(size: SwiftlyTokens.TypeScale.labelRowTitle.size, weight: .semibold))
                 Text(explain).font(.appScaled(size: SwiftlyTokens.TypeScale.captionDefault.size, relativeTo: .footnote)).foregroundStyle(.secondary)

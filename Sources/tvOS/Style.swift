@@ -5,6 +5,20 @@ import SwiftUI
 import SwiftlyCore
 import SwiftlyDesign
 
+/// **A colour inside a row that turns white with the focus**: `rest` without it, the dark ink with it (Android TV `tvRowInk`);
+/// `quiet` keeps the second line behind the first (`tvRowQuiet`). Only works inside the button's label.
+private struct TVRowInk: ViewModifier {
+    let rest: Color
+    let quiet: Bool
+    @Environment(\.isFocused) private var focused
+    private var ink: Color { focused ? Theme.reason.opacity(quiet ? 0.7 : 1) : rest }
+    func body(content: Content) -> some View { content.foregroundStyle(ink).tint(ink) }
+}
+
+extension View {
+    func tvRowInk(_ rest: Color, quiet: Bool = false) -> some View { modifier(TVRowInk(rest: rest, quiet: quiet)) }
+}
+
 /// Dimensions, type sizes and building blocks for the TV.
 ///
 /// The colors live in `Sources/Shared/Colors.swift` and match the iPhone.
@@ -42,7 +56,7 @@ extension Theme {
     /// **Press: in immediately, out over 0.12 s**, as on iPhone and Mac. Symmetric
     /// was wrong: feedback on a press must have no duration, the release may.
     static func pressCurve(_ pressed: Bool) -> Animation? {
-        pressed ? nil : SwiftlyMotion.quick
+        pressed ? nil : SwiftlyMotion.press
     }
 
     /// **Same two styles as on the iPhone**, so the shared building blocks in
@@ -59,7 +73,7 @@ extension Theme {
     struct PressButton: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
         func makeBody(configuration: Configuration) -> some View {
             configuration.label
-                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .scaleEffect(configuration.isPressed ? SwiftlyTokens.State.pressedScale : 1)
                 .opacity(configuration.isPressed ? 0.85 : 1)
                 .animation(Theme.pressCurve(configuration.isPressed), value: configuration.isPressed)
         }
@@ -495,16 +509,16 @@ extension Theme {
     /// **"Reduce Motion" applies here too.** Focus itself stays visible; only the
     /// curve becomes short and linear, as on the iPhone.
     static var focusAnimation: Animation {
-        motionReduced ? .linear(duration: TVSpec.reducedDuration) : .easeOut(duration: TVSpec.focusDuration)
+        SwiftlyMotion.animation(.focus, reduceMotion: motionReduced)
     }
 
     /// How content appears once it has arrived, the same curve as on the iPhone.
     /// **Nothing appears hard**: images fade in, content replaces placeholders.
     ///
-    /// **A spring, not a fixed curve:** a fixed duration cannot be interrupted, and
-    /// `.smooth` does not overshoot and keeps the characteristic.
+    /// **A spring, not a fixed curve:** a fixed duration cannot be interrupted. The `standard` role, as on the iPhone
+    /// (`Theme.reveal` there): one length for "content arrives" on every device.
     static var reveal: Animation {
-        motionReduced ? .linear(duration: TVSpec.focusDuration) : .smooth(duration: TVSpec.revealDuration)
+        SwiftlyMotion.animation(.standard, reduceMotion: motionReduced)
     }
 
     /// **A fixed curve that respects Reduce Motion.** On the iPhone `Theme` reads the
@@ -524,15 +538,15 @@ extension Theme {
     /// The player controls come and go, and everything attached to them (the technique
     /// badge) with the same curve.
     static var controlsFade: Animation {
-        motion(SwiftlyMotion.standard)
+        SwiftlyMotion.animation(.controlsFade, reduceMotion: motionReduced)
     }
 
     /// The breathing of a placeholder. Call only when motion is allowed; an endless
     /// pulse has no reduced version, it stands still instead.
-    static let pulsate = Animation.easeInOut(duration: SwiftlyTokens.Motion.skeleton.response).repeatForever(autoreverses: true)
+    static let pulsate = SwiftlyMotion.breath
 
     static var pagesSwitch: Animation {
-        motionReduced ? .linear(duration: TVSpec.focusDuration) : .easeInOut(duration: TVSpec.pagesSwitchDuration)
+        SwiftlyMotion.animation(.tabs, reduceMotion: motionReduced)
     }
 
     // MARK: - Type — Apple TV
@@ -701,10 +715,16 @@ struct ProofMark: View {
             word.font(Theme.markFont)
         }
         .lineLimit(1)
-        .foregroundStyle(neutral ? Theme.font : color)
+        .foregroundStyle(neutral ? SwiftlyTokens.Colors.textOnGlass.color : color)
         .padding(.horizontal, Theme.markInner)
         .frame(height: Theme.markHeight)
-        .background(fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background {
+            // One glass for every capsule on the TV: the neutral chips (stars, age rating) rest on the same `.knopf` glass as the round buttons (bookmark, seen, more) and
+            // the player controls; tinted ones (Direct Play, tones) keep their tint on top of it.
+            let shape = RoundedRectangle(cornerRadius: SwiftlyTokens.TV.Radius.small, style: .continuous)
+            if neutral { Color.clear.swiftlyGlass(.knopf, in: shape) }
+            else { shape.fill(fill) }
+        }
     }
 }
 
@@ -770,7 +790,7 @@ struct DisturbNotice: View {
                     .disabled(loads)
             }
         }
-        .transition(.opacity)
+        .transition(.swiftlyFadeAsOne)
     }
 }
 
@@ -870,11 +890,48 @@ struct HeaderHistory: View {
     }
 }
 
-/// Whether the Filme/Serien grid is scrolled under the tabs; the soft shade shows only then.
+/// Which sections stand scrolled under the tabs; the soft shade shows only then. Pages report with `shadesTabs(_:)`.
 @MainActor @Observable
 final class LibraryScroll {
     static let shared = LibraryScroll()
-    var scrolled = false
+    private(set) var scrolled: Set<Region> = []
+
+    func set(_ region: Region, _ on: Bool) {
+        guard scrolled.contains(region) != on else { return }
+        if on { scrolled.insert(region) } else { scrolled.remove(region) }
+        #if DEBUG
+        VeilLog.write("scrolled \(region)=\(on)")
+        #endif
+    }
+    /// How far down the grid page must be before the veil shows: past the 40 pt it rests at on the chip row (see `LibraryView`).
+    static let veilFrom: CGFloat = 90
+}
+
+extension View {
+    /// **On a section's own scroll view: the tabs get their shade once it has moved under them** (F-48). `nil` for a page
+    /// without tabs above it (a collection, a library opened by its name).
+    func shadesTabs(_ region: Region?, from distance: CGFloat = LibraryScroll.veilFrom) -> some View {
+        modifier(ShadesTabs(region: region, distance: distance))
+    }
+}
+
+private struct ShadesTabs: ViewModifier {
+    let region: Region?
+    let distance: CGFloat
+    /// Kept here: back from a title page the grid stands where it was and reports no change.
+    @State private var under = false
+
+    func body(content: Content) -> some View {
+        let distance = distance
+        content
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > distance } action: { _, now in
+                under = now
+                report(now)
+            }
+            .onAppear { report(under) }
+            .onDisappear { report(false) }
+    }
+    private func report(_ on: Bool) { if let region { LibraryScroll.shared.set(region, on) } }
 }
 
 
@@ -897,3 +954,17 @@ struct GroupsTitle: View {
             .padding(.bottom, SwiftlyTokens.TV.Spacing.sm)
     }
 }
+
+
+#if DEBUG
+/// Proof runs: one line per veil state change in `<SwiftlyLiveDir>/veil.log`, with a timestamp.
+enum VeilLog {
+    static func write(_ text: String) {
+        guard let dir = UserDefaults.standard.string(forKey: "SwiftlyLiveDir") else { return }
+        let line = String(format: "%.3f %@\n", Date().timeIntervalSince1970, text)
+        let path = dir + "/veil.log"
+        if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+        else { try? line.write(toFile: path, atomically: true, encoding: .utf8) }
+    }
+}
+#endif

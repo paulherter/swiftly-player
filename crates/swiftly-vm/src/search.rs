@@ -258,7 +258,7 @@ impl<T: HttpTransport + 'static> SearchVm<T> {
             recents: Arc::new(recents),
             libraries_off: Vec::new(),
         };
-        Ok(Self {
+        let vm = Self {
             inner: Arc::new(Inner {
                 words: Words::new(host.locale.clone()),
                 collator: NaturalCollator::new(host.locale.language()).ok(),
@@ -269,7 +269,13 @@ impl<T: HttpTransport + 'static> SearchVm<T> {
                 bell: Bell::new(),
                 live: Mutex::new(live),
             }),
-        })
+        };
+        swiftly_model::switches::watch_lists(Arc::downgrade(&vm.inner), |inner, switch| {
+            if switch == swiftly_model::switches::ListSwitch::HollowSeries {
+                inner.sift_again();
+            }
+        });
+        Ok(vm)
     }
 
     /// The version of the view model; moves whenever a part is replaced.
@@ -382,6 +388,32 @@ impl<T: HttpTransport + 'static> Inner<T> {
             live.recents = Arc::new(recents);
         }
         const { assert!(part::RESULTS == 1 && part::STATUS == 2 && part::RECENTS == 4) };
+    }
+
+    /// "Leere Serien ausblenden" changed (F-426): the shown search is asked again. Its hits stand until the answer is there,
+    /// and stay if there is none.
+    fn sift_again(self: &Arc<Self>) {
+        let mut live = self.live();
+        let term = live.term.clone();
+        let Some(backend) = Backend::of(&live).filter(|_| search_term_fits(&term)) else {
+            return;
+        };
+        if live.results.query != term {
+            // Still on its way: it starts over under the new rule.
+            drop(live);
+            self.query(&term, false);
+            return;
+        }
+        live.generation += 1;
+        let (generation, switch) = (live.generation, live.switch);
+        drop(live);
+        let inner = Arc::clone(self);
+        self.host.spawner.spawn(Box::pin(async move {
+            let found = inner.find(&backend, &term).await;
+            if found.is_ok() {
+                inner.finish(generation, switch, &term, found);
+            }
+        }));
     }
 
     fn query(self: &Arc<Self>, text: &str, debounce: bool) {

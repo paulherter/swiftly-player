@@ -56,7 +56,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
                 Ok(())
             }
             403 => Err(ErrorKind::Transport(TransportReason::Other(
-                "Der Server hat die Freigabe abgelehnt.".into(),
+                swiftly_l10n::tr("Der Server hat die Freigabe abgelehnt.").into(),
             ))),
             503 => Err(ErrorKind::Transport(TransportReason::QuickConnectDisabled)),
             status => Err(ErrorKind::Http {

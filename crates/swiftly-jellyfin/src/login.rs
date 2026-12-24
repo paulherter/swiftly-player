@@ -89,9 +89,11 @@ impl QuickConnectDeadline {
 
 impl<T: HttpTransport> JellyfinClient<T> {
     /// `GET Users/Public` (Login.swift:34). Anything but a readable 200 is an empty list: the
-    /// server may have turned the list off, and then the user types the name.
+    /// server may have turned the list off, and then the user types the name. The sign-in waits for it on the found card
+    /// (`LoginFlow`), so it gets the limit of the address check.
     pub async fn public_users(&self) -> Result<Vec<PublicUser>, ErrorKind> {
-        let req = self.get("Users/Public", &Query::new())?;
+        let mut req = self.get("Users/Public", &Query::new())?;
+        req.timeout = Some(crate::address::ADDRESS_CHECK_DEADLINE);
         let response = self.execute(req).await?;
         if response.status != 200 {
             return Ok(Vec::new());

@@ -120,7 +120,7 @@ pub struct SeerrDeleteInfo {
     pub headline: Option<String>,
     /// Why the step failed.
     pub error: Option<String>,
-    /// "Nochmal versuchen" is offered.
+    /// "Erneut versuchen" is offered.
     pub can_retry: bool,
 }
 
@@ -274,7 +274,7 @@ impl SeerrDeleteVm {
         }
     }
 
-    /// "Nochmal versuchen": resumes at the failed action only.
+    /// "Erneut versuchen": resumes at the failed action only.
     pub fn retry(&mut self) -> Option<DeleteAction> {
         if !matches!(self.flow, Flow::Failed(_)) {
             return None;

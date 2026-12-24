@@ -185,6 +185,52 @@
         }
       }
     },
+    "%@  %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@  %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@  %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@  %@"
+          }
+        }
+      }
+    },
+    "%@ %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ %@"
+          }
+        }
+      }
+    },
     "%@ Manchmal ist es nur ein Buchstabe." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -204,6 +250,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ Иногда дело всего в одной букве."
+          }
+        }
+      }
+    },
+    "%@ Mbit/s" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ Mbit/s"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ Mbps"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ Мбит/с"
+          }
+        }
+      }
+    },
+    "%@ abmelden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ abmelden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign out %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выйти из %@"
           }
         }
       }
@@ -987,6 +1079,29 @@
         }
       }
     },
+    "%@ · %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %@"
+          }
+        }
+      }
+    },
     "%@ · Jellyfin %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1167,6 +1282,77 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld"
+          }
+        }
+      }
+    },
+    "%lld %%" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld %%"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld %%"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld%%"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld%%"
+                }
+              }
+            }
+          }
+        },
+        "ru" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld%%"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld%%"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld%%"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld%%"
+                }
+              }
+            }
           }
         }
       }
@@ -4010,6 +4196,148 @@
         }
       }
     },
+    "%lld s vor" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld s vor"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld s vor"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Forward %lld s"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Forward %lld s"
+                }
+              }
+            }
+          }
+        },
+        "ru" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Вперёд на %lld с"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Вперёд на %lld с"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Вперёд на %lld с"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Вперёд на %lld с"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld s zurück" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld s zurück"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld s zurück"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Back %lld s"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Back %lld s"
+                }
+              }
+            }
+          }
+        },
+        "ru" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Назад на %lld с"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Назад на %lld с"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Назад на %lld с"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Назад на %lld с"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld von %lld" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4119,6 +4447,77 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%1$lld из %2$lld песен"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld von 4" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld von 4"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld von 4"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld of 4"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld of 4"
+                }
+              }
+            }
+          }
+        },
+        "ru" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld из 4"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld из 4"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld из 4"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld из 4"
                 }
               }
             }
@@ -4955,6 +5354,29 @@
         }
       }
     },
+    "Abspann behalten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abspann behalten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep the credits"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оставить титры"
+          }
+        }
+      }
+    },
     "Abspielen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5227,6 +5649,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Вводишь адрес и входишь, или через Quick Connect вообще без пароля."
+          }
+        }
+      }
+    },
+    "Adresse unbrauchbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adresse unbrauchbar."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This address can’t be used."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот адрес не подходит."
           }
         }
       }
@@ -5595,6 +6040,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Альбом и плеер окрашиваются в него"
+          }
+        }
+      }
+    },
+    "Album öffnen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Album öffnen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open album"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открыть альбом"
           }
         }
       }
@@ -6540,29 +7008,6 @@
         }
       }
     },
-    "Als Dankeschön bekommst du ein Herz in „Über“ und zusätzliche App-Icons." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Als Dankeschön bekommst du ein Herz in „Über“ und zusätzliche App-Icons."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "As a thank-you, you get a heart in About and extra app icons."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "В благодарность вы получите сердечко в разделе «О программе» и дополнительные значки приложения."
-          }
-        }
-      }
-    },
     "Als Nächstes" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7315,7 +7760,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Выполнен вход как %@"
+            "value" : "Вы вошли как %@"
           }
         }
       }
@@ -7453,6 +7898,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Вход…"
+          }
+        }
+      }
+    },
+    "Anmeldung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anmeldung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign-in"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вход"
           }
         }
       }
@@ -7635,6 +8103,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Сейчас не отвечает. Нажмите, чтобы попробовать снова."
+          }
+        }
+      }
+    },
+    "Antwortet gerade nicht. Versuch es noch mal." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Antwortet gerade nicht. Versuch es noch mal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not answering right now. Try again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сейчас не отвечает. Попробуйте ещё раз."
           }
         }
       }
@@ -7823,29 +8314,6 @@
         }
       }
     },
-    "App-Icon wählen" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App-Icon wählen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Choose an app icon"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Выбрать значок приложения"
-          }
-        }
-      }
-    },
     "App-Icon zum Look" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7938,29 +8406,6 @@
         }
       }
     },
-    "Auch ASS und SSA sehen dann aus wie oben. Schilder rutschen als Zeile nach unten." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Auch ASS und SSA sehen dann aus wie oben. Schilder rutschen als Zeile nach unten."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ASS and SSA then look like above, too. Signs move down as a line."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ASS и SSA тогда выглядят так же, как выше. Надписи переходят в строку внизу."
-          }
-        }
-      }
-    },
     "Auch Serien, deren letzte Folge du nochmal geschaut hast" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7980,29 +8425,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Также сериалы, последнюю серию которых пересмотрели"
-          }
-        }
-      }
-    },
-    "Auch Werbung, wenn der Server sie kennt" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Auch Werbung, wenn der Server sie kennt"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Also ads, when the server knows them"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Также рекламу, если сервер её знает"
           }
         }
       }
@@ -8740,6 +9162,29 @@
         }
       }
     },
+    "Auf diesem Server kannst du den anderen Stream nicht beenden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf diesem Server kannst du den anderen Stream nicht beenden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can’t end the other stream on this server."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На этом сервере нельзя завершить другой поток."
+          }
+        }
+      }
+    },
     "Auf diesem iPhone" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9176,6 +9621,29 @@
         }
       }
     },
+    "Aus der Datei" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aus der Datei"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "From the file"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Из файла"
+          }
+        }
+      }
+    },
     "Aus der Warteschlange entfernen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9544,29 +10012,6 @@
         }
       }
     },
-    "Automatisch weiter bleibt, wie du es eingestellt hast" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Automatisch weiter bleibt, wie du es eingestellt hast"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autoplay stays the way you set it"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Автопереход работает, как ты настроил"
-          }
-        }
-      }
-    },
     "Bald im Kino" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9724,29 +10169,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Оставить"
-          }
-        }
-      }
-    },
-    "Bei ASS und SSA bestimmt die Datei Schrift, Farbe und Position. Schilder und Karaoke bleiben im Bild." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bei ASS und SSA bestimmt die Datei Schrift, Farbe und Position. Schilder und Karaoke bleiben im Bild."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "For ASS and SSA the file decides font, color and position. Signs and karaoke stay in the picture."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Для ASS и SSA шрифт, цвет и положение задаёт файл. Надписи и караоке остаются в кадре."
           }
         }
       }
@@ -10138,6 +10560,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Отправить отчёт"
+          }
+        }
+      }
+    },
+    "Beschreibung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beschreibung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Description"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Описание"
           }
         }
       }
@@ -10590,7 +11035,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Match frame rate to the film"
+            "value" : "Match frame rate to the movie"
           }
         },
         "ru" : {
@@ -12832,6 +13277,29 @@
         }
       }
     },
+    "Deine Anmeldung lässt sich gerade nicht lesen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine Anmeldung lässt sich gerade nicht lesen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your sign-in can’t be read right now."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сейчас не удаётся прочитать данные для входа."
+          }
+        }
+      }
+    },
     "Deine Bibliothek läuft normal." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13370,7 +13838,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The TV can’t play this film (%@). It keeps playing on the iPhone."
+            "value" : "The TV can’t play this movie (%@). It keeps playing on the iPhone."
           }
         },
         "ru" : {
@@ -13676,6 +14144,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Сервер отклонил запрос"
+          }
+        }
+      }
+    },
+    "Der Server hat die Auffrischung abgelehnt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Server hat die Auffrischung abgelehnt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server refused the refresh."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер отклонил обновление."
+          }
+        }
+      }
+    },
+    "Der Server hat die Freigabe abgelehnt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Server hat die Freigabe abgelehnt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server refused the approval."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер отклонил подтверждение."
           }
         }
       }
@@ -14181,6 +14695,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Это название сейчас нельзя воспроизвести здесь."
+          }
+        }
+      }
+    },
+    "Der andere Stream ließ sich nicht beenden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der andere Stream ließ sich nicht beenden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The other stream couldn’t be ended."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось завершить другой поток."
           }
         }
       }
@@ -16115,29 +16652,6 @@
         }
       }
     },
-    "Downloads warten auf WLAN" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Downloads warten auf WLAN"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Downloads wait for Wi-Fi"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Загрузки ждут Wi-Fi"
-          }
-        }
-      }
-    },
     "Downloads warten, bis du im WLAN bist" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16322,6 +16836,29 @@
         }
       }
     },
+    "Du bist schon auf so vielen Geräten angemeldet, wie erlaubt ist." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist schon auf so vielen Geräten angemeldet, wie erlaubt ist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You’re already signed in on as many devices as allowed."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы уже вошли на максимально допустимом числе устройств."
+          }
+        }
+      }
+    },
     "Du bleibst auch beim anderen angemeldet" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16479,6 +17016,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Вы только что помогли Swiftly развиваться дальше. Темы и значки теперь ваши. Осмотритесь."
+          }
+        }
+      }
+    },
+    "Du hast die Verbindung getrennt. Mit „Erneut versuchen“ meldet Swiftly dich wieder an." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du hast die Verbindung getrennt. Mit „Erneut versuchen“ meldet Swiftly dich wieder an."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You disconnected. “Try again” signs you in again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы отключились. «Повторить» войдёт снова."
           }
         }
       }
@@ -16780,6 +17340,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Свои заголовки"
+          }
+        }
+      }
+    },
+    "Eigener" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eigener"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Custom"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Свой"
           }
         }
       }
@@ -18092,29 +18675,6 @@
         }
       }
     },
-    "Erst, was du angefangen hast, dann die nächste Folge anderer Serien" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Erst, was du angefangen hast, dann die nächste Folge anderer Serien"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "First what you started, then the next episode of other series"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сначала начатое, затем следующая серия других сериалов"
-          }
-        }
-      }
-    },
     "Erweitert" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18816,7 +19376,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Films, series and episodes"
+            "value" : "Movies, series and episodes"
           }
         },
         "ru" : {
@@ -18839,7 +19399,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Search films, series and episodes"
+            "value" : "Search movies, series and episodes"
           }
         },
         "ru" : {
@@ -18862,7 +19422,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Films, series, episodes"
+            "value" : "Movies, series, episodes"
           }
         },
         "ru" : {
@@ -19075,52 +19635,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Эпизоды"
-          }
-        }
-      }
-    },
-    "Folgen zeigen ihr eigenes Bild statt des Serienposters" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Folgen zeigen ihr eigenes Bild statt des Serienposters"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Episodes show their own image instead of the series poster"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Серии показывают своё изображение вместо постера сериала"
-          }
-        }
-      }
-    },
-    "Folgen, die der Server kennt, die aber nicht da sind, bleiben ausgegraut" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Folgen, die der Server kennt, die aber nicht da sind, bleiben ausgegraut"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Episodes the server knows about but does not have stay greyed out"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Серии, о которых знает сервер, но которых нет, остаются серыми"
           }
         }
       }
@@ -19858,29 +20372,6 @@
         }
       }
     },
-    "Für einen Dienst vor dem Server" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Für einen Dienst vor dem Server"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "For a service in front of the server"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Для сервиса перед сервером"
-          }
-        }
-      }
-    },
     "Für immer" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20083,29 +20574,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Перейти"
-          }
-        }
-      }
-    },
-    "Geht auf diesem Server nicht" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Geht auf diesem Server nicht"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Not possible on this server"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "На этом сервере это невозможно"
           }
         }
       }
@@ -20404,6 +20872,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Смешанные"
+          }
+        }
+      }
+    },
+    "Genre" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Genre"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Genre"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Жанр"
           }
         }
       }
@@ -20843,6 +21334,29 @@
         }
       }
     },
+    "Gestaltung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gestaltung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Styling"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оформление"
+          }
+        }
+      }
+    },
     "Gestaltung aus der Datei übernehmen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21050,6 +21564,28 @@
         }
       }
     },
+    "Gilt bis %@." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gilt bis %@."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Valid until %@."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Действует до %@."
+          }
+        }
+      }
+    },
     "Gilt für Untertitel aus Text. Die von Blu-rays sind Bilder und bleiben, wie sie sind." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21085,7 +21621,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Applies to every film and episode you start. In the player you can change it for what’s playing."
+            "value" : "Applies to every movie and episode you start. In the player you can change it for what’s playing."
           }
         },
         "ru" : {
@@ -22636,6 +23172,29 @@
         }
       }
     },
+    "Immer mein Stil" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Immer mein Stil"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Always my style"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Всегда мой стиль"
+          }
+        }
+      }
+    },
     "In %@ s" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22879,7 +23438,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Your server has no films or shows in this genre right now."
+            "value" : "Your server has no movies or shows in this genre right now."
           }
         },
         "ru" : {
@@ -23368,29 +23927,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Jellyfin, Emby или Plex, можно вперемешку"
-          }
-        }
-      }
-    },
-    "Jellyseerr oder Overseerr. Dann zeigt die Suche auch Titel, die noch nicht auf deinem Server sind, und du kannst sie anfragen." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Jellyseerr oder Overseerr. Dann zeigt die Suche auch Titel, die noch nicht auf deinem Server sind, und du kannst sie anfragen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Jellyseerr or Overseerr. Search then also shows titles that aren’t on your server yet, and you can request them."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Jellyseerr или Overseerr. Тогда поиск покажет и тайтлы, которых ещё нет на вашем сервере, и их можно будет запросить."
           }
         }
       }
@@ -24128,6 +24664,29 @@
         }
       }
     },
+    "Keine HTTP-Antwort." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine HTTP-Antwort."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No HTTP response."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нет HTTP-ответа."
+          }
+        }
+      }
+    },
     "Keine Hörbücher" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24518,6 +25077,29 @@
         }
       }
     },
+    "Klang" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Klang"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sound"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Звук"
+          }
+        }
+      }
+    },
     "Klein" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24743,29 +25325,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не удалось отправить запрос."
-          }
-        }
-      }
-    },
-    "Konnte nicht beendet werden" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Konnte nicht beendet werden"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Couldn’t be ended"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Не удалось завершить"
           }
         }
       }
@@ -26220,29 +26779,6 @@
         }
       }
     },
-    "Lädt die nächste, löscht die gesehene" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lädt die nächste, löscht die gesehene"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gets the next one, deletes the watched one"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Загружает следующую, удаляет просмотренную"
-          }
-        }
-      }
-    },
     "Lädt gerade" : {
       "localizations" : {
         "de" : {
@@ -26743,6 +27279,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Иногда дело всего в одной букве."
+          }
+        }
+      }
+    },
+    "Manuell" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manuell"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manual"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вручную"
           }
         }
       }
@@ -27552,6 +28111,29 @@
         }
       }
     },
+    "Mit Seerr zeigt die Suche auch Titel, die noch nicht auf deinem Server sind, und du kannst sie anfragen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit Seerr zeigt die Suche auch Titel, die noch nicht auf deinem Server sind, und du kannst sie anfragen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "With Seerr, search also shows titles that aren’t on your server yet, and you can request them."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "С Seerr поиск покажет и тайтлы, которых ещё нет на вашем сервере, и их можно будет запросить."
+          }
+        }
+      }
+    },
     "Mit deiner App-Version" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27824,6 +28406,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Сотовая сеть"
+          }
+        }
+      }
+    },
+    "Modus" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modus"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mode"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Режим"
           }
         }
       }
@@ -28332,98 +28937,6 @@
         }
       }
     },
-    "Netzwerk, Header" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Netzwerk, Header"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Network, headers"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сеть, заголовки"
-          }
-        }
-      }
-    },
-    "Netzwerk, Header, Discord" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Netzwerk, Header, Discord"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Network, headers, Discord"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сеть, заголовки, Discord"
-          }
-        }
-      }
-    },
-    "Netzwerk, Header, Löschen" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Netzwerk, Header, Löschen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Network, headers, deletion"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сеть, заголовки, удаление"
-          }
-        }
-      }
-    },
-    "Netzwerk, Header, Löschen, Discord" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Netzwerk, Header, Löschen, Discord"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Network, headers, deletion, Discord"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сеть, заголовки, удаление, Discord"
-          }
-        }
-      }
-    },
     "Neu" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28696,29 +29209,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Новые фильмы и новые сериалы в отдельных рядах"
-          }
-        }
-      }
-    },
-    "Neue Icons für die App" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Neue Icons für die App"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "New icons for the app"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Новые значки для приложения"
           }
         }
       }
@@ -29841,7 +30331,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld hr left"
+            "value" : "%lld h left"
           }
         },
         "ru" : {
@@ -29864,7 +30354,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld hr %lld min left"
+            "value" : "%lld h %lld min left"
           }
         },
         "ru" : {
@@ -30566,6 +31056,29 @@
         }
       }
     },
+    "Nur in Testversionen. Zeigt die Looks vom 24. Dezember." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur in Testversionen. Zeigt die Looks vom 24. Dezember."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Test builds only. Previews the looks available on December 24."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Только в тестовых сборках. Показывает оформления, доступные 24 декабря."
+          }
+        }
+      }
+    },
     "Nur mit einem Jellyfin-Konto" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30928,7 +31441,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Скрыть кнопку «Следующая серия»"
+            "value" : "Скрыть кнопку «Следующий эпизод»"
           }
         }
       }
@@ -31365,7 +31878,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Оригинальное"
+            "value" : "Оригинал"
           }
         }
       }
@@ -31504,6 +32017,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Пароль"
+          }
+        }
+      }
+    },
+    "Passwort nötig" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Passwort nötig"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Password needed"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нужен пароль"
+          }
+        }
+      }
+    },
+    "Passwort stimmt nicht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Passwort stimmt nicht"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Password is wrong"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пароль неверный"
           }
         }
       }
@@ -33992,6 +34551,29 @@
         }
       }
     },
+    "Seerr antwortet nicht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seerr antwortet nicht"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seerr does not answer"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seerr не отвечает"
+          }
+        }
+      }
+    },
     "Seerr antwortet nicht. Stimmt die Adresse?" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34034,6 +34616,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Seerr требует нового входа."
+          }
+        }
+      }
+    },
+    "Seerr braucht einmal dein Jellyfin-Passwort. Gib es hier ein, danach meldet Swiftly dich selbst an." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seerr braucht einmal dein Jellyfin-Passwort. Gib es hier ein, danach meldet Swiftly dich selbst an."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seerr needs your Jellyfin password once. Enter it here, then Swiftly signs you in by itself."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seerr нужен ваш пароль Jellyfin один раз. Введите его здесь, дальше Swiftly входит сам."
           }
         }
       }
@@ -34268,6 +34873,29 @@
         }
       }
     },
+    "Seerr nicht gefunden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seerr nicht gefunden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seerr not found"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seerr не найден"
+          }
+        }
+      }
+    },
     "Seerr trennen?" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34401,6 +35029,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Держать страницы вертикально"
+          }
+        }
+      }
+    },
+    "Seitenleiste ausblenden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seitenleiste ausblenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide Sidebar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скрыть боковую панель"
+          }
+        }
+      }
+    },
+    "Seitenleiste einblenden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seitenleiste einblenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Sidebar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показать боковую панель"
           }
         }
       }
@@ -35074,6 +35748,29 @@
         }
       }
     },
+    "Server nicht erreichbar" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server nicht erreichbar"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server not reachable"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер недоступен"
+          }
+        }
+      }
+    },
     "Server und Abgleich" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35300,6 +35997,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Показывать, %@"
+          }
+        }
+      }
+    },
+    "Sie ist noch da. Versuch es gleich nochmal." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie ist noch da. Versuch es gleich nochmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It’s still there. Try again in a moment."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Они сохранены. Попробуйте ещё раз чуть позже."
           }
         }
       }
@@ -36864,6 +37584,29 @@
         }
       }
     },
+    "Status" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Статус"
+          }
+        }
+      }
+    },
     "Stelle" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36883,6 +37626,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Позиция"
+          }
+        }
+      }
+    },
+    "Stil" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stil"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Style"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Стиль"
           }
         }
       }
@@ -37140,6 +37906,29 @@
         }
       }
     },
+    "Sucht Seerr…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sucht Seerr…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Looking for Seerr…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ищу Seerr…"
+          }
+        }
+      }
+    },
     "Sucht weitere Geräte …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37393,6 +38182,29 @@
         }
       }
     },
+    "Swiftly hat bei deinem Server kein Seerr gefunden. Gib die Adresse ein, danach meldet Swiftly dich mit deinem Jellyfin-Konto an." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swiftly hat bei deinem Server kein Seerr gefunden. Gib die Adresse ein, danach meldet Swiftly dich mit deinem Jellyfin-Konto an."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swiftly found no Seerr at your server. Enter the address, then Swiftly signs you in with your Jellyfin account."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swiftly не нашёл Seerr у вашего сервера. Введите адрес, дальше Swiftly войдёт с вашей учётной записью Jellyfin."
+          }
+        }
+      }
+    },
     "Swiftly hat einen Discord" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37641,6 +38453,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Синхронизация"
+          }
+        }
+      }
+    },
+    "Systemeinstellungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Systemeinstellungen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "System settings"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Настройки системы"
           }
         }
       }
@@ -38052,7 +38887,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Использовать оригинальный постер"
+            "value" : "Название в виде логотипа"
           }
         }
       }
@@ -38099,29 +38934,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Загружайте на устройство и смотрите офлайн"
-          }
-        }
-      }
-    },
-    "Titel offline schauen" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Titel offline schauen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Watch titles offline"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Смотреть без сети"
           }
         }
       }
@@ -39367,52 +40179,6 @@
         }
       }
     },
-    "Unterstützer-App-Icons" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unterstützer-App-Icons"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Supporter app icons"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Значки приложения для спонсоров"
-          }
-        }
-      }
-    },
-    "Unterstützer-Icons" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unterstützer-Icons"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Supporter icons"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Значки спонсора"
-          }
-        }
-      }
-    },
     "Untertitel" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40402,6 +41168,29 @@
         }
       }
     },
+    "Versuch es gleich nochmal." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Versuch es gleich nochmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Try again in a moment."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Попробуйте ещё раз чуть позже."
+          }
+        }
+      }
+    },
     "Versuch es mit einem anderen Wort." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40766,6 +41555,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Открыт пользователем %@"
+          }
+        }
+      }
+    },
+    "Von diesem Gerät aus darfst du dich nicht anmelden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Von diesem Gerät aus darfst du dich nicht anmelden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You’re not allowed to sign in from this device."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вход с этого устройства вам не разрешён."
           }
         }
       }
@@ -41905,13 +42717,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Continue Watching and Next Up in one row"
+            "value" : "Continue watching and Next episode in one row"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "«Продолжить просмотр» и «Следующая серия» в одной строке"
+            "value" : "«Продолжить просмотр» и «Следующий эпизод» в одной строке"
           }
         }
       }
@@ -42119,29 +42931,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Если это стоит чашки кофе, мы будем очень рады."
-          }
-        }
-      }
-    },
-    "Wer es auf deinem Server schon gesehen hat" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Wer es auf deinem Server schon gesehen hat"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Who on your server has seen it"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Кто на вашем сервере уже посмотрел"
           }
         }
       }
@@ -42372,6 +43161,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Как в файле"
+          }
+        }
+      }
+    },
+    "Wie im System" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wie im System"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Like the system"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Как в системе"
           }
         }
       }
@@ -42831,6 +43643,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Зима"
+          }
+        }
+      }
+    },
+    "Winter jetzt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Winter jetzt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Try Winter now"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Попробовать зимнее оформление"
           }
         }
       }
@@ -43548,74 +44383,6 @@
         }
       }
     },
-    "Zeigt Format und Bitrate" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zeigt Format und Bitrate"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Shows format and bitrate"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Показывает формат и битрейт"
-          }
-        }
-      }
-    },
-    "Zeigt Format und Bitrate im Player" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zeigt Format und Bitrate im Player"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Shows format and bitrate in the player"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Показывает формат и битрейт в плеере"
-          }
-        }
-      }
-    },
-    "Zeigt auf Start, wenn ein angefragter Titel da ist." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zeigt auf Start, wenn ein angefragter Titel da ist."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Shows on Home when a requested title is here."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Появляется на главной, когда запрошенный фильм уже доступен."
-          }
-        }
-      }
-    },
     "Zeigt auf Titelseiten, wer einen Titel gesehen hat" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43681,28 +44448,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Показано, в ср."
-          }
-        }
-      }
-    },
-    "Zeigt, wann der Titel endet" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zeigt, wann der Titel endet"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Shows when the title ends"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Показывает, когда закончится фильм"
           }
         }
       }
@@ -44121,6 +44866,29 @@
         }
       }
     },
+    "Zu dieser Zeit darfst du nicht auf Swiftly zugreifen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zu dieser Zeit darfst du nicht auf Swiftly zugreifen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You’re not allowed to use Swiftly at this time."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сейчас вам нельзя пользоваться Swiftly."
+          }
+        }
+      }
+    },
     "Zu live" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -44461,7 +45229,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Недавно добавленное аниме"
+            "value" : "Новое аниме"
           }
         }
       }
@@ -44484,7 +45252,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Недавно добавленные фильмы"
+            "value" : "Новые фильмы"
           }
         }
       }
@@ -44507,7 +45275,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Недавно добавленные сериалы"
+            "value" : "Новые сериалы"
           }
         }
       }
@@ -46064,7 +46832,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "in %lld hr"
+            "value" : "in %lld h"
           }
         },
         "ru" : {
@@ -46087,7 +46855,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "in %lld hr %lld min"
+            "value" : "in %lld h %lld min"
           }
         },
         "ru" : {

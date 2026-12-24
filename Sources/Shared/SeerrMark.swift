@@ -135,7 +135,7 @@ struct SeerrBadgeCapsule: View {
         HStack(spacing: SwiftlyTokens.Spacing.xs * factor) {
             if hasWord {
                 Circle().fill(tint).frame(width: (SwiftlyTokens.Spacing.xs + 2) * factor, height: (SwiftlyTokens.Spacing.xs + 2) * factor)
-                Text(verbatim: word ?? "").partText(token).lineLimit(1)
+                Text(verbatim: word ?? "").partText(token).lineLimit(1).minimumScaleFactor(SwiftlyTileTheme.badgeWordMinScale)
             } else {
                 // "+" is the symbol's own word (plus.circle); drawing both would read "+ +".
                 Image(icon: symbol, size: 13 * factor)

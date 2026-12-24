@@ -41,7 +41,7 @@ typealias SharedGroup = SwiftlyCore.SyncPlayGroupRow
 /// The flow lives in the Rust core (`SyncPlayModel`, behind ``SyncPlayController``): rights, groups, the
 /// clock, who is ready, what the player must do. Swift only mirrors the core's page for SwiftUI, reads its
 /// phase through the one state machine (``TogetherState``), feeds it the control-channel messages
-/// (`RemoteController`, `URLSessionWebSocketLink`), and does what the core asks of the player and of the
+/// (from AppModel’s single remote socket), and does what the core asks of the player and of the
 /// sheets. Linux, Windows and Android-Swift still run JellyfinKit's `SyncPlaySession`.
 ///
 /// **One for the whole app.** The detail page creates the group, the header offers it, the player runs it;
@@ -155,8 +155,7 @@ final class SharedModel {
 
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var tick: Task<Void, Never>?
-    @ObservationIgnored private var pumps: [Task<Void, Never>] = []
-    @ObservationIgnored private var remote: RemoteController?
+    @ObservationIgnored private var observation: Task<Void, Never>?
     @ObservationIgnored private var seenAccepted: UInt64 = 0
     @ObservationIgnored private var seenErrors: UInt64 = 0
     @ObservationIgnored private(set) var player: SharedPlayer?
@@ -175,7 +174,7 @@ final class SharedModel {
         }
     }
 
-    /// Builds the core's model and the control channel for the current account (Jellyfin with SyncPlay only).
+    /// Builds the core's model for the current account (Jellyfin with SyncPlay only).
     private func connect() {
         disconnect()
         guard let model, let session = model.session, model.client?.capabilities.contains(.syncPlay) == true,
@@ -202,21 +201,14 @@ final class SharedModel {
         seenErrors = controller.page.detail.errorCount
         together = TogetherState.reduce(.off, .page(controller.page))
         refreshBadgeGroups(controller.page)
-        pumps.append(Task { @MainActor in await controller.observe() })
-        if let remote = try? RemoteController(core: core, account: account) {
-            self.remote = remote
-            remote.start()
-            pumps.append(RemoteController.bind(remote, syncPlay: controller))
-        }
+        observation = Task { @MainActor in await controller.observe() }
         watch()
         controller.refresh()
     }
 
     private func disconnect() {
-        pumps.forEach { $0.cancel() }
-        pumps = []
-        remote?.stop()
-        remote = nil
+        observation?.cancel()
+        observation = nil
         controller = nil
         refreshBadgeGroups(nil)
     }

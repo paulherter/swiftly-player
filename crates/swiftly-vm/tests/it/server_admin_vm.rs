@@ -57,13 +57,17 @@ const SESSIONS: &str = r#"[
  {"Id":"idle","UserName":"X"}]"#;
 
 fn server() -> Arc<Script> {
-    Script::new(|r| {
+    server_with(SESSIONS.into())
+}
+
+fn server_with(sessions: String) -> Arc<Script> {
+    Script::new(move |r| {
         let path = r.url.path().to_owned();
         match path.as_str() {
             "/System/Info" => Some(r#"{"ServerName":"lysnet","Version":"10.11.2","HasPendingRestart":true}"#.into()),
             "/Items/Counts" => Some(r#"{"MovieCount":1204,"SeriesCount":2,"EpisodeCount":40}"#.into()),
             "/Items" => Some(r#"{"Items":[],"TotalRecordCount":5}"#.into()),
-            "/Sessions" => Some(SESSIONS.into()),
+            "/Sessions" => Some(sessions.clone()),
             "/ScheduledTasks" => Some(r#"[{"Id":"a","Name":"Scan","State":"Running","CurrentProgressPercentage":42.4}]"#.into()),
             "/System/Info/Storage" => Some(
                 r#"{"ProgramDataFolder":{"Path":"/config","FreeSpace":50,"UsedSpace":50,"DeviceId":"/"}}"#.into(),
@@ -157,6 +161,33 @@ fn the_page_appears_whole_with_counts_tasks_streams_and_drives() {
     // A restart waits: the row says so.
     assert!(p.actions[1].accent && p.actions[1].under.is_some());
     vm.send(ServerAdminIntent::Stop);
+}
+
+#[test]
+fn a_stream_names_the_viewers_picture_and_never_prints_its_token() {
+    let item = serde_json::json!({"Id": "m", "Name": "Film", "Type": "Movie"});
+    let net = server_with(
+        serde_json::json!([
+            {"Id": "s1", "UserId": "u", "UserName": "Anna", "UserPrimaryImageTag": "face", "NowPlayingItem": item},
+            {"Id": "s2", "UserId": "v", "UserName": "Ben", "NowPlayingItem": item},
+        ])
+        .to_string(),
+    );
+    let vm = vm(&net);
+    vm.send(ServerAdminIntent::Start);
+    wait_for("the page", || ready(&vm));
+    let p = page(&vm);
+    vm.send(ServerAdminIntent::Stop);
+    let of = |id: &str| p.streams.iter().find(|s| s.session_id == id).unwrap();
+    let image = of("s1").user_image.clone().unwrap();
+    assert!(image.address.contains("/Users/u/Images/Primary?tag=face&"));
+    assert!(image.address.contains("TOKEN"));
+    assert_eq!((image.wanted_width, image.wanted_height), (60, 60));
+    assert!(
+        of("s2").user_image.is_none(),
+        "no picture: the host shows the initial"
+    );
+    assert!(!format!("{p:?}").contains("TOKEN"));
 }
 
 #[test]

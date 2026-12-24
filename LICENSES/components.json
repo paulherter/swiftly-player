@@ -20,7 +20,7 @@
     "absaetze": [
      "AetherEngine: https://github.com/superuser404notfound/AetherEngine, tag 7.58.0 (revision 7ea27bff8d8fb4a457d6e0042b0537eb31253583). Swiftly uses it without changes.",
      "FFmpegBuild: https://github.com/superuser404notfound/FFmpegBuild, tag 3.13.0 (revision 9282e592b81d9aa1d699dcc70d46cf6b4d66b55f). Its build.sh fetches FFmpeg n8.1.3 (https://github.com/FFmpeg/FFmpeg, tag n8.1.3) and applies the patches in its patches folder.",
-     "libdovi: https://github.com/superuser404notfound/LibDovi, tag 2.1.0. LibTrueHD: https://github.com/superuser404notfound/LibTrueHD, tag 3.2.0, with the truehdd source at https://github.com/superuser404notfound/truehdd, commit 33bae1657ceb25b5fe0347f42c544c3414e2760e.",
+     "libdovi: https://github.com/superuser404notfound/LibDovi, tag 2.1.0. LibTrueHD: https://github.com/superuser404notfound/LibTrueHD, tag 3.2.1, with the truehdd source at https://github.com/superuser404notfound/truehdd, commit 33bae1657ceb25b5fe0347f42c544c3414e2760e.",
      "Android: the FFmpeg 6.0.1 tarball https://ffmpeg.org/releases/ffmpeg-6.0.1.tar.xz, the script Werkzeuge/media3-ffmpeg-bauen.sh and the Media3 source (https://github.com/androidx/media, tag 1.9.4, module decoder_ffmpeg) are used; the script is in https://github.com/paulherter/swiftly-player.",
      "Windows: https://github.com/zhongfly/mpv-winbuild/releases/tag/2026-11-05-3138fc8eea (sources of mpv and FFmpeg as given in the section above). Linux: the libmpv package of your distribution.",
      "The pins used for the Apple build are in Packages/SwiftlyAether/Package.swift and Package.resolved in https://github.com/paulherter/swiftly-player."
@@ -122,7 +122,8 @@
     "tvos"
    ],
    "texte": [
-    "LGPL-3.0-AetherEngine-exception.txt"
+    "LGPL-3.0-AetherEngine-exception.txt",
+    "GPL-3.0.txt"
    ],
    "gruppe": "player",
    "notiz": "Playback engine on Apple platforms, linked statically into the app unmodified. License: GNU LGPL version 3 with the Apple Store / DRM exception of the project (text in LGPL-3.0-AetherEngine-exception.txt). The exception covers AetherEngine only, not its dependencies. Source: the tag linked here; see the source section above."
@@ -170,10 +171,10 @@
   {
    "id": "libtruehd",
    "name": "LibTrueHD (truehd and oamd crates, truehdd)",
-   "version": "LibTrueHD 3.2.0 (revision 12b26e487a2ade918e53380d47f5727883fedafc)",
+   "version": "LibTrueHD 3.2.1 (revision 75d2090039f09a52ac7bcc81e78fb2dafb1371af)",
    "spdx": "MIT AND Apache-2.0",
    "urheber": "Quick104, Vincent Herbst (LibTrueHD); Rainbaby and the truehdd contributors (truehd, oamd)",
-   "quelle": "https://github.com/superuser404notfound/LibTrueHD/tree/3.2.0",
+   "quelle": "https://github.com/superuser404notfound/LibTrueHD/tree/3.2.1",
    "plattformen": [
     "ios",
     "ipados",
@@ -199,7 +200,9 @@
     "windows"
    ],
    "texte": [
-    "LGPL-2.1-or-later.txt"
+    "LGPL-2.1-or-later.txt",
+    "LGPL-3.0.txt",
+    "GPL-3.0.txt"
    ],
    "gruppe": "player",
    "notiz": "libmpv-2.dll as built by zhongfly/mpv-winbuild (libmpv LGPL-2.1-or-later, FFmpeg LGPL-3.0-or-later; the DLL reports -Dgpl=false). Shipped unmodified next to the program. The libraries linked into the DLL (libass, harfbuzz, dav1d and others) carry their own licenses; the build recipe is public at https://github.com/shinchiro/mpv-winbuild-cmake. Source of mpv: https://github.com/mpv-player/mpv, of FFmpeg: https://ffmpeg.org."
@@ -256,6 +259,25 @@
    ],
    "texte": [
     "OFL-1.1-Inter.txt"
+   ],
+   "gruppe": "app"
+  },
+  {
+   "id": "onest",
+   "name": "Onest (typeface)",
+   "version": "Onest-Variable.ttf (variable, weights 100-900); on Android onest_variable.ttf",
+   "spdx": "OFL-1.1",
+   "urheber": "The Onest Project Authors",
+   "quelle": "https://github.com/googlefonts/onest",
+   "plattformen": [
+    "ios",
+    "ipados",
+    "macos",
+    "tvos",
+    "android"
+   ],
+   "texte": [
+    "OFL-1.1-Onest.txt"
    ],
    "gruppe": "app"
   },

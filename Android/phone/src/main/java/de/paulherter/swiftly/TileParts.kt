@@ -14,7 +14,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.parts.SwiftlyMenuEntry
 import de.paulherter.swiftly.design.parts.SwiftlyPressMenu
@@ -88,12 +87,11 @@ fun tileBadge(mark: String?, count: Int): SwiftlyTileBadge? = when (mark) {
  * fast scrolling (measured: 99th percentile 81 ms). The image is decorative: the tile speaks as one element.
  */
 @Composable
-fun TileCover(address: String?, fallback: Glyph) {
+fun TileCover(address: String?, fallback: Glyph, /** Set, a missing picture shows these words on a colour plate, not [fallback]. */ plate: String? = null) {
     var missing by remember(address) { mutableStateOf(address == null) }
     Box(Modifier.fillMaxSize().background(Theme.area), contentAlignment = Alignment.Center) {
-        if (missing) Symbol(fallback, 22.dp, color = Theme.font)
-        coil3.compose.AsyncImage(model = address, contentDescription = null, contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(), onError = { missing = true })
+        if (missing) { if (plate != null) PicturePlate(plate) else Symbol(fallback, 22.dp, color = Theme.font) }
+        FadingPicture(address, Modifier.fillMaxSize(), onMissing = { missing = true })
     }
 }
 

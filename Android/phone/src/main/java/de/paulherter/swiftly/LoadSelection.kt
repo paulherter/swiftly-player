@@ -1,8 +1,6 @@
 package de.paulherter.swiftly
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateContentSize
+import de.paulherter.swiftly.design.SwiftlyCrossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -14,9 +12,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.LocalSwiftlySheetLook
+import de.paulherter.swiftly.design.parts.SwiftlyBadge
+import de.paulherter.swiftly.design.parts.SwiftlyBadgeKind
+import de.paulherter.swiftly.design.parts.SwiftlyChipTheme
+import de.paulherter.swiftly.design.parts.SwiftlyMenuEntry
+import de.paulherter.swiftly.design.parts.SwiftlyPopupMenu
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,6 +91,7 @@ private fun LoadSelection(app: SwiftlyApplication, seriesIdentifier: String, nam
     var loads by remember { mutableStateOf(true) }
     /** **The failure case belongs here.** If the fetch fails, the selection must not stand empty. */
     var disrupted by remember { mutableStateOf(false) }
+    var cause by remember { mutableStateOf<String?>(null) }
     var free by remember { mutableLongStateOf(v.free()) }
     /** Original until someone taps the badge and picks something else. */
     var quality by remember { mutableStateOf("original") }
@@ -153,7 +157,7 @@ private fun LoadSelection(app: SwiftlyApplication, seriesIdentifier: String, nam
             try {
                 val list = loadEpisodesRead(withContext(Dispatchers.IO) { app.rk.loadSelectionEpisodes(seriesIdentifier, st.id).await() })
                 episodes = episodes + (st.id to list)
-            } catch (e: CancellationException) { throw e } catch (_: Exception) { disrupted = true }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { cause = failureWord(e); disrupted = true }
         }
         loads = false
         // What was downloaded since the last open is no longer selectable.
@@ -167,13 +171,13 @@ private fun LoadSelection(app: SwiftlyApplication, seriesIdentifier: String, nam
     fun numberAndSize(n: Int, b: Long) = episodesNumber(n) + " · " + KernRules.downloadSize(b)
 
     if (disrupted && allEpisodes.isEmpty()) {
-        DisturbHint(app.serverAddress(), Modifier.padding(bottom = 16.dp), spacingTop = 10.dp, retry = { attempt++ })
+        DisturbHint(app.serverAddress(), cause, Modifier.padding(bottom = 16.dp), spacingTop = 10.dp, retry = { attempt++ })
         return
     }
 
-    // **As tall as the cards, at most 440**, and the height follows the same curve as the sheet
-    // (`sheetMotion`) instead of jumping after expanding.
-    Column(Modifier.animateContentSize(Motion.sheet()).heightIn(min = 58.dp, max = 440.dp).verticalScroll(rememberScrollState())
+    // **As tall as the cards, at most 440.** Only an expand by hand and the switch move the height, in the sheet's own curve, because
+    // their rows grow and shrink in it; seasons that arrive while the sheet is still sliding up apply hard (iOS `heightSet`).
+    Column(Modifier.heightIn(min = 58.dp, max = 440.dp).verticalScroll(rememberScrollState(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling())
                .padding(bottom = 12.dp),
            verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // The series card: "Whole series" and the switch.
@@ -187,14 +191,14 @@ private fun LoadSelection(app: SwiftlyApplication, seriesIdentifier: String, nam
             }
             SelectionRow(stateAll, translated("Ganze Serie"), right, perform = { toggle(allEpisodes) })
             SheetLine()
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(translated("Nur ungesehene"), style = Theme.listTitle, color = Theme.font, modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(12.dp))
                     // Flipping the switch changes not the selection but its base set.
                     ToggleSwitch(onlyUnwatched) { onlyUnwatched = it; newCompute() }
                 }
-                Text(translated("Entscheidet, was ein Haken auswählt."), style = Theme.small, color = Theme.fontVeryQuiet)
+                Text(translated("Entscheidet, was ein Haken auswählt."), style = Theme.footnote, color = Theme.fontVeryQuiet)
             }
         }
 
@@ -214,12 +218,12 @@ private fun LoadSelection(app: SwiftlyApplication, seriesIdentifier: String, nam
                 val on = openSeason == st.id
                 SelectionRow(box, st.name, right, expanded = on, perform = { toggle(ownOnes) },
                              expand = { openSeason = if (on) null else st.id })
-                AnimatedVisibility(on, enter = expandVertically(Motion.sheet()) + fadeIn(Motion.sheet()),
+                de.paulherter.swiftly.design.SwiftlyVisibility(on, enter = expandVertically(Motion.sheet()) + fadeIn(Motion.sheet()),
                                    exit = shrinkVertically(Motion.sheet()) + fadeOut(Motion.sheet())) {
                     Column {
                         all.orEmpty().forEach { f ->
                             // The switch removes watched episodes from the list softly, not abruptly.
-                            AnimatedVisibility(!(onlyUnwatched && f.watched),
+                            de.paulherter.swiftly.design.SwiftlyVisibility(!(onlyUnwatched && f.watched),
                                 enter = expandVertically(Motion.sheet()) + fadeIn(Motion.sheet()),
                                 exit = shrinkVertically(Motion.sheet()) + fadeOut(Motion.sheet())) {
                                 Column {
@@ -248,7 +252,7 @@ private fun LoadSelection(app: SwiftlyApplication, seriesIdentifier: String, nam
     }
 
     // **The footer computes along.** Left what is chosen, right what stays free afterwards.
-    Column(Modifier.padding(top = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.padding(top = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
         SheetLine()
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (selected.isEmpty()) translated("Nichts gewählt") else numberAndSize(selected.size, bytes),
@@ -260,7 +264,7 @@ private fun LoadSelection(app: SwiftlyApplication, seriesIdentifier: String, nam
                 Text(translated("Danach %@ frei", KernRules.downloadSize(slot.getLong("bytes"))),
                      style = Theme.small.copy(fontFeatureSettings = "tnum"), color = Theme.fontVeryQuiet)
             } else {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
                     Symbol(Glyph.Info, 12.dp, color = Theme.warning, strength = Strength.Semibold)
                     Text(translated("%@ zu wenig", KernRules.downloadSize(slot.getLong("bytes"))),
                          style = Theme.small.copy(fontFeatureSettings = "tnum"), color = Theme.warning)
@@ -308,7 +312,6 @@ private fun SelectionRow(box: CheckboxState, title: String, right: String, small
             contentAlignment = Alignment.Center) {
             BoxImage(box)
         }
-        Spacer(Modifier.width(2.dp))
         Row(Modifier.weight(1f).heightIn(min = 44.dp).pressRow { (expand ?: perform)() },
             verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = TextStyle(fontSize = if (small) 13.sp else 15.sp, fontWeight = if (small) FontWeight.Medium else FontWeight.SemiBold),
@@ -318,7 +321,7 @@ private fun SelectionRow(box: CheckboxState, title: String, right: String, small
             Text(right, style = Theme.small.copy(fontFeatureSettings = "tnum"), color = Theme.fontVeryQuiet, maxLines = 1)
             if (expanded != null) {
                 val rotation by animateFloatAsState(if (expanded) 0f else -90f, Motion.sheet(), label = "pfeil")
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(SwiftlyTokens.Spacing.sm.dp))
                 Symbol(Glyph.AngleDown, 12.dp, Modifier.graphicsLayer { rotationZ = rotation },
                        color = Theme.font, strength = Strength.Semibold,
                        description = translated(if (expanded) "Zuklappen" else "Aufklappen"))
@@ -330,7 +333,7 @@ private fun SelectionRow(box: CheckboxState, title: String, right: String, small
 /** The round box: empty as a ring in `schriftSehrLeise` (3:1 on `erhoeht`), partial and full in accent, there as a quiet tick. */
 @Composable
 private fun BoxImage(k: CheckboxState) {
-    Crossfade(k, animationSpec = Motion.toggle(), label = "kasten") { z ->
+    SwiftlyCrossfade(k, label = "kasten", curve = Motion.toggle()) { z ->
         Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
             when (z) {
                 CheckboxState.Empty -> Canvas(Modifier.fillMaxSize()) {
@@ -368,41 +371,18 @@ fun qualitiesRead(json: String): List<QualityLevel> = JSONArray(json).let { a ->
 fun QualityBadge(choice: String, offered: List<QualityLevel>, selectable: Boolean,
                        size: (String) -> Long, select: (String) -> Unit) {
     val expandable = selectable && offered.size > 1
-    var opened by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box {
-            Row(Modifier.then(if (expandable) Modifier.heightIn(min = 44.dp) else Modifier)
-                    .then(if (expandable) Modifier.tapOn { opened = true } else Modifier)
-                    .semantics { contentDescription = translated("Qualität") + ", " + KernRules.downloadBadge(choice) },
-                verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.clip(smoothRoundedShape(Theme.cornerSmall)).background(Theme.accent.copy(alpha = 0.15f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (choice == "original") Symbol(Glyph.Checkmark, 11.dp, color = Theme.accent, strength = Strength.Semibold)
-                    Text(KernRules.downloadBadge(choice), style = Theme.small.copy(fontFeatureSettings = "tnum"), color = Theme.accent)
-                    if (expandable) Symbol(Glyph.AngleDown, 11.dp, color = Theme.accent, strength = Strength.Semibold)
-                }
-            }
-            DropdownMenu(opened, onDismissRequest = { opened = false }, containerColor = Theme.raised,
-                         shape = smoothRoundedShape(Theme.cornerCard)) {
-                offered.forEach { q ->
+    Column(verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
+        PickBadge(translated("Qualität"), KernRules.downloadBadge(choice), if (choice == "original") Glyph.Checkmark else Glyph.ArrowsIn,
+            if (expandable) ({
+                offered.map { q ->
                     val g = size(q.id)
-                    DropdownMenuItem(
-                        text = {
-                            Column {
-                                Text(q.row, style = Theme.listTitle, color = Theme.font)
-                                if (g > 0) Text((if (q.id == "original") "" else "≈ ") + KernRules.downloadSize(g),
-                                                style = Theme.small.copy(fontFeatureSettings = "tnum"), color = Theme.fontVeryQuiet)
-                            }
-                        },
-                        trailingIcon = if (q.id == choice) ({ Symbol(Glyph.Checkmark, 15.dp, color = Theme.accent, strength = Strength.Semibold) }) else null,
-                        onClick = { opened = false; select(q.id) })
+                    val about = if (g > 0) " · " + (if (q.id == "original") "" else "≈ ") + KernRules.downloadSize(g) else ""
+                    SwiftlyMenuEntry(q.row + about, if (q.id == choice) "checkmark" else null) { select(q.id) }
                 }
-            }
-        }
+            }) else null)
         if (!selectable) {
             Text(translated("Kleinere Fassungen gibt der Server für dieses Konto nicht frei."),
-                 style = Theme.small, color = Theme.fontVeryQuiet)
+                 style = Theme.footnote, color = Theme.fontVeryQuiet)
         }
     }
 }
@@ -429,28 +409,23 @@ fun audioOfferRead(json: String?): AudioOffer {
  */
 @Composable
 fun AudioBadge(choice: String, options: List<AudioOption>, select: (String) -> Unit) {
-    var opened by remember { mutableStateOf(false) }
     val current = options.firstOrNull { it.id == choice }?.text ?: options.firstOrNull()?.text.orEmpty()
-    Box {
-        Row(Modifier.heightIn(min = 44.dp).tapOn { opened = true }
-                .semantics { contentDescription = translated("Ton") + ", " + current },
-            verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.clip(smoothRoundedShape(Theme.cornerSmall)).background(Theme.accent.copy(alpha = 0.15f))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Symbol(Glyph.Speaker, 13.dp, color = Theme.accent, strength = Strength.Semibold)
-                Text(current, style = Theme.small, color = Theme.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Symbol(Glyph.AngleDown, 11.dp, color = Theme.accent, strength = Strength.Semibold)
-            }
-        }
-        DropdownMenu(opened, onDismissRequest = { opened = false }, containerColor = Theme.raised,
-                     shape = smoothRoundedShape(Theme.cornerCard)) {
-            options.forEach { o ->
-                DropdownMenuItem(
-                    text = { Text(o.text, style = Theme.listTitle, color = Theme.font) },
-                    trailingIcon = if (o.id == choice) ({ Symbol(Glyph.Checkmark, 15.dp, color = Theme.accent, strength = Strength.Semibold) }) else null,
-                    onClick = { opened = false; select(o.id) })
-            }
-        }
+    PickBadge(translated("Ton"), current, Glyph.Speaker,
+        { options.map { o -> SwiftlyMenuEntry(o.text, if (o.id == choice) "checkmark" else null) { select(o.id) } } })
+}
+
+/** The tinted badge of a choice (iOS `SwiftlyBadge(.tinted)` in `QualityPicker`, `AudioPicker`); with [entries] a tap opens them as the family's list. */
+@Composable
+private fun PickBadge(title: String, text: String, glyph: Glyph?, entries: (() -> List<SwiftlyMenuEntry>)?) {
+    val badge: @Composable (Float?) -> Unit = { touch ->
+        SwiftlyBadge(SwiftlyBadgeKind.Tinted, text,
+            Modifier.semantics(mergeDescendants = true) { contentDescription = "$title, $text" },
+            icon = if (glyph != null) ({ Symbol(glyph, SwiftlyTokens.TypeScale.labelTile.size.dp, color = Theme.accent) }) else null,
+            trailing = if (touch != null) ({ Symbol(Glyph.CaretUpDown, 10.dp, color = Theme.accent) }) else null,
+            tint = Theme.accent, touchHeight = touch)
+    }
+    if (entries == null) badge(null)
+    else CompositionLocalProvider(LocalSwiftlySheetLook provides appSheetLook()) {
+        SwiftlyPopupMenu(entries) { badge(SwiftlyChipTheme.badgeTouch) }
     }
 }

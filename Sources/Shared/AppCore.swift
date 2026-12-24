@@ -56,10 +56,22 @@ final class AppCore {
             platform: platform, secrets: KeychainSecretStore(service: ProofIsolation.keychainService()),
             store: store,
             // The user's own gateway headers go to the own server, like every other request of the app.
-            http: URLSessionHttpClient(prepare: { $0.ownHeadersSet() }, observe: Self.observer))
+            http: URLSessionHttpClient(
+                prepare: {
+                    TestPublicHosts.stopBeforeRealPlex($0.url)
+                    $0.ownHeadersSet()
+                },
+                // Pictures that failed while the server was away come back, also on a page that has all its titles.
+                returned: { Task { @MainActor in ServerReturn.shared.happened() } }))
         // What the core takes from the saved settings (the core's own switches: empty series, delete lock) counts from the
         // first list on: the settings page is not needed for a saved value to apply after a relaunch.
         applyStoredSettings(store: UserDefaultsSettingsStore())
+        // A Plex picture that is not on the device waits until the core knows where the server is asked.
+        HeldPicture.settle { url in
+            (try? await SwiftlyCore.settledPicture(address: url.absoluteString)).flatMap { URL(string: $0) }
+        }
+        // From here on every change of network reaches the core.
+        CurrentNetwork.watch()
         // Track and file lines name languages in the device's language, as `TrackLabel.language` always did.
         // The server's device list shows the app's own version, as the Swift clients always sent it.
         raw.setClientVersion(version: VersionNumber.outBundle)
@@ -74,17 +86,22 @@ final class AppCore {
         #endif
     }
 
-    #if os(iOS) && (DEBUG || SWIFTLY_SHADOW)
-    private static let observer: (@Sendable (URL, Data) -> Void)? = { ShadowHome.raw($0, $1) }
-    #else
-    private static let observer: (@Sendable (URL, Data) -> Void)? = nil
-    #endif
-
     // MARK: Account
 
     /// The account the core works with, or `nil` (no session, Plex).
     func account(_ session: Session?) -> SwiftlyCore.AccountRef? {
         session.flatMap { SwiftlyCore.AccountRef($0) }
+    }
+
+    private var plexRoutes: [SwiftlyCore.AccountRef: SwiftlyCore.PlexRoute] = [:]
+
+    /// The core's way to the server of a Plex account, for what the app still asks or builds itself.
+    func plexRoute(_ session: Session) -> SwiftlyCore.PlexRoute? {
+        guard let account = account(session) else { return nil }
+        if let known = plexRoutes[account] { return known }
+        guard let made = try? raw.plexRoute(account: account) else { return nil }
+        plexRoutes[account] = made
+        return made
     }
 
     fileprivate func required(_ session: Session?) throws -> SwiftlyCore.AccountRef {
@@ -188,7 +205,8 @@ final class AppCore {
     ) throws -> SwiftlyCore.PlayerModel {
         SwiftlyCore.PlayerModel(
             vm: try raw.playerVmShared(
-                account: try required(session), accountKey: session.storageAccount, locale: Self.language,
+                owner: SwiftlyCore.PlayerAccount(
+                    account: try required(session), key: session.storageAccount, locale: Self.language),
                 start: start, prefs: prefs, engine: engine, reporter: reporter))
     }
 
@@ -266,82 +284,6 @@ final class AppPlatform: SwiftlyCore.Platform, SwiftlyCore.LanguageNames {
     static let asked = OSAllocatedUnfairLock(initialState: 0)
     #endif
 }
-
-#if os(iOS) && (DEBUG || SWIFTLY_SHADOW)
-/// **Shadow comparison of the home page (temporary, on in Debug and `SWIFTLY_SHADOW` builds).**
-/// After each core load the old Swift `HomeLoader` runs once against the same server, its result is NOT
-/// shown, and one log line per rail says what each side has (count, ids, first titles, what only one side
-/// has). `raw` logs the server's own `Resume` / `NextUp` answers as the core's HTTP client received them.
-/// Read it with `Werkzeuge/fetch-log.sh` (lines start with `Schatten`). Remove together with the old
-/// Swift home loading.
-enum ShadowHome {
-    private static func label(_ item: Item) -> String {
-        var text = item.name
-        if let series = item.seriesName {
-            let season = item.parentIndexNumber.map { "S\($0)" } ?? ""
-            let episode = item.indexNumber.map { "E\($0)" } ?? ""
-            text = "\(series) \(season)\(episode) \(item.name)"
-        }
-        return "\(item.type ?? "?"):\(text)"
-    }
-
-    private static func short(_ ids: [String]) -> String { ids.map { String($0.prefix(6)) }.joined(separator: ",") }
-
-    @MainActor static func run(_ model: AppModel, rust: [(rail: String, items: [Item])]) async {
-        guard let client = model.client else { return }
-        let old = await HomeLoader.load(
-            from: client,
-            .init(
-                disconnected: model.newAccessDisconnected,
-                filmLibrary: model.startLibrary(art: "movies")?.id,
-                seriesLibrary: model.startLibrary(art: "tvshows")?.id,
-                genres: nil, untilFromContinueWatching: []))
-        let swift: [String: [Item]?] = [
-            "continueWatching": old.continueWatching, "nextEpisode": old.nextEpisode, "recent": old.recent,
-            "newMovies": old.newMovies, "newSeries": old.newSeries,
-        ]
-        for (rail, rustItems) in rust {
-            guard let entry = swift[rail] else { continue }
-            guard let swiftItems = entry else {
-                AppLog.writeOut("Schatten Startseite [\(rail)] swift=kam nicht durch rust=\(rustItems.count)")
-                continue
-            }
-            let swiftIDs = Set(swiftItems.map(\.id))
-            let rustIDs = Set(rustItems.map(\.id))
-            let onlyRust = rustItems.filter { !swiftIDs.contains($0.id) }
-            let onlySwift = swiftItems.filter { !rustIDs.contains($0.id) }
-            AppLog.writeOut(
-                "Schatten Startseite [\(rail)] swift=\(swiftItems.count) rust=\(rustItems.count) "
-                    + "nurRust=\(onlyRust.count) nurSwift=\(onlySwift.count) "
-                    + "| swift5=\(swiftItems.prefix(5).map(label)) | rust5=\(rustItems.prefix(5).map(label)) "
-                    + "| nurRust5=\(onlyRust.prefix(5).map(label)) | nurSwift5=\(onlySwift.prefix(5).map(label)) "
-                    + "| idsSwift=\(short(swiftItems.map(\.id))) | idsRust=\(short(rustItems.map(\.id)))")
-        }
-    }
-
-    /// The server's answer to `Resume` / `NextUp` as the core received it.
-    static func raw(_ url: URL, _ body: Data) {
-        let path = url.path.lowercased()
-        guard path.hasSuffix("/resume") || path.hasSuffix("/nextup") else { return }
-        guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-            let items = object["Items"] as? [[String: Any]]
-        else {
-            AppLog.writeOut("Schatten Rohantwort \(url.path) nicht lesbar (\(body.count) Bytes)")
-            return
-        }
-        let series = Set(items.compactMap { $0["SeriesId"] as? String ?? ($0["Type"] as? String == "Series" ? $0["Id"] as? String : nil) })
-        let first = items.prefix(5).map { item -> String in
-            let name = (item["SeriesName"] as? String).map { "\($0) / " } ?? ""
-            let percent = ((item["UserData"] as? [String: Any])?["PlayedPercentage"] as? Double).map { String(Int($0)) } ?? "-"
-            return "\(item["Type"] as? String ?? "?"):\(name)\(item["Name"] as? String ?? "?") \(percent)%"
-        }
-        let query = (url.query ?? "").prefix(240)
-        AppLog.writeOut(
-            "Schatten Rohantwort \(url.path) items=\(items.count) gesamt=\(object["TotalRecordCount"] ?? "-") "
-                + "serien=\(series.count) | erste5=\(first) | query=\(query)")
-    }
-}
-#endif
 
 #endif
 

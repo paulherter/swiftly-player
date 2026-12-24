@@ -36,15 +36,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.parts.SwiftlyRow
 import de.paulherter.swiftly.design.parts.SwiftlyRowMode
+import de.paulherter.swiftly.design.parts.SwiftlySpinner
 import de.paulherter.swiftly.rustcore.ServerActionKind
 import de.paulherter.swiftly.rustcore.ServerAdminIntent
 import de.paulherter.swiftly.rustcore.ServerAdminPage
@@ -57,14 +56,13 @@ import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.design.smoothRoundedShape
-import de.paulherter.swiftly.shared.translated
 
 // The Server section of Verwaltung, in the build of `Sources/Shared/ServerAdminView.swift` (iOS): large section titles over cards,
 // the numbers as a grid inside the server card, a task card with its cancel button, one card per playing session with poster, badges,
 // user and delivery pill, and "Auslastung" as rings and bars. Every word and number is the core's; this only arranges.
 
 @Composable
-internal fun ServerPageBody(app: SwiftlyApplication, p: ServerAdminPage, model: ServerAdminModel) {
+internal fun ServerPageBody(app: SwiftlyApplication, p: ServerAdminPage, model: ServerAdminModel, openLogs: () -> Unit) {
     val look = AppRow.look
     ServerGroup(p.serverTitle) { ServerCard(p) }
     if (p.tasks.isNotEmpty()) ServerGroup(p.tasksTitle) {
@@ -85,14 +83,14 @@ internal fun ServerPageBody(app: SwiftlyApplication, p: ServerAdminPage, model: 
     SwiftlySettingGroupOf(p.actionsTitle) {
         p.actions.forEach { a ->
             val mode = if (a.accent) SwiftlyRowMode.Destructive else if (a.kind == ServerActionKind.LOGS) SwiftlyRowMode.Navigation else SwiftlyRowMode.Action
-            val glyph = when (a.kind) { ServerActionKind.SCAN_LIBRARIES -> Glyph.Reload; ServerActionKind.RESTART -> Glyph.Reload; ServerActionKind.LOGS -> Glyph.Document }
+            val glyph = when (a.kind) { ServerActionKind.SCAN_LIBRARIES -> Glyph.Rotate; ServerActionKind.RESTART -> Glyph.Reload; ServerActionKind.LOGS -> Glyph.Document }
             SwiftlyRow(mode, a.title, icon = AppRow.icon(glyph), under = a.under, look = look,
                        modifier = Modifier.semantics { contentDescription = "server-action-" + a.kind.name.lowercase() },
                        action = {
                            when (a.kind) {
                                ServerActionKind.SCAN_LIBRARIES -> model.send(ServerAdminIntent.Scan)
                                ServerActionKind.RESTART -> model.send(ServerAdminIntent.AskRestart)
-                               ServerActionKind.LOGS -> model.openLogs()
+                               ServerActionKind.LOGS -> openLogs()
                            }
                            })
         }
@@ -131,7 +129,7 @@ private fun ServerCard(p: ServerAdminPage) {
         }
         if (p.counts.isNotEmpty()) { Hairline(); ServerNumbers(p.counts) }
         if (p.resolutions.isNotEmpty()) { Hairline(); ServerNumbers(p.resolutions) }
-        else if (p.resolutionsLoading) { Hairline(); Box(Modifier.fillMaxWidth().heightIn(min = 44.dp), contentAlignment = Alignment.Center) { Loader(size = 20.dp, strength = 2.dp) } }
+        else if (p.resolutionsLoading) { Hairline(); Box(Modifier.fillMaxWidth().heightIn(min = 44.dp), contentAlignment = Alignment.Center) { SwiftlySpinner() } }
     }
 }
 
@@ -167,7 +165,7 @@ private fun ServerTaskCard(t: ServerTaskRow, stop: () -> Unit) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(t.name, style = Theme.body.copy(fontSize = Theme.rowTitleSize, fontWeight = FontWeight.Medium), color = Theme.font, modifier = Modifier.weight(1f), maxLines = 1,
                  overflow = TextOverflow.Ellipsis)
-            t.progressText?.let { Text(it, style = Theme.tile, color = Theme.fontQuiet, maxLines = 1) }
+            t.progressText?.let { Text(it, style = Theme.tile.copy(fontFeatureSettings = "tnum"), color = Theme.fontQuiet, maxLines = 1) }
             Box(Modifier.size(width = 44.dp, height = 32.dp).pressText(stop).semantics { contentDescription = "server-stop-task" },
                 contentAlignment = Alignment.Center) { Symbol(Glyph.CrossCircle, 20.dp, color = Theme.fontQuiet) }
         }
@@ -183,7 +181,7 @@ private fun ServerStreamCardView(app: SwiftlyApplication, s: ServerStreamCard, a
             .clip(smoothRoundedShape(Theme.cornerCard)).background(Theme.groupsArea).pressText(ask)
             .semantics { contentDescription = "server-stream-" + s.sessionId }) {
         Box(Modifier.width(posterWidth).fillMaxHeight().background(Theme.raised)) {
-            AsyncImage(model = app.rk.itemImage(s.posterId, s.posterTag, 270), contentDescription = null, contentScale = ContentScale.Crop,
+            ServerPicture(model = app.rk.itemImage(s.posterId, s.posterTag, 270), contentDescription = null, contentScale = ContentScale.Crop,
                        modifier = Modifier.matchParentSize())
         }
         Column(Modifier.weight(1f).padding(SwiftlyTokens.Spacing.md.dp), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
@@ -191,7 +189,7 @@ private fun ServerStreamCardView(app: SwiftlyApplication, s: ServerStreamCard, a
                 Column(Modifier.weight(1f)) {
                     Text(buildAnnotatedString {
                         append(s.title)
-                        s.addition?.let { withStyle(SpanStyle(color = Theme.fontVeryQuiet)) { append("  $it") } }
+                        s.addition?.let { withStyle(Theme.tile.toSpanStyle().copy(color = Theme.fontVeryQuiet)) { append("  $it") } }
                     }, style = Theme.listTitle, color = Theme.font, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     s.subtitle?.let { Text(it, style = Theme.small, color = Theme.fontQuiet, maxLines = 1) }
                 }
@@ -209,8 +207,8 @@ private fun ServerStreamCardView(app: SwiftlyApplication, s: ServerStreamCard, a
             val tone = if (s.cautionary) Theme.warning else Theme.accent
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
                 Symbol(if (s.paused) Glyph.Pause else Glyph.Play, 11.dp, color = Theme.fontQuiet)
-                Text(s.timeLine, style = Theme.small, color = Theme.fontQuiet, maxLines = 1, softWrap = false)
-                ServerBar(s.share, Theme.fontQuiet, Modifier.weight(1f))
+                Text(s.timeLine, style = Theme.small.copy(fontFeatureSettings = "tnum"), color = Theme.fontQuiet, maxLines = 1, softWrap = false)
+                ServerBar(s.share, Theme.fontQuiet, Modifier.weight(1f).padding(start = SwiftlyTokens.Spacing.xs.dp))
             }
             Text(s.deliveryLine, style = Theme.small.copy(fontWeight = FontWeight.SemiBold), color = tone, maxLines = 1,
                  modifier = Modifier.clip(CircleShape).background(tone.copy(alpha = 0.16f)).padding(horizontal = SwiftlyTokens.Spacing.sm.dp))
@@ -230,6 +228,8 @@ private fun StreamUser(app: SwiftlyApplication, s: ServerStreamCard) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
         Box(Modifier.size(20.dp).clip(CircleShape).background(Theme.raised), contentAlignment = Alignment.Center) {
             Text(s.userName.take(1).uppercase(), style = Theme.small, color = Theme.font)
+            // The picture's address carries the access key: never log it.
+            s.userImage?.let { ServerPicture(model = it.address, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize()) }
         }
         Text(s.userName, style = Theme.small, color = Theme.fontQuiet, maxLines = 1, modifier = Modifier.widthIn(max = 90.dp))
     }
@@ -256,13 +256,10 @@ private fun LoadCard(p: ServerAdminPage) {
 
 @Composable
 private fun ServerShareLine(title: String, value: String, share: Double?, warn: Boolean) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = SwiftlyTokens.Spacing.lg.dp).padding(top = Theme.rowPadV, bottom = if (share == null) Theme.rowPadV else SwiftlyTokens.Spacing.md.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = Theme.listTitle.copy(fontWeight = FontWeight.Medium), color = Theme.font, modifier = Modifier.weight(1f), maxLines = 1,
-                 overflow = TextOverflow.Ellipsis)
-            Text(value, style = Theme.tile, color = if (warn) Theme.warning else Theme.fontQuiet, maxLines = 1)
-        }
-        if (share != null) ServerBar(share, if (warn) Theme.warning else Theme.accent, Modifier.padding(top = SwiftlyTokens.Spacing.sm.dp))
+    Column(Modifier.fillMaxWidth()) {
+        SwiftlyRow(SwiftlyRowMode.Value, title, value = value, look = AppRow.look)
+        if (share != null) ServerBar(share, if (warn) Theme.warning else Theme.accent,
+                                     Modifier.padding(horizontal = SwiftlyTokens.Spacing.lg.dp).padding(bottom = SwiftlyTokens.Spacing.md.dp))
     }
 }
 
@@ -279,7 +276,7 @@ private fun ServerRing(m: ServerMeter) {
             drawArc(fill, -90f, 360f * shown, false, Offset(line / 2, line / 2), box, style = Stroke(line, cap = StrokeCap.Round))
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(m.text, style = Theme.section, color = Theme.font, maxLines = 1)
+            Text(m.text, style = Theme.section.copy(fontFeatureSettings = "tnum"), color = Theme.font, maxLines = 1)
             Text(m.label, style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 1)
         }
     }

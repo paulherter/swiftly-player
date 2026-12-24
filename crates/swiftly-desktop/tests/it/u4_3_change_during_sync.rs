@@ -80,6 +80,7 @@ fn a_switch_flipped_while_a_run_waits_for_the_server_is_not_reverted() {
         device_id: "device-1".into(),
         plex_machine_id: None,
         plex_account_token: None,
+        plex_is_local: None,
     };
     let device = Arc::new(MemoryStore::new());
     let store: Arc<dyn KeyValueStore> = device.clone();

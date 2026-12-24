@@ -11,6 +11,7 @@ pub mod color;
 pub mod cover_tint;
 pub mod decode;
 pub mod fixture;
+pub mod held;
 pub mod loader;
 pub mod memory;
 pub mod mood;

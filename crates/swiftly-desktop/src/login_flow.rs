@@ -1,535 +1,178 @@
 //! The desktop sign-in over the core's flow (`LoginFlowModel`, the same one the Apple and Android shells use): the core
-//! owns every step, title, line, note, account and error text; this module only draws `LoginFlowState` and runs the
-//! effects the core asks for (network and the secret store), answering with the matching intent. No wording of its own
-//! apart from the button labels (catalogue keys).
+//! owns every step, title, line, note, account and error text; `signin_run` runs the effects, this module draws
+//! `LoginFlowState` as `Sources/Shared/LoginPages.swift` does on a wide screen. No wording of its own apart from the
+//! button labels (catalogue keys).
+//!
+//! Every page is `Subpage(form:)`: one column of the form width under the header's row, a 112 high slot for the mark or the
+//! person, the title, the step's one big thing, and the buttons right under it. All measures are the Swift tokens (the
+//! window draws them at the interface zoom of the Mac app).
 
 use crate::browse::wide;
-use crate::forms::{self, Fm};
+use crate::forms::{self, Fm, Trail};
 use crate::home::ins;
-use crate::live::Core;
-use crate::login_mac::{input_row, input_row_with, left, outline, primary, t, warn};
-use crate::login_screen::Field;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use crate::login_mac::t;
+use crate::login_screen::{Field, Parts};
+pub use crate::signin_run::FlowRun;
 use swiftly_design::tokens_generated::color;
-use swiftly_jellyfin::{LoginCode, QuickConnectState, ServerKind};
+use swiftly_design::{Colour, TextStyle};
+use swiftly_jellyfin::ServerKind;
 use swiftly_layout::{Align, Alignment};
-use swiftly_net::ErrorKind;
 use swiftly_ui::components::color as paint;
 use swiftly_ui::icons::Icons;
-use swiftly_ui::{Cx, Env, Node};
+use swiftly_ui::{Action, Cx, Env, Node};
 use swiftly_uniffi::{
-    LoginFlowEffect as E, LoginFlowEntry, LoginFlowError, LoginFlowIntent as I, LoginFlowModel,
-    LoginFlowPoll, LoginFlowState, LoginFlowStep as S, ServerCardInfo, WhoUserInfo,
+    CodeWaitPart, LoginFlowEntry, LoginFlowIntent as I, LoginFlowState, LoginFlowStep as S,
+    LoginPlexProfile, LoginPlexServer, ServerCardInfo,
 };
 
-/// What the page draws: the core's state plus the one local choice of the eye in the password field.
+/// What the page draws: the core's state plus what only the shell knows.
 #[derive(Clone, PartialEq)]
 pub struct FlowView {
     /// The core's state.
     pub state: LoginFlowState,
     /// The eye is open (the typed password shows).
     pub reveal: bool,
+    /// How far the field or the PIN cells stand aside while a refusal shakes them.
+    pub shift: f32,
+    /// The turn of the loading ring, one of [`RING_STEPS`].
+    pub ring: u8,
+    /// The own picture of the account that just signed in, for "Hallo".
+    pub hello_image: Option<String>,
 }
 
-/// The host of one run of the flow.
-pub struct FlowRun {
-    model: Arc<LoginFlowModel>,
-    /// The state the page draws.
-    pub state: LoginFlowState,
-    core: Option<Arc<Core>>,
-    tx: Sender<I>,
-    rx: Receiver<I>,
-    base: Option<String>,
-    kind: ServerKind,
-    code: Option<LoginCode>,
-    quick_session: Option<swiftly_jellyfin::Session>,
-    /// The user name once the core reached `Done`.
-    pub done: Option<String>,
-    /// The page to open in the browser.
-    pub open: Option<String>,
-    last_tick: f64,
-    /// What the fields held when the core last heard of them: address, user, password.
-    pub(crate) typed: [String; 3],
-    /// The header rows the core was last told about.
-    pub(crate) typed_headers: Vec<(String, String)>,
-    /// The eye of the password field.
-    pub(crate) reveal: bool,
-    /// The address check answered and the public user list ("Wer schaut?") is still on its way.
-    pub(crate) users_pending: bool,
-    pub(crate) found_rx: Option<Receiver<Vec<swiftly_jellyfin::discovery::FoundServer>>>,
+/// Steps of one turn of the loading ring.
+pub(crate) const RING_STEPS: u8 = 24;
+/// One turn of the ring in ms (`motion.spin`).
+pub(crate) const RING_TURN_MS: f64 = 900.0;
+
+/// Whether the page of `s` shows the loading ring.
+pub(crate) fn shows_ring(s: &LoginFlowState) -> bool {
+    s.working
+        || matches!(
+            s.step,
+            S::Checking | S::Insecure | S::PlexOpening | S::PlexLoading
+        )
+        || s.servers.iter().any(|sv| sv.connecting)
+        || (s.step == S::PlexLink && s.plex_link.as_ref().is_none_or(|l| l.code.is_none()))
 }
 
-fn flow_error(e: &ErrorKind) -> LoginFlowError {
-    match e {
-        ErrorKind::InvalidServerUrl => LoginFlowError::InvalidServerUrl,
-        ErrorKind::NotAuthenticated => LoginFlowError::NotAuthenticated,
-        ErrorKind::TwoFactor => LoginFlowError::TwoFactor,
-        ErrorKind::Http { status, .. } => LoginFlowError::Http { status: *status },
-        ErrorKind::Network { code } => LoginFlowError::Network { code: *code },
-        ErrorKind::Certificate(r) => LoginFlowError::Certificate { cause: (*r).into() },
-        ErrorKind::QuickConnectExpired => LoginFlowError::QuickConnectExpired,
-        ErrorKind::Cancelled => LoginFlowError::Cancelled,
-        other => LoginFlowError::Other {
-            text: format!("{other:?}"),
-        },
-    }
-}
-
-fn kind_of(product: Option<&str>, expected: ServerKind) -> ServerKind {
-    if product.is_some_and(|p| p.contains("Jellyfin")) {
-        ServerKind::Jellyfin
-    } else {
-        expected
-    }
-}
-
-/// What an address check found: an Engine answers the old public info as "Jellyfin Server" too, so its own
-/// answer (`/swiftly/v1/system`, name and version included) decides before the old classifier does.
-fn found_kind(
-    detected: swiftly_jellyfin::Detected,
-    expected: ServerKind,
-) -> (ServerKind, Option<String>, Option<String>) {
-    let kind = match &detected {
-        swiftly_jellyfin::Detected::Engine(_) => ServerKind::Swiftly,
-        swiftly_jellyfin::Detected::Classic(info) => {
-            kind_of(info.product_name.as_deref(), expected)
-        }
-    };
-    let info = detected.public_info();
-    (kind, info.server_name, info.version)
-}
-
-impl FlowRun {
-    /// Opens the flow. `core` is the real app (`None`: scripted states only, no effect runs).
-    pub fn new(entry: LoginFlowEntry, core: Option<Arc<Core>>) -> Self {
-        let model = LoginFlowModel::new(entry, swiftly_l10n::current_locale().tag());
-        let (tx, rx) = channel();
-        let mut run = Self {
-            state: model.state(),
-            model,
-            core,
-            tx,
-            rx,
-            base: None,
-            kind: ServerKind::Jellyfin,
-            code: None,
-            quick_session: None,
-            done: None,
-            open: None,
-            last_tick: 0.0,
-            typed: Default::default(),
-            typed_headers: Vec::new(),
-            reveal: false,
-            users_pending: false,
-            found_rx: None,
-        };
-        // The desktop design draws no code panel: Quick Connect is a button under the people ("Wer schaut?") and
-        // a quiet line under the fields; the code gets its own page (`set_side_code(true)` still turns the panel on).
-        run.effects();
-        run
-    }
-
-    /// Shows or hides the Quick Connect panel beside Who and Password; runs the effects the switch causes.
-    pub fn set_side_code(&mut self, on: bool) {
-        self.state = self.model.set_side_code(on);
-        self.effects();
-    }
-
-    /// The app core the effects run on.
-    pub fn core(&self) -> Option<Arc<Core>> {
-        self.core.clone()
-    }
-
-    /// One intent from the user (or an answer); runs the effects it asks for.
-    pub fn send(&mut self, intent: I) {
-        self.state = self.model.send(intent);
-        self.effects();
-    }
-
-    /// The clock and the answers that arrived; `true` when the state changed.
-    pub fn pump(&mut self, now_ms: f64) -> bool {
-        let before = self.state.clone();
-        let lists: Vec<_> = self
-            .found_rx
-            .as_ref()
-            .map(|rx| rx.try_iter().collect())
-            .unwrap_or_default();
-        {
-            for list in lists {
-                let card = |f: &swiftly_jellyfin::discovery::FoundServer,
-                            kind: ServerKind,
-                            version: Option<String>| ServerCardInfo {
-                    id: f.id.clone(),
-                    name: f.name.clone(),
-                    https: f.address.starts_with("https://"),
-                    address: f.address.clone(),
-                    kind,
-                    version,
-                    reached_local: true,
-                    insecure_badge: false,
-                };
-                if let Some(core) = self.core.clone() {
-                    // Discovery only knows name and address: each server is asked who it is (an Engine says "Swiftly Engine"
-                    // and its own version), and the card is shown with that answer; a server that does not answer keeps Jellyfin.
-                    let tx = self.tx.clone();
-                    core.rt().handle().clone().spawn(async move {
-                        let mut servers = Vec::new();
-                        for f in &list {
-                            let found = match core.client(&f.address, ServerKind::Jellyfin) {
-                                Ok(c) => c.detect().await.ok(),
-                                Err(_) => None,
-                            };
-                            servers.push(match found {
-                                Some(d) => {
-                                    let (kind, _, version) = found_kind(d, ServerKind::Jellyfin);
-                                    card(f, kind, version)
-                                }
-                                None => card(f, ServerKind::Jellyfin, None),
-                            });
-                        }
-                        let _ = tx.send(I::Discovered { servers });
-                    });
-                } else {
-                    let servers = list
-                        .iter()
-                        .map(|f| card(f, ServerKind::Jellyfin, None))
-                        .collect();
-                    self.send(I::Discovered { servers });
-                }
-            }
-        }
-        while let Ok(i) = self.rx.try_recv() {
-            match i {
-                I::CheckedOk { .. } if self.core.is_some() => self.users_pending = true,
-                I::UsersLoaded { .. } | I::CheckedFailed { .. } => self.users_pending = false,
-                _ => {}
-            }
-            self.send(i);
-        }
-        if self.state.code.is_some() && now_ms - self.last_tick >= 250.0 {
-            self.last_tick = now_ms;
-            self.send(I::CodeTick {
-                now: now_ms / 1000.0,
-            });
-        }
-        // "Found" moves on only once the user list is in: otherwise the core sees no users and skips "Wer schaut?".
-        if self.state.step == S::Found && !self.users_pending {
-            self.send(I::FoundShown);
-        }
-        if self.state.step == S::WelcomeIn {
-            self.send(I::Shown);
-        }
-        self.state != before
-    }
-
-    fn effects(&mut self) {
-        for e in self.model.take_effects() {
-            self.run(e);
-        }
-    }
-
-    fn run(&mut self, effect: E) {
-        let Some(core) = self.core.clone() else {
-            return;
-        };
-        let tx = self.tx.clone();
-        let rt = core.rt().handle().clone();
-        match effect {
-            E::CheckAddress {
-                mark,
-                url,
-                kind,
-                headers,
-            } => {
-                self.base = Some(url.clone());
-                self.kind = kind;
-                // The "Erweitert" headers go to this server's transport before the first request.
-                let own: Vec<swiftly_jellyfin::OwnHeader> = headers
-                    .iter()
-                    .map(|h| swiftly_jellyfin::OwnHeader::new(&h.name, &h.value))
-                    .collect();
-                crate::live::put_headers(&core, &swiftly_jellyfin::OwnHeaders::cleaned(&own), &url);
-                rt.spawn(async move {
-                    let client = match core.client(&url, kind) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            let _ = tx.send(I::CheckedFailed {
-                                mark,
-                                error: flow_error(&e),
-                            });
-                            return;
-                        }
-                    };
-                    match client.detect().await {
-                        Ok(detected) => {
-                            let (found, server_name, version) = found_kind(detected, kind);
-                            let name = server_name.unwrap_or_else(|| url.clone());
-                            let _ = tx.send(I::CheckedOk {
-                                mark,
-                                kind: found,
-                                name,
-                                version,
-                            });
-                            let users = client.public_users().await.unwrap_or_default();
-                            let users = users
-                                .into_iter()
-                                .map(|u| WhoUserInfo {
-                                    id: u.id,
-                                    name: u.name,
-                                    image: None,
-                                    passwordless: false,
-                                })
-                                .collect();
-                            let _ = tx.send(I::UsersLoaded { users });
-                            let offered = client.quick_connect_enabled().await;
-                            let _ = tx.send(I::QuickOffered { offered });
-                        }
-                        Err(e) => {
-                            let _ = tx.send(I::CheckedFailed {
-                                mark,
-                                error: flow_error(&e),
-                            });
-                        }
-                    }
-                });
-            }
-            E::StoreInsecure { host } => core.store_insecure_host(&host),
-            E::Authenticate {
-                url,
-                user,
-                password,
-                kind,
-            } => {
-                rt.spawn(async move {
-                    let result = match core.client(&url, kind) {
-                        Ok(c) => c.authenticate(&user, &password).await,
-                        Err(e) => Err(e),
-                    };
-                    match result {
-                        Ok(s) => {
-                            let intent = signed(&s, kind);
-                            core.store_session(s);
-                            let _ = tx.send(intent);
-                        }
-                        Err(e) => {
-                            let _ = tx.send(I::SignedInFailed {
-                                error: flow_error(&e),
-                            });
-                        }
-                    }
-                });
-            }
-            E::StartQuickConnect => {
-                let base = self.base.clone().unwrap_or_default();
-                rt.spawn(async move {
-                    let intent = match core.client(&base, ServerKind::Jellyfin) {
-                        Ok(c) => match c.quick_connect_start().await {
-                            Ok(code) => I::CodeStartedOk {
-                                code: code.code,
-                                confidential: code.confidential,
-                            },
-                            Err(e) => I::CodeStartedFailed {
-                                error: flow_error(&e),
-                            },
-                        },
-                        Err(e) => I::CodeStartedFailed {
-                            error: flow_error(&e),
-                        },
-                    };
-                    let _ = tx.send(intent);
-                });
-            }
-            E::PollQuickConnect {
-                ticket,
-                code,
-                confidential,
-            } => {
-                let base = self.base.clone().unwrap_or_default();
-                let login = LoginCode { code, confidential };
-                self.code = Some(login.clone());
-                rt.spawn(async move {
-                    let answer = match core.client(&base, ServerKind::Jellyfin) {
-                        Ok(c) => match c.quick_connect_ask_again(&login).await {
-                            QuickConnectState::Released => LoginFlowPoll::Approved,
-                            QuickConnectState::Expired => LoginFlowPoll::Gone,
-                            QuickConnectState::Failed => LoginFlowPoll::Net,
-                            QuickConnectState::Opened => LoginFlowPoll::Pending,
-                        },
-                        Err(_) => LoginFlowPoll::Net,
-                    };
-                    let _ = tx.send(I::CodePolled { ticket, answer });
-                });
-            }
-            E::SignInWithQuickConnect { code, confidential } => {
-                let base = self.base.clone().unwrap_or_default();
-                let login = LoginCode { code, confidential };
-                rt.spawn(async move {
-                    let result = match core.client(&base, ServerKind::Jellyfin) {
-                        Ok(c) => c.sign_in_with_quick_connect(&login).await,
-                        Err(e) => Err(e),
-                    };
-                    match result {
-                        Ok(s) => {
-                            let intent = signed(&s, ServerKind::Jellyfin);
-                            core.store_session(s);
-                            let _ = tx.send(intent);
-                        }
-                        Err(e) => {
-                            let _ = tx.send(I::SignedInFailed {
-                                error: flow_error(&e),
-                            });
-                        }
-                    }
-                });
-            }
-            E::StopQuickConnect => {
-                self.code = None;
-                self.quick_session = None;
-            }
-            E::Done { user_name, .. } => self.done = Some(user_name),
-            // The Plex run (plex.tv PIN, profiles, servers) is not wired on the desktop yet.
-            E::StartPlexPin
-            | E::SearchPlexServers
-            | E::CheckPlexPin
-            | E::CheckPlexPinDigits { .. }
-            | E::ConnectPlexServer { .. } => {}
-        }
-    }
-}
-
-fn signed(s: &swiftly_jellyfin::Session, kind: ServerKind) -> I {
-    I::SignedInOk {
-        access_token: s.access_token.clone(),
-        user_id: s.user_id.clone(),
-        user_name: s.user_name.clone(),
-        server_url: s.server_url.clone(),
-        kind,
-        account_key: None,
-    }
-}
-
-/// The field that has the keyboard on this step.
+/// The field that gets the keyboard when the step opens.
 pub(crate) fn field_of(s: &LoginFlowState) -> Option<Field> {
     match s.step {
         S::Address => Some(Field::Address),
         S::Password if s.user_editable && s.user.trim().is_empty() => Some(Field::User),
         S::Password => Some(Field::Password),
+        S::PlexPin => Some(Field::Pin),
         _ => None,
     }
 }
 
-fn card(cx: &Cx, icons: &Icons, f: &Fm, key: &str, title: &str, sub: &str, symbol: &str) -> Node {
-    let rows = vec![
-        left(t(
-            cx,
-            title,
-            15.0,
-            600,
-            color::TEXT_PRIMARY,
-            2,
-            swiftly_text::Align::Start,
-        )),
-        left(t(
-            cx,
-            sub,
-            12.0,
-            400,
-            color::TEXT_TERTIARY,
-            2,
-            swiftly_text::Align::Start,
-        )),
-    ];
-    let inner = Node::hstack(
-        Align::Center,
-        Some(12.0),
-        vec![
-            icons
-                .node(symbol, 17.0, false, paint(color::TEXT_SECONDARY))
-                .frame(Some(24.0), None, Alignment::CENTER),
-            Node::vstack(Align::Start, Some(2.0), rows),
-        ],
-    )
-    .padding(ins(14.0, 14.0, 14.0, 14.0));
-    let n = wide(inner, Alignment::LEADING).background(
-        Node::rect(paint(color::SURFACE_CONTROL), 10.0),
-        Alignment::CENTER,
-    );
-    forms::tappable(n, f, key, 10.0)
-}
-
-/// The code as one box per digit, in two groups of three (the design's Quick Connect code).
-fn code_boxes(cx: &Cx, code: &str) -> Node {
-    code_boxes_sized(cx, code, 34.0, 46.0, 60.0)
-}
-
-fn code_boxes_sized(cx: &Cx, code: &str, font: f32, w: f32, h: f32) -> Node {
-    let digit = |c: char| {
-        t(
-            cx,
-            &c.to_string(),
-            font,
-            600,
-            color::TEXT_PRIMARY,
-            1,
-            swiftly_text::Align::Center,
-        )
-        .frame(Some(w), Some(h), Alignment::CENTER)
-        .background(
-            Node::rect(paint(color::SURFACE_CONTROL), 12.0),
-            Alignment::CENTER,
-        )
+/// The field with the keyboard on this step: the one that has it while the step owns it, else the step's first.
+pub(crate) fn field_on(s: &LoginFlowState, now: Field) -> Option<Field> {
+    let keeps = match s.step {
+        S::Address => matches!(now, Field::Address | Field::HName(_) | Field::HValue(_)),
+        S::Password => now == Field::Password || (now == Field::User && s.user_editable),
+        _ => false,
     };
-    let chars: Vec<char> = code.chars().collect();
-    let half = chars.len().div_ceil(2);
-    let group = |part: &[char]| {
-        Node::hstack(
-            Align::Center,
-            Some(8.0),
-            part.iter().map(|c| digit(*c)).collect(),
-        )
-    };
-    // The design: boxes 8 apart, the two halves 8 + 6 + 8 apart (`.code .gap`).
-    Node::hstack(
-        Align::Center,
-        Some(22.0),
-        vec![group(&chars[..half]), group(&chars[half..])],
-    )
+    if keeps { Some(now) } else { field_of(s) }
 }
 
-/// A server product's tile on the welcome page: its original wordmark centred on the control surface.
-fn kind_tile(
-    icons: &Icons,
-    f: &Fm,
-    index: usize,
-    kind: ServerKind,
-    height: f32,
-    mark_height: f32,
+// ---- measures -------------------------------------------------------------------------------------------------------
+
+/// The form's column (`Theme.formWidth`).
+const COL: f32 = 420.0;
+/// The row of the back button with the title bar above it (measured on the Mac picture: the first slot stands at 176.7, the
+/// form's 96 under this row).
+const HEADER: f32 = 80.7;
+/// The same row in the profile's right column, in points of the window: down to the foot of the big title
+/// ([`forms::column_head`]), without one the window's title bar (32) and a row of 44.
+const COVER_HEADER: f32 = forms::COLUMN_BODY_TOP - 16.0;
+const COVER_BARE_HEADER: f32 = 76.0;
+/// The air above the first slot (`Subpage(form:)`, wide).
+const FORM_TOP: f32 = 96.0;
+/// Height of the slot at the top of every page (`LoginSlot`).
+const SLOT: f32 = 112.0;
+/// `Radius.field`: fields and the cells of codes and PINs.
+const FIELD_RADIUS: f32 = 22.0;
+/// `SwiftlyFieldIconStyle`: the target of the eye at a field's end (`minTarget`).
+const FIELD_BUTTON: f32 = 44.0;
+/// `Spacing.sm`, `md`, `blockGap`, `xl`, `cardGap`.
+const SM: f32 = 8.0;
+const MD: f32 = 12.0;
+const TITLE_GAP: f32 = 20.0;
+const XL: f32 = 24.0;
+const BLOCK: f32 = 32.0;
+/// `Spacing.pageWide`: what the groups and the tiles keep free at the column's edges.
+const GROUP_MARGIN: f32 = 28.0;
+
+const fn style(size: f32, weight: u16, tracking: f32) -> TextStyle {
+    TextStyle {
+        size,
+        weight,
+        tracking,
+        uppercase: false,
+    }
+}
+/// `bodyDefault`, `bodySmall`, `captionDefault`, `labelGroup`, `labelChip`, `labelTile`, `labelRowTitle`, `labelButton`.
+const BODY: TextStyle = style(15.0, 400, 0.12);
+const SMALL: TextStyle = style(13.0, 400, 0.11);
+const CAPTION: TextStyle = style(13.0, 400, 0.1);
+const ACCOUNT: TextStyle = style(13.0, 600, 0.12);
+const CHIP: TextStyle = style(15.0, 400, 0.12);
+const HEADING: TextStyle = style(13.0, 400, 0.11);
+const BUTTON: TextStyle = style(15.0, 600, 0.14);
+/// `headingCategory` and `headingState`.
+const CARD_HEAD: TextStyle = style(17.0, 600, 0.06);
+const CARD_NAME: TextStyle = style(20.0, 600, -0.05);
+
+thread_local! {
+    /// The interface zoom of the page being built: the Mac window's ([`crate::desk`]), none over the profile.
+    static ZOOM: std::cell::Cell<f32> = const { std::cell::Cell::new(crate::desk::BASE_FACTOR) };
+}
+
+/// The line of a text of `size`, as the Mac sets it: Onest's ascent (0.97 em) and descent (0.305 em) are rounded up to whole
+/// points of the window, each for itself. 15 pt text stands 18.0 apart in the window (measured on the code and the
+/// unreachable page), not 16.8 as 1.275 em would give.
+fn line_of(size: f32) -> swiftly_text::LineHeight {
+    let zoom = ZOOM.get();
+    let up = |em: f32| (em * size * zoom).ceil();
+    swiftly_text::LineHeight::Points((up(0.97) + up(0.305)) / zoom)
+}
+
+/// A text of the sign-in with the Mac's line height.
+fn text(
+    cx: &Cx,
+    s: &str,
+    st: TextStyle,
+    c: Colour,
+    lines: Option<usize>,
+    align: swiftly_text::Align,
 ) -> Node {
-    let mark = match crate::app_icon::brand_rgba(kind) {
-        Some((rgba, w, h)) => {
-            let mw = mark_height * w as f32 / h as f32;
-            icons.picture_box(
-                &format!("brand.{}", kind_name(kind)),
-                &rgba,
-                w,
-                h,
-                mw,
-                mark_height,
-            )
-        }
-        None => Node::fixed(mark_height, mark_height),
-    };
-    let tile = wide(
-        mark.frame(None, Some(height), Alignment::CENTER),
-        Alignment::CENTER,
-    )
-    .background(
-        Node::rect(paint(color::SURFACE_CONTROL), 12.0),
-        Alignment::CENTER,
-    );
-    let tile = tile.a11y_label(swiftly_ui::a11y::Role::Button, kind_name(kind));
-    forms::tappable(tile, f, &format!("kind:{index}"), 12.0)
+    let style = swiftly_text::TextStyle::from(st).with_line_height(line_of(st.size));
+    Node::text(cx, s, &style, paint(c), lines, align)
+}
+
+/// [`text`] with figures of one width.
+fn tabular_text(
+    cx: &Cx,
+    s: &str,
+    st: TextStyle,
+    c: Colour,
+    lines: Option<usize>,
+    align: swiftly_text::Align,
+) -> Node {
+    let style = swiftly_text::TextStyle::from(st)
+        .with_line_height(line_of(st.size))
+        .with_tabular();
+    Node::text(cx, s, &style, paint(c), lines, align)
+}
+
+fn top(n: Node, gap: f32) -> Node {
+    n.padding(ins(gap, 0.0, 0.0, 0.0))
+}
+
+fn centred(cx: &Cx, s: &str, st: TextStyle, c: Colour) -> Node {
+    text(cx, s, st, c, None, swiftly_text::Align::Center)
 }
 
 fn kind_name(k: ServerKind) -> &'static str {
@@ -541,1091 +184,2035 @@ fn kind_name(k: ServerKind) -> &'static str {
     }
 }
 
-/// The person's round face of the password page: the design's gradient pair by name, the initial in 38 % of the size.
-fn face(cx: &Cx, name: &str, size: f32) -> Node {
-    const PAIRS: [(u32, u32); 8] = [
-        (0x007A_7FFF, 0x004A_4EFF),
-        (0x286E_A1FF, 0x0541_66FF),
-        (0x675E_A1FF, 0x3C34_67FF),
-        (0x8D50_82FF, 0x572A_50FF),
-        (0x9C4D_51FF, 0x6228_2BFF),
-        (0x925A_1BFF, 0x5B31_00FF),
-        (0x6E6D_14FF, 0x4140_00FF),
-        (0x2E7A_4CFF, 0x0A4A_27FF),
-    ];
-    let mut h: u64 = 0;
-    for ch in name.chars() {
-        h = (h * 31 + u64::from(u32::from(ch))) % 1_000_003;
-    }
-    let (a, b) = PAIRS[(h % 8) as usize];
-    let (a, b) = (
-        swiftly_render::Color::from_rgba8(a),
-        swiftly_render::Color::from_rgba8(b),
-    );
-    let initial: String = name
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_default();
-    let disc = Node::rect(a, size / 2.0).paint(swiftly_ui::Paint::Linear {
-        gradient: swiftly_render::LinearGradient {
-            start: a,
-            end: b,
-            from: [0.0, 0.0],
-            to: [1.0, 1.0],
-        },
-        radius: size / 2.0,
-    });
-    t(
-        cx,
-        &initial,
-        (size * 0.38).round(),
-        600,
-        color::TEXT_PRIMARY,
-        1,
-        swiftly_text::Align::Center,
-    )
-    .frame(Some(size), Some(size), Alignment::CENTER)
-    .background(disc, Alignment::CENTER)
+// ---- parts ----------------------------------------------------------------------------------------------------------
+
+/// The shipped brand pictures, decoded once: the four kinds, then the Engine's mark with its wordmark (`EngineTileMark`).
+fn brand_picture(which: usize) -> Option<&'static crate::app_icon::Picture> {
+    static PICTURES: [std::sync::OnceLock<Option<crate::app_icon::Picture>>; 5] =
+        [const { std::sync::OnceLock::new() }; 5];
+    let png = |bytes: &[u8]| {
+        swiftly_images::decode::decode(bytes, 4096)
+            .ok()
+            .map(|d| (d.rgba, d.width, d.height))
+    };
+    PICTURES
+        .get(which)?
+        .get_or_init(|| match which {
+            0 => crate::app_icon::brand_rgba(ServerKind::Jellyfin),
+            1 => crate::app_icon::brand_rgba(ServerKind::Plex),
+            2 => crate::app_icon::brand_rgba(ServerKind::Emby),
+            3 => png(include_bytes!("../assets/brand/swiftly-mark.png")),
+            _ => png(include_bytes!("../assets/brand/swiftly-engine.png")),
+        })
+        .as_ref()
 }
 
-/// The design's server chip (`pill`): a round plate with the server symbol and the server's name, on the control surface.
-fn server_chip(cx: &Cx, icons: &Icons, name: &str) -> Node {
-    let plate = icons
-        .node("hard-drives", 14.0, false, paint(color::TEXT_SECONDARY))
-        .frame(Some(24.0), Some(24.0), Alignment::CENTER)
-        .background(
-            Node::rect(paint(color::SURFACE_RAISED), 12.0),
-            Alignment::CENTER,
-        );
-    Node::hstack(
-        Align::Center,
-        Some(8.0),
-        vec![
-            plate,
-            t(
-                cx,
-                name,
-                13.0,
-                500,
-                color::TEXT_PRIMARY,
-                2,
-                swiftly_text::Align::Start,
-            ),
-        ],
-    )
-    .padding(ins(3.0, 14.0, 3.0, 3.0))
-    .background(
-        Node::rect(paint(color::SURFACE_CONTROL), 15.0),
+/// One of them `h` points high (never redrawn, never tinted).
+fn brand(icons: &Icons, which: usize, h: f32) -> Node {
+    match brand_picture(which) {
+        Some((rgba, pw, ph)) => icons.picture_box(
+            &format!("login.brand.{which}.{h}"),
+            rgba,
+            *pw,
+            *ph,
+            h * *pw as f32 / *ph as f32,
+            h,
+        ),
+        None => Node::fixed(0.0, h),
+    }
+}
+
+/// The logo of the server called `name`, as large as it fits into a square of `side`.
+pub(crate) fn brand_fitted(icons: &Icons, name: &str, side: f32) -> Node {
+    let which = match name {
+        "Plex" => 1,
+        "Emby" => 2,
+        _ => 0,
+    };
+    let wide = brand_picture(which).map_or(1.0, |(_, w, h)| *w as f32 / (*h).max(1) as f32);
+    brand(icons, which, side / wide.max(1.0)).frame(Some(side), Some(side), Alignment::CENTER)
+}
+
+/// The Engine's mark with its wordmark, one drawing.
+fn engine_tile(icons: &Icons) -> Node {
+    brand(icons, 4, 42.0)
+}
+
+/// The kind's logo `h` points high.
+fn logo(icons: &Icons, kind: ServerKind, h: f32) -> Node {
+    let which = match kind {
+        ServerKind::Jellyfin => 0,
+        ServerKind::Plex => 1,
+        ServerKind::Emby => 2,
+        ServerKind::Swiftly => 3,
+    };
+    brand(icons, which, h)
+}
+
+/// `ServerKind.pillHeight`.
+fn pill_height(kind: ServerKind) -> f32 {
+    match kind {
+        ServerKind::Jellyfin | ServerKind::Swiftly => 26.0,
+        ServerKind::Plex => 20.0,
+        ServerKind::Emby => 18.0,
+    }
+}
+/// `AppParts.tileMarkScale`: the logo on a tile and above a title against its height on the card.
+const TILE_MARK_SCALE: f32 = 1.4;
+
+/// The kind above the title (`AppParts.kindPill`): the Engine's drawing, else the logo; Emby's has no word in it, so the
+/// name stands under it.
+fn kind_mark(cx: &Cx, icons: &Icons, kind: ServerKind) -> Node {
+    let mark = match kind {
+        ServerKind::Swiftly => engine_tile(icons),
+        ServerKind::Emby => Node::vstack(
+            Align::Center,
+            Some(SM),
+            vec![
+                logo(icons, kind, pill_height(kind) * TILE_MARK_SCALE),
+                centred(cx, "Emby", CARD_HEAD, color::TEXT_PRIMARY),
+            ],
+        ),
+        k => logo(icons, k, pill_height(k) * TILE_MARK_SCALE),
+    };
+    mark.a11y_label(swiftly_ui::a11y::Role::Image, kind_name(kind))
+}
+
+/// The slot at the top of a page.
+fn slot(content: Option<Node>) -> Node {
+    content
+        .unwrap_or_else(|| Node::fixed(0.0, 0.0))
+        .frame(Some(COL), Some(SLOT), Alignment::CENTER)
+}
+
+/// The app's own icon on the first page of the first start (`AppIconMark`).
+fn app_mark(icons: &Icons, h: f32) -> Node {
+    match crate::app_icon::app_icon_picture() {
+        Some((rgba, w, ph)) => icons.picture(
+            &format!("app.icon.{h}"),
+            rgba,
+            *w,
+            *ph,
+            h,
+            h * 230.0 / 1024.0,
+        ),
+        None => Node::fixed(h, h),
+    }
+}
+
+/// The headline block (`SwiftlyLoginTitle`): the title, one line, the Plex account and the small print, centred.
+fn title_block(
+    cx: &Cx,
+    title: Option<&str>,
+    line: Option<&str>,
+    account: Option<&str>,
+    note: Option<&str>,
+) -> Node {
+    let some = |s: Option<&str>| s.filter(|x| !x.is_empty()).map(str::to_owned);
+    let mut rows = Vec::new();
+    if let Some(x) = some(title) {
+        rows.push(cat_title(cx, &x));
+    }
+    for (x, st) in [
+        (some(line), BODY),
+        (some(account), ACCOUNT),
+        (some(note), CAPTION),
+    ] {
+        if let Some(x) = x {
+            rows.push(centred(cx, &x, st, color::TEXT_SECONDARY));
+        }
+    }
+    wide(
+        Node::vstack(Align::Center, Some(SM), rows),
         Alignment::CENTER,
     )
 }
 
-/// The design's `kpill`: the product's wordmark on a round control plate.
-fn kind_pill(icons: &Icons, kind: ServerKind) -> Node {
-    let mark = match crate::app_icon::brand_rgba(kind) {
-        Some((rgba, w, h)) => {
-            let mh = 14.0;
-            icons.picture_box(
-                &format!("brand.{}", kind_name(kind)),
-                &rgba,
-                w,
-                h,
-                mh * w as f32 / h as f32,
-                mh,
-            )
-        }
-        None => Node::fixed(14.0, 14.0),
+/// The step's own headline: title, line, account and note as the core words them.
+fn title_of(cx: &Cx, s: &LoginFlowState) -> Node {
+    top(
+        title_block(
+            cx,
+            Some(&s.title)
+                .filter(|t| Some(t.as_str()) != chrome_title(s.entry.clone()))
+                .map(String::as_str),
+            s.line.as_deref(),
+            s.account.as_deref(),
+            s.note.as_deref(),
+        ),
+        TITLE_GAP,
+    )
+}
+
+/// The title of the settings page the flow is (`nil` on the first start, where it is the whole screen).
+fn chrome_title(entry: LoginFlowEntry) -> Option<&'static str> {
+    match entry {
+        LoginFlowEntry::AddServer => Some(swiftly_l10n::tr("Server hinzufügen")),
+        LoginFlowEntry::AddAccount { .. } => Some(swiftly_l10n::tr("Konto hinzufügen")),
+        _ => None,
+    }
+}
+
+/// An error under a field (`SwiftlyLoginText(role: .error)`).
+fn error_line(cx: &Cx, s: Option<&str>) -> Option<Node> {
+    s.filter(|e| !e.is_empty())
+        .map(|e| top(centred(cx, e, SMALL, color::STATE_ERROR), SM))
+}
+
+/// The round person (`SwiftlyLoginAvatar`): the picture when there is one, else the first letter at 42 % of the size.
+fn person(cx: &Cx, hub: &crate::hub::HubSlot, name: &str, image: Option<&str>, size: f32) -> Node {
+    let letter = || {
+        let initial: String = name
+            .trim()
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().collect())
+            .unwrap_or_default();
+        centred(
+            cx,
+            &initial,
+            style((size * 0.42).round(), 600, 0.0),
+            color::TEXT_SECONDARY,
+        )
+        .frame(Some(size), Some(size), Alignment::CENTER)
     };
-    mark.padding(ins(0.0, 12.0, 0.0, 12.0))
-        .frame(None, Some(30.0), Alignment::CENTER)
+    let hub = hub.borrow().clone();
+    let face = match (hub, image) {
+        (Some(hub), Some(address)) => crate::hub::avatar_for_slot(
+            hub.slot(
+                Some(&crate::hub::avatar_ref(address)),
+                size,
+                size,
+                swiftly_images::Priority::Visible,
+            ),
+            size,
+            letter,
+        ),
+        _ => letter(),
+    };
+    face.frame(Some(size), Some(size), Alignment::CENTER)
         .background(
-            Node::rect(paint(color::SURFACE_CONTROL), 15.0),
+            Node::rect(paint(color::SURFACE_RAISED), size / 2.0),
             Alignment::CENTER,
         )
 }
 
-/// The design's `problemCard`: a plate with the info mark and the server's name, the explanation under it.
-fn problem_card(cx: &Cx, icons: &Icons, name: &str, text: &str) -> Node {
+/// The loading ring (`SwiftlySpinner`): three quarters of a circle, 18 points, line 2, at step `turn` of its round.
+fn ring(icons: &Icons, turn: u8, c: Colour) -> Node {
+    const PT: f32 = 20.0;
+    const PX: u32 = 80;
+    let turn = turn % RING_STEPS;
+    let key = format!("login.ring.{turn}.{:08x}", c.rgba8);
+    let scale = PX as f32 / PT;
+    let (mid, radius, half) = (PX as f32 / 2.0, 9.0 * scale, scale);
+    let start = f32::from(turn) / f32::from(RING_STEPS) * std::f32::consts::TAU;
+    let sweep = 0.75 * std::f32::consts::TAU;
+    let end_at = |a: f32| (mid + radius * a.cos(), mid + radius * a.sin());
+    let ends = [end_at(start), end_at(start + sweep)];
+    let mut rgba = Vec::with_capacity((PX * PX * 4) as usize);
+    for y in 0..PX {
+        for x in 0..PX {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (dx, dy) = (px - mid, py - mid);
+            let angle = (dy.atan2(dx) - start).rem_euclid(std::f32::consts::TAU);
+            let off = if angle <= sweep {
+                (dx.hypot(dy) - radius).abs()
+            } else {
+                // Round caps.
+                ends.iter()
+                    .map(|(ex, ey)| (px - ex).hypot(py - ey))
+                    .fold(f32::MAX, f32::min)
+            };
+            let alpha = (half + 0.5 - off).clamp(0.0, 1.0);
+            let [r, g, b, _] = c.rgba8.to_be_bytes();
+            rgba.extend_from_slice(&[r, g, b, (alpha * 255.0).round() as u8]);
+        }
+    }
+    icons.picture(&key, &rgba, PX, PX, PT, 0.0)
+}
+
+/// The server card (`SwiftlyServerCard`): the kind's mark, what is known about the server, one dot with a word. Without
+/// `info` the name is still on its way: a breathing bar.
+fn server_card(
+    cx: &Cx,
+    icons: &Icons,
+    kind: ServerKind,
+    info: Option<&ServerCardInfo>,
+    address: &str,
+) -> Node {
+    let mut mark = vec![logo(icons, kind, pill_height(kind))];
+    if kind == ServerKind::Emby {
+        mark.push(centred(
+            cx,
+            "Emby",
+            style(15.0, 600, -0.02),
+            color::TEXT_PRIMARY,
+        ));
+    }
+    let mut head = vec![Node::hstack(Align::Center, Some(6.0), mark), Node::spacer()];
+    let status = info.and_then(|i| {
+        if i.insecure_badge {
+            Some((swiftly_l10n::tr("Nicht verschlüsselt"), true))
+        } else {
+            i.https.then(|| (swiftly_l10n::tr("Verschlüsselt"), false))
+        }
+    });
+    if let Some((word, warning)) = status {
+        let dot = if warning {
+            paint(crate::look_glow::warning())
+        } else {
+            paint(crate::look_glow::accent())
+        };
+        head.push(Node::hstack(
+            Align::Center,
+            Some(6.0),
+            vec![
+                Node::rect(dot, 3.5).frame(Some(7.0), Some(7.0), Alignment::CENTER),
+                centred(
+                    cx,
+                    word,
+                    CAPTION,
+                    if warning {
+                        crate::look_glow::warning()
+                    } else {
+                        color::TEXT_SECONDARY
+                    },
+                ),
+            ],
+        ));
+    }
+    let name = match info {
+        Some(i) => text(
+            cx,
+            &i.name,
+            CARD_NAME,
+            color::TEXT_PRIMARY,
+            Some(1),
+            swiftly_text::Align::Start,
+        ),
+        None => Node::rect(paint(color::SURFACE_RAISED), 8.0)
+            .frame(Some((COL - 36.0) * 0.55), Some(16.0), Alignment::CENTER)
+            .appear_from(1.0, 0.5)
+            .opacity(1.0, swiftly_ui::feel::skeleton())
+            .frame(None, Some(24.0), Alignment::TOP_LEADING),
+    };
+    let place = info.map(|i| {
+        if i.reached_local {
+            swiftly_l10n::tr("im WLAN")
+        } else {
+            swiftly_l10n::tr("über das Internet")
+        }
+    });
+    let host: Vec<&str> = [
+        Some(address).filter(|a| !a.is_empty()),
+        info.and_then(|i| i.version.as_deref()),
+        place,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let rows = vec![
+        wide(
+            Node::hstack(Align::Center, Some(0.0), head),
+            Alignment::LEADING,
+        )
+        .frame(None, Some(32.0), Alignment::CENTER),
+        top(name, 14.0),
+        top(
+            text(
+                cx,
+                &host.join(" \u{00B7} "),
+                CAPTION,
+                color::TEXT_SECONDARY,
+                Some(1),
+                swiftly_text::Align::Start,
+            ),
+            2.0,
+        ),
+    ];
+    wide(
+        Node::vstack(Align::Start, Some(0.0), rows).padding(ins(18.0, 18.0, 16.0, 18.0)),
+        Alignment::LEADING,
+    )
+    .background(
+        Node::rect(paint(color::SURFACE_CONTROL), 26.0),
+        Alignment::CENTER,
+    )
+}
+
+/// The problem card (`SwiftlyStatusPage(card:)`): a plate with the symbol and what it is about, the cause under it.
+fn status_card(cx: &Cx, icons: &Icons, symbol: &str, head: &str, cause: Option<&str>) -> Node {
     let plate = icons
-        .node("info", 24.0, false, paint(color::TEXT_SECONDARY))
+        .node(symbol, 22.0, true, paint(color::TEXT_SECONDARY))
         .frame(Some(52.0), Some(52.0), Alignment::CENTER)
         .background(
-            Node::rect(paint(color::SURFACE_RAISED), 14.0),
+            Node::rect(paint(color::SURFACE_RAISED), 26.0),
             Alignment::CENTER,
         );
-    let top = Node::hstack(
-        Align::Center,
-        Some(14.0),
-        vec![
-            plate,
-            left(t(
-                cx,
-                name,
-                17.0,
-                600,
-                color::TEXT_PRIMARY,
-                2,
-                swiftly_text::Align::Start,
-            )),
-        ],
-    );
-    let inner = Node::vstack(
-        Align::Start,
-        Some(14.0),
-        vec![
-            left(top),
-            left(t(
-                cx,
-                text,
-                15.0,
-                400,
-                color::TEXT_SECONDARY,
-                8,
-                swiftly_text::Align::Start,
-            )),
-        ],
-    )
-    .padding(ins(16.0, 16.0, 16.0, 16.0));
-    wide(inner, Alignment::LEADING).background(
-        Node::rect(paint(color::SURFACE_GROUP), 16.0),
-        Alignment::CENTER,
-    )
-}
-
-/// The Quick Connect panel beside "Wer schaut?" and the password: the code in boxes, what to do with it, the wait.
-fn side_panel(cx: &Cx, f: &Fm, s: &LoginFlowState) -> Option<Node> {
-    let c = s.code.as_ref()?;
-    let left_s = c.seconds_left.max(0) as u64;
-    let mut rows = vec![
-        left(t(cx, swiftly_l10n::tr("Dein Code"), 17.0, 600, color::TEXT_PRIMARY, 1, swiftly_text::Align::Start)),
-        left(t(
-            cx,
-            swiftly_l10n::tr("Gib diesen Code in Jellyfin auf einem Ger\u{00E4}t ein, an dem du schon angemeldet bist."),
-            13.0,
-            400,
-            color::TEXT_SECONDARY,
-            4,
-            swiftly_text::Align::Start,
-        ))
-        .padding(ins(6.0, 0.0, 0.0, 0.0)),
-    ];
-    match &c.code {
-        Some(code) => {
-            rows.push(
-                left(crate::login_screen::code_ring(
-                    f,
-                    code_boxes_sized(cx, code, 28.0, 40.0, 52.0),
-                    left_s,
-                ))
-                .padding(ins(16.0, 0.0, 0.0, 0.0)),
-            );
-            rows.push(
-                left(crate::home::tabular_text(
-                    cx,
-                    &c.wait_line,
-                    swiftly_design::TextStyle {
-                        size: 13.0,
-                        weight: 400,
-                        tracking: 0.0,
-                        uppercase: false,
-                    },
-                    color::TEXT_SECONDARY,
-                    Some(1),
-                    swiftly_text::Align::Start,
-                ))
-                .padding(ins(14.0, 0.0, 0.0, 0.0)),
-            );
-        }
-        None => rows.push(
-            left(t(
-                cx,
-                swiftly_l10n::tr("Code wird geholt"),
-                13.0,
-                400,
-                color::TEXT_TERTIARY,
-                1,
-                swiftly_text::Align::Start,
-            ))
-            .padding(ins(16.0, 0.0, 0.0, 0.0)),
-        ),
+    let start =
+        |s: &str, st: TextStyle, c: Colour| text(cx, s, st, c, None, swiftly_text::Align::Start);
+    let mut line = vec![plate];
+    // A Plex problem has no address to name.
+    if !head.is_empty() {
+        line.push(start(head, CARD_HEAD, color::TEXT_PRIMARY));
     }
-    let inner = Node::vstack(Align::Start, Some(0.0), rows)
-        .padding(ins(22.0, 22.0, 22.0, 22.0))
-        .frame(Some(330.0), None, Alignment::TOP_LEADING);
-    Some(inner.background(
-        Node::rect(paint(color::SURFACE_GROUP), 16.0),
-        Alignment::CENTER,
-    ))
-}
-
-/// One person of "Wer schaut?" (`avBtn`): an 80 round face with the name under it; `None` is the "Andere Person" plate.
-fn who_cell(cx: &Cx, icons: &Icons, f: &Fm, key: &str, name: &str, plus: bool, width: f32) -> Node {
-    let face_node = if plus {
-        icons
-            .node("plus", 26.0, false, paint(color::TEXT_SECONDARY))
-            .frame(Some(80.0), Some(80.0), Alignment::CENTER)
-            .background(
-                Node::rect(paint(color::SURFACE_CONTROL), 40.0),
-                Alignment::CENTER,
-            )
-    } else {
-        face(cx, name, 80.0)
-    };
-    let n = Node::vstack(
-        Align::Center,
-        Some(8.0),
-        vec![
-            face_node,
-            t(
-                cx,
-                name,
-                13.0,
-                500,
-                color::TEXT_SECONDARY,
-                2,
-                swiftly_text::Align::Center,
-            ),
-        ],
+    let mut rows = vec![Node::hstack(Align::Center, Some(14.0), line)];
+    if let Some(cause) = cause.filter(|c| !c.is_empty()) {
+        rows.push(start(cause, BODY, color::TEXT_SECONDARY));
+    }
+    wide(
+        Node::vstack(Align::Start, Some(MD), rows).padding(ins(16.0, 16.0, 16.0, 16.0)),
+        Alignment::LEADING,
     )
-    .padding(ins(10.0, 4.0, 10.0, 4.0))
-    .frame(Some(width), None, Alignment::TOP);
-    forms::tappable(n, f, key, 14.0).hover_surface(paint(color::SURFACE_PRESSED), 14.0)
+    .background(
+        Node::rect(paint(color::SURFACE_GROUP), 26.0),
+        Alignment::CENTER,
+    )
 }
 
-/// The desktop picture of the core's step.
-#[allow(clippy::too_many_arguments)] // one value per field of the screen, grouping them would only move the list
-pub(crate) fn view(
-    v: &FlowView,
-    p_edit: Option<&swiftly_text::Display>,
-    user: &str,
-    password: &str,
-    address: &str,
-    field: Field,
-    advanced: Node,
-    env: &Env,
+/// A code in single cells (`SwiftlyCode`): `slots` keeps empty cells while it is on its way, `split` leaves a gap.
+fn code_cells(cx: &Cx, code: &str, slots: usize, split: Option<usize>) -> Node {
+    let chars: Vec<char> = code.chars().collect();
+    let cell = |i: usize| {
+        let c = chars.get(i).map(char::to_string).unwrap_or_default();
+        tabular_text(
+            cx,
+            &c,
+            style(32.0, 700, 0.0),
+            color::TEXT_PRIMARY,
+            Some(1),
+            swiftly_text::Align::Center,
+        )
+        .frame(Some(44.0), Some(58.0), Alignment::CENTER)
+        .background(
+            Node::rect(paint(color::SURFACE_RAISED), FIELD_RADIUS),
+            Alignment::CENTER,
+        )
+    };
+    let mut row = Vec::new();
+    for i in 0..slots.max(chars.len()) {
+        if split == Some(i) {
+            row.push(Node::fixed(6.0, 1.0));
+        }
+        row.push(cell(i));
+    }
+    let spoken: Vec<String> = chars.iter().map(char::to_string).collect();
+    Node::hstack(Align::Center, Some(SM), row)
+        .a11y_label(swiftly_ui::a11y::Role::Text, spoken.join(" "))
+        .key("codecells")
+}
+
+/// The second action of a step on a grey surface (`ButtonStyle.secondary`).
+pub(crate) fn secondary(
     cx: &Cx,
     icons: &Icons,
     f: &Fm,
+    key: &str,
+    label: &str,
+    symbol: Option<&str>,
 ) -> Node {
-    let s = &v.state;
-    let mut b: Vec<Node> = Vec::new();
-    let pad = |n: Node, top: f32| n.padding(ins(top, 0.0, 0.0, 0.0));
-    if let (Some(l), false) = (&s.line, matches!(s.step, S::Certificate | S::Code)) {
-        b.push(pad(
-            left(t(
+    let mut row = Vec::new();
+    if let Some(name) = symbol {
+        row.push(icons.node(name, 16.0, true, paint(color::TEXT_PRIMARY)));
+    }
+    row.push(centred(cx, label, BUTTON, color::TEXT_PRIMARY));
+    let n = wide(
+        Node::hstack(Align::Center, Some(SM), row).frame(None, Some(44.0), Alignment::CENTER),
+        Alignment::CENTER,
+    )
+    .background(
+        Node::rect(paint(color::SURFACE_CONTROL), 12.0),
+        Alignment::CENTER,
+    );
+    forms::tappable(n, f, key, 12.0)
+}
+
+fn cat_title(cx: &Cx, s: &str) -> Node {
+    // `titleLarge`: 28 bold, tracking -0.4.
+    text(
+        cx,
+        s,
+        swiftly_design::TextStyle {
+            size: 28.0,
+            weight: 700,
+            tracking: -0.4,
+            uppercase: false,
+        },
+        color::TEXT_PRIMARY,
+        Some(2),
+        swiftly_text::Align::Center,
+    )
+}
+
+/// `SwiftlyField` in the sign-in: 52 high, corner 22 (`Radius.field`) on the control surface, 16 inside, the symbol in a 24 column, 8 before the
+/// text (`labelField` 17); the eye at the trailing edge once there is text; [`forms::focus_line`] while it has the keyboard.
+#[allow(clippy::too_many_arguments)] // one value per part of the field
+pub(crate) fn cat_field(
+    cx: &Cx,
+    icons: &Icons,
+    f: &Fm,
+    key: &str,
+    symbol: &str,
+    placeholder: &str,
+    value: &str,
+    secret: bool,
+    focused: bool,
+    edit: Option<&swiftly_text::Display>,
+    trailing: Option<Node>,
+) -> Node {
+    cat_field_in(
+        cx,
+        icons,
+        f,
+        key,
+        symbol,
+        placeholder,
+        value,
+        secret,
+        focused,
+        edit,
+        trailing,
+        false,
+    )
+}
+
+/// [`cat_field`] as `SwiftlyField` itself draws it (`Field.swift`): the symbol in a 20 column (`fieldIconColumn`), 12 before the
+/// text (`fieldIconGap`), the placeholder in `text.tertiary` (the Seerr page; measured against Catalyst build 61).
+/// `source` false keeps the sign-in's own geometry (24 column, 8 gap); the placeholder is `text.tertiary` in both.
+#[allow(clippy::too_many_arguments)] // one value per part of the field
+pub(crate) fn cat_field_in(
+    cx: &Cx,
+    icons: &Icons,
+    f: &Fm,
+    key: &str,
+    symbol: &str,
+    placeholder: &str,
+    value: &str,
+    secret: bool,
+    focused: bool,
+    edit: Option<&swiftly_text::Display>,
+    trailing: Option<Node>,
+    source: bool,
+) -> Node {
+    // `SwiftlyField.slot` is `text.tertiary` for every placeholder (Catalyst build 61: 154,154,156 on the sign-in too).
+    let ph_tone = color::TEXT_TERTIARY;
+    let (column, gap) = if source { (20.0, 12.0) } else { (24.0, 8.0) };
+    let mut row = Vec::new();
+    if !symbol.is_empty() {
+        row.push(
+            icons
+                .node(symbol, 17.0, false, paint(color::TEXT_PRIMARY))
+                // In the 24 column the symbol stands at its start (measured on the Mac's address page).
+                .padding(ins(0.0, if source { 0.0 } else { 1.2 }, 0.0, 0.0))
+                .frame(
+                    Some(column),
+                    None,
+                    if source {
+                        Alignment::CENTER
+                    } else {
+                        Alignment::LEADING
+                    },
+                ),
+        );
+    }
+    let style = swiftly_text::TextStyle::new(17.0, 400);
+    if let (true, Some(d)) = (focused, edit) {
+        let look = swiftly_ui::field::FieldLook {
+            style,
+            text: paint(color::TEXT_PRIMARY),
+            placeholder: paint(ph_tone),
+            caret: paint(crate::look_glow::accent()),
+            selection: crate::home::rgba(crate::look_glow::accent(), 0.35),
+            caret_height: Some(21.0),
+        };
+        let view = swiftly_ui::field::FieldView {
+            display: d.clone(),
+            placeholder: placeholder.to_owned(),
+            focused: true,
+            caret_on: true,
+            touch: false,
+            loupe: None,
+        };
+        let content = swiftly_ui::field::field_content(cx, &view, &look);
+        row.push(forms::typed_line(content, d, 17.0 * 1.4));
+    } else if value.is_empty() {
+        row.push(t(
+            cx,
+            placeholder,
+            17.0,
+            400,
+            ph_tone,
+            1,
+            swiftly_text::Align::Start,
+        ));
+    } else {
+        let shown = if secret {
+            "\u{2022}".repeat(value.chars().count())
+        } else {
+            value.to_owned()
+        };
+        row.push(t(
+            cx,
+            &shown,
+            17.0,
+            400,
+            color::TEXT_PRIMARY,
+            1,
+            swiftly_text::Align::Start,
+        ));
+    }
+    if !(focused && edit.is_some()) {
+        row.push(Node::rest());
+    }
+    // The button at the end takes the place of the right inner padding, 12 from the text.
+    let end = if trailing.is_some() {
+        FIELD_BUTTON + 12.0
+    } else {
+        16.0
+    };
+    let inner = Node::hstack(Align::Center, Some(gap), row)
+        .padding(ins(0.0, 16.0, 0.0, end))
+        .frame(None, Some(52.0), Alignment::LEADING);
+    let n = wide(inner, Alignment::LEADING)
+        .background(
+            Node::rect(paint(color::SURFACE_CONTROL), FIELD_RADIUS),
+            Alignment::CENTER,
+        )
+        .overlay(forms::focus_line(FIELD_RADIUS, focused), Alignment::CENTER);
+    let field = forms::tappable(n, f, key, FIELD_RADIUS);
+    match trailing {
+        Some(extra) => field.overlay(extra, Alignment::TRAILING),
+        None => field,
+    }
+}
+
+/// `ButtonStyle.primary`: 52 high, corner 16, the white plate, the label in `labelPrimary` (17 semibold, 0.15) in the ground
+/// colour.
+pub(crate) fn cat_primary(cx: &Cx, f: &Fm, key: &str, label: &str, enabled: bool) -> Node {
+    let n = wide(
+        text(
+            cx,
+            label,
+            swiftly_design::TextStyle {
+                size: 17.0,
+                weight: 600,
+                tracking: 0.15,
+                uppercase: false,
+            },
+            color::SURFACE_BASE,
+            Some(1),
+            swiftly_text::Align::Center,
+        )
+        .frame(None, Some(52.0), Alignment::CENTER),
+        Alignment::CENTER,
+    )
+    .background(
+        Node::rect(swiftly_render::Color::new(1.0, 1.0, 1.0, 1.0), 16.0),
+        Alignment::CENTER,
+    )
+    .opacity(if enabled { 1.0 } else { 0.4 }, swiftly_ui::Motion::Instant);
+    if enabled {
+        forms::tappable(n, f, key, 16.0)
+    } else {
+        n.key(key)
+    }
+}
+
+/// A primary button whose answer is on its way (`ButtonStyle.primary(loading:)`): the plate stays, the ring stands in for
+/// the word, and it takes no tap.
+fn busy_button(icons: &Icons, turn: u8, label: &str) -> Node {
+    wide(
+        ring(icons, turn, color::SURFACE_BASE).frame(None, Some(52.0), Alignment::CENTER),
+        Alignment::CENTER,
+    )
+    .background(
+        Node::rect(swiftly_render::Color::new(1.0, 1.0, 1.0, 1.0), 16.0),
+        Alignment::CENTER,
+    )
+    .a11y_label(swiftly_ui::a11y::Role::ProgressBar, label)
+}
+
+/// The text link of a step (`LoginDock.quiet`), 44 high; `accent` puts it in the accent colour.
+fn link(cx: &Cx, f: &Fm, key: &str, label: &str, accent: bool) -> Node {
+    let ink = if accent {
+        crate::look_glow::accent()
+    } else {
+        color::TEXT_SECONDARY
+    };
+    wide(
+        forms::tappable(
+            centred(cx, label, style(15.0, 500, 0.0), ink)
+                .padding(ins(0.0, 12.0, 0.0, 12.0))
+                .frame(None, Some(44.0), Alignment::CENTER),
+            f,
+            key,
+            8.0,
+        ),
+        Alignment::CENTER,
+    )
+}
+
+// ---- the frame ------------------------------------------------------------------------------------------------------
+
+/// What a step hands to the page's frame.
+struct Page {
+    /// The step's rows, one under the other.
+    body: Vec<Node>,
+    /// The buttons right under them.
+    dock: Vec<Node>,
+    /// The round back button.
+    back: bool,
+    /// The bright glow of the pages that ask, wait or greet; the others have the soft one.
+    bright: bool,
+    /// The whole block stands in the middle of the window (code, hello).
+    middle: bool,
+    /// The settings title over the page.
+    title: Option<&'static str>,
+}
+
+impl Page {
+    fn new(s: &LoginFlowState, body: Vec<Node>) -> Page {
+        Page {
+            body,
+            dock: Vec::new(),
+            back: true,
+            bright: false,
+            middle: false,
+            title: chrome_title(s.entry.clone()),
+        }
+    }
+    fn dock(mut self, buttons: Vec<Node>) -> Page {
+        self.dock = buttons;
+        self
+    }
+    fn bright(mut self) -> Page {
+        self.bright = true;
+        self
+    }
+    fn middle(mut self) -> Page {
+        self.middle = true;
+        self
+    }
+}
+
+/// The frame of every sign-in page (`Subpage(form:)`). `cover`: it stands in the profile's right column, `env` is as
+/// wide as that.
+fn frame(cx: &Cx, icons: &Icons, f: &Fm, env: &Env, p: Page, cover: bool) -> Node {
+    let mut rows = p.body;
+    if !p.dock.is_empty() {
+        rows.push(top(Node::vstack(Align::Center, Some(4.0), p.dock), XL));
+    }
+    let col = Node::vstack(Align::Center, Some(0.0), rows).frame(Some(COL), None, Alignment::TOP);
+    // With a settings title the header is one title line taller.
+    let header = match (cover, p.title.is_some()) {
+        (true, true) => COVER_HEADER,
+        (true, false) => COVER_BARE_HEADER,
+        (false, true) => HEADER + 32.0,
+        (false, false) => HEADER,
+    };
+    let content = if p.middle {
+        wide(col, Alignment::CENTER)
+            .padding(ins(header + XL, 0.0, header + XL, 0.0))
+            .flex_frame(swiftly_layout::FlexFrame {
+                min_w: Some(env.size.w),
+                max_w: Some(env.size.w),
+                min_h: Some(env.size.h),
+                align: Some(Alignment::CENTER),
+                ..swiftly_layout::FlexFrame::default()
+            })
+    } else {
+        wide(col, Alignment::TOP)
+            .padding(ins(header + FORM_TOP, 0.0, XL, 0.0))
+            .frame(Some(env.size.w), None, Alignment::TOP)
+    };
+    let scroll = Node::scroll(swiftly_layout::Axis::Vertical, None, content).key("form-scroll");
+    let mut page = crate::home::fill_frame(scroll, Alignment::TOP_LEADING);
+    if let (Some(title), true) = (p.title, cover) {
+        page = page.overlay(
+            forms::column_head(cx, icons, f, env.size.w, title, p.back),
+            Alignment::TOP_LEADING,
+        );
+    } else if let Some(title) = p.title {
+        page = page.overlay(
+            text(
                 cx,
-                l,
-                15.0,
-                400,
-                color::TEXT_SECONDARY,
-                6,
+                title,
+                style(28.0, 700, -0.4),
+                color::TEXT_PRIMARY,
+                Some(1),
                 swiftly_text::Align::Start,
-            )),
+            )
+            .frame(None, Some(32.0), Alignment::LEADING)
+            .padding(ins(HEADER, 24.0, 0.0, 24.0)),
+            Alignment::TOP_LEADING,
+        );
+    }
+    // The round back button (36 pt in the window = 41 layout, 19.9 / 38 from the corner): the glyph reads 7 x 12 pt and sits
+    // `SwiftlyPending.chevronOptical` (1.5) left of the disc's centre (measured on the Mac picture).
+    if p.back && cover {
+        if p.title.is_none() {
+            let btn = forms::glass_disc(icons, f, false, "back").padding(ins(34.0, 18.0, 0.0, 0.0));
+            page = page.overlay(btn, Alignment::TOP_LEADING);
+        }
+    } else if p.back {
+        let btn = forms::tappable(
+            icons
+                .node(
+                    "caret-left",
+                    20.0,
+                    true,
+                    paint(swiftly_ui::components::ON_GLASS),
+                )
+                .padding(ins(0.0, 0.0, 0.0, 3.0))
+                .frame(Some(41.0), Some(41.0), Alignment::CENTER)
+                .background(crate::desk::knob_glass(41.0), Alignment::CENTER)
+                .a11y_label(swiftly_ui::a11y::Role::Button, swiftly_l10n::tr("Zurück")),
+            f,
+            "back",
+            20.5,
+        )
+        .tooltip(swiftly_l10n::tr("Zurück"))
+        .padding(ins(38.0, 20.0, 0.0, 0.0));
+        page = page.overlay(btn, Alignment::TOP_LEADING);
+    }
+    if cover {
+        page = forms::column_close(page, icons, f);
+    }
+    let glow = crate::look_glow::Glow {
+        tone: crate::look_glow::accent().rgba8 >> 8,
+        tint: None,
+        strength: if p.bright { 320 } else { 200 },
+        dynamic: false,
+    };
+    page.background(
+        crate::look_glow::node(glow, env.size.w, 0),
+        Alignment::TOP_LEADING,
+    )
+    .clipped()
+    .background(
+        Node::rect(paint(color::SURFACE_BASE), 0.0),
+        Alignment::CENTER,
+    )
+}
+
+// ---- pages ----------------------------------------------------------------------------------------------------------
+
+/// The kinds in the order of the tiles, two a line: the number in the tile's key and the kind.
+const TILES: [(usize, ServerKind); 4] = [
+    (3, ServerKind::Swiftly),
+    (0, ServerKind::Jellyfin),
+    (1, ServerKind::Plex),
+    (2, ServerKind::Emby),
+];
+
+/// A group of rows with the settings' margin (`SettingGroup`, wide).
+fn group(cx: &Cx, f: &Fm, title: &str, gap: f32, rows: Vec<Node>) -> Node {
+    wide(
+        forms::setting_group(cx, f, title, gap, rows),
+        Alignment::TOP,
+    )
+    .padding(ins(0.0, GROUP_MARGIN, 0.0, GROUP_MARGIN))
+}
+
+fn kind_tile(cx: &Cx, icons: &Icons, f: &Fm, index: usize, kind: ServerKind) -> Node {
+    let (mark, name, label) = match kind {
+        ServerKind::Swiftly => (engine_tile(icons), None, "Swiftly Engine"),
+        ServerKind::Emby => (
+            logo(icons, kind, pill_height(kind) * TILE_MARK_SCALE),
+            Some("Emby"),
+            "Emby",
+        ),
+        ServerKind::Plex => (
+            logo(icons, kind, pill_height(kind) * TILE_MARK_SCALE),
+            None,
+            swiftly_l10n::tr("Plex-Konto"),
+        ),
+        ServerKind::Jellyfin => (
+            logo(icons, kind, pill_height(kind) * TILE_MARK_SCALE),
+            None,
+            "Jellyfin",
+        ),
+    };
+    let mut rows = vec![mark.frame(None, Some(36.0), Alignment::CENTER)];
+    if let Some(name) = name {
+        rows.push(centred(cx, name, BUTTON, color::TEXT_PRIMARY));
+    }
+    let width = (COL - 2.0 * GROUP_MARGIN - MD) / 2.0;
+    let n = Node::vstack(Align::Center, Some(MD), rows)
+        .frame(Some(width), Some(112.0), Alignment::CENTER)
+        .background(
+            Node::rect(paint(color::SURFACE_CONTROL), 22.0),
+            Alignment::CENTER,
+        )
+        .a11y_label(swiftly_ui::a11y::Role::Button, label);
+    forms::tappable(n, f, &format!("kind:{index}"), 22.0)
+}
+
+/// Which server: the ones found on the network, then the kinds.
+fn welcome(cx: &Cx, icons: &Icons, f: &Fm, s: &LoginFlowState, p: &Parts) -> Page {
+    let listed = !s.found.is_empty();
+    let first = s.entry == LoginFlowEntry::FirstRun;
+    let mut b = vec![
+        slot(first.then(|| app_mark(icons, if listed { 56.0 } else { 72.0 }))),
+        title_of(cx, s),
+    ];
+    let row = |key: String, symbol: &str, title: &str, under: &str| {
+        forms::row(
+            cx,
+            icons,
+            f,
+            &key,
+            symbol,
+            title,
+            Some(under),
+            Trail::Chevron,
+            true,
+        )
+    };
+    if !s.found.is_empty() {
+        let rows = s
+            .found
+            .iter()
+            .map(|c| {
+                let under = match &c.version {
+                    Some(v) => format!("{} {v}", kind_name(c.kind)),
+                    None => kind_name(c.kind).to_owned(),
+                };
+                row(
+                    format!("found:{}", c.row_key),
+                    "hard-drives",
+                    &c.name,
+                    &under,
+                )
+            })
+            .collect();
+        b.push(group(
+            cx,
+            f,
+            swiftly_l10n::tr("Im WLAN gefunden"),
+            GROUP_MARGIN,
+            rows,
+        ));
+    }
+    // The servers whose account could not be read or was refused (`UnreadableAccountsSection`): the sentence stands under them.
+    if first && !p.needs_sign_in.is_empty() {
+        let rows = p
+            .needs_sign_in
+            .iter()
+            .map(|l| {
+                let key = format!("needs:{}", l.key);
+                row(key, &format!("brand:{}", l.name), &l.name, &l.under)
+            })
+            .collect();
+        b.push(
+            wide(
+                forms::setting_group_foot(
+                    cx,
+                    f,
+                    swiftly_l10n::tr("Neu anmelden"),
+                    GROUP_MARGIN,
+                    rows,
+                    54.0,
+                    p.error.as_deref(),
+                ),
+                Alignment::TOP,
+            )
+            .padding(ins(0.0, GROUP_MARGIN, 0.0, GROUP_MARGIN)),
+        );
+    }
+    let mut grid = Vec::new();
+    if listed {
+        grid.push(
+            wide(
+                centred(
+                    cx,
+                    swiftly_l10n::tr("Oder selbst wählen"),
+                    HEADING,
+                    color::TEXT_SECONDARY,
+                ),
+                Alignment::LEADING,
+            )
+            .padding(ins(0.0, 22.0, MD, 22.0)),
+        );
+    }
+    let lines = TILES
+        .chunks(2)
+        .map(|line| {
+            Node::hstack(
+                Align::Center,
+                Some(MD),
+                line.iter()
+                    .map(|(i, k)| kind_tile(cx, icons, f, *i, *k))
+                    .collect(),
+            )
+        })
+        .collect();
+    grid.push(Node::vstack(Align::Center, Some(MD), lines));
+    b.push(
+        Node::vstack(Align::Start, Some(0.0), grid)
+            .frame(Some(COL - 2.0 * GROUP_MARGIN), None, Alignment::TOP)
+            .padding(ins(GROUP_MARGIN, 0.0, 0.0, 0.0)),
+    );
+    let mut p = Page::new(s, b).bright().dock(vec![link(
+        cx,
+        f,
+        "byaddress",
+        swiftly_l10n::tr("Adresse eingeben"),
+        false,
+    )]);
+    p.back = !first;
+    p
+}
+
+/// "Erweitert" on the address page (`AdvancedSection`): the fold, the core's intro, one row per header with its name, its
+/// value and the cross, and the button for one more.
+fn advanced(cx: &Cx, icons: &Icons, f: &Fm, s: &LoginFlowState, p: &Parts, field: Field) -> Node {
+    let m = &p.mac;
+    let mut b = vec![wide(
+        forms::tappable(
+            Node::hstack(
+                Align::Center,
+                Some(4.0),
+                vec![
+                    centred(
+                        cx,
+                        swiftly_l10n::tr("Erweitert"),
+                        SMALL,
+                        color::TEXT_SECONDARY,
+                    ),
+                    icons.node(
+                        if m.advanced {
+                            "caret-down"
+                        } else {
+                            "caret-right"
+                        },
+                        11.0,
+                        true,
+                        paint(color::TEXT_SECONDARY),
+                    ),
+                ],
+            )
+            .frame(None, Some(44.0), Alignment::CENTER),
+            f,
+            "adv:toggle",
+            8.0,
+        )
+        .hover_grow(),
+        Alignment::CENTER,
+    )];
+    if m.advanced {
+        if let Some(intro) = &s.headers_intro {
+            b.push(wide(
+                text(
+                    cx,
+                    intro,
+                    SMALL,
+                    color::TEXT_TERTIARY,
+                    None,
+                    swiftly_text::Align::Start,
+                ),
+                Alignment::LEADING,
+            ));
+        }
+        for (i, (name, value)) in m.headers.iter().enumerate() {
+            let input = |key: String, ph: &str, value: &str, secret: bool, at: Field| {
+                cat_field(
+                    cx,
+                    icons,
+                    f,
+                    &key,
+                    "",
+                    ph,
+                    value,
+                    secret,
+                    field == at,
+                    p.edit.as_ref(),
+                    None,
+                )
+            };
+            let remove = forms::tappable(
+                icons
+                    .node("x", 18.0, true, paint(color::TEXT_TERTIARY))
+                    .frame(Some(44.0), Some(44.0), Alignment::CENTER)
+                    .a11y_label(
+                        swiftly_ui::a11y::Role::Button,
+                        swiftly_l10n::tr("Header entfernen"),
+                    ),
+                f,
+                &format!("adv:del:{i}"),
+                22.0,
+            )
+            .hover_grow();
+            let mut rows = vec![Node::hstack(
+                Align::Center,
+                Some(SM),
+                vec![
+                    input(
+                        format!("field:hn{i}"),
+                        swiftly_l10n::tr("Name"),
+                        name,
+                        false,
+                        Field::HName(i),
+                    ),
+                    input(
+                        format!("field:hv{i}"),
+                        swiftly_l10n::tr("Wert"),
+                        value,
+                        true,
+                        Field::HValue(i),
+                    ),
+                    remove,
+                ],
+            )];
+            if swiftly_jellyfin::OwnHeaders::is_locked(name) {
+                rows.push(text(
+                    cx,
+                    swiftly_l10n::tr("Den setzt Swiftly selbst."),
+                    SMALL,
+                    crate::look_glow::warning(),
+                    None,
+                    swiftly_text::Align::Start,
+                ));
+            }
+            b.push(top(
+                wide(
+                    Node::vstack(Align::Start, Some(SM), rows),
+                    Alignment::LEADING,
+                ),
+                4.0,
+            ));
+        }
+        b.push(top(
+            secondary(
+                cx,
+                icons,
+                f,
+                "adv:add",
+                swiftly_l10n::tr("Header hinzufügen"),
+                Some("plus"),
+            ),
             4.0,
         ));
     }
-    let text_row =
-        |cx: &Cx, key: &str, sym: &str, ph: &str, val: &str, secret: bool, field_on: bool| {
-            input_row(cx, icons, f, key, sym, ph, val, secret, field_on, p_edit)
-        };
-    match s.step {
-        S::Welcome => {
-            b.push(pad(
-                kind_tile(icons, f, 0, ServerKind::Jellyfin, 120.0, 46.0),
-                14.0,
-            ));
-            b.push(pad(
-                Node::hstack(
-                    Align::Center,
-                    Some(12.0),
-                    vec![
-                        kind_tile(icons, f, 1, ServerKind::Plex, 112.0, 35.0),
-                        kind_tile(icons, f, 2, ServerKind::Emby, 112.0, 38.0),
-                    ],
-                ),
-                12.0,
-            ));
-            for (i, c) in s.found.iter().enumerate() {
-                b.push(pad(
-                    card(
-                        cx,
-                        icons,
-                        f,
-                        &format!("found:{i}"),
-                        &c.name,
-                        &c.address,
-                        "wifi-high",
-                    ),
-                    10.0,
-                ));
-            }
-            for (i, n) in s.needs_sign_in.iter().enumerate() {
-                b.push(pad(
-                    card(
-                        cx,
-                        icons,
-                        f,
-                        &format!("again:{i}"),
-                        &n.user,
-                        &n.address,
-                        "user",
-                    ),
-                    10.0,
-                ));
-            }
-        }
-        S::Address => {
-            b.push(pad(
-                text_row(
-                    cx,
-                    "field:addr",
-                    "globe",
-                    "192.168.1.5:8096",
-                    address,
-                    false,
-                    field == Field::Address,
-                ),
-                20.0,
-            ));
-            b.push(pad(advanced, 8.0));
-            b.push(pad(
-                primary(
-                    cx,
-                    icons,
-                    f,
-                    "connect",
-                    swiftly_l10n::tr("Verbinden"),
-                    s.can_connect,
-                ),
-                24.0,
-            ));
-        }
-        S::Checking => {
-            b.push(pad(
-                primary(
-                    cx,
-                    icons,
-                    f,
-                    "none",
-                    swiftly_l10n::tr("Moment\u{2026}"),
-                    false,
-                ),
-                24.0,
-            ));
-            b.push(pad(
-                outline(cx, icons, f, "cancel", swiftly_l10n::tr("Abbrechen"), "x"),
-                10.0,
-            ));
-        }
-        S::Found => {
-            if let Some(c) = &s.server_card {
-                b.push(pad(
-                    card(cx, icons, f, "none", &c.name, &c.address, "check"),
-                    18.0,
-                ));
-            }
-        }
-        S::WrongKind => {
-            b.push(pad(
-                primary(cx, icons, f, "switch", swiftly_l10n::tr("Weiter"), true),
-                24.0,
-            ));
-            b.push(pad(
-                outline(
-                    cx,
-                    icons,
-                    f,
-                    "other",
-                    swiftly_l10n::tr("Andere Adresse"),
-                    "pencil-simple",
-                ),
-                10.0,
-            ));
-        }
-        S::Insecure => {
-            b.push(pad(
-                primary(
+    Node::vstack(Align::Start, Some(SM), b)
+}
+
+/// "Wo steht dein Server?".
+fn address(cx: &Cx, icons: &Icons, f: &Fm, v: &FlowView, p: &Parts, field: Field) -> Page {
+    let s = &v.state;
+    let mut b = vec![
+        slot(s.kind.map(|k| kind_mark(cx, icons, k))),
+        title_of(cx, s),
+    ];
+    b.push(top(
+        cat_field(
+            cx,
+            icons,
+            f,
+            "field:addr",
+            "globe",
+            swiftly_l10n::tr("Adresse"),
+            &p.address,
+            false,
+            field == Field::Address,
+            p.edit.as_ref(),
+            None,
+        )
+        .offset(v.shift, 0.0, swiftly_ui::Motion::Instant),
+        BLOCK,
+    ));
+    b.extend(error_line(cx, s.error.as_deref()));
+    b.push(top(advanced(cx, icons, f, s, p, field), SM));
+    let connect = swiftly_l10n::tr("Verbinden");
+    Page::new(s, b).dock(vec![if s.working {
+        busy_button(icons, v.ring, connect)
+    } else {
+        cat_primary(cx, f, "connect", connect, true)
+    }])
+}
+
+/// Checking, found and the http question share one page, so the card fills in and the dialog opens over it.
+fn check(cx: &Cx, icons: &Icons, f: &Fm, v: &FlowView) -> Page {
+    let s = &v.state;
+    let kind = s
+        .kind
+        .or_else(|| s.server_card.as_ref().map(|c| c.kind))
+        .unwrap_or(ServerKind::Jellyfin);
+    let asks = s.step == S::Insecure;
+    let title = title_of(cx, s);
+    let b = vec![
+        slot(None),
+        if asks {
+            title
+                .opacity(0.0, swiftly_ui::Motion::Instant)
+                .a11y_hidden()
+        } else {
+            title
+        },
+        top(
+            server_card(
+                cx,
+                icons,
+                kind,
+                s.server_card.as_ref().filter(|_| s.step != S::Checking),
+                s.insecure_host.as_deref().unwrap_or(&s.address),
+            ),
+            BLOCK,
+        ),
+    ];
+    let button = if s.step == S::Found {
+        cat_primary(cx, f, "continue", swiftly_l10n::tr("Weiter"), true)
+    } else {
+        busy_button(icons, v.ring, swiftly_l10n::tr("Verbinden"))
+    };
+    let page = Page::new(s, b).dock(vec![button]);
+    if s.step == S::Checking {
+        page.bright()
+    } else {
+        page
+    }
+}
+
+/// The http question over the dimmed page (`SwiftlyAskDialog`): two buttons, the calm one first.
+fn ask(cx: &Cx, icons: &Icons, f: &Fm, env: &Env, s: &LoginFlowState) -> Node {
+    let mut rows = vec![centred(cx, &s.title, CARD_HEAD, color::TEXT_PRIMARY)];
+    if let Some(cause) = s.error.as_deref().or(s.line.as_deref()) {
+        rows.push(centred(cx, cause, SMALL, color::TEXT_SECONDARY));
+    }
+    let half = (320.0 - 44.0 - 10.0) / 2.0;
+    rows.push(top(
+        Node::hstack(
+            Align::Center,
+            Some(10.0),
+            vec![
+                secondary(
                     cx,
                     icons,
                     f,
                     "insecure:decline",
                     swiftly_l10n::tr("Abbrechen"),
-                    true,
+                    None,
+                )
+                .frame(Some(half), None, Alignment::CENTER),
+                cat_primary(cx, f, "insecure:allow", swiftly_l10n::tr("Verbinden"), true).frame(
+                    Some(half),
+                    None,
+                    Alignment::CENTER,
                 ),
-                24.0,
-            ));
-            b.push(pad(
-                outline(
-                    cx,
-                    icons,
-                    f,
-                    "insecure:allow",
-                    swiftly_l10n::tr("Verbinden"),
-                    "lock-open",
-                ),
-                10.0,
-            ));
-        }
-        S::Certificate => {
-            // The design: the product chip, the title, a card with the server's name and the explanation, the buttons.
-            b.push(left(kind_pill(
+            ],
+        ),
+        SM,
+    ));
+    let card = Node::vstack(Align::Center, Some(MD), rows)
+        .padding(ins(22.0, 22.0, 22.0, 22.0))
+        .frame(Some(320.0), None, Alignment::CENTER)
+        .background(
+            Node::rect(paint(color::SURFACE_CONTROL), 26.0),
+            Alignment::CENTER,
+        );
+    // The page under the question takes no tap.
+    Node::rect(paint(color::SURFACE_OVERLAY), 0.0)
+        .frame(Some(env.size.w), Some(env.size.h), Alignment::CENTER)
+        .on_tap_silent("asking")
+        .overlay(card, Alignment::CENTER)
+}
+
+/// The server page of a Plex account that has none (`noPlexServer`).
+fn no_plex_server(s: &LoginFlowState) -> bool {
+    s.step == S::PlexServers && s.servers.is_empty()
+}
+
+/// Not reachable, certificate, wrong kind, Plex failed or without a server, not saved: the cause on a card, what to do
+/// under it.
+fn problem(cx: &Cx, icons: &Icons, f: &Fm, s: &LoginFlowState) -> Page {
+    let of_plex = s.step == S::PlexFailed || no_plex_server(s);
+    let kind = s
+        .wrong_kind
+        .or(s.kind)
+        .or(of_plex.then_some(ServerKind::Plex));
+    // Unreachable, certificate and the Plex problems: the cause stands on the card, so the title stands alone.
+    let on_card = of_plex || matches!(s.step, S::Unreachable | S::Certificate);
+    let title = if on_card {
+        top(
+            title_block(cx, Some(&s.title), None, s.account.as_deref(), None),
+            TITLE_GAP,
+        )
+    } else {
+        title_of(cx, s)
+    };
+    let mut b = vec![slot(kind.map(|k| kind_mark(cx, icons, k))), title];
+    b.push(top(
+        match (s.step, &s.server_card) {
+            (S::WrongKind, Some(card)) => server_card(
+                cx,
                 icons,
-                s.kind.unwrap_or(ServerKind::Jellyfin),
-            )));
-            b.push(pad(
-                left(t(
-                    cx,
-                    &s.title,
-                    30.0,
-                    700,
-                    color::TEXT_PRIMARY,
-                    2,
-                    swiftly_text::Align::Start,
-                )),
-                20.0,
-            ));
-            let host = s
-                .certificate_host
-                .clone()
-                .unwrap_or_else(|| s.address.clone());
-            let text = s
-                .error
-                .clone()
-                .or_else(|| s.line.clone())
-                .unwrap_or_default();
-            b.push(pad(problem_card(cx, icons, &host, &text), 28.0));
-            b.push(pad(
-                primary(
-                    cx,
-                    icons,
-                    f,
-                    "retry",
-                    swiftly_l10n::tr("Noch mal versuchen"),
-                    true,
-                ),
-                24.0,
-            ));
-            b.push(pad(
-                wide(
-                    forms::tappable(
-                        t(
-                            cx,
-                            swiftly_l10n::tr("Adresse ändern"),
-                            15.0,
-                            500,
-                            color::ACCENT_SELECTION,
-                            1,
-                            swiftly_text::Align::Center,
-                        )
-                        .padding(ins(0.0, 10.0, 0.0, 10.0))
-                        .frame(None, Some(32.0), Alignment::CENTER),
-                        f,
-                        "other",
-                        10.0,
-                    ),
-                    Alignment::CENTER,
-                ),
-                8.0,
-            ));
-        }
-        S::Unreachable => {
-            if let Some(e) = &s.error {
-                b.push(pad(warn(cx, e), 10.0));
+                kind.unwrap_or(ServerKind::Jellyfin),
+                Some(card),
+                &s.address,
+            ),
+            _ => {
+                let symbol = match s.step {
+                    S::Unreachable => "wifi-x",
+                    S::Certificate => "warning",
+                    _ => "circle-alert",
+                };
+                let head = s
+                    .certificate_host
+                    .as_deref()
+                    .or(s.server_card.as_ref().map(|c| c.name.as_str()))
+                    .unwrap_or(if s.address.is_empty() {
+                        &s.user
+                    } else {
+                        &s.address
+                    });
+                let cause = if on_card {
+                    s.line.as_deref().or(s.error.as_deref())
+                } else {
+                    s.error.as_deref()
+                };
+                status_card(cx, icons, symbol, head, cause)
             }
-            b.push(pad(
-                primary(
-                    cx,
-                    icons,
-                    f,
-                    "retry",
-                    swiftly_l10n::tr("Noch mal versuchen"),
-                    true,
-                ),
-                24.0,
-            ));
-            // The design's text button "Adresse ändern" (accent, no plate).
-            b.push(pad(
-                wide(
-                    forms::tappable(
-                        t(
-                            cx,
-                            swiftly_l10n::tr("Adresse ändern"),
-                            15.0,
-                            500,
-                            color::ACCENT_SELECTION,
-                            1,
-                            swiftly_text::Align::Center,
-                        )
-                        .padding(ins(0.0, 10.0, 0.0, 10.0))
-                        .frame(None, Some(32.0), Alignment::CENTER),
-                        f,
-                        "other",
-                        10.0,
-                    ),
-                    Alignment::CENTER,
-                ),
-                8.0,
-            ));
-        }
-        S::Who => {
-            // The design: the server chip, the title, the people as a grid of four with "Andere Person" last, then Quick Connect.
-            let chip_name = s
-                .server_card
-                .as_ref()
-                .map_or(s.address.as_str(), |c| c.name.as_str());
-            b.push(left(server_chip(cx, icons, chip_name)));
-            b.push(pad(
-                left(t(
-                    cx,
-                    &s.title,
-                    30.0,
-                    700,
-                    color::TEXT_PRIMARY,
-                    2,
-                    swiftly_text::Align::Start,
-                )),
-                20.0,
-            ));
-            let cell = ((f.col - 24.0) / 4.0).floor();
-            let mut cells: Vec<Node> = s
-                .public_users
-                .iter()
-                .enumerate()
-                .map(|(i, u)| who_cell(cx, icons, f, &format!("user:{i}"), &u.name, false, cell))
-                .collect();
-            cells.push(who_cell(
+        },
+        BLOCK,
+    ));
+    let again = || cat_primary(cx, f, "retry", swiftly_l10n::tr("Erneut versuchen"), true);
+    Page::new(s, b).dock(match s.step {
+        S::WrongKind => vec![
+            cat_primary(cx, f, "switch", swiftly_l10n::tr("Weiter"), true),
+            link(cx, f, "other", swiftly_l10n::tr("Andere Adresse"), false),
+        ],
+        S::PlexFailed | S::SaveFailed => vec![again()],
+        S::PlexServers => vec![
+            cat_primary(
+                cx,
+                f,
+                "plexagain",
+                swiftly_l10n::tr("Noch mal suchen"),
+                true,
+            ),
+            link(
+                cx,
+                f,
+                "plexother",
+                swiftly_l10n::tr("Anderes Plex-Konto"),
+                false,
+            ),
+        ],
+        _ => vec![
+            again(),
+            link(cx, f, "other", swiftly_l10n::tr("Adresse ändern"), true),
+        ],
+    })
+}
+
+/// "Wer schaut?" (`LoginWhoPage`): the people as round pictures, up to three a line, "Andere Person" last.
+fn who(cx: &Cx, icons: &Icons, f: &Fm, s: &LoginFlowState, hub: &crate::hub::HubSlot) -> Page {
+    const FACE: f32 = 140.0;
+    let mut b = vec![
+        slot(s.kind.map(|k| kind_mark(cx, icons, k))),
+        title_of(cx, s),
+    ];
+    let tile = |key: &str, face: Node, name: &str, ink: Colour| {
+        let n = Node::vstack(
+            Align::Center,
+            Some(SM),
+            vec![
+                face,
+                text(cx, name, CHIP, ink, Some(2), swiftly_text::Align::Center),
+            ],
+        )
+        .frame(Some(FACE + 12.0), None, Alignment::TOP);
+        forms::tappable(n, f, key, 14.0)
+    };
+    let mut cells: Vec<Node> = s
+        .public_users
+        .iter()
+        .map(|u| {
+            tile(
+                &format!("user:{}", u.row_key),
+                person(cx, hub, &u.name, u.image.as_deref(), FACE),
+                &u.name,
+                color::TEXT_PRIMARY,
+            )
+        })
+        .collect();
+    let plus = icons
+        .node("plus", 20.0, false, paint(color::TEXT_SECONDARY))
+        .frame(Some(FACE), Some(FACE), Alignment::CENTER)
+        .overlay(
+            Node::rect(swiftly_render::Color::CLEAR, FACE / 2.0).paint(swiftly_ui::Paint::Stroke {
+                color: paint(color::BORDER_HAIRLINE),
+                width: 1.5,
+                radius: FACE / 2.0,
+            }),
+            Alignment::CENTER,
+        );
+    cells.push(tile(
+        "otheruser",
+        plus,
+        swiftly_l10n::tr("Andere Person"),
+        color::TEXT_SECONDARY,
+    ));
+    // The rows are built by hand: a last row with fewer tiles stands in the middle.
+    let mut rows = Vec::new();
+    while !cells.is_empty() {
+        let rest = cells.split_off(cells.len().min(3));
+        rows.push(Node::hstack(
+            Align::Start,
+            Some(16.0),
+            std::mem::replace(&mut cells, rest),
+        ));
+    }
+    b.push(top(
+        Node::vstack(Align::Center, Some(TITLE_GAP), rows),
+        BLOCK,
+    ));
+    if s.quick_connect {
+        b.push(top(
+            link(
+                cx,
+                f,
+                "quick",
+                swiftly_l10n::tr("Mit Quick Connect anmelden"),
+                true,
+            ),
+            XL,
+        ));
+    }
+    Page::new(s, b)
+}
+
+/// The password (`LoginPasswordPage`): a known person as a big picture with the name as the title, else the kind's mark and
+/// a name field; "Anmelden" is never dead, the core names what is missing.
+fn password(cx: &Cx, icons: &Icons, f: &Fm, v: &FlowView, p: &Parts, field: Field) -> Page {
+    let s = &v.state;
+    let mut b = Vec::new();
+    if s.user_editable {
+        b.push(slot(s.kind.map(|k| kind_mark(cx, icons, k))));
+        b.push(title_of(cx, s));
+        b.push(top(
+            cat_field(
                 cx,
                 icons,
                 f,
-                "otheruser",
-                swiftly_l10n::tr("Andere Person"),
-                true,
-                cell,
-            ));
-            let mut rows = Vec::new();
-            while !cells.is_empty() {
-                let rest = cells.split_off(cells.len().min(4));
-                rows.push(left(Node::hstack(
-                    Align::Start,
-                    Some(8.0),
-                    std::mem::replace(&mut cells, rest),
-                )));
-            }
-            b.push(pad(Node::vstack(Align::Start, Some(8.0), rows), 28.0));
-            if !matches!(s.kind, Some(ServerKind::Emby | ServerKind::Plex)) && s.code.is_none() {
-                b.push(pad(
-                    outline(
-                        cx,
-                        icons,
-                        f,
-                        "quick",
-                        swiftly_l10n::tr("Mit Quick Connect anmelden"),
-                        "quick-connect",
-                    ),
-                    24.0,
-                ));
-            }
-        }
-        S::Password => {
-            if !s.user_editable && !s.user.is_empty() {
-                // The chosen person: a large face and the name centred above the field (the title row stays empty).
-                let chip_name = s
-                    .server_card
-                    .as_ref()
-                    .map_or(s.address.as_str(), |c| c.name.as_str());
-                b.push(wide(server_chip(cx, icons, chip_name), Alignment::CENTER));
-                b.push(pad(wide(face(cx, &s.user, 96.0), Alignment::CENTER), 24.0));
-                b.push(pad(
-                    wide(
-                        t(
-                            cx,
-                            &s.user,
-                            30.0,
-                            700,
-                            color::TEXT_PRIMARY,
-                            2,
-                            swiftly_text::Align::Center,
-                        ),
-                        Alignment::CENTER,
-                    ),
-                    16.0,
-                ));
-            }
-            if s.user_editable {
-                b.push(pad(
-                    text_row(
-                        cx,
-                        "field:user",
-                        "user",
-                        swiftly_l10n::tr("Benutzername"),
-                        user,
-                        false,
-                        field == Field::User,
-                    ),
-                    18.0,
-                ));
-            }
-            let shown: String = if v.reveal {
-                password.to_owned()
-            } else {
-                "\u{2022}".repeat(s.password_length as usize)
-            };
-            // The eye sits inside the field at its trailing edge (the lock stays the leading symbol), as in the design.
-            let eye = forms::tappable(
-                icons
-                    .node(
-                        if v.reveal { "eye-slash" } else { "eye" },
-                        17.0,
-                        false,
-                        paint(color::TEXT_TERTIARY),
-                    )
-                    .frame(Some(28.0), Some(28.0), Alignment::CENTER)
-                    .a11y_label(
-                        swiftly_ui::a11y::Role::Button,
-                        if v.reveal {
-                            swiftly_l10n::tr("Passwort verbergen")
-                        } else {
-                            swiftly_l10n::tr("Passwort zeigen")
-                        },
-                    ),
+                "field:user",
+                "circle-user",
+                swiftly_l10n::tr("Benutzername"),
+                &p.user,
+                false,
+                field == Field::User,
+                p.edit.as_ref(),
+                None,
+            ),
+            BLOCK,
+        ));
+    } else {
+        // The letter, as on the Mac: this page never shows the picture.
+        b.push(slot(Some(person(cx, &p.mac.hub.0, &s.user, None, SLOT))));
+        b.push(top(
+            title_block(cx, Some(&s.user), None, None, None),
+            TITLE_GAP,
+        ));
+    }
+    let shown = if v.reveal {
+        p.password.clone()
+    } else {
+        "\u{2022}".repeat(s.password_length as usize)
+    };
+    // The eye only while there is something to show (`SwiftlyField.showsEye`).
+    let eye = (s.password_length > 0).then(|| {
+        let (symbol, label) = if v.reveal {
+            ("eye-slash", swiftly_l10n::tr("Passwort verbergen"))
+        } else {
+            ("eye", swiftly_l10n::tr("Passwort zeigen"))
+        };
+        forms::tappable(
+            icons
+                .node(symbol, 17.0, false, paint(color::TEXT_PRIMARY))
+                .frame(Some(FIELD_BUTTON), Some(FIELD_BUTTON), Alignment::CENTER)
+                .a11y_label(swiftly_ui::a11y::Role::Button, label),
+            f,
+            "eye",
+            8.0,
+        )
+    });
+    b.push(top(
+        cat_field(
+            cx,
+            icons,
+            f,
+            "field:pass",
+            "lock",
+            swiftly_l10n::tr("Passwort"),
+            &shown,
+            !v.reveal,
+            field == Field::Password,
+            p.edit.as_ref(),
+            eye,
+        )
+        .offset(v.shift, 0.0, swiftly_ui::Motion::Instant),
+        if s.user_editable { MD } else { XL },
+    ));
+    b.extend(error_line(cx, s.error.as_deref()));
+    if s.quick_connect {
+        b.push(top(
+            link(
+                cx,
                 f,
-                "eye",
-                8.0,
-            );
-            b.push(pad(
-                input_row_with(
+                "quick",
+                swiftly_l10n::tr("Mit Quick Connect anmelden"),
+                true,
+            ),
+            SM,
+        ));
+    }
+    let sign_in = swiftly_l10n::tr("Anmelden");
+    Page::new(s, b).dock(vec![if s.working {
+        busy_button(icons, v.ring, sign_in)
+    } else {
+        cat_primary(cx, f, "signin", sign_in, true)
+    }])
+}
+
+/// Quick Connect (`LoginCodePage`): title, code, wait line and "Code kopieren" stand together in the middle.
+fn code(cx: &Cx, icons: &Icons, f: &Fm, s: &LoginFlowState) -> Page {
+    let waits: Option<&CodeWaitPart> = s.code.as_ref().filter(|c| !c.gave_up);
+    let mut b: Vec<Node> = s
+        .kind
+        .map(|k| kind_mark(cx, icons, k))
+        .into_iter()
+        .collect();
+    let line = waits.map(|c| c.hint.as_str()).or(s.line.as_deref());
+    b.push(top(
+        title_block(cx, Some(&s.title), line, s.account.as_deref(), None),
+        if s.kind.is_some() { TITLE_GAP } else { 0.0 },
+    ));
+    let mut dock = Vec::new();
+    match waits {
+        Some(c) => {
+            let shown = c.code.as_deref().unwrap_or_default();
+            b.push(top(code_cells(cx, shown, 6, Some(3)), BLOCK));
+            b.push(top(
+                tabular_text(
                     cx,
-                    icons,
-                    f,
-                    "field:pass",
-                    "lock",
-                    swiftly_l10n::tr("Passwort"),
-                    &shown,
-                    !v.reveal,
-                    field == Field::Password,
-                    p_edit,
-                    Some(eye),
+                    &c.wait_line,
+                    SMALL,
+                    color::TEXT_SECONDARY,
+                    None,
+                    swiftly_text::Align::Center,
                 ),
-                10.0,
+                TITLE_GAP,
             ));
-            if let Some(e) = &s.error {
-                b.push(pad(
-                    left(t(
-                        cx,
-                        e,
-                        13.0,
-                        400,
-                        color::STATE_ERROR,
-                        3,
-                        swiftly_text::Align::Start,
-                    )),
-                    8.0,
-                ));
-            }
-            b.push(pad(
-                primary(
-                    cx,
-                    icons,
-                    f,
-                    "signin",
-                    swiftly_l10n::tr("Anmelden"),
-                    s.can_sign_in,
-                ),
-                20.0,
-            ));
-            if s.user_editable && s.code.is_some() {
-                // The side panel carries Quick Connect.
-            } else if s.user_editable {
-                // Typing a name has no list to go back to: Quick Connect is the quiet centred line under "Anmelden" (the design's "whoNone").
-                b.push(pad(
-                    wide(
-                        forms::tappable(
-                            t(
-                                cx,
-                                swiftly_l10n::tr("Mit Quick Connect anmelden"),
-                                15.0,
-                                500,
-                                color::ACCENT_SELECTION,
-                                1,
-                                swiftly_text::Align::Center,
-                            )
-                            .padding(ins(0.0, 10.0, 0.0, 10.0))
-                            .frame(None, Some(32.0), Alignment::CENTER),
-                            f,
-                            "quick",
-                            10.0,
-                        ),
-                        Alignment::CENTER,
-                    ),
-                    8.0,
-                ));
-            } else {
-                b.push(pad(
-                    wide(
-                        forms::tappable(
-                            t(
-                                cx,
-                                swiftly_l10n::tr("Andere Person"),
-                                15.0,
-                                500,
-                                color::ACCENT_SELECTION,
-                                1,
-                                swiftly_text::Align::Center,
-                            )
-                            .padding(ins(0.0, 10.0, 0.0, 10.0))
-                            .frame(None, Some(32.0), Alignment::CENTER),
-                            f,
-                            "back",
-                            10.0,
-                        ),
-                        Alignment::CENTER,
-                    ),
-                    8.0,
-                ));
-            }
-        }
-        S::Code => {
-            if let Some(c) = &s.code {
-                let code = c.code.clone().unwrap_or_default();
-                let left_s = c.seconds_left.max(0) as u64;
-                // The design's page is centred (chip, title, sentence, code, wait line); the page layout centres the block.
-                let chip_name = s
-                    .server_card
-                    .as_ref()
-                    .map_or(s.address.as_str(), |c| c.name.as_str());
-                b.push(wide(server_chip(cx, icons, chip_name), Alignment::CENTER));
-                b.push(pad(
-                    wide(
-                        t(
-                            cx,
-                            &s.title,
-                            30.0,
-                            700,
-                            color::TEXT_PRIMARY,
-                            2,
-                            swiftly_text::Align::Center,
-                        ),
-                        Alignment::CENTER,
-                    ),
-                    20.0,
-                ));
-                if let Some(l) = &s.line {
-                    b.push(pad(
-                        wide(
-                            t(
-                                cx,
-                                l,
-                                15.0,
-                                400,
-                                color::TEXT_SECONDARY,
-                                6,
-                                swiftly_text::Align::Center,
-                            ),
-                            Alignment::CENTER,
-                        ),
-                        8.0,
-                    ));
-                }
-                b.push(pad(
-                    wide(
-                        crate::login_screen::code_ring(f, code_boxes(cx, &code), left_s),
-                        Alignment::CENTER,
-                    ),
-                    28.0,
-                ));
-                b.push(pad(
-                    wide(
-                        Node::hstack(
-                            Align::Center,
-                            Some(9.0),
-                            vec![
-                                Node::rect(paint(color::ACCENT_SELECTION), 4.0).frame(
-                                    Some(8.0),
-                                    Some(8.0),
-                                    Alignment::CENTER,
-                                ),
-                                crate::home::tabular_text(
-                                    cx,
-                                    &c.wait_line,
-                                    swiftly_design::TextStyle {
-                                        size: 12.0,
-                                        weight: 400,
-                                        tracking: 0.0,
-                                        uppercase: false,
-                                    },
-                                    color::TEXT_SECONDARY,
-                                    Some(1),
-                                    swiftly_text::Align::Start,
-                                ),
-                            ],
-                        ),
-                        Alignment::CENTER,
-                    ),
-                    16.0,
-                ));
-                b.push(pad(
-                    outline(
+            if c.code.is_some() {
+                b.push(top(
+                    secondary(
                         cx,
                         icons,
                         f,
                         "copy",
                         swiftly_l10n::tr("Code kopieren"),
-                        "copy",
+                        Some("copy"),
                     ),
-                    24.0,
+                    BLOCK,
                 ));
-                if c.gave_up {
-                    b.push(pad(
-                        primary(
-                            cx,
-                            icons,
-                            f,
-                            "newcode",
-                            swiftly_l10n::tr("Neuer Code"),
-                            true,
-                        ),
-                        20.0,
-                    ));
-                }
-            }
-            if let Some(e) = &s.error {
-                b.push(pad(warn(cx, e), 10.0));
             }
         }
+        None => b.push(top(
+            status_card(cx, icons, "circle-alert", &s.title, s.error.as_deref()),
+            BLOCK,
+        )),
+    }
+    if s.code.as_ref().is_some_and(|c| c.gave_up) {
+        dock.push(cat_primary(
+            cx,
+            f,
+            "newcode",
+            swiftly_l10n::tr("Neuen Code holen"),
+            true,
+        ));
+        dock.push(link(cx, f, "back", swiftly_l10n::tr("Anmelden"), false));
+    }
+    Page::new(s, b).dock(dock).bright().middle()
+}
+
+/// "Hallo, <Name>": the one moment after sign-in.
+fn hello(cx: &Cx, v: &FlowView, hub: &crate::hub::HubSlot) -> Page {
+    let s = &v.state;
+    let image = s
+        .public_users
+        .iter()
+        .find(|u| u.name == s.user)
+        .and_then(|u| u.image.as_deref())
+        .or_else(|| {
+            s.profiles
+                .iter()
+                .find(|p| p.name == s.user)
+                .and_then(|p| p.image.as_deref())
+        })
+        // Not picked from the people or shown there without one: the account's own (`helloImage`).
+        .or(v.hello_image.as_deref());
+    let place: Vec<&str> = [
+        s.server_card.as_ref().map(|c| c.name.as_str()),
+        s.server_card
+            .as_ref()
+            .map(|c| c.kind)
+            .or(s.kind)
+            .map(kind_name),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let place = place.join(" \u{00B7} ");
+    let b = vec![
+        person(cx, hub, &s.user, image, 128.0),
+        top(
+            title_block(
+                cx,
+                Some(&s.title),
+                Some(s.line.as_deref().unwrap_or(&place)),
+                s.account.as_deref(),
+                s.note.as_deref(),
+            ),
+            XL,
+        ),
+    ];
+    let mut p = Page::new(s, b).bright().middle();
+    p.back = false;
+    p
+}
+
+/// One Plex Home profile (`SwiftlyPerson`): 84 across, a small lock before the name of a protected one.
+fn profile(cx: &Cx, icons: &Icons, f: &Fm, p: &LoginPlexProfile, w: f32) -> Node {
+    let (name, locked) = (p.name.as_str(), p.protected);
+    let hub = crate::hub::HubSlot::default();
+    let mut words = Vec::new();
+    if locked {
+        words.push(icons.node("lock", 12.0, true, paint(color::TEXT_PRIMARY)));
+    }
+    words.push(text(
+        cx,
+        name,
+        CHIP,
+        color::TEXT_PRIMARY,
+        Some(2),
+        swiftly_text::Align::Center,
+    ));
+    let n = Node::vstack(
+        Align::Center,
+        Some(SM),
+        vec![
+            person(cx, &hub, name, None, 84.0),
+            Node::hstack(Align::Center, Some(4.0), words),
+        ],
+    )
+    .frame(Some(w), None, Alignment::TOP);
+    forms::tappable(n, f, &format!("profile:{}", p.row_key), 14.0)
+}
+
+/// The line under a Plex server: what a click on it came to, else whose it is and where it can be reached.
+fn server_line(sv: &LoginPlexServer) -> String {
+    if sv.connecting {
+        return swiftly_l10n::tr("Verbinden…").to_owned();
+    }
+    if sv.unreachable {
+        return swiftly_l10n::tr("Antwortet gerade nicht. Versuch es noch mal.").to_owned();
+    }
+    let owner = match sv.shared_by.as_deref().filter(|x| !x.is_empty()) {
+        Some(x) => swiftly_l10n::t_args("Von %@ freigegeben", &[x.into()]),
+        None => swiftly_l10n::tr("Dein Server").to_owned(),
+    };
+    let place = if !sv.online {
+        swiftly_l10n::tr("laut Plex offline")
+    } else if sv.local {
+        swiftly_l10n::tr("im WLAN")
+    } else {
+        swiftly_l10n::tr("über das Internet")
+    };
+    format!("{owner} \u{00B7} {place}")
+}
+
+/// Plex: the link code, then profiles, PIN and server.
+fn plex(cx: &Cx, icons: &Icons, f: &Fm, v: &FlowView) -> Page {
+    let s = &v.state;
+    let links = s.step == S::PlexLink;
+    let mut b = vec![
+        slot(Some(kind_mark(cx, icons, ServerKind::Plex))),
+        if links {
+            top(
+                title_block(cx, Some(&s.title), None, s.account.as_deref(), None),
+                TITLE_GAP,
+            )
+        } else {
+            title_of(cx, s)
+        },
+    ];
+    let mut dock = Vec::new();
+    match s.step {
         S::PlexLink => {
             if let Some(l) = &s.plex_link {
-                if let Some(code) = &l.code {
-                    b.push(pad(
-                        left(t(
-                            cx,
-                            code,
-                            44.0,
-                            700,
-                            color::TEXT_PRIMARY,
-                            1,
-                            swiftly_text::Align::Start,
-                        )),
-                        22.0,
-                    ));
+                b.push(top(
+                    match &l.code {
+                        Some(c) => code_cells(cx, c, c.chars().count(), None),
+                        None => ring(icons, v.ring, color::TEXT_PRIMARY),
+                    },
+                    BLOCK,
+                ));
+                for (x, st) in [(&s.line, BODY), (&s.note, CAPTION)] {
+                    if let Some(x) = x {
+                        b.push(top(centred(cx, x, st, color::TEXT_SECONDARY), TITLE_GAP));
+                    }
                 }
-                b.push(pad(
-                    left(t(
-                        cx,
-                        &l.url,
-                        13.0,
-                        400,
-                        color::TEXT_TERTIARY,
-                        2,
-                        swiftly_text::Align::Start,
-                    )),
-                    8.0,
+                dock.push(cat_primary(
+                    cx,
+                    f,
+                    "plexopen",
+                    swiftly_l10n::tr("Plex öffnen"),
+                    true,
                 ));
             }
         }
         S::PlexProfiles => {
-            for (i, pr) in s.profiles.iter().enumerate() {
-                b.push(pad(
-                    card(cx, icons, f, &format!("profile:{i}"), &pr.name, "", "user"),
-                    10.0,
+            // `SwiftlyPeople`: three equal columns, filled from the left.
+            let w = (COL - 32.0) / 3.0;
+            let rows = s
+                .profiles
+                .chunks(3)
+                .map(|line| {
+                    Node::hstack(
+                        Align::Start,
+                        Some(16.0),
+                        line.iter().map(|p| profile(cx, icons, f, p, w)).collect(),
+                    )
+                })
+                .collect();
+            b.push(top(
+                wide(
+                    Node::vstack(Align::Start, Some(TITLE_GAP), rows),
+                    Alignment::LEADING,
+                ),
+                BLOCK,
+            ));
+        }
+        S::PlexPin => {
+            if let Some(pin) = &s.pin {
+                let cell = |i: u32| {
+                    let mut n = Node::rect(paint(color::SURFACE_CONTROL), FIELD_RADIUS);
+                    if !pin.checking && i == pin.filled.min(3) {
+                        n = n.overlay(
+                            Node::rect(swiftly_render::Color::CLEAR, FIELD_RADIUS).paint(
+                                swiftly_ui::Paint::Stroke {
+                                    color: paint(color::TEXT_PRIMARY),
+                                    width: 2.0,
+                                    radius: FIELD_RADIUS,
+                                },
+                            ),
+                            Alignment::CENTER,
+                        );
+                    }
+                    let n = n.frame(Some(56.0), Some(64.0), Alignment::CENTER);
+                    if i < pin.filled {
+                        n.overlay(
+                            Node::rect(paint(color::TEXT_PRIMARY), 7.0).frame(
+                                Some(14.0),
+                                Some(14.0),
+                                Alignment::CENTER,
+                            ),
+                            Alignment::CENTER,
+                        )
+                    } else {
+                        n
+                    }
+                };
+                b.push(top(
+                    Node::hstack(Align::Center, Some(MD), (0..4).map(cell).collect())
+                        .a11y_label(
+                            swiftly_ui::a11y::Role::PasswordField,
+                            swiftly_l10n::tr("PIN"),
+                        )
+                        .key("pinboxes")
+                        .offset(v.shift, 0.0, swiftly_ui::Motion::Instant),
+                    BLOCK,
                 ));
+                // The core's line: the wrong PIN until the next digit, or that it is being checked.
+                let line = pin.locked.as_deref().unwrap_or(&pin.hint);
+                if pin.wrong || pin.locked.is_some() {
+                    b.extend(error_line(cx, Some(line)));
+                } else if !line.is_empty() {
+                    b.push(top(centred(cx, line, SMALL, color::TEXT_SECONDARY), SM));
+                }
             }
+            b.extend(error_line(cx, s.error.as_deref()));
         }
         S::PlexServers => {
-            for (i, sv) in s.servers.iter().enumerate() {
-                b.push(pad(
-                    card(
+            let busy = s.servers.iter().any(|sv| sv.connecting);
+            let rows = s
+                .servers
+                .iter()
+                .map(|sv| {
+                    let key = format!("server:{}", sv.row_key);
+                    let line = server_line(sv);
+                    // One server is tried at a time; the others are locked until it has answered.
+                    if sv.connecting {
+                        let turn = Trail::Node(ring(icons, v.ring, color::TEXT_SECONDARY));
+                        return forms::row_ex(
+                            cx,
+                            icons,
+                            f,
+                            &key,
+                            "hard-drives",
+                            &sv.name,
+                            Some(&line),
+                            turn,
+                            true,
+                            false,
+                        );
+                    }
+                    let row = if sv.unreachable {
+                        forms::row_failed
+                    } else {
+                        forms::row
+                    };
+                    row(
                         cx,
                         icons,
                         f,
-                        &format!("server:{i}"),
-                        &sv.name,
-                        sv.shared_by.as_deref().unwrap_or(""),
+                        &key,
                         "hard-drives",
-                    ),
-                    10.0,
-                ));
-            }
+                        &sv.name,
+                        Some(&line),
+                        Trail::Chevron,
+                        !busy,
+                    )
+                })
+                .collect();
+            // `SettingGroup(title: "")`: the empty heading keeps its line and the gap under it.
+            let above =
+                GROUP_MARGIN + crate::settings_screen::EMPTY_HEADING + forms::mac::TITLE_BOTTOM;
+            b.push(top(group(cx, f, "", above, rows), BLOCK));
         }
-        S::PlexFailed | S::SaveFailed | S::SignInAgain => {
-            if let Some(e) = &s.error {
-                b.push(pad(warn(cx, e), 10.0));
-            }
-            b.push(pad(
-                primary(
-                    cx,
-                    icons,
-                    f,
-                    "retry",
-                    swiftly_l10n::tr("Erneut versuchen"),
-                    true,
-                ),
-                24.0,
-            ));
-        }
-        S::PlexOpening | S::PlexLoading | S::PlexPin | S::WelcomeIn | S::Done => {}
+        _ => b.push(top(ring(icons, v.ring, color::TEXT_PRIMARY), BLOCK)),
     }
-    if let (Some(n), false) = (&s.note, matches!(s.step, S::Code | S::Certificate)) {
-        b.push(pad(
-            left(t(
-                cx,
-                n,
-                12.0,
-                400,
-                color::TEXT_TERTIARY,
-                4,
-                swiftly_text::Align::Start,
-            )),
-            14.0,
-        ));
-    }
-    let person_page = s.step == S::Password && !s.user_editable && !s.user.is_empty();
-    let own_title = person_page
-        || matches!(s.step, S::Who | S::Certificate)
-        || (s.step == S::Code && s.code.is_some());
-    // The glow of the design: bright while the first pages ask or wait, soft elsewhere.
-    let glow = if matches!(s.step, S::Welcome | S::Checking | S::Code | S::WelcomeIn) {
-        320
-    } else {
-        200
-    };
-    let side = if matches!(s.step, S::Who | S::Password) {
-        side_panel(cx, f, s)
-    } else {
-        None
-    };
-    forms::flow_page_mid(
-        cx,
-        icons,
-        env,
-        f,
-        if own_title { "" } else { &s.title },
-        b,
-        s.entry == LoginFlowEntry::FirstRun,
-        glow,
-        side,
-        s.step == S::Code && s.code.is_some(),
-    )
+    let page = Page::new(s, b).dock(dock);
+    if links { page.bright() } else { page }
 }
 
-/// The intent of a tapped button key (`None`: not a flow key).
-pub(crate) fn tapped(s: &LoginFlowState, key: &str) -> Option<Vec<I>> {
-    let idx = |p: &str| key.strip_prefix(p).and_then(|n| n.parse::<usize>().ok());
-    Some(match key {
-        "connect" => vec![I::Connect],
-        "cancel" => vec![I::Cancel],
-        "switch" => vec![I::SwitchKind],
-        "other" => vec![I::OtherAddress],
-        "retry" => vec![I::Retry],
-        "insecure:allow" => vec![I::Answer { allow: true }],
-        "insecure:decline" => vec![I::Answer { allow: false }],
-        "otheruser" => vec![I::OtherUser],
-        "signin" => vec![I::SignIn],
-        "quick" => vec![I::UseQuickConnect],
-        "newcode" => vec![I::UseQuickConnect],
-        "back" => vec![I::Back],
-        _ => {
-            if let Some(i) = idx("kind:") {
-                let k = [ServerKind::Jellyfin, ServerKind::Plex, ServerKind::Emby]
-                    .get(i)
-                    .copied()?;
-                vec![I::PickKind { kind: k }]
-            } else if let Some(i) = idx("found:") {
-                vec![I::PickFound {
-                    card: s.found.get(i)?.clone(),
-                }]
-            } else if let Some(i) = idx("again:") {
-                let n = s.needs_sign_in.get(i)?;
-                vec![I::PickNeedsSignIn {
-                    user: n.user.clone(),
-                    address: n.address.clone(),
-                    kind: n.kind,
-                }]
-            } else if let Some(i) = idx("user:") {
-                vec![I::PickUser {
-                    id: s.public_users.get(i)?.id.clone(),
-                }]
-            } else if let Some(i) = idx("profile:") {
-                vec![I::PlexPickProfile {
-                    id: s.profiles.get(i)?.id.clone(),
-                }]
+/// "Anmelden" again after the server dropped the sign-in.
+fn sign_in_again(cx: &Cx, icons: &Icons, f: &Fm, s: &LoginFlowState) -> Page {
+    let b = vec![
+        slot(s.kind.map(|k| kind_mark(cx, icons, k))),
+        title_of(cx, s),
+        top(
+            // A new account has no name yet: the address stands alone.
+            if s.user.is_empty() {
+                status_card(cx, icons, "circle-user", &s.address, None)
             } else {
-                vec![I::PlexTapServer {
-                    index: idx("server:")? as u32,
-                }]
-            }
+                status_card(cx, icons, "circle-user", &s.user, Some(&s.address))
+            },
+            BLOCK,
+        ),
+    ];
+    Page::new(s, b).dock(vec![cat_primary(
+        cx,
+        f,
+        "again",
+        swiftly_l10n::tr("Anmelden"),
+        true,
+    )])
+}
+
+/// The desktop picture of the core's step.
+pub(crate) fn view(v: &FlowView, p: &Parts, env: &Env, cx: &Cx, icons: &Icons, f: &Fm) -> Node {
+    let s = &v.state;
+    let hub = &p.mac.hub.0;
+    crate::hub::HubSlotExt::begin_build(hub);
+    ZOOM.set(if p.cover {
+        1.0
+    } else {
+        crate::desk::BASE_FACTOR
+    });
+    // The groups are the settings' ones: rows of at least 52.
+    let f = &Fm { place: true, ..*f };
+    let field = field_on(s, p.field).unwrap_or(p.field);
+    let page = match s.step {
+        S::Welcome => welcome(cx, icons, f, s, p),
+        S::Address => address(cx, icons, f, v, p, field),
+        S::Checking | S::Found | S::Insecure => check(cx, icons, f, v),
+        S::WrongKind | S::Unreachable | S::Certificate | S::PlexFailed | S::SaveFailed => {
+            problem(cx, icons, f, s)
         }
-    })
+        S::PlexServers if no_plex_server(s) => problem(cx, icons, f, s),
+        S::Who => who(cx, icons, f, s, hub),
+        S::Password => password(cx, icons, f, v, p, field),
+        S::Code => code(cx, icons, f, s),
+        S::WelcomeIn | S::Done => hello(cx, v, hub),
+        S::PlexOpening
+        | S::PlexLink
+        | S::PlexLoading
+        | S::PlexProfiles
+        | S::PlexPin
+        | S::PlexServers => plex(cx, icons, f, v),
+        S::SignInAgain => sign_in_again(cx, icons, f, s),
+    };
+    let page = frame(cx, icons, f, env, page, p.cover);
+    if s.step == S::Insecure {
+        page.overlay(ask(cx, icons, f, env, s), Alignment::CENTER)
+    } else {
+        page
+    }
+}
+
+/// Every key of the page that means an intent now, with that intent. The rows of the lists the core answers with go by their
+/// `row_key`, not by their place: a list that grew or was sorted anew under the pointer still gives the row that was meant.
+fn taps(s: &LoginFlowState) -> Vec<(String, I)> {
+    let retry = if s.step == S::PlexFailed {
+        I::PlexSearchAgain
+    } else {
+        I::Retry
+    };
+    let mut all: Vec<(String, I)> = [
+        ("connect", I::Connect),
+        ("continue", I::FoundContinue),
+        ("cancel", I::Cancel),
+        ("switch", I::SwitchKind),
+        ("other", I::OtherAddress),
+        ("retry", retry),
+        ("plexagain", I::PlexSearchAgain),
+        ("plexother", I::PlexOtherAccount),
+        ("insecure:allow", I::Answer { allow: true }),
+        ("insecure:decline", I::Answer { allow: false }),
+        ("otheruser", I::OtherUser),
+        ("signin", I::SignIn),
+        ("again", I::Continue),
+        ("quick", I::UseQuickConnect),
+        ("newcode", I::UseQuickConnect),
+        ("back", I::Back),
+        // The core reads the kind off the server's own answer.
+        (
+            "byaddress",
+            I::PickKind {
+                kind: ServerKind::Swiftly,
+            },
+        ),
+    ]
+    .into_iter()
+    .map(|(key, intent)| (key.to_owned(), intent))
+    .collect();
+    all.extend(
+        TILES
+            .iter()
+            .map(|(i, kind)| (format!("kind:{i}"), I::PickKind { kind: *kind })),
+    );
+    all.extend(s.found.iter().map(|c| {
+        (
+            format!("found:{}", c.row_key),
+            I::PickFound { card: c.clone() },
+        )
+    }));
+    all.extend(s.public_users.iter().map(|u| {
+        (
+            format!("user:{}", u.row_key),
+            I::PickUser { id: u.id.clone() },
+        )
+    }));
+    all.extend(s.profiles.iter().map(|p| {
+        (
+            format!("profile:{}", p.row_key),
+            I::PlexPickProfile { id: p.id.clone() },
+        )
+    }));
+    all.extend(s.servers.iter().enumerate().map(|(i, sv)| {
+        (
+            format!("server:{}", sv.row_key),
+            I::PlexTapServer { index: i as u32 },
+        )
+    }));
+    all
+}
+
+/// The intent of a tap (`None`: not one of the flow). A tap carries only the hash of its key, so it is compared with the keys
+/// the state has now ([`taps`]); there is no second list of keys that could miss one.
+pub(crate) fn tapped(s: &LoginFlowState, tap: &Action) -> Option<I> {
+    taps(s)
+        .into_iter()
+        .find(|(key, _)| *tap == Action::from(key.as_str()))
+        .map(|(_, intent)| intent)
 }
 
 #[cfg(test)]
-mod race_tests {
+mod tests {
     use super::*;
+    use swiftly_uniffi::WhoUserInfo;
 
-    /// an Engine showed "Jellyfin" and a stranger's version: its own name and version win, whatever kind was picked.
-    #[test]
-    fn an_engine_is_found_as_swiftly_with_its_own_name_and_version() {
-        let engine: swiftly_jellyfin::EngineSystem = serde_json::from_str(
-            r#"{"product":"swiftly-engine","name":"Swiftly Engine","version":"0.1.0-rc.1.111"}"#,
-        )
-        .unwrap();
-        for picked in [ServerKind::Swiftly, ServerKind::Jellyfin, ServerKind::Emby] {
-            let (kind, name, version) =
-                found_kind(swiftly_jellyfin::Detected::Engine(engine.clone()), picked);
-            assert_eq!(kind, ServerKind::Swiftly);
-            assert_eq!(name.as_deref(), Some("Swiftly Engine"));
-            assert_eq!(version.as_deref(), Some("0.1.0-rc.1.111"));
+    fn user(id: &str, row_key: &str) -> WhoUserInfo {
+        WhoUserInfo {
+            id: id.into(),
+            name: id.into(),
+            image: None,
+            passwordless: false,
+            row_key: row_key.into(),
+        }
+    }
+    fn server(row_key: &str) -> LoginPlexServer {
+        LoginPlexServer {
+            id: "s".into(),
+            name: "Wohnzimmer".into(),
+            shared_by: None,
+            local: true,
+            online: true,
+            row_key: row_key.into(),
+            connecting: false,
+            unreachable: false,
         }
     }
 
-    /// The server answered, the user list is still on its way: the Found card must wait for it, so "Wer schaut?"
-    /// shows (the core moves on at once and would otherwise see an empty list and open the password page).
     #[test]
-    fn found_waits_for_the_user_list_before_who() {
-        let mut run = FlowRun::new(LoginFlowEntry::FirstRun, None);
-        run.send(I::PickKind {
-            kind: ServerKind::Jellyfin,
-        });
-        run.send(I::EditAddress {
-            text: "127.0.0.1:18096".into(),
-        });
-        run.send(I::Connect);
-        let mark = 1;
-        // Stand-in for the live path: the shell had a core when the check answered.
-        run.users_pending = true;
-        run.tx
-            .send(I::CheckedOk {
-                mark,
-                kind: ServerKind::Jellyfin,
-                name: "Kino".into(),
-                version: None,
-            })
-            .unwrap();
-        run.pump(0.0);
+    fn the_line_of_a_plex_server_says_what_a_click_came_to_else_whose_it_is() {
+        swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse("de")));
+        let mut sv = server("s");
+        assert_eq!(server_line(&sv), "Dein Server \u{b7} im WLAN");
+        sv.local = false;
+        sv.shared_by = Some("Oma".into());
         assert_eq!(
-            run.state.step,
-            S::Found,
-            "still the card while the users load"
+            server_line(&sv),
+            "Von Oma freigegeben \u{b7} über das Internet"
         );
-        run.tx
-            .send(I::UsersLoaded {
-                users: vec![
-                    WhoUserInfo {
-                        id: "u1".into(),
-                        name: "demo".into(),
-                        image: None,
-                        passwordless: false,
-                    },
-                    WhoUserInfo {
-                        id: "u2".into(),
-                        name: "anna".into(),
-                        image: None,
-                        passwordless: false,
-                    },
-                ],
-            })
-            .unwrap();
-        run.pump(1.0);
-        assert_eq!(run.state.step, S::Who, "the list is in: Wer schaut?");
+        sv.online = false;
+        assert_eq!(
+            server_line(&sv),
+            "Von Oma freigegeben \u{b7} laut Plex offline"
+        );
+        sv.unreachable = true;
+        assert_eq!(
+            server_line(&sv),
+            "Antwortet gerade nicht. Versuch es noch mal."
+        );
+        sv.connecting = true;
+        assert_eq!(server_line(&sv), "Verbinden…");
+    }
+
+    #[test]
+    fn a_row_is_found_by_its_key_wherever_it_stands() {
+        let mut s = LoginFlowState {
+            public_users: vec![user("anna", "anna"), user("ben", "ben")],
+            servers: vec![server("s"), server("s#2")],
+            ..swiftly_uniffi::LoginFlowModel::new(LoginFlowEntry::FirstRun, "de".into()).state()
+        };
+        let picked = |s: &LoginFlowState| match tapped(s, &Action::from("user:ben")) {
+            Some(I::PickUser { id }) => id,
+            _ => panic!("no row"),
+        };
+        assert_eq!(picked(&s), "ben");
+        // Somebody joined the list before the click arrived.
+        s.public_users.insert(0, user("aaron", "aaron"));
+        assert_eq!(picked(&s), "ben");
+        assert!(
+            tapped(&s, &Action::from("user:1")).is_none(),
+            "a place is no key"
+        );
+        assert!(matches!(
+            tapped(&s, &Action::from("server:s#2")),
+            Some(I::PlexTapServer { index: 1 })
+        ));
+        assert!(tapped(&s, &Action::from("server:gone")).is_none());
     }
 }

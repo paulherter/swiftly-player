@@ -18,11 +18,11 @@ private let playerMenuOldMotion = false
 /// right, the safe areas respected in both orientations) and the content below. It opens with a fade and a slight scale of the
 /// CONTENT (Reduce Motion: the fade alone); the glass itself is never scaled and never grows: it is laid out at the screen's full
 /// size from the first frame and only fades, at its finished blur radius. Scaling or growing the glass showed its edges inside
-/// the screen while it opened („sieht man rechts und links die harte Kante“), and scrubbing the blur radius frame by
+/// the screen while it opened (a hard edge left and right), and scrubbing the blur radius frame by
 /// frame re-rendered a full-screen blur per frame on the way out. Opacity and transform only.
 ///
-/// **One X that stays** (closing A: „jetzt gerade animiert sich ja dann doppelt der Schließen-Knopf ein, weil den
-/// gibt es ja sowieso im Player“). The X sits exactly on the player's X and is there from the first frame to the last: it neither
+/// **One X that stays** (animating a second close button in would show two,
+/// since the player already has one). The X sits exactly on the player's X and is there from the first frame to the last: it neither
 /// fades nor scales with the content, so the eye sees one X that now closes the menu. A pushed level puts a round back arrow
 /// before its title (`levelTitle`); the X still closes everything. A swipe down on the glass closes too.
 public struct SwiftlyPlayerFullMenu<Root: View, Pushed: View>: View {
@@ -98,8 +98,8 @@ public struct SwiftlyPlayerFullMenu<Root: View, Pushed: View>: View {
             Group {
                 if playerMenuOldMotion {
                     content
-                        .swiftlyGlass(.vollbild, in: Rectangle(), blur: shown ? 1 : 0)
-                        .opacity(shown ? 1 : 0)
+                        .swiftlyGlass(.vollbild, in: Rectangle())
+                        .swiftlyFade(shown)
                         .scaleEffect(contentScale)
                 } else {
                     ZStack {
@@ -107,12 +107,12 @@ public struct SwiftlyPlayerFullMenu<Root: View, Pushed: View>: View {
                         Color.clear
                             .frame(width: full.width, height: full.height)
                             .swiftlyGlass(.vollbild, in: Rectangle())
-                            .opacity(shown ? 1 : 0)
+                            .swiftlyFade(shown)
                             .contentShape(Rectangle())
                             .modifier(SwipeDownCloses(close: close))
                         // The content: fade and the menu scale, over the glass.
                         content
-                            .opacity(shown ? 1 : 0)
+                            .swiftlyFadeAsOne(shown ? 1 : 0)
                             .scaleEffect(contentScale)
                     }
                 }

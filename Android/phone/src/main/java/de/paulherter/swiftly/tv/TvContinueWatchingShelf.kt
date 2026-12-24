@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.net.Uri
 import androidx.tvprovider.media.tv.TvContractCompat
 import androidx.tvprovider.media.tv.WatchNextProgram
+import de.paulherter.swiftly.HeldPicture
 import de.paulherter.swiftly.Tile
 import de.paulherter.swiftly.Rail
 import de.paulherter.swiftly.SwiftlyApplication
@@ -42,6 +43,10 @@ internal object TvContinueWatchingShelf {
     fun updateNow(app: SwiftlyApplication, rails: List<Rail>?) {
         if (!app.isTv || rails == null) return
         runCatching {
+            // The launcher fetches the pictures itself and needs their real addresses. Nobody proved to be the server: this throws before
+            // anything is written, and the row keeps what it shows.
+            rails.firstNotNullOfOrNull { rail -> rail.tiles.firstNotNullOfOrNull { t -> listOfNotNull(t.poster, t.landscape).firstOrNull(HeldPicture::isHeld) } }
+                ?.let { HeldPicture.real(it) }
             val resolver = app.contentResolver
 
             // **Do not delete and recreate existing entries**; that makes the entry vanish briefly from the
@@ -117,7 +122,7 @@ internal object TvContinueWatchingShelf {
         // Episode title / series name as in tvOS Top Shelf: for episodes `subline` carries the
         // season/episode code and `name` already the series title (see `tile()` in `Core.swift`).
         k.subline?.let { build.setEpisodeTitle(it) }
-        (if (landscape) k.landscape ?: k.poster else k.poster)?.let { build.setPosterArtUri(Uri.parse(it)) }
+        (if (landscape) k.landscape ?: k.poster else k.poster)?.let { build.setPosterArtUri(Uri.parse(HeldPicture.real(it))) }
         // Real milliseconds for the progress bar, not just the share; otherwise the system launcher
         // showed an invented remaining time. See `TileResponse` in `Core.swift`.
         val runtime = k.runtimeSeconds

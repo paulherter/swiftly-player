@@ -54,6 +54,16 @@ impl TitleText {
         self.translator.t(key)
     }
 
+    /// The word under the bookmark of a title page: the short words of the action row ("Watchlist"), not the menu's
+    /// "Add to Watchlist", which has no room there. The same keys as `TitleActionRow.swift` and the Android pages.
+    pub(crate) fn watchlist_caption(&self, on: bool) -> String {
+        self.key(if on {
+            "Gemerkt (Aktionszeile)"
+        } else {
+            "Merken (Aktionszeile)"
+        })
+    }
+
     /// A counted phrase in the plural form the language has for `n` ("1 Staffel", "2 Staffeln").
     pub(crate) fn counted(&self, key: &str, n: i64) -> String {
         self.translator.plural(key, n, &[])
@@ -327,14 +337,21 @@ pub(crate) fn similar_cleaned(raw: &[Item], own: &Item, limit: usize) -> Vec<Ite
     swiftly_library::ListRules::je_title_in_times(&rest, limit)
 }
 
-/// A user's profile picture (the "Gesehen von" avatars).
-pub(crate) fn user_image(user_id: &str, tag: &str, addresses: &ImageAddress) -> Option<ImageRef> {
-    addresses.user(user_id, Some(tag), 160).map(|url| ImageRef {
-        address: url.into(),
-        kind: ImageKind::Poster,
-        wanted_width: 160,
-        wanted_height: 160,
-    })
+/// A user's profile picture, `edge` pixels wide (the "Gesehen von" avatars, the viewer on a stream card).
+pub(crate) fn user_image(
+    user_id: &str,
+    tag: &str,
+    addresses: &ImageAddress,
+    edge: u32,
+) -> Option<ImageRef> {
+    addresses
+        .user(user_id, Some(tag), i64::from(edge))
+        .map(|url| ImageRef {
+            address: url.into(),
+            kind: ImageKind::Poster,
+            wanted_width: edge,
+            wanted_height: edge,
+        })
 }
 
 /// "1 Std. 5 Min." / "42 Min.": the position in the takeover offer (`timeText` of the old core).
