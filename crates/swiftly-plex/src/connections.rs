@@ -276,6 +276,7 @@ impl PlexConnector {
         for (name, value) in identity.headers(None, None) {
             request.set_header(&name, &value);
         }
+        swiftly_jellyfin::OwnHeaders::apply(&mut request);
         let Ok(response) = transport.send(request).await else {
             return false;
         };

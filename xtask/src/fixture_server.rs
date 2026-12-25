@@ -130,11 +130,28 @@ fn heavy_people() -> String {
 const HASH_BACKDROP: &str = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
 const HASH_POSTER: &str = "L6PZfSi_.AyE_3t7t7R**0o#DgR4";
 
-fn blur_hashes(primary_tag: &str, backdrop_tag: Option<&str>) -> String {
+/// The BlurHashes of item `id`. `SWIFTLY_FIXTURE_HASH=real`: of the very pictures the fixture sends for it (the plain ones, not
+/// the real shapes), `none`: the server has none. Without it every title has the same two, which are of other pictures.
+fn blur_hashes(id: &str, primary_tag: &str, backdrop_tag: Option<&str>) -> String {
+    let kind = std::env::var("SWIFTLY_FIXTURE_HASH").unwrap_or_default();
+    if kind == "none" {
+        return r#""ImageBlurHashes":{}"#.to_owned();
+    }
+    let hash = |fixed: &str, w: u32, h: u32| {
+        if kind == "real" {
+            let rgb = pixels(picture_seed(id), w, h);
+            crate::fixture_blurhash::encode(&rgb, w as usize, h as usize)
+        } else {
+            fixed.to_owned()
+        }
+    };
     let backdrop = backdrop_tag.map_or(String::new(), |t| {
-        format!(r#","Backdrop":{{"{t}":"{HASH_BACKDROP}"}}"#)
+        format!(r#","Backdrop":{{"{t}":"{}"}}"#, hash(HASH_BACKDROP, 64, 36))
     });
-    format!(r#""ImageBlurHashes":{{"Primary":{{"{primary_tag}":"{HASH_POSTER}"}}{backdrop}}}"#)
+    format!(
+        r#""ImageBlurHashes":{{"Primary":{{"{primary_tag}":"{}"}}{backdrop}}}"#,
+        hash(HASH_POSTER, 40, 60)
+    )
 }
 
 /// The film as the plain fixture serves it. In real shapes the plain films (the ones on Home) also carry the Tmdb id of
@@ -173,7 +190,7 @@ fn movie_core(i: usize) -> String {
     let old = format!(r#""BackdropImageTags":["b{i}"]"#);
     let new = format!(
         "{old},{}",
-        blur_hashes(&format!("p{i}"), Some(&format!("b{i}")))
+        blur_hashes(&format!("m{i}"), &format!("p{i}"), Some(&format!("b{i}")))
     );
     plain.replacen(&old, &new, 1)
 }
@@ -216,7 +233,7 @@ pub(crate) fn series() -> String {
         return format!(
             r#"{{"Id":"s1","Name":"Hafenlichter","Type":"Series","ProductionYear":2020,"ChildCount":{},"Overview":"{text}","Genres":["Drama","Krimi"],{people}"ImageTags":{{"Primary":"ps1"}},"BackdropImageTags":["bs1"],{},"UserData":{{"UnplayedItemCount":2,"Played":false}}}}"#,
             if heavy() { HEAVY_SEASONS } else { 2 },
-            blur_hashes("ps1", Some("bs1")),
+            blur_hashes("s1", "ps1", Some("bs1")),
             people = if heavy() {
                 format!(r#""People":[{}],"#, heavy_people())
             } else {
@@ -292,7 +309,10 @@ fn episode(n: usize) -> String {
         );
     }
     let old = format!(r#""ImageTags":{{"Primary":"pe{n}"}}"#);
-    let new = format!("{old},{}", blur_hashes(&format!("pe{n}"), None));
+    let new = format!(
+        "{old},{}",
+        blur_hashes(&format!("e{n}"), &format!("pe{n}"), None)
+    );
     plain.replacen(&old, &new, 1)
 }
 
@@ -716,6 +736,16 @@ fn auth_result_with(name: &str, real: bool) -> String {
 }
 
 pub(crate) fn png(seed: u32, w: u32, h: u32) -> Vec<u8> {
+    encode_rgb(w, h, &pixels(seed, w, h))
+}
+
+/// The seed of an item's pictures.
+fn picture_seed(id: &str) -> u32 {
+    id.bytes()
+        .fold(7_u32, |a, b| a.wrapping_mul(31).wrapping_add(u32::from(b)))
+}
+
+fn pixels(seed: u32, w: u32, h: u32) -> Vec<u8> {
     let mut data = Vec::with_capacity((w * h * 3) as usize);
     for y in 0..h {
         for x in 0..w {
@@ -727,7 +757,7 @@ pub(crate) fn png(seed: u32, w: u32, h: u32) -> Vec<u8> {
             ]);
         }
     }
-    encode_rgb(w, h, &data)
+    data
 }
 
 /// A picture with a slow colour ramp, rings and one-pixel texture, a different hue per `seed`: no flat areas, so
@@ -822,9 +852,7 @@ fn jellyfin_picture(path: &str, query: &str) -> Reply {
         .copied()
         .unwrap_or("x");
     let kind = segs.get(at + 1).copied().unwrap_or("Primary");
-    let seed = id
-        .bytes()
-        .fold(7_u32, |a, b| a.wrapping_mul(31).wrapping_add(u32::from(b)));
+    let seed = picture_seed(id);
     let ask = |k: &str| {
         query.split('&').find_map(|p| {
             p.split_once('=')
@@ -926,8 +954,8 @@ fn own_header(line: &str) -> Option<String> {
     Some(format!("{name}: {value}"))
 }
 
-/// `SWIFTLY_FIXTURE_SEERR_LEFTOVER=http://127.0.0.2:18443`: the settings on the media server hold what an older version's
-/// search left behind, a Seerr session and the stored address over plain http. A device that signs in takes both over.
+/// `SWIFTLY_FIXTURE_SEERR_LEFTOVER=http://127.0.0.2:18443`: the settings on the media server hold
+/// a Seerr session and the stored address over plain http. A device that signs in takes both over.
 /// The session is the fixture's own test session.
 fn seerr_leftover(address: &str) -> String {
     let quoted = |inner: String| inner.replace('"', "\\\"");
@@ -1519,7 +1547,7 @@ fn route_plain(method: &str, target: &str, body: &str) -> Reply {
         (_, p) if p.contains("/Images/") && (real_enabled() || heavy()) && !p.starts_with("/Users/") => jellyfin_picture(p, query),
         (_, p) if p.contains("/Images/") => {
             let id = p.split('/').rev().nth(2).unwrap_or("x");
-            let seed = id.bytes().fold(7_u32, |a, b| a.wrapping_mul(31).wrapping_add(u32::from(b)));
+            let seed = picture_seed(id);
             let (w, h) = if p.contains("Backdrop") { (320, 180) } else { (200, 300) };
             Reply(200, "image/png", png(seed, w, h))
         }

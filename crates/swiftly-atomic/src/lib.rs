@@ -113,6 +113,11 @@ fn write_with_mode(target: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result
         #[cfg(not(unix))]
         let _ = mode;
         let mut file = options.open(&tmp)?;
+        // A temp file a crash left behind keeps the mode it was made with.
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode))?;
+        }
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
@@ -124,6 +129,29 @@ fn write_with_mode(target: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+/// Makes an existing file readable by its owner only (mode 0600 on Unix; elsewhere the folder's rules count). A file that is
+/// private already, or not there, is left alone.
+///
+/// # Errors
+/// The mode cannot be read or changed.
+pub fn make_private(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = match fs::metadata(path) {
+            Ok(m) => m.permissions().mode(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if mode & 0o077 != 0 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 /// How many `<name>.broken-<time>` copies of one file are kept; older ones are removed.
@@ -150,6 +178,8 @@ pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
         n += 1;
         target = path.with_file_name(format!("{prefix}{secs}-{n}"));
     }
+    // The copy holds whatever the file held.
+    let _ = make_private(path);
     fs::rename(path, &target)?;
     prune_broken(path, &prefix, &target);
     Ok(target)
@@ -256,6 +286,31 @@ mod tests {
             fs::metadata(&f).expect("meta").permissions().mode() & 0o777,
             0o600
         );
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_was_open_to_others_becomes_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+        let open = |p: &Path| {
+            fs::write(p, b"{}").expect("write");
+            fs::set_permissions(p, fs::Permissions::from_mode(0o644)).expect("mode");
+        };
+        let d = dir("tighten");
+        fs::create_dir_all(&d).expect("dir");
+        let f = d.join("settings.json");
+        open(&f);
+        make_private(&f).expect("private");
+        assert_eq!(mode(&f), 0o600);
+        // A temp file with open rights is there already.
+        open(&temp_path(&f));
+        write_private(&f, b"new").expect("write");
+        assert_eq!(mode(&f), 0o600);
+        open(&f);
+        assert_eq!(mode(&set_aside(&f).expect("aside")), 0o600);
+        make_private(&f).expect("nothing there");
         let _ = fs::remove_dir_all(&d);
     }
 

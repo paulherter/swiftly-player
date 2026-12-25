@@ -19,10 +19,12 @@ import Foundation
 public struct ImagePlate: Sendable {
     public let folder: URL
     public let limit: Int
+    private let notes: PictureNotes
 
     public init(folder: URL, limit: Int) {
         self.folder = folder
         self.limit = limit
+        notes = PictureNotes(folder: folder)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
@@ -58,6 +60,31 @@ public struct ImagePlate: Sendable {
     /// Removes one stored picture; it comes from the server again when shown.
     public func remove(_ name: String) {
         try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+    }
+
+    /// Notes which server the picture `name` was shown from (`address`), so the pictures of one server can go without those of
+    /// the others: the names say nothing about the server. Do not call on the main thread.
+    public func note(_ name: String, from address: URL) { notes.add(name, address) }
+
+    /// Removes every picture that was not shown from one of `servers`, also those nobody noted a server for.
+    /// The same rule as the core's `keep_pictures_of`. Returns how many went.
+    @discardableResult
+    public func keepPictures(of servers: [URL]) -> Int {
+        let kept = notes.keep { address in servers.contains { OwnHeaders.lies(address, under: $0) } }
+        return remove { !kept.contains($0) }
+    }
+
+    /// Removes the pictures that were shown from `server` and from no other; the rest stays, also what nobody noted.
+    @discardableResult
+    public func removePictures(of server: URL) -> Int {
+        let before = notes.names
+        let kept = notes.keep { !OwnHeaders.lies($0, under: server) }
+        return remove { before.contains($0) && !kept.contains($0) }
+    }
+
+    private func remove(_ gone: (String) -> Bool) -> Int {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return files.count { gone($0.lastPathComponent) && (try? FileManager.default.removeItem(at: $0)) != nil }
     }
 
     /// What the stored pictures take on disk, in bytes (the profile's "Bilder" row).

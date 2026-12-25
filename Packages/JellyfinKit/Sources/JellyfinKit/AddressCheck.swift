@@ -99,8 +99,9 @@ public enum AddressCheck {
         }
     }
 
-    private static func settingsConfig(wait: Bool) -> URLSessionConfiguration {
+    static func settingsConfig(wait: Bool) -> URLSessionConfiguration {
         let k = URLSessionConfiguration.default
+        k.keepNothing()
         #if canImport(Darwin)
         k.waitsForConnectivity = wait
         #endif
@@ -109,5 +110,6 @@ public enum AddressCheck {
         return k
     }
 
-    private static let checking = URLSession(configuration: settingsConfig(wait: false))
+    private static let checking = URLSession(
+        configuration: settingsConfig(wait: false), delegate: OriginGuard(), delegateQueue: nil)
 }

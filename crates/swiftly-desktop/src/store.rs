@@ -241,6 +241,8 @@ struct Content {
     waiting_known: bool,
     /// The file of the waiting changes is to be deleted once their file is written.
     waiting_left: bool,
+    /// Changes of this store on their way to the file, each with the ticket of its write.
+    under_way: BTreeMap<String, (u64, Option<String>)>,
 }
 
 /// Logs a secrets file that could not be written (never a name or a value of a secret).
@@ -296,6 +298,7 @@ impl FileSecrets {
                 waiting: BTreeMap::new(),
                 waiting_known: false,
                 waiting_left: false,
+                under_way: BTreeMap::new(),
             }),
             writer: swiftly_atomic::LatestWriter::new(),
         };
@@ -345,6 +348,25 @@ impl FileSecrets {
         c
     }
 
+    /// Takes over what another store wrote to the file since (a second start of the app), so that a write changes only its own
+    /// entries. A file that is gone or cannot be read changes nothing here.
+    fn catch_up(&self, c: &mut Content) {
+        let Some(mut map) = std::fs::read(&self.path)
+            .ok()
+            .and_then(|bytes| open_secrets(&bytes))
+            .and_then(|json| serde_json::from_slice::<BTreeMap<String, String>>(&json).ok())
+        else {
+            return;
+        };
+        let own = c.under_way.iter();
+        join(
+            &mut map,
+            own.map(|(name, (_, value))| (name.clone(), value.clone()))
+                .collect(),
+        );
+        c.map = map;
+    }
+
     /// Writes the file while the lock is held, then deletes the file of the waiting changes: it must never be older than
     /// what it joins.
     fn write_joined(&self, c: &mut Content) {
@@ -356,6 +378,7 @@ impl FileSecrets {
             .write(self.writer.ticket(), &self.path, &seal_secrets(&json), true)
         {
             Ok(()) => {
+                c.under_way.clear();
                 c.waiting_left = std::fs::remove_file(self.waiting_path())
                     .is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
             }
@@ -407,6 +430,9 @@ impl FileSecrets {
             self.write_waiting(&c);
             return;
         }
+        if !c.waiting_left {
+            self.catch_up(&mut c);
+        }
         let mut changed = false;
         for (name, value) in changes {
             changed |= match value {
@@ -426,14 +452,27 @@ impl FileSecrets {
         if !changed && self.writer.is_clean() {
             return;
         }
-        let built = serde_json::to_vec(&c.map)
-            .ok()
-            .map(|b| (self.writer.ticket(), seal_secrets(&b)));
+        let Ok(json) = serde_json::to_vec(&c.map) else {
+            return;
+        };
+        let ticket = self.writer.ticket();
+        for (name, value) in changes {
+            c.under_way
+                .insert((*name).to_owned(), (ticket, value.map(str::to_owned)));
+        }
         drop(c);
-        if let Some((ticket, bytes)) = built
-            && let Err(e) = self.writer.write(ticket, &self.path, &bytes, true)
+        match self
+            .writer
+            .write(ticket, &self.path, &seal_secrets(&json), true)
         {
-            note_unwritten(&e);
+            Ok(()) => {
+                let mut c = self
+                    .content
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                c.under_way.retain(|_, (of, _)| *of > ticket);
+            }
+            Err(e) => note_unwritten(&e),
         }
     }
 
@@ -478,6 +517,9 @@ impl SecretStore for FileSecrets {
             return true;
         }
         if c.known {
+            if !c.waiting_left {
+                self.catch_up(&mut c);
+            }
             self.write_joined(&mut c);
         } else {
             self.write_waiting(&c);
@@ -800,6 +842,43 @@ impl SecretStore for PlatformSecrets {
     }
 }
 
+/// The secret store as the place for the settings that do not belong in the readable file.
+pub(crate) struct Protected(pub(crate) std::sync::Arc<PlatformSecrets>);
+
+impl swiftly_settings::ProtectedPlace for Protected {
+    fn read(&self, name: &str) -> swiftly_settings::ProtectedRead {
+        use swiftly_settings::ProtectedRead;
+        match self.0.read(name) {
+            SecretRead::Missing => ProtectedRead::Missing,
+            SecretRead::Value(text) => ProtectedRead::Value(text),
+            SecretRead::Unreadable => ProtectedRead::Unreadable,
+        }
+    }
+    fn set(&self, name: &str, text: &str) -> bool {
+        self.0.set(name, text);
+        self.0.flush()
+    }
+    fn remove(&self, name: &str) {
+        self.0.remove(name);
+        let _ = self.0.flush();
+    }
+}
+
+/// Makes the settings and what lies beside them (copies kept of a damaged file, a temp file a crash left, the sign-ins of the
+/// old app) readable by the person only.
+pub(crate) fn close_to_others(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = ["settings.json", "library.json", "secrets.json"]
+            .iter()
+            .any(|f| name.to_string_lossy().starts_with(f))
+            || crate::old_sign_ins::FILES.iter().any(|f| name == *f);
+        if ours && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = swiftly_atomic::make_private(&entry.path());
+        }
+    }
+}
+
 #[cfg(test)]
 mod chunk_tests {
     use super::*;
@@ -1068,6 +1147,37 @@ mod unwritten_secrets_tests {
         let next = FileSecrets::open(path);
         assert_eq!(next.get("a").as_deref(), Some("1"));
         assert_eq!(next.get("b").as_deref(), Some("2"));
+    }
+
+    /// Two stores over one file, as after a second start of the app: a write of one keeps what the other wrote.
+    #[test]
+    fn a_second_store_over_the_file_loses_nothing() {
+        let dir = crate::testdir::TestDir::new("swiftly-secrets-second");
+        let path = dir.join("secrets.json");
+        let first = FileSecrets::open(path.clone());
+        first.set("a", "1");
+        first.set("gone", "1");
+        let second = FileSecrets::open(path.clone());
+        second.set("b", "2");
+        second.set("a", "2");
+        second.remove("gone");
+        first.set("c", "3");
+        let now = FileSecrets::open(path.clone());
+        let all = ["a", "b", "c", "gone"].map(|n| now.get(n));
+        let want = [Some("2"), Some("2"), Some("3"), None];
+        assert_eq!(all, want.map(|v| v.map(str::to_owned)));
+
+        // A change of its own that did not reach the disk still counts over the file.
+        std::fs::rename(&path, dir.join("away")).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        first.set("a", "4");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(dir.join("away"), &path).unwrap();
+        second.set("b", "5");
+        assert!(first.flush());
+        let now = FileSecrets::open(path);
+        assert_eq!(now.get("a").as_deref(), Some("4"));
+        assert_eq!(now.get("b").as_deref(), Some("5"));
     }
 
     #[test]

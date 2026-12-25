@@ -257,6 +257,93 @@ fn forms_frames_tv() {
     scenes(&TV);
 }
 
+/// How many pixels of the edge at `x0` (going right by `step`) the fill leaves free in the pixel row `y`.
+fn free_at_edge(img: &RgbaImage, x0: usize, step: isize, y: usize, under: f64, fill: f64) -> f64 {
+    (0..50)
+        .map(|i| {
+            let x = x0.checked_add_signed(i * step).unwrap_or_default();
+            let v = f64::from(img.pixels[(y * img.width + x) * 4]);
+            1.0 - ((v - under) / (fill - under)).clamp(0.0, 1.0)
+        })
+        .sum()
+}
+
+/// The chosen row in the profile's list is round at both ends wherever it stands, without an inset. The numbers are measured on
+/// the Mac app's pictures (`gleich/mac/v35-startseite`, `v31-wiedergabe`, `v34-aussehen`, `v37-server`, 2 pixels per point):
+/// free pixels at the edge, counted from the row's bottom, and the same from its top.
+#[test]
+fn the_chosen_profile_row_has_the_corner_of_the_mac_app() {
+    const MAC: [(usize, f64); 8] = [
+        (4, 24.8),
+        (8, 18.0),
+        (12, 13.4),
+        (16, 9.7),
+        (20, 6.9),
+        (24, 4.9),
+        (28, 3.2),
+        (40, 0.8),
+    ];
+    let form = Form {
+        name: "desktop",
+        size_pt: (1440.0, 900.0),
+        scale: 2.0,
+        idiom: Idiom::Desktop,
+    };
+    let mut tops = Vec::new();
+    for page in ["presentation", "playback", "tiles", "general"] {
+        let mut s = SettingsScreen::new(env(&form), Cx::deterministic(), true);
+        let mut now = 0.0;
+        s.open_page(page);
+        let img = shoot!(s, &mut now, 900.0);
+        let at = |x: usize, y: usize| img.pixels[(y * img.width + x) * 4];
+        // A column between the title and the value.
+        let x = 376;
+        let is_fill = |y: &usize| (34..=42).contains(&at(x, *y));
+        let top = (0..img.height)
+            .find(|y| (*y..y + 40).all(|y| is_fill(&y)))
+            .unwrap_or_default();
+        let end = (top..img.height)
+            .find(|y| !is_fill(y))
+            .unwrap_or(img.height);
+        println!("{page}: {top}..{end}");
+        if let Some(dir) = std::env::var_os("GOLDEN_ACTUAL_DIR") {
+            let _ = img.write_png(&PathBuf::from(dir).join(format!("profil-{page}.png")));
+        }
+        // One line of 51 or 52 points; the long server name of the last page takes a second one.
+        assert!(
+            (100..=130).contains(&(end - top)),
+            "{page}: one row, {top}..{end}"
+        );
+        let (fill, under) = (f64::from(at(x, top + 50)), 19.0);
+        // Without the line of the row above, which lies on the first two pixels.
+        let first = tops.is_empty();
+        let frame_top = if first { top } else { top - 2 };
+        tops.push(top);
+        // The first and the last pixel above `level` in the profile's column (its border stands further right).
+        let edges = |y: usize, level: f64| {
+            let is = |x: &usize| f64::from(at(*x, y)) > level;
+            let left = (0..x).find(is).unwrap_or_default();
+            (left, (x..830).rev().find(is).unwrap_or_default())
+        };
+        let row = edges(top + 50, (fill + under) / 2.0);
+        // The middle of the row below in the same card.
+        let card = edges(end + 50, 14.0);
+        assert_eq!(row, card, "{page}: from edge to edge of the card");
+        for (from_edge, want) in MAC {
+            for (x0, step) in [(row.0, 1), (row.1, -1)] {
+                for y in [frame_top + from_edge, end - 1 - from_edge] {
+                    let is = free_at_edge(&img, x0, step, y, under, fill);
+                    assert!(
+                        (is - want).abs() <= 1.0,
+                        "{page}, {from_edge} px from the end ({x0}, {y}): {is:.1}, on the Mac {want}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(tops.is_sorted(), "four different rows: {tops:?}");
+}
+
 #[test]
 fn settings_switch_and_confirm_flow() {
     let s = SettingsScreen::new(env(&TOUCH), Cx::deterministic(), true);

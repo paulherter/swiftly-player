@@ -16,7 +16,13 @@ import struct SwiftlyCore.SlotAccount
 import struct SwiftlyCore.HomeLibraryChoice
 import class SwiftlyCore.PlayReporter
 import class SwiftlyCore.UserDefaultsSettingsStore
+import class SwiftlyCore.ProtectedSettings
+import struct SwiftlyCore.SettingValues
+import struct SwiftlyCore.LeavingAccount
+import struct SwiftlyCore.SignOutTraces
 import struct SwiftlyCore.AccountRef
+import struct SwiftlyCore.SignInFrom
+import struct SwiftlyCore.SignInRowInfo
 import struct SwiftlyCore.EpisodeOrderEntry
 import func SwiftlyCore.nextEpisodeAfter
 import func SwiftlyCore.settingsSyncProfileSlots
@@ -55,6 +61,8 @@ final class AppModel {
     }
 
     var phase: Phase = .disconnected
+    /// Counts the sign-outs that left nobody signed in: every sign-in after one gets a main page of its own.
+    private(set) var entry = 0
     /// Whether the stored accounts could be read. While they could not, nobody is signed out: the app waits and reads again
     /// (`AccountsUnreadableGate`) instead of showing the first-start page.
     enum AccountsRead { case read, waiting, failed }
@@ -404,7 +412,7 @@ final class AppModel {
     /// core says which values move (parked per profile, `settingsSyncProfileSlots`). Not a change of the user's.
     func scopeProfileSlots() {
         guard let session else { return }
-        let store = UserDefaults.standard
+        let store = SettingValues()
         var moved = false
         inheritProfileSlots(session, store)
         // Two groups: the device-wide profile settings (empty suffix) and the server's own.
@@ -413,6 +421,8 @@ final class AppModel {
             let plan = settingsSyncProfileSlots(suffix: suffix, storedOwner: store.string(forKey: keys.owner),
                                                 account: session.accountKey, kept: store.object(forKey: keys.kept) != nil,
                                                 begun: store.object(forKey: keys.begun) != nil)
+            // Nothing changes hands while a value that has to cannot be read; the next call tries again.
+            guard !store.cannotRead(plan.moves.map(\.from)) else { continue }
             for copy in plan.copies {
                 if let value = store.object(forKey: copy.from) { store.set(value, forKey: copy.to) }
             }
@@ -469,7 +479,7 @@ final class AppModel {
 
     /// The first start after an update from 1.1.0 or older: every signed-in profile keeps what applied to the whole device
     /// until then (F-395). Once per group; a value a profile holds already stays, and a profile added later inherits nothing.
-    private func inheritProfileSlots(_ session: Session, _ store: UserDefaults) {
+    private func inheritProfileSlots(_ session: Session, _ store: SettingValues) {
         let known = accounts.map { SlotAccount(key: $0.accountKey, suffix: $0.serverSuffix) }
         for group in settingsSyncInheritGroups(active: session.accountKey, accounts: known) {
             let keys = settingsSyncSlotKeys(suffix: group.suffix, account: session.accountKey)
@@ -1108,6 +1118,10 @@ final class AppModel {
         // **Before the session.** Behind a gateway the very first request needs its
         // own headers, and the first posters right after.
         Self.ownHeadersLoad()
+        ProtectedSettings.shared.moveOld()
+        #if os(tvOS)
+        Task.detached(priority: .utility) { Shelf.shared.replaceOld() }
+        #endif
         #if DEBUG
         // `-SwiftlyLiveRevoked <emby|jellyfin|plex> <address>` (u7-5 proof): the core keeps that kind as refused, with its
         // address, so the profile shows the "sign in again" row (the proof keychain, never the user's accounts).
@@ -1163,6 +1177,7 @@ final class AppModel {
         liveSeerr()
         #endif
         restoreSession()
+        signOutTraces.finishAll()
         #if DEBUG
         proofSignIn()
         engineSignIn()
@@ -1217,7 +1232,7 @@ final class AppModel {
                                              deviceName: Self.deviceName, version: VersionNumber.outBundle),
                          forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 10
-        guard let (data, _) = try? await URLSession.shared.data(for: request),
+        guard let (data, _) = try? await URLSession.shared.guardedData(for: request),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let policy = object["Policy"] as? [String: Any] else { return false }
         return policy["IsAdministrator"] as? Bool ?? false
@@ -1389,6 +1404,8 @@ final class AppModel {
     /// Which address check is currently valid; see ``Pruefstand``.
     @ObservationIgnored private var checkState = CheckState()
     @ObservationIgnored private var checkTask: Task<Void, Never>?
+    /// The check that led to `client`, when the server answered from another address; for the sign-in after it.
+    @ObservationIgnored private(set) var clientFrom: SwiftlyCore.SignInFrom?
 
     /// **Starts the check of a typed address**, from the button as well as the
     /// keyboard's send key.
@@ -1444,23 +1461,24 @@ final class AppModel {
         // and are taken back from the one that did not answer.
         // Which addresses those are is the core's answer too (`TypedAddress`), never a guess made here.
         let candidates = TypedAddress.candidates(raw)
-        let before = candidates.map { OwnHeaders.registered(for: $0) }
-        let new = OwnHeaders.cleaned(headers)
-        if !new.isEmpty { for c in candidates { OwnHeaders.setDown(new, for: c) } }
-        func restore(except winner: URL? = nil) {
-            guard !new.isEmpty else { return }
-            for (c, old) in zip(candidates, before) where c != winner { OwnHeaders.setDown(old, for: c) }
-        }
+        let typed = CheckHeaders(headers, for: candidates)
         do {
             let found = try await AccountsHost.shared.linkUp(raw)
             let answered = URL(string: found.adresse) ?? url
-            guard checkState.applies(mark) else { restore(); return }
-            guard let c = Self.makeServer(baseURL: answered) else { restore(); phase = .disconnected; return }
-            restore(except: answered)
+            guard checkState.applies(mark) else { typed.undo(); return }
+            guard let c = Self.makeServer(baseURL: answered) else { typed.undo(); phase = .disconnected; return }
+            // It answers under another name: nobody has agreed to that yet, so there is no sign-in here.
+            if found.moved?.ask == true {
+                typed.undo()
+                errorMessage = String(localized: "Unter dieser Adresse antwortet kein Server.")
+                phase = .disconnected
+                return
+            }
             // Store only now: for an address where nothing answers, nothing is left in the keychain.
-            if !new.isEmpty { ownHeadersSafe(new, for: answered) }
+            if let keep = typed.settled(at: answered, moved: found.moved) { ownHeadersSafe(keep, for: answered) }
             let name = found.name.isEmpty ? (answered.host() ?? "Server") : found.name
             client = c
+            clientFrom = typed.signInFrom(found.moved)
             serverName = name
             serverVersion = found.version.isEmpty ? nil : found.version
             phase = .needsLogin(serverName: name, version: found.version.isEmpty ? "?" : found.version)
@@ -1468,7 +1486,7 @@ final class AppModel {
                            name: name, version: found.version.isEmpty ? "?" : found.version)
             errorMessage = nil
         } catch {
-            restore()
+            typed.undo()
             guard checkState.applies(mark) else { return }
             if let ask = error as? InsecureAsk {
                 insecureAsk = ask
@@ -1640,7 +1658,7 @@ final class AppModel {
         headerImageSearches.removeAll()
         accountSwitch += 1
         #if os(tvOS)
-        Shelf.wipe()
+        Shelf.shared.wipe()
         #endif
         // **The remote control belongs here, which is not obvious.** Otherwise it is
         // started only when the main view appears, but that stays put on a switch, and
@@ -1656,7 +1674,7 @@ final class AppModel {
         errorMessage = nil
         do {
             try await AccountsHost.shared.signIn(
-                address: current.baseURL, kind: current.kind, user: username, password: password)
+                address: current.baseURL, kind: current.kind, user: username, password: password, from: clientFrom)
             // **Do not additionally load if it was a switch**, same reasoning as for
             // Quick Connect: `sessionAdopt` cleans up itself and triggers the reload,
             // and a second run alongside races with the first.
@@ -1676,6 +1694,7 @@ final class AppModel {
     /// bundle.
     @ObservationIgnored private var onboarding: (any MediaServer)?
     @ObservationIgnored private var onboardingName: String?
+    @ObservationIgnored private(set) var onboardingFrom: SwiftlyCore.SignInFrom?
     /// The server being added, for the Quick Connect wait.
     var onboardingServer: (any MediaServer)? { onboarding }
 
@@ -1693,40 +1712,35 @@ final class AppModel {
         }
         // The own headers go down for both candidate addresses first (the HTTP client reads this table)
         // and are taken back from the one that did not answer.
-        let before = candidates.map { OwnHeaders.registered(for: $0) }
-        let new = OwnHeaders.cleaned(headers)
-        if !new.isEmpty { for c in candidates { OwnHeaders.setDown(new, for: c) } }
-        func restore(except winner: URL? = nil) {
-            guard !new.isEmpty else { return }
-            for (c, old) in zip(candidates, before) where c != winner { OwnHeaders.setDown(old, for: c) }
-        }
+        let typed = CheckHeaders(headers, for: candidates)
         var asked = false
         while true {
             do {
                 let found = try await AccountsHost.shared.onboardingConnect(raw)
                 let answered = URL(string: found.adresse) ?? url
-                guard let c = Self.makeServer(baseURL: answered) else {
-                    restore()
+                // Under another name nobody has agreed to it yet: no sign-in there.
+                guard found.moved?.ask != true, let c = Self.makeServer(baseURL: answered) else {
+                    typed.undo()
                     errorMessage = String(localized: "Unter dieser Adresse antwortet kein Server.")
                     return nil
                 }
-                restore(except: answered)
                 // Store only now: for an address where nothing answers, nothing is left in the keychain.
-                if !new.isEmpty { ownHeadersSafe(new, for: answered) }
+                if let keep = typed.settled(at: answered, moved: found.moved) { ownHeadersSafe(keep, for: answered) }
                 onboarding = c
+                onboardingFrom = typed.signInFrom(found.moved)
                 let name = found.name.isEmpty ? (answered.host() ?? String(localized: "Server")) : found.name
                 onboardingName = name
                 return (name, found.version.isEmpty ? "?" : found.version)
             } catch let ask as InsecureAsk {
                 // One question per check: after "connect anyway" the core has the answer and tries http.
                 guard !asked, await onboardingInsecureAsked(ask) else {
-                    restore()
+                    typed.undo()
                     errorMessage = ask.fehler.isEmpty ? nil : ask.fehler
                     return nil
                 }
                 asked = true
             } catch {
-                restore()
+                typed.undo()
                 errorMessage = readable(error)
                 return nil
             }
@@ -1760,7 +1774,7 @@ final class AppModel {
         errorMessage = nil
         do {
             try await AccountsHost.shared.signIn(
-                address: onboarding.baseURL, kind: onboarding.kind, user: user, password: password)
+                address: onboarding.baseURL, kind: onboarding.kind, user: user, password: password, from: onboardingFrom)
             guard let (stored, _) = storedAccounts() else { return false }
             serverRecord(stored: stored)
             return true
@@ -3342,24 +3356,33 @@ final class AppModel {
 
     /// `false` when it could not be saved: then the account is still signed in, here and at the server, and the user has read
     /// so. Otherwise it would be back after the next launch without anyone knowing (F-142).
+    ///
+    /// `refused`: the server no longer accepts the account. Then the own headers and Seerr stay, "sign in again" needs them.
+    /// Otherwise what is left of it on this device goes too (``SwiftlyCore/SignOutTraces``).
     @discardableResult
-    func signOut() -> Bool {
+    func signOut(refused: Bool = false) -> Bool {
+        let leaving = refused ? nil : session.map(LeavingAccount.init)
+        var isLast = false
         if let key = session?.accountKey {
             // The single session of the time before multiple accounts would be adopted again once the last Jellyfin account
             // is gone; its account is in the bundle by now.
             // (Asking for the active account puts it there.)
             _ = AccountsHost.shared.activeAccountKey
             let last = session?.kind == .jellyfin && bundles.bundle(for: .jellyfin)?.removed(key) == nil
+            isLast = leaving != nil && AccountsHost.shared.isLastOfServer(key: key)
+            if isLast, let leaving { signOutTraces.begin(leaving) }
+            // The last one of its server is signed out at the server further down, where its answer is waited for.
             let problem = last && !Keychain.delete(key: Self.sessionKey)
-                ? String(localized: "Das hat nicht geklappt.") : AccountsHost.shared.removeAndSignOff(key: key)
+                ? String(localized: "Das hat nicht geklappt.")
+                : isLast ? AccountsHost.shared.remove(key: key) : AccountsHost.shared.removeAndSignOff(key: key)
             if let problem {
+                if isLast, let leaving { signOutTraces.end(leaving) }
                 TileRequest.shared.message = problem
                 return false
             }
         }
-        // The socket used to keep running, with an access token the user had just
-        // wanted to get rid of. Since the remote control rebuilds itself after a drop,
-        // it would have done so here too.
+        // The socket ends with the sign-in. The remote control rebuilds itself after a
+        // drop, so it is stopped here explicitly.
         let older = client
         // Enqueued immediately, not inside the task: otherwise the restart for the
         // next account (`newConnect` below) could end up in the chain before this
@@ -3378,14 +3401,20 @@ final class AppModel {
         // switches to the next instead of falling back to the server sign-in; whoever
         // wants to leave the server entirely signs out each account individually. One
         // button, one meaning.
-        // The stored account password for Seerr goes with the account.
-        if let server = session?.serverIdentity, let user = session?.userName {
+        // The stored account password for Seerr goes with the account. Not with a refused one: a sign-in by code brings none.
+        if !refused, let server = session?.serverIdentity, let user = session?.userName {
             KeychainSeerrPassword(server: server, user: user).forget()
         }
         if let account = key {
             HomeModel.storeDelete(account)
         }
+        // Before the bundles change: the picture's address is made of the session.
+        let picture = session.flatMap { account in userImageURL(for: account).flatMap { OwnHeaders.lies($0, under: account.serverURL) ? $0 : nil } }
         reloadBundles(without: key)
+        if let leaving {
+            signOutTraces.clearSeerr(leaving, last: isLast)
+            if isLast { finishSignOut(leaving, at: older, picture: picture, after: ended) }
+        }
         // Another account is left, of the same kind or another one: switch to it.
         if session != nil {
             newConnect()
@@ -3400,13 +3429,73 @@ final class AppModel {
         // are listed individually, while iOS takes `Sources/Shared` as a whole folder
         // and gets the file by accident. So a build on iOS proves nothing here.
         #if os(tvOS)
-        Shelf.wipe()
+        Shelf.shared.wipe()
         #endif
         client = nil
         views = []; viewsLoad = .loading
         errorMessage = nil
+        // The main page may stay in memory until the next one stands, so it does not stop this itself.
+        SharedModel.shared.finish()
+        entry += 1
         phase = .disconnected
         return true
+    }
+
+    /// The last account of a server: tells the server, and only then forgets the own headers (the sign-out needs them to get
+    /// through). Whatever the server answers, or when it does not: nobody needs them after that.
+    private func finishSignOut(_ leaving: LeavingAccount, at server: (any MediaServer)?, picture: URL?, after ended: Task<Void, Never>) {
+        let headersSeen = OwnHeaders.changes
+        Task {
+            await ended.value
+            await server?.signOff()
+            signOutTraces.finish(leaving, headersSeen: headersSeen)
+        }
+        Task.detached(priority: .utility) { DevicesStore.remove(from: leaving.server, own: picture) }
+    }
+
+    /// Of the rows in `before` those are gone now whose person did not come back: somebody else signed in there, or at another
+    /// server through that row. Nobody can sign in again with what was kept for them, so it goes as at a sign-out: their Seerr
+    /// access, and with nobody left on that server also its headers, Seerr's address and pictures. Plex has no Seerr password
+    /// and its row does not name the server.
+    ///
+    /// Who came back is asked of the stored accounts: the list in memory follows only at the end of the switch to the new account
+    /// (`signInTransition`). Can they not be read, everything stays, and the next launch decides.
+    func signInsEnded(_ before: [SignInRowInfo]) {
+        let waiting = AccountsHost.shared.signInRows()
+        let stored = storedStaying()
+        for row in before where row.kind != .plex && !waiting.contains(where: { $0.serverUrl == row.serverUrl && $0.userName == row.userName }) {
+            guard !row.userName.isEmpty, let server = URL(string: row.serverUrl) else { continue }
+            let gone = LeavingAccount(Session(accessToken: "", userID: row.userName, userName: row.userName, serverURL: server,
+                                              kind: row.kind == .emby ? .emby : .jellyfin))
+            let back = stored?.accounts.contains { $0.serverIdentity == gone.identity && $0.userName.lowercased() == gone.user.lowercased() }
+            guard back != true else { continue }
+            signOutTraces.begin(gone)
+            guard back == false else { continue }
+            signOutTraces.clearSeerr(gone, last: false)
+            signOutTraces.finish(gone, headersSeen: OwnHeaders.changes)
+        }
+    }
+
+    /// Who is signed in by the stored accounts, and who waits. `nil` when that is not certain: an entry that cannot be read, or one
+    /// that is there and cannot be decoded.
+    private func storedStaying() -> SignOutTraces.Staying? {
+        guard accountsRead == .read,
+              let entries = try? JellyfinKit.ServerKind.allCases.compactMap({ try Keychain.find(key: $0.bundleStorageKey) }),
+              let bundles = try? entries.map({ try JSONDecoder().decode(AccountBundle.self, from: $0) }) else { return nil }
+        return .init(accounts: bundles.flatMap(\.accounts), refused: AccountsHost.shared.signInRows().map(\.serverUrl))
+    }
+
+    private var signOutTraces: SignOutTraces {
+        SignOutTraces(
+            staying: { [weak self] in self?.storedStaying() },
+            forgetHeaders: Self.ownHeadersForget,
+            forgetPictures: { server, others in
+                ImageCache.shared.forget(from: server)
+                Task.detached(priority: .utility) {
+                    DevicesStore.remove(from: server, own: nil)
+                    ImageStore.keep(of: others)
+                }
+            })
     }
 
     // MARK: - Saving the session
@@ -3519,6 +3608,7 @@ final class AppModel {
         Self.ownHeadersLoad()
         accountsRead = .read
         restoreSession(from: anew)
+        signOutTraces.finishAll()
     }
 
     private func restoreSession(from preloaded: ServerBundles? = nil) {
@@ -3571,7 +3661,7 @@ final class AppModel {
         let revokedKind = session?.kind
         let revokedAddress = session?.serverURL.absoluteString
         // Not saved: the account stays, and the next answer of the server asks again.
-        guard signOut() else { return }
+        guard signOut(refused: true) else { return }
         // The core lists the server as "needs sign-in" with its address (the same call as the page's "Neu anmelden"), also
         // while another account takes over (F-52). With nobody left the app opens the accounts page instead of the first-run page.
         if let revokedKind, let revokedAddress {
@@ -3596,7 +3686,7 @@ final class AppModel {
         let kind = session.kind
         let address = session.serverURL.absoluteString
         let name = session.userName
-        guard signOut() else { return }
+        guard signOut(refused: true) else { return }
         AccountsHost.shared.noteRefused(kind: kind, address: address, userName: name)
         #if DEBUG
         // Proof hook (r12-r8): `-SwiftlyLiveTapRowMs 3000` taps the first "needs sign-in" row of the first page after that long

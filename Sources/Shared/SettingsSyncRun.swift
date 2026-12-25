@@ -68,6 +68,10 @@ final class SettingsSyncRun {
                                             object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.defaultsChanged() }
         })
+        observers.append(center.addObserver(forName: ProtectedSettings.didChange,
+                                            object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.defaultsChanged() }
+        })
         #if canImport(UIKit)
         let front = UIApplication.didBecomeActiveNotification
         #else
@@ -116,7 +120,7 @@ final class SettingsSyncRun {
         waiting?.cancel()
         waiting = nil
         // Only a change of the user's goes out for the account being left. A mere run that was due writes nothing for it.
-        if on, let old = session, let client, changedBy == old.accountKey {
+        if on, let old = session, let client, changedBy == old.accountKey, !cannotRead(old) {
             let pending = Pending(values: values(for: old), stamp: UserDefaults.standard.object(forKey: Self.timeKey) as? Double,
                                   remoteSeen: UserDefaults.standard.object(forKey: Self.remoteKey) as? Double,
                                   otherAccount: serverWins(for: old.accountKey))
@@ -255,7 +259,7 @@ final class SettingsSyncRun {
     }
 
     private func defaultsChanged() {
-        guard !Self.stamping, !applying, model != nil else { return }
+        guard !Self.stamping, !applying, model != nil, !cannotRead(session) else { return }
         let now = snapshot()
         guard now != lastSnapshot else { return }
         lastSnapshot = now
@@ -333,6 +337,7 @@ final class SettingsSyncRun {
             case .text: return store.string(forKey: key).map { .text($0) }
             case .list: return store.stringArray(forKey: key).map { .list($0) }
             case .json:
+                if ProtectedSettings.holds(key) { return ProtectedSettings.shared.data(key).map { .json($0) } }
                 // The per-title track memories are dictionaries in `UserDefaults`; they travel as one JSON object.
                 if let d = store.dictionary(forKey: key), JSONSerialization.isValidJSONObject(d),
                    let data = try? JSONSerialization.data(withJSONObject: d, options: [.sortedKeys]) {
@@ -341,6 +346,11 @@ final class SettingsSyncRun {
                 return store.data(forKey: key).map { .json($0) }
             }
         }
+    }
+
+    /// A setting of `session` that is there and cannot be read now: it counts neither as a change nor as removed.
+    private func cannotRead(_ session: Session?) -> Bool {
+        SettingsSync.entries.contains { ProtectedSettings.shared.isUnreadable($0.name + ($0.perServer ? session?.serverSuffix ?? "" : "")) }
     }
 
     private func snapshot() -> [String: String] { values(for: session).mapValues(\.encoded) }
@@ -412,7 +422,7 @@ final class SettingsSyncRun {
         let leaving = pending != nil
         let accountKey = session.accountKey
         // It may have waited for a run of the same account; meanwhile another one can be signed in.
-        guard leaving || client === self.client else { return }
+        guard leaving || client === self.client, leaving || !cannotRead(session) else { return }
         // The change stamp belongs to the account that left: this account's first run starts without one, so the old
         // account's values are not written into its server copy (the rule is the core's). Its own waiting change keeps it.
         if !leaving, changedBy != accountKey, settingsSyncAccountSwitched(stored: UserDefaults.standard.string(forKey: Self.accountKey),
@@ -489,7 +499,7 @@ final class SettingsSyncRun {
         let store = UserDefaults.standard
         let accountKey = session.accountKey
         // The server's Seerr session comes after the settings of the same answer: they say where Seerr is and how it is looked for, and
-        // only with them the model knows that an http session moves to https before anything asks with it (F-464).
+        // only with them the model knows that an http session moves to https before anything asks with it.
         let arrives = if case .adopt = round.seerr { true } else { false }
         if !arrives { seerrDone(round.seerr, session: session, onServer: onServer, leaving: false) }
         switch round.settings {
@@ -630,8 +640,8 @@ extension AppModel {
             case ("tonJeTitel", .json(let d)): storeTrackMemory(d, forKey: "tonJeTitel")
             case ("startBibliotheken", .json(let d)): startLibraries = StartLibraries.read(d)
             case ("seerrModus", .text(let s)): store.set(s, forKey: "seerrModus" + (session?.serverSuffix ?? ""))
-            case ("seerrServer", .json(let d)): store.set(d, forKey: "seerrServer" + (session?.serverSuffix ?? ""))
-            case ("droppedneedleServer", .json(let d)): store.set(d, forKey: "droppedneedleServer" + (session?.serverSuffix ?? ""))
+            case ("seerrServer", .json(let d)): ProtectedSettings.shared.set(d, "seerrServer" + (session?.serverSuffix ?? ""))
+            case ("droppedneedleServer", .json(let d)): ProtectedSettings.shared.set(d, "droppedneedleServer" + (session?.serverSuffix ?? ""))
             // The ones the views keep with `@AppStorage` (intro skip, remaining time as
             // end time, title as logo): the stored value is the setting.
             case (let name, .bool(let b)): store.set(b, forKey: name)

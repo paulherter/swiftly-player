@@ -65,6 +65,14 @@ pub fn libraries<S: KeyValueStore>(settings: &Settings<S>, server: &str) -> Vec<
     StartLibraries::read(data.as_deref())
 }
 
+/// The order of the rows as it is stored for `server`, before it is healed; empty: the basic order. While no combined
+/// order is stored this is the old order of the fixed rows (`HomeRowOrder.effective`), see [`migrate_order`]. The page
+/// that edits the rows and a Start page that reads the store itself both take it from here.
+pub fn stored_order<S: KeyValueStore>(settings: &Settings<S>, server: &str) -> Vec<String> {
+    let stored = settings.get_for_server(&keys::START_REIHENFOLGE, server);
+    StartOrder::carried_over(&stored, &settings.get(&keys::START_REIHEN)).unwrap_or(stored)
+}
+
 /// The combined order, healed against the rows that exist (`StartOrder.applicable`).
 pub fn order<S: KeyValueStore>(
     settings: &Settings<S>,
@@ -84,12 +92,8 @@ fn order_with<S: KeyValueStore>(
     form: HomeForm,
     live: bool,
 ) -> Vec<String> {
-    let stored = settings.get_for_server(&keys::START_REIHENFOLGE, server);
-    // Empty: the old order of the fixed rows (`HomeRowOrder.effective`), see `migrate_order`.
-    let stored =
-        StartOrder::carried_over(&stored, &settings.get(&keys::START_REIHEN)).unwrap_or(stored);
     StartOrder::applicable_with_live(
-        &stored,
+        &stored_order(settings, server),
         settings.get(&keys::NEU_GETRENNT),
         &libraries(settings, server),
         seerr,

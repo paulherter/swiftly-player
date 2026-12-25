@@ -45,9 +45,9 @@ public struct PlexConnector: Sendable {
     /// before taking the address that had answered in a fraction of a second.
     public static let probeSession: URLSession = {
         let k = URLSessionConfiguration.default
+        k.keepNothing()
         k.timeoutIntervalForRequest = 6
         k.timeoutIntervalForResource = 8
-        k.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: k)
     }()
 

@@ -38,6 +38,11 @@ final class LoginFlowRun {
     /// table for the address being checked (the HTTP client reads that table), like the older onboarding page did.
     /// The core owns the rows (it hands them back inside `checkAddress`); this keeps how many it holds so a new list replaces them.
     @ObservationIgnored private var headerCount = 0
+    /// Who waited for a new sign-in when the flow opened: this sign-in can end that for somebody else than the person who signs in.
+    @ObservationIgnored private let waitedBefore = AccountsHost.shared.signInRows()
+    /// Counts up when a check led to an address the typed headers do not belong to: a page that keeps the rows of "Erweitert"
+    /// empties them then, as the core does with its own.
+    private(set) var headersLeft = 0
 
     /// Gives the core the rows of "Erweitert" as typed (replaces what it held); send `.connect` after.
     func setHeaders(_ rows: [JellyfinKit.OwnHeader]) {
@@ -154,11 +159,14 @@ final class LoginFlowRun {
                 if case .signInAgain(_, let address, let kind) = state.entry { AccountsHost.shared.forgetSignIn(kind: kind, address: address) }
                 // Such a row opens the add-account entry too (`AddServerFlow`); a server still signed in has no row to lose.
                 if case .addAccount(let address, let kind) = state.entry { AccountsHost.shared.forgetSignIn(kind: kind, address: address) }
+                app.signInsEnded(waitedBefore)
                 finished()
             }
         }
     }
 
+    /// The last check, when the server answered it from another address: the sign-in after it says so to the core.
+    @ObservationIgnored private var cameFrom: SwiftlyCore.SignInFrom?
     /// The check asked for last: only its list of people counts.
     @ObservationIgnored private var checkMark: UInt64 = 0
 
@@ -167,36 +175,50 @@ final class LoginFlowRun {
         guard let base = URL(string: url), let client = AppModel.makeServer(kind: kind == .emby ? .emby : .jellyfin, baseURL: base) else {
             send(.checkedFailed(mark: mark, error: .invalidServerUrl)); return
         }
-        let before = OwnHeaders.registered(for: base)
-        let own = OwnHeaders.cleaned(headers)
-        if !own.isEmpty { OwnHeaders.setDown(own, for: base) }
+        cameFrom = nil
+        let typed = CheckHeaders(headers, for: [base])
         do {
             let info = try await client.checkReachability()
-            server = base
-            // Stored only now: for an address where nothing answers, nothing is left in the keychain. Without it the headers were
-            // gone with the app, and the service in front of the server refused everything after the next start.
-            if !own.isEmpty { app.ownHeadersSafe(own, for: base) }
             // the Swiftly Engine card said "dein Server nutzt Jellyfin": an Engine answers the public info as
             // "Jellyfin Server" too, so its own question decides. Picked as Jellyfin, an Engine is simply found (it speaks Jellyfin).
-            let asked = kind != .plex && kind != .emby ? await AccountsHost.shared.check(address: base) : nil
-            let engine = asked?.kind == .swiftly
+            let asked = kind != .plex ? await AccountsHost.shared.check(address: base, kind: kind == .emby ? .emby : .jellyfin) : nil
+            let engine = kind != .emby && asked?.kind == .swiftly
             let found: SwiftlyCore.ServerKind = engine ? (kind == .swiftly ? .swiftly : kind)
                 : (info.productName ?? "").contains("Jellyfin") ? .jellyfin : (kind == .plex ? .plex : kind)
             AppLog.writeOut("[Login] Prüfung: gewählt \(kind) Engine=\(engine) Produkt=\(info.productName ?? "-") -> \(found)")
             // An Engine's card says its own name and version, never the "Jellyfin Server 10.x" it answers for compatibility.
             let name = (engine ? asked?.name : nil) ?? info.serverName ?? (base.host() ?? "")
             let version = (engine ? asked?.version : nil) ?? info.version
-            send(.checkedOk(mark: mark, kind: found, name: name, version: version))
+            // Where the server answers from now. Under the same name the sign-in simply goes on there; under another one the core
+            // ends the check, and nothing goes there.
+            let moved = asked?.moved.map { ServerMoved(from: $0.from, to: $0.to, ask: $0.ask, ownHeaders: $0.ownHeaders) }
+            if let moved, moved.ask {
+                typed.undo()
+                send(.checkedMoved(mark: mark, kind: found, name: name, version: version, to: moved.to))
+                return
+            }
+            let address = moved.flatMap { URL(string: $0.to) } ?? base
+            server = address
+            cameFrom = typed.signInFrom(moved)
+            // Stored only now: for an address where nothing answers, nothing is left in the keychain. The headers
+            // are there again after the next start.
+            if let keep = typed.settled(at: address, moved: moved) { app.ownHeadersSafe(keep, for: address) }
+            if let moved {
+                if !moved.ownHeaders, mark == checkMark { headerCount = 0; headersLeft += 1 }
+                send(.checkedMoved(mark: mark, kind: found, name: name, version: version, to: moved.to))
+            } else {
+                send(.checkedOk(mark: mark, kind: found, name: name, version: version))
+            }
             // The lists the next steps show: who may sign in here, and whether Quick Connect is offered.
             // Always answered, also with none: the core keeps "Server gefunden" until this is in (its limit is the core's too).
-            let (users, images) = await AccountsHost.shared.publicUsers(address: base)
+            let (users, images) = await AccountsHost.shared.publicUsers(address: address)
             guard mark == checkMark else { return }  // the list of an older check
             send(.usersLoaded(users: users.map { u in
                 SwiftlyCore.WhoUserInfo(id: u.id, name: u.name, image: images[u.id]?.absoluteString, passwordless: false)
             }))
-            send(.quickOffered(offered: await AccountsHost.shared.quickConnectOffered(address: base)))
+            send(.quickOffered(offered: await AccountsHost.shared.quickConnectOffered(address: address)))
         } catch {
-            if !own.isEmpty { OwnHeaders.setDown(before, for: base) }
+            typed.undo()
             send(.checkedFailed(mark: mark, error: Self.map(error)))
         }
     }
@@ -205,7 +227,7 @@ final class LoginFlowRun {
         guard let base = URL(string: url) else { send(.signedInFailed(error: .invalidServerUrl)); return }
         do {
             let signed = try await AccountsHost.shared.signIn(
-                address: base, kind: kind == .emby ? .emby : .jellyfin, user: user, password: password)
+                address: base, kind: kind == .emby ? .emby : .jellyfin, user: user, password: password, from: cameFrom)
             sendSignedIn(signed.account, name: user, url: url, kind: kind, key: nil)
         } catch {
             // The core hands the host only a finished sentence (`AccountFailure`); the refusal's HTTP status is what the flow
@@ -227,7 +249,8 @@ final class LoginFlowRun {
         // Quick Connect signs in without a picked user (state.user is empty): the name comes from the account the server
         // just handed over, else the welcome said only "Hallo,".
         let name = state.user.isEmpty ? (AccountsHost.shared.activeAccountName ?? "") : state.user
-        send(.signedInOk(accessToken: "", userId: "", userName: name, serverUrl: server?.absoluteString ?? "",
+        send(.signedInOk(accessToken: "", userId: "", userName: name,
+                         serverUrl: AccountsHost.shared.activeAccountAddress ?? server?.absoluteString ?? "",
                          kind: state.kind ?? .jellyfin, accountKey: key))
     }
 
@@ -237,12 +260,12 @@ final class LoginFlowRun {
             let code = try await AccountsHost.shared.quickStart(address: base)
             send(.codeStartedOk(code: code.code, confidential: code.confidential))
             ticket += 1
-            let mine = ticket
+            let mine = ticket, from = cameFrom
             askedTicket = nil
             quickOutcome = nil
             waiting?.cancel()
             waiting = Task { [weak self] in
-                let outcome = try? await AccountsHost.shared.quickWait(address: base, code: code, rest: { _ in })
+                let outcome = try? await AccountsHost.shared.quickWait(address: base, code: code, from: from, rest: { _ in })
                 await MainActor.run {
                     guard let self, mine == self.ticket else { return }
                     switch outcome {

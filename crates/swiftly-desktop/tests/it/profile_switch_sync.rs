@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use swiftly_accounts::{Account, add_account, load_bundles, save_bundles};
 use swiftly_desktop::live::Core;
+use swiftly_desktop::live_play::SettingsMemory;
 use swiftly_desktop::net::{AppTransport, HostHttp};
 use swiftly_desktop::settings_screen::Mem;
 use swiftly_desktop::{seerr_start, settings_run};
@@ -17,8 +18,8 @@ use swiftly_jellyfin::{ServerKind, Session};
 use swiftly_model::switches;
 use swiftly_net::{ErrorKind, HttpRequest, HttpResponse, Method, MockTransport};
 use swiftly_settings::sync::{ENTRIES, Kind, NEVER_INHERITED, Owner, SyncValue, apply_to_store};
-use swiftly_settings::{KeyValueStore, Settings, Value};
-use swiftly_vm::{load_core_switches, synced_values};
+use swiftly_settings::{JsonFileStore, KeyValueStore, Settings, Value};
+use swiftly_vm::{TrackMemoryStore as _, load_core_switches, synced_values};
 
 const MEDIA: &str = "https://media.example.de";
 const ANNA: &str = "anna";
@@ -656,4 +657,174 @@ fn somebody_new_after_a_sign_out_starts_without_the_values_before() {
     assert_eq!(d.now("tonSprache"), None);
     assert_eq!(d.doc(CARLA, "vorSek"), None);
     d.assert_nothing_mixed(&["50"], &["10"]);
+}
+
+// ---- The tracks remembered per title -----------------------------------------------------------------------------------
+
+const TRACKS: [&str; 2] = ["utJeTitel", "tonJeTitel"];
+
+/// Settings as an older version left them, before the app starts.
+fn left_behind(values: &[(&str, Value)]) {
+    let dir = std::path::PathBuf::from(std::env::var_os("SWIFTLY_CONFIG_DIR").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = JsonFileStore::open(dir.join("settings.json")).unwrap();
+    for (name, value) in values {
+        store.set(name, value.clone()).unwrap();
+    }
+}
+
+fn text(all: &[(&str, &str)]) -> String {
+    serde_json::to_string(&all.iter().copied().collect::<BTreeMap<_, _>>()).unwrap()
+}
+
+impl Device {
+    /// What the player reads.
+    fn tracks(&self, name: &str) -> Vec<(String, String)> {
+        let mut all: Vec<_> = SettingsMemory::new(Arc::clone(&self.core.settings))
+            .load(name)
+            .into_iter()
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// The person picks a track in the player.
+    fn pick(&self, name: &str, title: &str, track: &str) {
+        let memory = SettingsMemory::new(Arc::clone(&self.core.settings));
+        let mut all = memory.load(name);
+        all.insert(title.into(), track.into());
+        memory.save(name, &all);
+    }
+
+    /// The server has these tracks for `who`, written just now by another device.
+    fn remote_tracks(&self, who: &str, all: &[(&str, &str)]) {
+        let mut state = self.server.state.lock().unwrap();
+        state.docs.entry(who.into()).or_default();
+        drop(state);
+        for name in TRACKS {
+            self.other_device(who, name, &text(all), true);
+        }
+    }
+}
+
+fn pairs(all: &[(&str, &str)]) -> Vec<(String, String)> {
+    all.iter()
+        .map(|(k, v)| ((*k).into(), (*v).into()))
+        .collect()
+}
+
+/// The titles of both sides are there. Where both know a title the newer side counts, as on every device; a pick made here
+/// afterwards goes to the server.
+#[test]
+fn old_track_picks_and_the_ones_of_the_server_are_both_there() {
+    if ran_as_child("old_track_picks_and_the_ones_of_the_server_are_both_there") {
+        return;
+    }
+    let old = Value::Str(text(&[("a", "here"), ("both", "here")]));
+    left_behind(&TRACKS.map(|n| (n, old.clone())));
+    let d = Device::bare();
+    d.remote_tracks(ANNA, &[("b", "there"), ("both", "there")]);
+    d.front(ANNA);
+    settings_run::start_sync(Arc::clone(&d.core));
+    let all = pairs(&[("a", "here"), ("b", "there"), ("both", "there")]);
+    for name in TRACKS {
+        until(name, SOON, || d.tracks(name) == all);
+    }
+    std::thread::sleep(QUIET);
+    d.pick("utJeTitel", "both", "again");
+    until("the pick at the server", SOON, || {
+        d.doc(ANNA, "utJeTitel") == Some(text(&[("a", "here"), ("b", "there"), ("both", "again")]))
+    });
+    assert_eq!(d.tracks("tonJeTitel"), all);
+}
+
+/// Also the table the sync of an earlier beta put there, which its player did not read.
+#[test]
+fn a_table_of_tracks_stays_as_it_is_without_the_sync() {
+    if ran_as_child("a_table_of_tracks_stays_as_it_is_without_the_sync") {
+        return;
+    }
+    let table = Value::StrMap(BTreeMap::from([("a".into(), "there".into())]));
+    left_behind(&[
+        ("einstellungenSync", Value::Bool(false)),
+        ("utJeTitel", table.clone()),
+        ("tonJeTitel", Value::Str(text(&[("b", "here")]))),
+    ]);
+    let d = Device::bare();
+    d.remote_tracks(ANNA, &[("c", "there")]);
+    d.front(ANNA);
+    settings_run::start_sync(Arc::clone(&d.core));
+    std::thread::sleep(QUIET);
+    assert_eq!(d.now("utJeTitel"), Some(table));
+    assert_eq!(d.tracks("utJeTitel"), pairs(&[("a", "there")]));
+    assert_eq!(d.tracks("tonJeTitel"), pairs(&[("b", "here")]));
+    d.pick("utJeTitel", "d", "here");
+    assert_eq!(
+        d.tracks("utJeTitel"),
+        pairs(&[("a", "there"), ("d", "here")])
+    );
+}
+
+#[test]
+fn a_track_text_that_cannot_be_read_is_kept_aside() {
+    if ran_as_child("a_track_text_that_cannot_be_read_is_kept_aside") {
+        return;
+    }
+    let broken = Value::Str("{\"a\":".into());
+    left_behind(&[("utJeTitel", broken.clone())]);
+    let d = Device::bare();
+    assert!(d.tracks("utJeTitel").is_empty());
+    d.remote_tracks(ANNA, &[("b", "there")]);
+    d.front(ANNA);
+    settings_run::start_sync(Arc::clone(&d.core));
+    until("the server's tracks", SOON, || {
+        d.tracks("utJeTitel") == pairs(&[("b", "there")])
+    });
+    d.pick("utJeTitel", "c", "here");
+    let core = restarted(&d.core);
+    let kept: Vec<String> = core
+        .settings
+        .keys()
+        .into_iter()
+        .filter(|k| core.settings.get(k).as_ref() == Some(&broken))
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+}
+
+/// Up to 1.1.1 the memory was the device's: both start with it, and from there on each has its own. One that waits as a text
+/// while the other profile is in front is a table after the next start as well.
+#[test]
+fn the_tracks_of_two_people_stay_apart() {
+    if ran_as_child("the_tracks_of_two_people_stay_apart") {
+        return;
+    }
+    left_behind(&[("utJeTitel", Value::Str(text(&[("old", "1")])))]);
+    let mut d = Device::bare();
+    d.offline(true);
+    d.front(ANNA);
+    d.pick("utJeTitel", "annas", "1");
+    d.front(BEN);
+    assert_eq!(d.tracks("utJeTitel"), pairs(&[("old", "1")]));
+    d.pick("utJeTitel", "bens", "1");
+    // As an earlier beta kept it.
+    let bens = [("bens", "1"), ("old", "1")];
+    d.set("utJeTitel", Value::Str(text(&bens)));
+    d.front(ANNA);
+    let annas = [("annas", "1"), ("old", "1")];
+    assert_eq!(d.tracks("utJeTitel"), pairs(&annas));
+    d.core = Arc::new(restarted(&d.core));
+    d.offline(false);
+    d.remote_tracks(ANNA, &[("a", "there")]);
+    d.remote_tracks(BEN, &[("b", "there")]);
+    settings_run::start_sync(Arc::clone(&d.core));
+    let with = |all: [(&str, &str); 2], one| {
+        let mut all = all.to_vec();
+        all.push((one, "there"));
+        all.sort_unstable();
+        pairs(&all)
+    };
+    for (who, all) in [(ANNA, with(annas, "a")), (BEN, with(bens, "b"))] {
+        d.front(who);
+        until(who, SOON, || d.tracks("utJeTitel") == all);
+    }
 }

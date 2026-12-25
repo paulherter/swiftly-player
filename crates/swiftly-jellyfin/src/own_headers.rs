@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use swiftly_net::{HttpRequest, Url};
+use swiftly_net::{HttpRequest, ServerMove, Url};
 
 /// One header of the user's own (`OwnHeader`, OwnHeaders.swift:9-20). Persisted as
 /// `{"name":…,"wert":…}`.
@@ -162,6 +162,30 @@ impl OwnHeaders {
         }
     }
 
+    /// The address to go on with after a check of `asked`: the new one when the server has moved under the same name, else the
+    /// one that was asked. The own headers go along to their own server; `typed`: they were set down for this check, `before`
+    /// stood there until then.
+    pub fn settled(
+        asked: &str,
+        moved: Option<&ServerMove>,
+        typed: bool,
+        before: Option<Vec<OwnHeader>>,
+    ) -> String {
+        let Some(m) = moved.filter(|m| !m.ask) else {
+            return asked.to_owned();
+        };
+        if let (Ok(old), Ok(new)) = (Url::parse(asked), Url::parse(&m.to)) {
+            let own = Self::registered(&old);
+            if m.own && !own.is_empty() && (typed || Self::registered(&new).is_empty()) {
+                Self::set_down(&own, &new);
+            }
+            if typed {
+                Self::set_down(&before.unwrap_or_default(), &old);
+            }
+        }
+        m.to.clone()
+    }
+
     /// The headers registered for exactly this base (OwnHeaders.swift:94-98).
     pub fn registered(base: &Url) -> Vec<OwnHeader> {
         key(base)
@@ -172,11 +196,15 @@ impl OwnHeaders {
     /// The headers that belong to a request address: same origin and under the base path;
     /// the longest base wins (OwnHeaders.swift:104-120). `wss` counts as `https`.
     pub fn of(url: &Url) -> Vec<OwnHeader> {
-        let Some(target) = parts(url) else {
-            return Vec::new();
-        };
-        let table = panel();
-        let mut best: Option<(usize, &Vec<OwnHeader>)> = None;
+        Self::entry(&panel(), url)
+            .map(|(_, headers)| headers.clone())
+            .unwrap_or_default()
+    }
+
+    /// The entry of the table an address gets its headers from.
+    fn entry<'a>(table: &'a Table, url: &Url) -> Option<(&'a String, &'a Vec<OwnHeader>)> {
+        let target = parts(url)?;
+        let mut best: Option<(usize, (&String, &Vec<OwnHeader>))> = None;
         for (k, headers) in table.iter() {
             let Some(base) = Url::parse(k).ok().and_then(|u| parts(&u)) else {
                 continue;
@@ -188,10 +216,10 @@ impl OwnHeaders {
                 && under
                 && base.path.len() as isize >= best.map_or(-1, |b| b.0 as isize)
             {
-                best = Some((base.path.len(), headers));
+                best = Some((base.path.len(), (k, headers)));
             }
         }
-        best.map(|b| b.1.clone()).unwrap_or_default()
+        best.map(|b| b.1)
     }
 
     /// The headers as a name-to-value map (OwnHeaders.swift:123-125).
@@ -209,6 +237,68 @@ impl OwnHeaders {
         for h in Self::cleaned(&Self::of(&request.url)) {
             request.set_header(&h.name, &h.value);
         }
+    }
+
+    /// Forgets the headers of the server at `server`, for a server nobody on the device needs any more: its entry in either
+    /// scheme and on every port, because an address typed without a scheme registers more than one. What a server in `others`
+    /// gets its headers from stays. Returns whether an entry went.
+    pub fn forget_server(server: &Url, others: &[Url]) -> bool {
+        let mut table = panel();
+        let gone = Self::entries_of_server(table.keys(), server, others);
+        table.retain(|key, _| !gone.contains(key));
+        !gone.is_empty()
+    }
+
+    /// The entries [`forget_server`](Self::forget_server) takes out of a table with these addresses.
+    pub fn entries_of_server<'a>(
+        addresses: impl Iterator<Item = &'a String>,
+        server: &Url,
+        others: &[Url],
+    ) -> Vec<String> {
+        let place = |p: &Parts| {
+            let host = p.origin.split_once("://").map_or("", |(_, h)| h);
+            let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+            (host.to_owned(), p.path.clone())
+        };
+        let Some(gone) = parts(server).as_ref().map(place) else {
+            return Vec::new();
+        };
+        let table: Table = addresses.map(|a| (a.clone(), Vec::new())).collect();
+        let used: std::collections::HashSet<&String> = others
+            .iter()
+            .filter_map(|url| Self::entry(&table, url).map(|(key, _)| key))
+            .collect();
+        let is_of_it = |key: &String| {
+            let at = Url::parse(key).ok().and_then(|url| parts(&url));
+            at.as_ref().map(place).as_ref() == Some(&gone)
+        };
+        table
+            .keys()
+            .filter(|key| is_of_it(key) && !used.contains(key))
+            .cloned()
+            .collect()
+    }
+
+    /// Takes in a stored table that could not be read at the start. What this run holds or has changed (`changed`) is newer
+    /// and stays.
+    pub fn join(data: &str, changed: &[Url]) {
+        let read: Table = serde_json::from_str(data).unwrap_or_default();
+        let changed: Vec<String> = changed.iter().filter_map(key).collect();
+        let mut table = panel();
+        for (server, headers) in read {
+            let headers = Self::cleaned(&headers);
+            if let Some(key) = Url::parse(&server).ok().and_then(|url| key(&url))
+                && !headers.is_empty()
+                && !changed.contains(&key)
+            {
+                table.entry(key).or_insert(headers);
+            }
+        }
+    }
+
+    /// Whether no server has headers.
+    pub fn is_empty() -> bool {
+        panel().is_empty()
     }
 
     /// The table as JSON for storage.
@@ -318,6 +408,46 @@ mod tests {
     }
 
     #[test]
+    fn a_move_takes_the_headers_along_to_the_own_server_only() {
+        let _g = lock();
+        let typed = [OwnHeader::new("X-Tor", "auf")];
+        for (from, to, address, there) in [
+            (
+                "http://jf.sechs.test",
+                "https://jf.sechs.test",
+                "https://jf.sechs.test",
+                true,
+            ),
+            (
+                "https://jf.sechs.test:8443",
+                "https://jf.sechs.test",
+                "https://jf.sechs.test",
+                false,
+            ),
+            (
+                "https://jf.sechs.test",
+                "https://jf.sieben.test",
+                "https://jf.sechs.test",
+                false,
+            ),
+        ] {
+            let (old, new) = (url(from), url(to));
+            OwnHeaders::set_down(&typed, &old);
+            let moved = ServerMove::between(from, to).expect("a move");
+            assert_eq!(OwnHeaders::settled(from, Some(&moved), true, None), address);
+            assert_eq!(!OwnHeaders::registered(&new).is_empty(), there, "{to}");
+            // Another name is not taken: what was typed still stands where it was typed.
+            assert_eq!(
+                !OwnHeaders::registered(&old).is_empty(),
+                moved.ask,
+                "{from}"
+            );
+            OwnHeaders::set_down(&[], &old);
+            OwnHeaders::set_down(&[], &new);
+        }
+    }
+
+    #[test]
     fn control_channel_counts_wss_like_https() {
         let _g = lock();
         let base = url("https://jf.zwei.test");
@@ -365,6 +495,71 @@ mod tests {
         );
         OwnHeaders::apply(&mut req);
         assert!(req.headers.is_empty());
+    }
+
+    #[test]
+    fn a_forgotten_server_takes_nothing_from_the_others() {
+        let _g = lock();
+        let gate = |v: &str| vec![OwnHeader::new("X-Gate", v)];
+        let bases = [
+            "https://nas.six.test/media",
+            "http://nas.six.test:8096/media",
+            "https://nas.six.test/other",
+            "https://six.test",
+        ]
+        .map(url);
+        for base in &bases {
+            OwnHeaders::set_down(&gate("a"), base);
+        }
+        let there = || {
+            bases
+                .each_ref()
+                .map(|b| !OwnHeaders::registered(b).is_empty())
+        };
+        // Somebody still uses the second one.
+        let on_8096 = url("http://nas.six.test:8096/media/");
+        assert!(OwnHeaders::forget_server(
+            &bases[0],
+            std::slice::from_ref(&on_8096)
+        ));
+        assert_eq!(there(), [false, true, true, true]);
+        assert!(OwnHeaders::forget_server(&bases[0], &[]));
+        assert_eq!(there(), [false, false, true, true]);
+        assert!(!OwnHeaders::forget_server(&bases[0], &[]));
+        // Another server in a folder of the same host lives on the headers of the host.
+        let folder = url("https://six.test/second");
+        assert!(!OwnHeaders::forget_server(&bases[3], &[folder]));
+        assert_eq!(there(), [false, false, true, true]);
+        for base in &bases {
+            OwnHeaders::set_down(&[], base);
+        }
+    }
+
+    #[test]
+    fn a_table_read_late_does_not_undo_a_change() {
+        let _g = lock();
+        let [kept, changed, removed] = [
+            "https://a.seven.test",
+            "https://b.seven.test",
+            "https://c.seven.test",
+        ]
+        .map(url);
+        for base in [&kept, &changed, &removed] {
+            OwnHeaders::set_down(&[OwnHeader::new("X-Gate", "old")], base);
+        }
+        let stored = OwnHeaders::store();
+        for base in [&kept, &removed] {
+            OwnHeaders::set_down(&[], base);
+        }
+        OwnHeaders::set_down(&[OwnHeader::new("X-Gate", "new")], &changed);
+        OwnHeaders::join(&stored, &[changed.clone(), removed.clone()]);
+        let value = |base: &Url| OwnHeaders::fields(base).remove("X-Gate");
+        assert_eq!(value(&kept).as_deref(), Some("old"));
+        assert_eq!(value(&changed).as_deref(), Some("new"));
+        assert_eq!(value(&removed), None);
+        for base in [&kept, &changed, &removed] {
+            OwnHeaders::set_down(&[], base);
+        }
     }
 
     // The table survives storing, garbage does not (OwnHeadersTests.swift:107).

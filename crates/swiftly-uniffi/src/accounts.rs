@@ -7,10 +7,10 @@ use std::time::Instant;
 
 use swiftly_accounts::{
     Account, ServerBundles, add_account, load_bundles, refresh_bundles, save_bundles,
-    save_or_put_back, sign_out_revoked,
+    save_or_put_back, settle_session, sign_out_revoked,
 };
 use swiftly_jellyfin::{
-    LoginCode, QuickConnectDeadline, ServerKind, Session, WaitClock, WaitEvent,
+    LoginCode, OwnHeader, QuickConnectDeadline, ServerKind, Session, WaitClock, WaitEvent,
 };
 use swiftly_l10n::error_text::readable_error;
 use swiftly_l10n::{Locale, Translator};
@@ -19,9 +19,28 @@ use swiftly_net::ErrorKind;
 use swiftly_vm::{AccountRef, Host, ServerClient, make_client, make_signed_out_client};
 
 use crate::error::CoreError;
+use crate::login_flow::ServerMoveInfo;
 use crate::plex_sign_in::PlexRouteInfo;
 use crate::stores::SecretStore;
 use crate::transport::ForeignTransport;
+
+/// The address check a sign-in comes from, when the server answered it from another address (`ServerCheck::moved`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SignInFrom {
+    /// The address that was asked.
+    pub asked: String,
+    /// The own headers typed for this check; empty when none were.
+    pub typed: Vec<OwnHeader>,
+}
+
+impl From<SignInFrom> for swiftly_accounts::CameFrom {
+    fn from(f: SignInFrom) -> Self {
+        Self {
+            asked: f.asked,
+            typed: f.typed,
+        }
+    }
+}
 
 /// One saved account, without its token.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -61,6 +80,8 @@ pub struct ServerCheck {
     pub quick_connect: bool,
     /// Users to pick from, if the server lists them: `(id, name)` pairs.
     pub public_users: Vec<PublicUserInfo>,
+    /// The server answers from another address: the one to sign in at and to store (`ask`: only after the user said so).
+    pub moved: Option<ServerMoveInfo>,
 }
 
 /// A user from the server's public list.
@@ -501,6 +522,18 @@ impl AccountsModel {
         self.adopt_account(Account::new(session))
     }
 
+    /// [`Self::adopt`] after a check: an account the device knows stays with its address.
+    fn adopt_from(&self, session: Session, from: Option<SignInFrom>) -> SignedIn {
+        let came = from.map(Into::into);
+        let session = self.with_bundles(|all| {
+            if all.any_unreadable() {
+                refresh_bundles(&self.secrets, all);
+            }
+            settle_session(all, session, came.as_ref(), None)
+        });
+        self.adopt(session)
+    }
+
     /// Saves an account (with its Plex block, if any) and makes it the active one.
     pub(crate) fn adopt_account(&self, account: Account) -> SignedIn {
         let reference = account_ref(&account, &self.device_id);
@@ -681,7 +714,7 @@ impl AccountsModel {
         self.with_bundles(|all| refresh_bundles(&self.secrets, all));
     }
 
-    /// Clears, once per device, the Seerr passwords earlier versions kept under names of nobody signed in here
+    /// Clears, once per device, the Seerr passwords stored under names of nobody signed in here
     /// (`swiftly_seerr::clear_stray_passwords`); `true` when the device is done. The host only lists and removes names.
     pub fn clear_stray_seerr_passwords(
         &self,
@@ -850,6 +883,12 @@ impl AccountsModel {
         })
     }
 
+    /// Whether the saved account `key` is the last one of its server. Ask before signing it out: then what is kept for the
+    /// server as a whole (own headers, Seerr, pictures) goes with it, the headers after the server's answer.
+    pub fn is_last_of_server(&self, key: String) -> bool {
+        self.with_bundles(|all| swiftly_accounts::is_last_of_server(all, &key))
+    }
+
     /// The server no longer accepts the token of `checked_key`: drops it, but only while it is
     /// still the account in use (a slow check must not sign out whoever switched meanwhile).
     pub fn sign_out_revoked(&self, checked_key: String) -> Option<RevokedInfo> {
@@ -904,7 +943,7 @@ impl AccountsModel {
     ) -> Result<ServerCheck, CoreError> {
         let client = self.client(&address, kind)?;
         // Plex and a kind the user picked as Plex have no Engine question; Jellyfin and Emby addresses may be an Engine.
-        let found = client.detect().await.map_err(|e| self.failed(&e))?;
+        let (found, moved) = client.detect_moved().await.map_err(|e| self.failed(&e))?;
         let (kind, requests_enabled, features) = match &found {
             swiftly_jellyfin::Detected::Engine(e) => {
                 (ServerKind::Swiftly, e.requests_on(), e.features.clone())
@@ -921,6 +960,12 @@ impl AccountsModel {
             &address,
             matches!(found, swiftly_jellyfin::Detected::Engine(_)),
         );
+        if let Some(m) = &moved {
+            self.note_engine(
+                &m.to,
+                matches!(found, swiftly_jellyfin::Detected::Engine(_)),
+            );
+        }
         let info: PublicSystemInfo = found.public_info();
         let (quick_connect, public_users) = match &client {
             ServerClient::Jellyfin(c) => {
@@ -945,6 +990,7 @@ impl AccountsModel {
                     name: u.name,
                 })
                 .collect(),
+            moved: moved.map(Into::into),
         })
     }
 
@@ -967,14 +1013,16 @@ impl AccountsModel {
     }
 
     /// Signs in with name and password and saves the account. A second server is added the same
-    /// way: see `SignedIn::new_server`.
-    #[uniffi::method(async_runtime = "tokio")]
+    /// way: see `SignedIn::new_server`. `from`: the check before it, when the server answered from another address; the
+    /// address the account is saved under is in the answer, and the host keeps the typed headers for that one.
+    #[uniffi::method(async_runtime = "tokio", default(from = None))]
     pub async fn sign_in(
         &self,
         address: String,
         kind: ServerKind,
         user: String,
         password: String,
+        from: Option<SignInFrom>,
     ) -> Result<SignedIn, CoreError> {
         let kind = self.kind_at(&address, kind);
         let client = self.client(&address, kind)?;
@@ -982,7 +1030,7 @@ impl AccountsModel {
             .authenticate(&user, &password)
             .await
             .map_err(|e| self.failed(&e))?;
-        Ok(self.adopt(session))
+        Ok(self.adopt_from(session, from))
     }
 
     /// Asks for a Quick Connect code (Jellyfin only).
@@ -1030,13 +1078,14 @@ impl AccountsModel {
 
     /// Waits for the approval of `code`: tells the listener the seconds left once a second, keeps
     /// asking when one question fails (only a 404 ends the wait), signs in when the code is
-    /// approved and saves the account. Dropping the call (cancelling the task) stops it.
-    #[uniffi::method(async_runtime = "tokio")]
+    /// approved and saves the account. Dropping the call (cancelling the task) stops it. `from` as in [`Self::sign_in`].
+    #[uniffi::method(async_runtime = "tokio", default(from = None))]
     pub async fn quick_connect_wait(
         &self,
         address: String,
         code: QuickCode,
         listener: Arc<dyn QuickConnectListener>,
+        from: Option<SignInFrom>,
     ) -> Result<QuickEnd, CoreError> {
         let kind = self.kind_at(&address, ServerKind::Jellyfin);
         let ServerClient::Jellyfin(c) = self.client(&address, kind)? else {
@@ -1074,7 +1123,7 @@ impl AccountsModel {
                     .await
                     .map_err(|e| self.failed(&e))?;
                 Ok(QuickEnd {
-                    signed_in: Some(self.adopt(session)),
+                    signed_in: Some(self.adopt_from(session, from)),
                     message: None,
                 })
             }
@@ -1212,6 +1261,7 @@ mod tests {
                 ServerKind::Jellyfin,
                 "paul".into(),
                 "p".into(),
+                None,
             )
             .await
             .unwrap();
@@ -1275,6 +1325,7 @@ mod tests {
                 ServerKind::Jellyfin,
                 "paul".into(),
                 "pw".into(),
+                None,
             )
             .await
             .unwrap();
@@ -1292,6 +1343,7 @@ mod tests {
                 ServerKind::Jellyfin,
                 "paul".into(),
                 "pw".into(),
+                None,
             )
             .await
             .unwrap();
@@ -1303,6 +1355,7 @@ mod tests {
                 ServerKind::Jellyfin,
                 "anna".into(),
                 "pw".into(),
+                None,
             )
             .await
             .unwrap();
@@ -1347,6 +1400,7 @@ mod tests {
             ServerKind::Jellyfin,
             "paul".into(),
             "pw".into(),
+            None,
         )
         .await
         .unwrap();
@@ -1355,6 +1409,7 @@ mod tests {
             ServerKind::Jellyfin,
             "anna".into(),
             "pw".into(),
+            None,
         )
         .await
         .unwrap();
@@ -1385,6 +1440,7 @@ mod tests {
             ServerKind::Jellyfin,
             "paul".into(),
             "pw".into(),
+            None,
         )
         .await
         .unwrap();
@@ -1564,6 +1620,7 @@ mod tests {
             ServerKind::Jellyfin,
             "paul".into(),
             "pw".into(),
+            None,
         )
         .await
         .unwrap();
@@ -1572,6 +1629,7 @@ mod tests {
             ServerKind::Jellyfin,
             "anna".into(),
             "pw".into(),
+            None,
         )
         .await
         .unwrap();
@@ -2235,6 +2293,7 @@ mod tests {
                 ServerKind::Jellyfin,
                 "paul".into(),
                 "wrong".into(),
+                None,
             )
             .await
         };
@@ -2251,5 +2310,224 @@ mod tests {
         let m = model_over(Arc::new(Secrets::default()), Arc::new(Refuses(None)));
         assert!(sign(Arc::clone(&m)).await.is_err());
         assert_eq!(m.take_failed_status(), None);
+    }
+
+    /// A server named `name` that is asked anywhere and answers from `at`.
+    fn moved_to(at: &'static str, public: &'static str) -> Arc<Recording> {
+        Recording::new(move |url| {
+            if !url.ends_with("/System/Info/Public") {
+                return Ok(NetResponse {
+                    status: 404,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                    url: None,
+                });
+            }
+            let mut answer = ok(public)?;
+            answer.url = Some(format!("{at}/System/Info/Public"));
+            Ok(answer)
+        })
+    }
+
+    const HOME: &str =
+        r#"{"ServerName":"Home","Version":"10.9","Id":"s1","ProductName":"Jellyfin Server"}"#;
+    const EMBY: &str = r#"{"ServerName":"Home","Version":"4.8.0","Id":"s1"}"#;
+
+    /// The address check of the Android facade: the same name goes on at the new address, another name is only reported.
+    #[tokio::test]
+    async fn a_check_goes_on_at_the_new_address_of_the_same_name() {
+        let m = model_over(
+            Arc::new(Secrets::default()),
+            moved_to("https://move-a.test:8920/tv", HOME),
+        );
+        let login = m.legacy_login();
+        let headers = r#"[{"name":"X-Gate","wert":"made-up"}]"#;
+        let text = login
+            .link_up("http://move-a.test:8096".into(), headers.into())
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["adresse"], "https://move-a.test:8920/tv");
+        assert_eq!(
+            v["moved"],
+            serde_json::json!({ "from": "http://move-a.test:8096", "to": "https://move-a.test:8920/tv",
+                "ask": false, "ownHeaders": true })
+        );
+        let held = |a: &str| {
+            swiftly_jellyfin::OwnHeaders::registered(&swiftly_net::Url::parse(a).unwrap()).len()
+        };
+        assert_eq!(held("https://move-a.test:8920/tv"), 1);
+        assert_eq!(held("http://move-a.test:8096"), 0);
+    }
+
+    /// A server that answers from `at` and takes every sign-in.
+    fn signs_in_at(at: &'static str) -> Arc<Recording> {
+        Recording::new(move |url| {
+            let body = if url.ends_with("/System/Info/Public") {
+                HOME
+            } else if url.ends_with("/Users/AuthenticateByName") {
+                r#"{"User":{"Id":"u1","Name":"anna"},"AccessToken":"made-up","ServerId":"s1"}"#
+            } else {
+                return Ok(NetResponse {
+                    status: 404,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                    url: None,
+                });
+            };
+            let mut answer = ok(body)?;
+            let path = url.splitn(4, '/').nth(3).unwrap_or_default();
+            answer.url = Some(format!("{at}/{path}"));
+            Ok(answer)
+        })
+    }
+
+    fn headers_at(address: &str) -> Vec<OwnHeader> {
+        swiftly_jellyfin::OwnHeaders::registered(&swiftly_net::Url::parse(address).unwrap())
+    }
+
+    /// Android keeps the list itself: the session it records, the running one and the finished row have one address.
+    #[tokio::test]
+    async fn a_known_account_of_the_facade_keeps_its_address_and_the_typed_headers() {
+        let (old, new) = ("http://keep-a.test:8096", "https://keep-a.test");
+        let secrets = Arc::new(Secrets::default());
+        let login = model_over(Arc::clone(&secrets), signs_in_at(new)).legacy_login();
+        let typed = r#"[{"name":"X-Gate","wert":"made-up"}]"#;
+        login
+            .onboarding_connect(old.into(), typed.into())
+            .await
+            .unwrap();
+        let session = login
+            .onboarding_sign_in("anna".into(), "made-up".into())
+            .await
+            .unwrap();
+        let at = |s: &str| {
+            let v: serde_json::Value = serde_json::from_str(s).unwrap();
+            v["serverURL"].as_str().unwrap_or_default().to_owned()
+        };
+        assert_eq!(at(&session), new);
+        // Nobody knows the old address: a first sign-in.
+        let first = login.session_settled(session.clone(), None, String::new());
+        assert_eq!(first, session);
+        assert!(headers_at(old).is_empty());
+        // The row of a refused account.
+        let again = login.session_settled(session.clone(), Some(old.into()), String::new());
+        assert_eq!(at(&again), old);
+        assert_eq!(headers_at(old).len(), 1);
+        // A second person beside a stored account.
+        let there = again.replace("u1", "u2");
+        let bundle = crate::legacy_bundle::legacy_bundle_record(there, String::new());
+        let second = login.session_settled(session.clone(), None, bundle.clone());
+        assert_eq!(at(&second), old);
+        let both = crate::legacy_bundle::legacy_bundle_record(second, bundle);
+        assert!(!both.contains(new), "{both}");
+        // The core's own list of refused servers counts too.
+        login
+            .accounts_for_test()
+            .mark_revoked(ServerKind::Jellyfin, old.into(), "anna".into());
+        let own = login.session_settled(session.clone(), None, String::new());
+        assert_eq!(at(&own), old);
+        // After a restart nothing is remembered: without a check the session stays as it is, with one it is as before.
+        let restarted = model_over(secrets, signs_in_at(new)).legacy_login();
+        let unchecked = restarted.session_settled(session.clone(), Some(old.into()), String::new());
+        assert_eq!(unchecked, session);
+        restarted
+            .onboarding_connect(old.into(), "[]".into())
+            .await
+            .unwrap();
+        let own = restarted.session_settled(session.clone(), None, String::new());
+        assert_eq!(at(&own), old);
+        // The next check starts anew.
+        login
+            .onboarding_connect(new.into(), "[]".into())
+            .await
+            .unwrap();
+        let direct = login.session_settled(session.clone(), Some(old.into()), String::new());
+        assert_eq!(direct, session);
+    }
+
+    #[tokio::test]
+    async fn a_known_account_keeps_its_address_and_a_first_one_the_new() {
+        let (old, new) = ("http://keep-b.test:8096", "https://keep-b.test");
+        let m = model_over(Arc::new(Secrets::default()), signs_in_at(new));
+        let sign = async |from: Option<SignInFrom>| {
+            let (kind, name) = (ServerKind::Jellyfin, "anna".to_owned());
+            let signed = m
+                .sign_in(new.into(), kind, name, "made-up".into(), from)
+                .await
+                .unwrap();
+            signed.account.base_url
+        };
+        let from = Some(SignInFrom {
+            asked: old.into(),
+            typed: vec![OwnHeader::new("X-Gate", "made-up")],
+        });
+        assert_eq!(sign(from.clone()).await, new);
+        assert!(headers_at(old).is_empty());
+        let key = m.accounts()[0].key.clone();
+        m.remove(key).unwrap();
+        m.mark_revoked(ServerKind::Jellyfin, old.into(), "anna".into());
+        assert_eq!(sign(None).await, new);
+        m.mark_revoked(ServerKind::Jellyfin, old.into(), "anna".into());
+        assert_eq!(sign(from).await, old);
+        assert_eq!(headers_at(old).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_check_only_reports_another_name() {
+        let m = model_over(
+            Arc::new(Secrets::default()),
+            moved_to("https://move-other.test", HOME),
+        );
+        let login = Arc::clone(&m).legacy_login();
+        let text = login
+            .onboarding_connect("https://move-b.test".into(), "[]".into())
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["adresse"], "https://move-b.test");
+        assert_eq!(v["moved"]["to"], "https://move-other.test");
+        assert_eq!(v["moved"]["ask"], true);
+        // Nobody has said yes: the sign-in still belongs to the typed address.
+        let session = login
+            .onboarding_sign_in("anna".into(), "made-up".into())
+            .await
+            .unwrap();
+        assert!(session.contains("https://move-b.test"), "{session}");
+
+        let check = m
+            .check_server("https://move-b.test".into(), ServerKind::Jellyfin)
+            .await
+            .unwrap();
+        let moved = check.moved.expect("moved");
+        assert_eq!(
+            (moved.to.as_str(), moved.ask, moved.own_headers),
+            ("https://move-other.test", true, false)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_emby_check_goes_on_at_the_new_address_and_http_is_never_one() {
+        for (typed, at, address, moved) in [
+            (
+                "http://move-c.test:8096",
+                "https://move-c.test",
+                "https://move-c.test",
+                true,
+            ),
+            (
+                "https://move-c.test",
+                "http://move-c.test:8096",
+                "https://move-c.test",
+                false,
+            ),
+        ] {
+            let m = model_over(Arc::new(Secrets::default()), moved_to(at, EMBY));
+            let text = m.legacy_login().emby_check(typed.into(), "[]".into()).await;
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(v["result"], "ok", "{text}");
+            assert_eq!(v["adresse"], address, "{typed}");
+            assert_eq!(v.get("moved").is_some(), moved, "{typed}");
+        }
     }
 }

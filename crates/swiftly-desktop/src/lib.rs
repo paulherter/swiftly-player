@@ -84,6 +84,7 @@ mod live_shuffle;
 pub mod live_tv;
 pub mod load_panel;
 pub mod load_sheets;
+pub mod local_address;
 pub mod local_clock;
 pub mod login_flow;
 pub mod login_mac;
@@ -97,8 +98,10 @@ pub mod nav_machine;
 pub mod net;
 pub mod net_watch;
 pub mod old_app_settings;
+mod old_sign_ins;
 pub mod os_media;
 pub mod own_dir;
+mod own_headers_kept;
 mod page_recede;
 pub mod pages_screen;
 pub(crate) mod player_backdrop;
@@ -134,6 +137,7 @@ pub mod share_give;
 pub mod share_link;
 pub mod shell;
 pub mod sidebar_width;
+mod sign_out;
 pub mod signin_flows;
 pub mod signin_run;
 pub mod single_instance;
@@ -141,6 +145,8 @@ pub mod skip_fill;
 mod snow;
 pub mod stats;
 pub mod store;
+pub mod stream_relay;
+pub mod stream_way;
 pub mod subtitle_style;
 pub mod suite;
 pub mod support_card;
@@ -182,4 +188,10 @@ pub mod win_shell;
 pub mod window_extras;
 #[cfg(feature = "window")]
 pub mod window_rules;
+#[cfg(all(
+    feature = "window",
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
+pub mod window_shadow;
 pub mod window_strip;

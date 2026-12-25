@@ -85,6 +85,8 @@ mod win {
         NEXT.store(next, Ordering::Release);
     }
 
+    /// SAFETY: only the system calls it, as the procedure of the window [`watch`] put it in front of, with that window's
+    /// own message. It reads none of the pointers a message may carry; every message goes on as it came.
     unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         if message == WM_SETTINGCHANGE
             && let Some(report) = REPORT.get().and_then(|r| r.lock().ok())

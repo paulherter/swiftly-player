@@ -2081,13 +2081,14 @@ impl LoginScreen {
             return true;
         }
         if let Some(r) = &self.flow {
-            // The first page of the flow has nothing before it: there the way back leaves the flow (`LoginFlowView.page`).
+            // The first page of the flow has nothing before it: there the way back leaves the flow (`LoginFlowView.page`),
+            // except at the first sign-in, which is the whole app until somebody is signed in.
             let (step, first) = (
                 r.state.step,
                 r.state.entry == swiftly_uniffi::LoginFlowEntry::FirstRun,
             );
             if step == swiftly_uniffi::LoginFlowStep::Welcome {
-                return false;
+                return first;
             }
             self.flow_key_action(&Action::from("back"));
             return first || self.flow_state().map(|s| s.step) != Some(step);
@@ -2829,6 +2830,15 @@ impl LoginScreen {
 
     fn flow_sync(&mut self) {
         let Some(r) = self.flow.as_mut() else { return };
+        if std::mem::take(&mut r.headers_left) {
+            self.p.mac.headers.clear();
+            if self.p.mac.advanced {
+                self.p.mac.headers.push((String::new(), String::new()));
+            }
+            if matches!(self.p.field, Field::HName(_) | Field::HValue(_)) {
+                self.p.field = Field::Address;
+            }
+        }
         let st = r.state.clone();
         // The core has handed the session over: "Hallo" stays as it was drawn until the app takes the page away.
         if st.step == swiftly_uniffi::LoginFlowStep::Done && self.p.flow.is_some() {

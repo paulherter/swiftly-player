@@ -136,7 +136,7 @@ import Testing
     }
 }
 
-/// u7-2b: what the old Swift rule got wrong. A public IP typed without a scheme starts on https; plain http
+/// A public IP typed without a scheme starts on https; plain http
 /// is only ever the second address, and the core asks (`InsecureServer`) before it is tried.
 @Suite("Oeffentliche IP") struct TypedPublicAddressTests {
 

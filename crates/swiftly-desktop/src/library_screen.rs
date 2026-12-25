@@ -37,10 +37,11 @@ thread_local! {
 
 /// When a list asks for its next page (`ListEnd` on Apple): once per tile at its end. A list that is complete or is being
 /// read again forgets what it asked for: afterwards the same tile may ask once more, or the grey tiles behind it would
-/// stay for ever (F-442).
+/// stay for ever. So does one whose page came without a new title: the pages behind it are still to come.
 #[derive(Default)]
 pub(crate) struct ListEnd {
-    asked: Option<String>,
+    /// The tile it asked for, and the version of the status before the page came.
+    asked: Option<(String, u64)>,
     /// The page asked for failed. A reload takes that mark away, also one that began and ended between two frames.
     failed: bool,
 }
@@ -57,10 +58,13 @@ impl ListEnd {
             return false;
         }
         let Some(tile) = tile else { return false };
-        if status.loading_more || self.asked.as_deref() == Some(tile) {
+        let waits = |(asked, version): &(String, u64)| {
+            asked == tile && (*version == status.version || status.load_more_failed)
+        };
+        if status.loading_more || self.asked.as_ref().is_some_and(waits) {
             return false;
         }
-        self.asked = Some(tile.to_owned());
+        self.asked = Some((tile.to_owned(), status.version));
         // The new attempt takes the mark away too.
         self.failed = false;
         true
@@ -233,6 +237,8 @@ struct Parts {
     /// The posters of the collection cards without a picture of their own (`CollectionMosaic`).
     mosaics: Arc<HashMap<String, Vec<swiftly_vm::ImageRef>>>,
     rail: Option<StripPart>,
+    /// The chips are more than half gone with the scroll: they take no press any more.
+    chips_shut: bool,
     pictures: u64,
     pop: crate::desk::Pop,
 }
@@ -241,6 +247,16 @@ struct Ctx {
     art: Art,
     icons: Icons,
     title: String,
+    /// How much of the desktop's chip row shows now.
+    chips: swiftly_ui::Fade,
+}
+
+/// `Theme.valueRailsDistance`: the scroll over which the chip row fades out.
+const CHIPS_FADE: f32 = 44.0;
+
+/// `ValueRail.opened`: 1 at rest, 0 once the page has scrolled [`CHIPS_FADE`]. The row keeps its room.
+fn chips_open(offset: f64) -> f32 {
+    1.0 - (offset as f32 / CHIPS_FADE).clamp(0.0, 1.0)
 }
 
 /// Whether the list is narrowed by anything: the status, a year span or a language.
@@ -470,6 +486,17 @@ fn body(cx: &Cx, env: &Env, p: &Parts, ctx: &Ctx) -> Node {
                     tv,
                 ));
             }
+            if desktop && p.chips_shut {
+                // `allowsHitTesting(opened > 0.5)`, `accessibilityHidden(opened < 0.5)`.
+                row = row
+                    .into_iter()
+                    .map(|mut chip: Node| {
+                        chip.gestures = swiftly_ui::Gestures::default();
+                        chip.press_feedback = false;
+                        chip.a11y_hidden()
+                    })
+                    .collect();
+            }
             row.push(Node::rest());
             row.push(if p.grid.total > 0 && m.form != Form::Desktop {
                 browse::count_mark(cx, p.grid.total, tv)
@@ -485,10 +512,20 @@ fn body(cx: &Cx, env: &Env, p: &Parts, ctx: &Ctx) -> Node {
         Some(if tv { 56.0 } else { 30.0 + pill_top }),
         Alignment::TOP_LEADING,
     );
+    let controls = if desktop {
+        controls.driven_by(Rc::new(ctx.chips.clone()))
+    } else {
+        controls
+    };
     // Catalyst build 61 (`catalyst-filme-offline.png`): the offline page of a library has the title and no filter pills.
     let offline_page =
         desktop && !watch && p.status.status == LibraryStatus::Offline && p.grid.tiles.is_empty();
-    if !offline_page {
+    // `ShelfControls`: an empty library has nothing to filter or sort, its row stays empty at the same height; a filter that
+    // empties the list keeps its chips.
+    let empty_page = vacant_state(p, desktop) == Some(Vacant::Empty);
+    if empty_page {
+        col.push(Node::fixed(0.0, 30.0 + pill_top));
+    } else if !offline_page {
         col.push(controls);
     }
     // TabPageHeader is a pinned sibling of the scroll, not a row in it. Measure the
@@ -692,8 +729,9 @@ fn body(cx: &Cx, env: &Env, p: &Parts, ctx: &Ctx) -> Node {
                 } else {
                     again
                 });
-            } else if desktop && (p.grid.tiles.len() as i64) < p.grid.total {
-                // `GridPlaceholder(columns:rails: 1)`: more titles are on their way, a row of tiles stands for them.
+            } else if desktop && p.status.more_available {
+                // `GridPlaceholder(columns:rails: 1)`: more titles are on their way, a row of tiles stands for them. Not by
+                // the server's count: it includes the hidden empty series.
                 col.push(
                     browse::grid_placeholder(&m, &g, 1).padding(ins(20.0, m.edge, 0.0, m.edge)),
                 );
@@ -1055,6 +1093,8 @@ pub struct LibraryScreen {
     load: LoadSpec,
     opened: Vec<String>,
     strip: Strip,
+    /// How much of the desktop's chip row shows ([`chips_open`]); the view reads it when it paints.
+    chips: swiftly_ui::Fade,
     /// What the scroll position belongs to (choice, sorting, filter); a change scrolls to the top.
     ident: String,
     returned: bool,
@@ -1142,7 +1182,9 @@ impl LibraryScreen {
             art: Art::new(&cx),
             icons: Icons::new(&cx, env.scale),
             title: kind.title().to_owned(),
+            chips: swiftly_ui::Fade::default(),
         };
+        let chips = ctx.chips.clone();
         let tab = kind.tab();
         let offered = offered_filters(series, watchlist_on());
         let filter = Arc::new(FilterView::of(&vm, &offered));
@@ -1170,6 +1212,7 @@ impl LibraryScreen {
             cards: Vec::new(),
             mosaics: Arc::default(),
             rail: None,
+            chips_shut: false,
             pictures: 0,
             pop: crate::desk::Pop::default(),
         };
@@ -1204,6 +1247,7 @@ impl LibraryScreen {
             opened: Vec::new(),
             favourites: Vec::new(),
             strip: Strip::default(),
+            chips,
             ident: String::new(),
             returned: false,
             first_frame: None,
@@ -1545,6 +1589,7 @@ impl LibraryScreen {
         } else {
             ((self.offset() as f32 / 30.0).clamp(0.0, 1.0) * 8.0).round() as u8
         };
+        self.chips.set(chips_open(self.offset()));
         // The facets of the filter sheet arrive after it opened: the open popover takes the new rows.
         if self.refresh_filter() && self.open == Open::Filter && self.pop.is_open() {
             self.open_popover("lib.filter");
@@ -1582,6 +1627,7 @@ impl LibraryScreen {
             cards: self.vm.cards(),
             mosaics: Arc::clone(&self.mosaics),
             rail: self.rail_part(),
+            chips_shut: self.chips.get() <= 0.5,
             pictures: self.hub.stamp(),
             pop: self.pop.clone(),
         });
@@ -2167,7 +2213,9 @@ impl LibraryScreen {
         let mut list = self.ui.frame(now);
         self.hub.finish(&mut list);
         self.drain();
-        let wants = self.wants_frame();
+        // The frame that ends a scroll moved the page after the chips were set: one more draws them where they belong.
+        let behind = (chips_open(self.offset()) - self.chips.get()).abs() > 0.001;
+        let wants = self.wants_frame() || behind;
         (list, wants)
     }
     /// The owner the picture hub knows this screen by (see `ImageHub::set_hidden`).
@@ -2488,12 +2536,72 @@ pub(crate) mod tests {
         }
     }
 
-    /// F-442: grey tiles stayed at the end of the list after "Leere Serien ausblenden" was turned off and on.
+    /// Grey tiles stayed at the end of the list after "Leere Serien ausblenden" was turned off and on.
     #[test]
     fn a_library_read_again_in_place_asks_for_its_end_again() {
         let (mut s, net) = page_over(&HOLLOW, Size::new(1280.0, 800.0));
         let list = s.vm.clone();
         asks_for_the_end_after_every_reload(drawing(&mut s), &list, &net);
+    }
+
+    /// How many tiles of the grey row behind the grid are drawn (`bone`: a field in the colour of a control, as wide as a tile).
+    fn grey_tiles(s: &mut LibraryScreen, now: f64) -> usize {
+        let grey = color(color::SURFACE_CONTROL);
+        let env = s.ui.env();
+        let g = browse::grid(&browse::metrics(env), env.size.w);
+        let (list, _) = s.frame(now);
+        list.quads()
+            .iter()
+            .filter(|q| q.color == grey && (q.rect.w - g.w).abs() < 1.0 && q.rect.h > g.w)
+            .count()
+    }
+
+    /// Waits until the server's first page stands, without drawing: the page after it has not been asked for.
+    fn first_page_there(s: &LibraryScreen) {
+        for _ in 0..400 {
+            if !s.vm.grid().tiles.is_empty() && !s.vm.status().refreshing {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("no first page");
+    }
+
+    /// The server counts the hidden empty series too, so there are always fewer tiles than its count. Grey tiles stand
+    /// only while a page is still to come, also after the switch was turned (the list is read again in place).
+    #[test]
+    fn grey_tiles_stand_only_while_a_page_is_still_to_come() {
+        let (mut s, _) = page_over(&HOLLOW, Size::new(1280.0, 800.0));
+        first_page_there(&s);
+        assert!(grey_tiles(&mut s, 0.0) > 0, "the second page is to come");
+        for round in 0..3 {
+            if round > 0 {
+                s.vm.send(LibraryIntent::Load);
+            }
+            drawn(&mut drawing(&mut s));
+            let (grid, status) = (s.vm.grid(), s.vm.status());
+            assert!((grid.tiles.len() as i64) < grid.total && !status.more_available);
+            assert_eq!(grey_tiles(&mut s, 5_000.0), 0, "round {round}");
+        }
+    }
+
+    /// Five series at the front and two at the end are hidden. The second page brings only titles that are there
+    /// already, so the tile at the end stays the same and the last page has to be asked for from it once more.
+    #[test]
+    fn a_page_without_a_new_title_does_not_leave_grey_tiles() {
+        let (mut s, net) = page_over(
+            &[
+                Some((5, 100, 102)),
+                Some((95, 100, 102)),
+                Some((100, 100, 102)),
+            ],
+            Size::new(1280.0, 9000.0),
+        );
+        drawn(&mut drawing(&mut s));
+        assert_eq!(s.vm.grid().tiles.len(), 95);
+        assert_eq!(pages_asked(&net), 3, "every page once");
+        assert!(!s.vm.status().more_available);
+        assert_eq!(grey_tiles(&mut s, 5_000.0), 0);
     }
 
     #[test]
@@ -2665,6 +2773,106 @@ pub(crate) mod tests {
                 "{words}"
             );
         }
+    }
+
+    /// `ShelfControls`: the chips stand over a library with titles and over one a filter emptied, not over an empty one.
+    #[test]
+    fn an_empty_library_has_no_filter_and_no_sorting() {
+        for (scenario, there) in [(Scenario::Ready, true), (Scenario::Empty, false)] {
+            let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);
+            let mut s = LibraryScreen::new(env, Cx::deterministic(), &Kind::Series, scenario);
+            for i in 0..40 {
+                let _ = s.frame(f64::from(i) * 16.0);
+            }
+            for key in ["lib.filter", "lib.sort"] {
+                assert_eq!(s.ui.frame_of(key).is_some(), there, "{key}");
+            }
+            if !there {
+                // The filter that leaves nothing can be taken back.
+                s.vm.send(LibraryIntent::SetFilter {
+                    filter: LibraryFilter::Begun,
+                });
+                let started = std::time::Instant::now();
+                let mut now = 1_000.0;
+                while s.ui.frame_of("lib.filter").is_none() {
+                    assert!(started.elapsed().as_secs() < 10, "no chips");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    now += 16.0;
+                    let _ = s.frame(now);
+                }
+            }
+        }
+    }
+
+    /// `ValueRail`: the chips fade out over the first 44 pt of the scroll, take no press once they are half gone, and come
+    /// back at the top.
+    #[test]
+    fn the_chips_leave_with_the_scroll_and_come_back() {
+        let mut s = screen(Idiom::Desktop, Size::new(1280.0, 800.0));
+        let mut now = 0.0;
+        let at = s.ui.frame_of("lib.filter").expect("the chip");
+        let (x, y) = (at[0] + at[2] / 2.0, at[1] + at[3] / 2.0);
+        // How much of the row shows with the page scrolled to `to`.
+        let shown = |s: &mut LibraryScreen, now: &mut f64, to: f64| {
+            s.ui.jump_first_scroll(Axis::Vertical, to);
+            for _ in 0..3 {
+                *now += 16.0;
+                let _ = s.frame(*now);
+            }
+            s.chips.get()
+        };
+        let tap = |s: &mut LibraryScreen, now: &mut f64| {
+            s.touch_down(x, y, *now);
+            s.touch_up(x, y, *now + 16.0);
+            *now += 32.0;
+            let _ = s.frame(*now);
+            s.open.clone()
+        };
+        let named = |s: &LibraryScreen| {
+            let words = format!("{:?}", s.a11y_nodes());
+            words.contains(label(&SORTINGS, s.vm.status().sorting))
+        };
+        for (to, want) in [
+            (0.0, 1.0),
+            (11.0, 0.75),
+            (33.0, 0.25),
+            (44.0, 0.0),
+            (400.0, 0.0),
+        ] {
+            let is = shown(&mut s, &mut now, to);
+            assert!((is - want).abs() < 0.01, "at {to}: {is}");
+            assert_eq!(named(&s), want > 0.5, "at {to}");
+        }
+        assert!(
+            tap(&mut s, &mut now) != Open::Filter,
+            "a hidden chip opens nothing"
+        );
+        shown(&mut s, &mut now, 0.0);
+        assert!(named(&s));
+        assert!(tap(&mut s, &mut now) == Open::Filter);
+    }
+
+    /// The same on the picture: the word on the chip is white at the top and gone after 44 pt.
+    #[test]
+    fn a_scrolled_library_draws_no_chips() {
+        let mut s = screen(Idiom::Desktop, Size::new(1280.0, 800.0));
+        let [x, y, w, h] = s.ui.frame_of("lib.sort").expect("the chip");
+        let mut white = |to: f64, now: f64| {
+            s.ui.jump_first_scroll(Axis::Vertical, to);
+            for i in 0..40 {
+                let _ = s.frame(now + f64::from(i) * 16.0);
+            }
+            let (list, _) = s.frame(now + 700.0);
+            let img = s.render_software(&list);
+            (x as usize + 4..(x + w) as usize - 4)
+                .flat_map(|x| (y as usize + 6..(y + h) as usize - 6).map(move |y| (x, y)))
+                .filter(|&(x, y)| img.pixel(x, y)[..3].iter().all(|v| *v > 215))
+                .count()
+        };
+        let (rest, gone) = (white(0.0, 100.0), white(60.0, 1_000.0));
+        assert!(rest > 40, "{rest}");
+        assert_eq!(gone, 0);
+        assert_eq!(white(0.0, 2_000.0), rest);
     }
 
     /// A changed sorting starts the grid at the top again (Mac: `position.scrollTo(edge: .top)` on a new `shelf.identifier`);

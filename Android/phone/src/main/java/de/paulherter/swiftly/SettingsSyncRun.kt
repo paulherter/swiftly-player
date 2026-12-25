@@ -67,6 +67,10 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
         const val SYNCED = "einstellungenSyncAbgeglichen"
         const val SET_BY = "einstellungenSyncVorKonto"
         const val BOOK = "einstellungenSyncStandVon"
+        const val SEERR_SERVER = "seerrServer"
+        const val SEERR_MODE = "seerrModus"
+        const val RETRY_FIRST_MS = 60_000L
+        const val RETRY_LAST_MS = 3_600_000L
         /** The synced settings come from the core (names, per-server, encoding): no list of our own. */
         val entries by lazy { settingsSyncEntries() }
         val names by lazy { entries.mapTo(HashSet()) { it.name } }
@@ -97,6 +101,8 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
     /** Profiles that were left with a change still waiting, by key. */
     private val left = LinkedHashMap<String, Profile>()
     private var waiting: Job? = null
+    private var seerrRetry: Job? = null
+    private var seerrRetryMs = RETRY_FIRST_MS
     private var running = false
     private var again = false
     private var applying = false
@@ -251,12 +257,7 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
                 ProfileSyncSeerr(store.vaultRead(slot), timeBefore?.toDoubleOrNull()?.takeIf { it != 0.0 }), nowSeconds())
         }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; null }
         val isFront = front?.key == who.key
-        round?.seerr?.let { kept ->
-            // Connected or disconnected here while the answer was on its way: that stays, and the next run sends it.
-            if (store.rememberValue(timeKey) != timeBefore) { again = true; return@let }
-            app.seerrAdopt(kept.access.orEmpty(), slot)
-            kept.changedMs?.let { store.remember(timeKey, it.toLong().toString()) }
-        }
+        // The settings first: until the app has read them, a change of the user's would write the old ones over the server's.
         when (round?.ran) {
             ProfileSyncRan.APPLIED -> {
                 if (isFront) taken()
@@ -274,6 +275,50 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
                 if (isFront) report(SyncEventInfo.Failed(nowSeconds(), SyncFailInfo.NET))
             }
         }
+        round?.seerr?.let { takeSeerr(it, who, slot, timeKey, timeBefore) }
+    }
+
+    /** Takes the Seerr session a run brought. One on http next to a media server on https only together with Seerr's address. */
+    private suspend fun takeSeerr(kept: ProfileSyncSeerr, who: Profile, slot: String, timeKey: String, timeBefore: String?) {
+        val open = kept.access?.let { SeerrHttpsMove.openNextToHttps(it, who.server) } == true
+        val place = if (open && front?.key == who.key) placeOfSeerr(who) else null
+        val isFront = front?.key == who.key
+        // Connected or disconnected here while the answers were on their way: that stays, and the next run sends it.
+        if (store.rememberValue(timeKey) != timeBefore) { again = true; return }
+        // Without its address and mode nobody can tell whether the session has to move to https first. Nothing of it is noted, so every
+        // later run brings it again: the one asked for here, the next start's, or the one when a profile that was left is back.
+        if (open && (place == null || !isFront)) return retrySeerr(who)
+        if (open) seerrRetryMs = RETRY_FIRST_MS
+        place?.let { keepPlace(it, who) }
+        app.seerrAdopt(kept.access.orEmpty(), slot) { kept.changedMs?.let { store.remember(timeKey, it.toLong().toString()) } }
+    }
+
+    /** One more run in a while, each time later. Not a change that waits ([waiting]): it ends with the profile being left or signed out. */
+    private fun retrySeerr(who: Profile) {
+        if (front?.key != who.key) return
+        seerrRetry?.cancel()
+        val after = seerrRetryMs
+        seerrRetryMs = (after * 2).coerceAtMost(RETRY_LAST_MS)
+        seerrRetry = run.launch {
+            delay(after)
+            if (front?.key == who.key) request(null)
+        }
+    }
+
+    /**
+     * Where the profile's Seerr is and how it is looked for, as the server's copy says. A run leaves the address out (the core keeps
+     * `seerrServer` to this device), and all of its values when a setting changed here meanwhile. `null`: no answer.
+     */
+    private suspend fun placeOfSeerr(who: Profile): Map<String, String>? = runCatching { app.rk.profileSyncRead(who.session) }
+        .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; null }
+
+    /** Keeps [place] of the profile in front before the session comes; what this device holds itself stays. No change of the user's. */
+    private fun keepPlace(place: Map<String, String>, who: Profile) {
+        for (name in listOf(SEERR_SERVER, SEERR_MODE)) {
+            val key = name + who.suffix
+            if (store.rememberValue(key) == null) place[name]?.let { store.rememberQuietly(key, it) }
+        }
+        snapshot = values()
     }
 
     /** The core wrote the server's values into the store: the app reads them again. None of that is a change of the user's. */

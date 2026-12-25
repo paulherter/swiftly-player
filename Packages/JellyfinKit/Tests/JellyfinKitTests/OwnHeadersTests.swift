@@ -22,6 +22,35 @@ extension SharedHeaderPanel {
 @Suite("Eigene Köpfe", .serialized)
 struct OwnHeadersTests {
 
+    /// The same case as the core's `a_forgotten_server_takes_nothing_from_the_others`.
+    @Test func aForgottenServerTakesNothingFromTheOthers() throws {
+        let bases = try ["https://nas.six.test/media", "http://nas.six.test:8096/media", "https://nas.six.test/other", "https://six.test"]
+            .map { try #require(URL(string: $0)) }
+        for base in bases { OwnHeaders.setDown([OwnHeader(name: "X-Gate", value: "a")], for: base) }
+        defer { for base in bases { OwnHeaders.setDown([], for: base) } }
+        func there() -> [Bool] { bases.map { !OwnHeaders.registered(for: $0).isEmpty } }
+
+        // Somebody still uses the second one.
+        #expect(OwnHeaders.forget(bases[0], others: [try #require(URL(string: "http://nas.six.test:8096/media/"))]))
+        #expect(there() == [false, true, true, true])
+        #expect(OwnHeaders.forget(bases[0], others: []))
+        #expect(there() == [false, false, true, true])
+        #expect(!OwnHeaders.forget(bases[0], others: []))
+        // Another server in a folder of the same host lives on the headers of the host.
+        #expect(!OwnHeaders.forget(bases[3], others: [try #require(URL(string: "https://six.test/second"))]))
+        #expect(there() == [false, false, true, true])
+    }
+
+    @Test func settingHeadersCountsForgettingDoesNot() throws {
+        let base = try #require(URL(string: "https://count.six.test"))
+        let before = OwnHeaders.changes
+        OwnHeaders.setDown([OwnHeader(name: "X-Gate", value: "a")], for: base)
+        #expect(OwnHeaders.changes == before + 1)
+        OwnHeaders.forget(base, others: [])
+        #expect(OwnHeaders.changes == before + 1)
+        #expect(OwnHeaders.registered(for: base).isEmpty)
+    }
+
     // MARK: The gate
 
     @Test("Leere, kaputte, gesperrte und doppelte Einträge fallen heraus")

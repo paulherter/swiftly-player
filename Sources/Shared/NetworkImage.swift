@@ -344,7 +344,7 @@ final class ImageCache {
             var admitted = false
             if let slab,
                let stored = await Task.detached(priority: .userInitiated, operation: {
-                   ImageStore.read(slab)
+                   ImageStore.read(slab, from: attribute)
                }).value {
                 data = stored
             } else if onDevice,
@@ -364,7 +364,7 @@ final class ImageCache {
                     // Before the gate: an address that waits must not keep one of its places.
                     let request = try await URLRequest.settled(url)
                     if !preRank { await admission(); admitted = true }
-                    fetchedAnswer = try await URLSession.shared.data(for: request)
+                    fetchedAnswer = try await URLSession.shared.guardedData(for: request)
                 } catch {
                     // Into the shared log (Profile -> "Share log"): an image that never comes must
                     // say why. Only the path, never the query, which carries the token.
@@ -388,7 +388,7 @@ final class ImageCache {
                     Task.detached(priority: .utility) { DevicesStore.write(fetched, attribute) }
                 }
                 if let slab, ok {
-                    Task.detached(priority: .utility) { ImageStore.write(fetched, slab) }
+                    Task.detached(priority: .utility) { ImageStore.write(fetched, slab, from: attribute) }
                 }
             }
             let fetched = Date()
@@ -493,6 +493,14 @@ final class ImageCache {
         }
     }
     #endif
+
+    /// The pictures of one server go from memory; the others stay.
+    func forget(from server: URL) {
+        for url in known.keys where OwnHeaders.lies(url, under: server) { used -= known.removeValue(forKey: url)?.byte ?? 0 }
+        railsEpisode.removeAll { known[$0] == nil }
+        missed = missed.filter { !OwnHeaders.lies($0, under: server) }
+        storedTried = storedTried.filter { !OwnHeaders.lies($0, under: server) }
+    }
 
     func wipe() {
         known.removeAll()
@@ -680,18 +688,16 @@ struct NetworkImage: View {
 /// `ImageCache` keeps those in memory only. Stored in the cache folder: if the
 /// system cleans up there, the image just comes from the server next time.
 enum DevicesStore {
-    nonisolated private static var folder: URL? {
+    private static let slab: ImagePlate? = {
         guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
         else { return nil }
-        let folder = base.appendingPathComponent("Profilbilder", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder
-    }
+        return ImagePlate(folder: base.appendingPathComponent("Profilbilder", isDirectory: true), limit: .max)
+    }()
 
     /// A stable file name from the URL without the credential (FNV-1a, 64 bit).
     /// `hashValue` does not work: it changes on every launch.
     nonisolated private static func file(_ attribute: URL) -> URL? {
-        folder?.appendingPathComponent(fileName(attribute.absoluteString))
+        slab?.folder.appendingPathComponent(fileName(attribute.absoluteString))
     }
 
     nonisolated static func read(_ attribute: URL) -> Data? {
@@ -701,12 +707,20 @@ enum DevicesStore {
     nonisolated static func write(_ data: Data, _ attribute: URL) {
         guard let target = file(attribute) else { return }
         try? data.write(to: target, options: .atomic)
+        slab?.note(fileName(attribute.absoluteString), from: attribute)
+    }
+
+    /// The pictures of the people on `server` go; `own` is the picture address of the account that signs out; it goes
+    /// also when nothing is noted about where it came from.
+    nonisolated static func remove(from server: URL, own: URL?) {
+        slab?.removePictures(of: server)
+        if let own { slab?.remove(fileName(ImageKey.of(own))) }
     }
 
     /// Fresh from the server, only on a real response: an error page must not
     /// overwrite a profile picture.
     static func refresh(_ url: URL, _ attribute: URL) async {
-        guard let (data, answer) = try? await URLSession.shared.data(for: .settled(url)) else { return }
+        guard let (data, answer) = try? await URLSession.shared.guardedData(for: .settled(url)) else { return }
         let status = (answer as? HTTPURLResponse)?.statusCode
         guard status == 200 else {
             AppLog.writeOut("Profilbild nicht geladen: HTTP \(status ?? -1) · \(url.path)")
@@ -749,23 +763,41 @@ enum ImageStore {
     }()
 
     /// The file name for an image key; `nil` without `tag`.
-    static func name(_ attribute: URL) -> String? { ImagePlate.name(attribute) }
+    nonisolated static func name(_ attribute: URL) -> String? { ImagePlate.name(attribute) }
 
     /// Reads and refreshes the date. Do not call on the main thread.
     /// A stored file that is no picture (see `write`) is removed and counts as missing, so the server is asked again.
-    nonisolated static func read(_ name: String) -> Data? {
+    /// `address`: where the picture is shown from now (`ImagePlate.note`).
+    nonisolated static func read(_ name: String, from address: URL) -> Data? {
         guard let data = slab?.read(name) else { return nil }
         guard isPicture(data) else { slab?.remove(name); return nil }
+        slab?.note(name, from: address)
         return data
     }
 
     /// **Pictures only.** A proxy or a Wi-Fi sign-in page answers a poster request with HTTP 200 and HTML. Stored under the
     /// poster's name, that page was read back on every later launch and the poster never came again.
-    nonisolated static func write(_ data: Data, _ name: String) {
+    nonisolated static func write(_ data: Data, _ name: String, from address: URL) {
         guard isPicture(data) else { return }
         slab?.write(data, name)
+        slab?.note(name, from: address)
         _ = cleanedUp
     }
+
+    /// The bytes of a picture for code that does not show it as a tile (a logo, the hues, the lock screen): from the disk, else
+    /// from the server and then stored like the tiles'. `nil` when neither has it.
+    nonisolated static func bytes(of url: URL) async -> Data? {
+        let address = URL(string: ImageKey.of(url)) ?? url
+        let name = name(address)
+        if let name, let stored = await Task.detached(priority: .userInitiated, operation: { read(name, from: address) }).value { return stored }
+        guard let (data, answer) = try? await URLSession.shared.guardedData(for: .settled(url)),
+              (answer as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        if let name { Task.detached(priority: .utility) { write(data, name, from: address) } }
+        return data
+    }
+
+    /// The last account of a server signed out: only pictures of `others` stay on the disk. Not on the main thread.
+    nonisolated static func keep(of others: [URL]) { slab?.keepPictures(of: others) }
 
     /// Whether the bytes hold a picture the system can read (header only, nothing is decoded).
     nonisolated private static func isPicture(_ data: Data) -> Bool {

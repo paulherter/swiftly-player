@@ -97,9 +97,8 @@ enum AppLog {
     }()
 
     static func writeOut(_ raw: String) {
-        // **Redact once, at the root.** The ring used to redact on entry, but
-        // `print` and the file got the raw text, so an `ApiKey` in a system error
-        // reached the device log. Everything below uses the clean text.
+        // **Redact once, at the root.** The ring, `print` and the
+        // file all get the clean text, also of a system error.
         let text = LogRedaction.text(raw)
         // **The buffer applies in every build.** The user shares their log from it
         // (`LogRing`, Profile -> "Share log"). Redaction happens there on

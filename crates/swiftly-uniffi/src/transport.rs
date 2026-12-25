@@ -54,12 +54,16 @@ pub struct NetRequest {
     /// answer instead (`KeepPostRedirects`; the Seerr sign-in sets it).
     #[uniffi(default = false)]
     pub keep_method: bool,
-    /// Follow no redirect at all and return the 3xx answer (a proof of purchase goes to one service only).
+    /// Follow no redirect at all and return the 3xx answer. Set on every request of the core: it follows by its own rules
+    /// (`swiftly_net::follow`).
     #[uniffi(default = false)]
     pub no_redirects: bool,
+    /// The way has led over another server: the host adds none of the user's own headers, whatever the address.
+    #[uniffi(default = false)]
+    pub no_own_headers: bool,
 }
 
-/// The complete answer. Redirects are followed by the host (unless the request says otherwise); `url` is the final address.
+/// The complete answer. `url` is the address that answered.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct NetResponse {
     /// Status code (any, also non-2xx).
@@ -108,7 +112,7 @@ impl std::error::Error for HttpFailure {}
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait]
 pub trait HttpClient: Send + Sync {
-    /// Sends the request, follows redirects, returns the complete answer.
+    /// Sends the request and returns the complete answer. Follows redirects only where the request does not forbid it.
     async fn send(&self, request: NetRequest) -> Result<NetResponse, HttpFailure>;
 }
 
@@ -118,6 +122,24 @@ pub struct ForeignTransport(pub(crate) Arc<dyn HttpClient>);
 
 impl HttpTransport for ForeignTransport {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        // The host checks every certificate, so an https answer says whose server it is.
+        swiftly_net::follow(
+            request,
+            (&CoreTimer, swiftly_net::WHOLE_WAY),
+            |_| true,
+            |request, elsewhere| self.send_once(request, elsewhere),
+        )
+        .await
+    }
+}
+
+impl ForeignTransport {
+    /// One request to one address. `elsewhere`: the way has led over another server.
+    async fn send_once(
+        &self,
+        request: HttpRequest,
+        elsewhere: bool,
+    ) -> Result<HttpResponse, ErrorKind> {
         let headers: Vec<NetHeader> = request
             .headers
             .into_iter()
@@ -139,6 +161,7 @@ impl HttpTransport for ForeignTransport {
                 .map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX)),
             keep_method: request.keep_method,
             no_redirects: request.no_redirects,
+            no_own_headers: elsewhere,
         };
         let answer = self.0.send(net).await.map_err(map_failure)?;
         Ok(HttpResponse {
@@ -270,5 +293,109 @@ mod tests {
                 .iter()
                 .all(|h| !h.name.eq_ignore_ascii_case("X-HTTP-Method-Override"))
         );
+    }
+
+    /// A host that is led on from `own.test` to `to`, and from `other.test` back to `own.test/back`.
+    struct Leads(&'static str, Mutex<Vec<NetRequest>>);
+
+    #[async_trait::async_trait]
+    impl HttpClient for Leads {
+        async fn send(&self, request: NetRequest) -> Result<NetResponse, HttpFailure> {
+            let to = match request.url.split('?').next().unwrap() {
+                "http://own.test/in" => Some(self.0),
+                "https://other.test/in" => Some("https://own.test/back"),
+                _ => None,
+            };
+            let url = Some(request.url.clone());
+            self.1.lock().unwrap().push(request);
+            Ok(NetResponse {
+                status: if to.is_some() { 307 } else { 200 },
+                headers: to
+                    .map(|to| NetHeader {
+                        name: "Location".into(),
+                        value: to.into(),
+                    })
+                    .into_iter()
+                    .collect(),
+                body: vec![],
+                url,
+            })
+        }
+    }
+
+    fn led(to: &'static str, content: bool) -> (HttpResponse, Vec<NetRequest>) {
+        let host = Arc::new(Leads(to, Mutex::default()));
+        let url = Url::parse("http://own.test/in?secret=made-up-1").unwrap();
+        let mut r = HttpRequest::new(if content { Method::Post } else { Method::Get }, url);
+        r.set_header("X-Gate", "made-up-2");
+        r.body = content.then(|| b"made-up-3".to_vec());
+        let transport = ForeignTransport(Arc::<Leads>::clone(&host));
+        let answer = futures_executor::block_on(transport.send(r)).unwrap();
+        let seen = std::mem::take(&mut *host.1.lock().unwrap());
+        (answer, seen)
+    }
+
+    /// The host is asked for one address at a time and never follows by itself.
+    #[test]
+    fn content_leaves_the_host_for_the_own_server_only() {
+        let (answer, seen) = led("https://other.test/in", true);
+        assert_eq!((answer.status, seen.len()), (307, 1));
+        assert!(seen[0].no_redirects);
+
+        let (answer, seen) = led("https://own.test:8920/in", true);
+        assert_eq!((answer.status, seen.len()), (200, 2));
+        assert_eq!(seen[1].body.as_deref(), Some(&b"made-up-3"[..]));
+        assert_eq!((seen[1].headers.len(), seen[1].no_own_headers), (1, false));
+        assert_eq!(
+            answer.url.map(String::from).as_deref(),
+            Some("https://own.test:8920/in")
+        );
+    }
+
+    /// Leads on for ever and takes 100 ms for every answer.
+    struct Endless(Mutex<usize>);
+
+    #[async_trait::async_trait]
+    impl HttpClient for Endless {
+        async fn send(&self, request: NetRequest) -> Result<NetResponse, HttpFailure> {
+            *self.0.lock().unwrap() += 1;
+            CoreTimer.sleep(Duration::from_millis(100)).await;
+            Ok(NetResponse {
+                status: 302,
+                headers: vec![NetHeader {
+                    name: "Location".into(),
+                    value: "/on".into(),
+                }],
+                body: vec![],
+                url: Some(request.url),
+            })
+        }
+    }
+
+    /// The time a request has counts for the whole way, not for every address on it.
+    #[test]
+    fn the_whole_way_has_one_time_limit() {
+        let host = Arc::new(Endless(Mutex::default()));
+        let mut r = HttpRequest::new(Method::Get, Url::parse("http://own.test/in").unwrap());
+        r.timeout = Some(Duration::from_millis(250));
+        let transport = ForeignTransport(Arc::<Endless>::clone(&host));
+        let answer = futures_executor::block_on(transport.send(r));
+        let timed_out = ErrorKind::Network {
+            code: swiftly_net::url_error::TIMED_OUT,
+        };
+        assert_eq!(answer.map(|a| a.status), Err(timed_out));
+        assert!(*host.0.lock().unwrap() <= 3);
+    }
+
+    #[test]
+    fn after_another_server_the_host_adds_nothing_either() {
+        let (answer, seen) = led("https://other.test/in?secret=made-up-1&a=1", false);
+        assert_eq!((answer.status, seen.len()), (200, 3));
+        assert_eq!(seen[1].url, "https://other.test/in?a=1");
+        assert_eq!(seen[2].url, "https://own.test/back");
+        for asked in &seen[1..] {
+            assert!(asked.headers.is_empty() && asked.no_own_headers && asked.no_redirects);
+        }
+        assert!(!seen[0].no_own_headers);
     }
 }

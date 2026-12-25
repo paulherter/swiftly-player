@@ -29,6 +29,7 @@ import de.paulherter.swiftly.rustcore.NetHeader
 import de.paulherter.swiftly.rustcore.ProfileSyncRan
 import de.paulherter.swiftly.rustcore.ProfileSyncRound
 import de.paulherter.swiftly.rustcore.ProfileSyncSeerr
+import de.paulherter.swiftly.rustcore.SettingsSyncOutcome
 import de.paulherter.swiftly.rustcore.ServerKind
 import de.paulherter.swiftly.rustcore.SettingsStore
 import de.paulherter.swiftly.rustcore.SignedInServer
@@ -800,6 +801,17 @@ class RustKern(private val app: SwiftlyApplication) {
         // Display preferences are Jellyfin's: nothing to compare on Plex.
         if (account.serverKind == ServerKind.PLEX) return ProfileSyncRound(ProfileSyncRan.NOTHING, null)
         return withContext(Dispatchers.IO) { core().profileSyncModel(account, language, store, suffix, key).run(seerr, now) }
+    }
+
+    /** What the server's copy of the synced settings holds, by synced name; nothing is written there or here. `null`: no answer. */
+    suspend fun profileSyncRead(session: String): Map<String, String>? {
+        val account = accountOf(JSONObject(session))
+        // Without values and a change time of its own the core's run has nothing to send.
+        return when (val got = withContext(Dispatchers.IO) { core().settingsSyncModel(account, language).run(emptyList(), null, false, 0.0) }) {
+            is SettingsSyncOutcome.Apply -> got.values.associate { it.name to it.value }
+            is SettingsSyncOutcome.Nothing -> emptyMap()
+            else -> null
+        }
     }
 
     // ---- Downloads (the server calls; the queue is the core's `DownloadsVm`) -----------------------------------------

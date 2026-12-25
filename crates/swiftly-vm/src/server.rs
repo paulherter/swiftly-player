@@ -11,7 +11,7 @@ use swiftly_jellyfin::{ClientConfig, JellyfinClient, ServerKind, Session};
 use swiftly_library::VideoPlaylist;
 use swiftly_library::client_ext::title_person_page;
 use swiftly_model::{Item, PublicSystemInfo};
-use swiftly_net::{ErrorKind, HttpTransport};
+use swiftly_net::{ErrorKind, HttpTransport, ServerMove};
 use swiftly_playback::endpoints::PlaybackEndpoints;
 use swiftly_playback::media_server::{MediaServer, ServerCapability};
 use swiftly_playback::offering_layer::AccountPreGift;
@@ -212,6 +212,32 @@ impl<T: HttpTransport + 'static> ServerClient<T> {
             Self::Plex(c) => MediaServer::check_reachability(&**c)
                 .await
                 .map(swiftly_jellyfin::Detected::Classic),
+        }
+    }
+
+    /// Like [`Self::detect`], with the address the server has moved to. Plex addresses come from plex.tv: never a move.
+    ///
+    /// # Errors
+    /// As [`Self::detect`].
+    pub async fn detect_moved(
+        &self,
+    ) -> Result<(swiftly_jellyfin::Detected, Option<ServerMove>), ErrorKind> {
+        match self {
+            Self::Jellyfin(c) => c.detect_moved().await,
+            Self::Plex(_) => self.detect().await.map(|found| (found, None)),
+        }
+    }
+
+    /// Like [`Self::check_reachability`], with the address the server has moved to (never for Plex).
+    ///
+    /// # Errors
+    /// As [`Self::check_reachability`].
+    pub async fn check_reachability_moved(
+        &self,
+    ) -> Result<(PublicSystemInfo, Option<ServerMove>), ErrorKind> {
+        match self {
+            Self::Jellyfin(c) => c.check_reachability_moved().await,
+            Self::Plex(_) => self.check_reachability().await.map(|info| (info, None)),
         }
     }
 

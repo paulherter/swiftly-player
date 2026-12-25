@@ -97,7 +97,7 @@ mod update_tests;
 
 pub use accounts::{
     AccountDefaultsInfo, AccountInfo, AccountsModel, PublicUserInfo, QuickCode,
-    QuickConnectListener, QuickEnd, RevokedInfo, ServerCheck, SignInHint, SignedIn,
+    QuickConnectListener, QuickEnd, RevokedInfo, ServerCheck, SignInFrom, SignInHint, SignedIn,
 };
 pub use core::{Core, Platform};
 pub use detail::{

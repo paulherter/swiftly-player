@@ -40,9 +40,15 @@ interface SeerrMoveState {
  * request takes the session over http once Seerr is on https.
  */
 class SeerrHttpsMove(private val state: SeerrMoveState, private val core: () -> Core) {
-    /** Whether there is such a session: only then the first requests wait. Reads the stores only. */
-    fun needed(): Boolean {
-        val stored = state.session?.let { SeerrScreens.connectionOf(it) } ?: return false
+    companion object {
+        /** Whether [session] goes over http although the media server [media] is on https. */
+        fun openNextToHttps(session: String, media: String): Boolean =
+            media.startsWith("https://", true) && SeerrScreens.connectionOf(session)?.address?.trim()?.startsWith("http://", true) == true
+    }
+
+    /** Whether there is such a session ([session]: one about to be stored): only then the first requests wait. Reads the stores only. */
+    fun needed(session: String? = state.session): Boolean {
+        val stored = session?.let { SeerrScreens.connectionOf(it) } ?: return false
         val o = state.config?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return false
         fun bare(address: String) = address.trim().trimEnd('/').lowercase()
         return bare(state.server).startsWith("https://") && bare(stored.address).startsWith("http://") &&
@@ -126,5 +132,23 @@ class SeerrStartGate {
         job.invokeOnCompletion { gate.complete(Unit) }
     }
 
-    suspend fun await() { decided?.await() }
+    /**
+     * A session the settings sync brought for the active profile ([access], maybe one on http): when it needs
+     * the move, the gate closes before [keep] stores it, and the move starts after. Without a move only [keep] runs.
+     */
+    fun adopt(scope: CoroutineScope, move: SeerrHttpsMove, access: String, keep: () -> Unit) {
+        if (!move.needed(access)) return keep()
+        val kept = CompletableDeferred<Unit>()
+        begin(scope) { kept.await(); move.run() }
+        try { keep() } finally { kept.complete(Unit) }
+    }
+
+    /** Waits for the last move: one that began meanwhile (the sync's after the start's) counts too. */
+    suspend fun await() {
+        while (true) {
+            val gate = decided ?: return
+            gate.await()
+            if (gate === decided) return
+        }
+    }
 }

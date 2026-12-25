@@ -1,7 +1,7 @@
 //! The start with a Seerr session an earlier search left on http, next to a media server on https: the silent move to the
 //! Seerr on https (the rule is `swiftly_seerr::move_to_https`, the same on every platform), and the Seerr requests that wait
 //! until it is decided, however long that takes: before it, none goes out over http. Only Seerr waits, nothing else of the
-//! Start page. The same for a session the settings sync brings later ([`Taking`], F-464).
+//! Start page. The same for a session the settings sync brings later ([`Taking`]).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -267,7 +267,7 @@ impl PasswordVault for Stored<'_> {
     }
 }
 
-/// Once per device: the Seerr passwords earlier versions kept under names of nobody signed in here go. The rule is
+/// Once per device: the Seerr passwords stored under names of nobody signed in here go. The rule is
 /// `swiftly_seerr::clear_stray_passwords`; `true` when the device is done.
 pub(crate) fn clear_stray_passwords(
     secrets: &Arc<dyn SecretStore>,
@@ -321,6 +321,9 @@ impl KeyValueStore for Taking {
     }
     fn keys(&self) -> Vec<String> {
         self.store.keys()
+    }
+    fn is_unreadable(&self, key: &str) -> bool {
+        self.store.is_unreadable(key)
     }
 }
 

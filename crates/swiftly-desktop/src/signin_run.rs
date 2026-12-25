@@ -7,6 +7,7 @@ use crate::signin_flows::{self, SharedPlex};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
+use swiftly_accounts::CameFrom;
 use swiftly_jellyfin::discovery::FoundServer;
 use swiftly_jellyfin::{LoginCode, OwnHeader, OwnHeaders, QuickConnectState, ServerKind};
 use swiftly_net::ErrorKind;
@@ -37,6 +38,10 @@ pub struct FlowRun {
     tx: Sender<I>,
     rx: Receiver<I>,
     base: Option<String>,
+    /// The address the last check asked and the headers typed for it.
+    asked: Option<CameFrom>,
+    /// The same, once the own server answered from another address.
+    came: Option<CameFrom>,
     /// The user name once the core reached `Done` and the account could be read back.
     pub done: Option<String>,
     /// The own picture of the account that just signed in (`AccountsHost.activeAccountImage`), for "Hallo".
@@ -56,6 +61,8 @@ pub struct FlowRun {
     pub(crate) typed: [String; 3],
     /// The header rows the core was last told about.
     pub(crate) typed_headers: Vec<(String, String)>,
+    /// The core left the typed headers behind with the old address: the page empties its rows.
+    pub(crate) headers_left: bool,
     /// The eye of the password field.
     pub(crate) reveal: bool,
 }
@@ -202,6 +209,8 @@ impl FlowRun {
             tx,
             rx,
             base: None,
+            asked: None,
+            came: None,
             done: None,
             hello_image: None,
             last_tick: 0.0,
@@ -211,6 +220,7 @@ impl FlowRun {
             shake: ((0, 0), f64::NEG_INFINITY),
             typed: Default::default(),
             typed_headers: Vec::new(),
+            headers_left: false,
             reveal: false,
             plex: PlexRun::default(),
             core,
@@ -233,7 +243,29 @@ impl FlowRun {
             _ => {}
         }
         let before = self.state.step;
+        let moved = match &intent {
+            I::CheckedMoved { to, .. } => {
+                swiftly_net::ServerMove::between(&self.state.address, to).map(|m| m.own)
+            }
+            _ => None,
+        };
+        let mut left = matches!(&intent, I::AnswerMove { take: true })
+            && self.state.moved.as_ref().is_some_and(|m| !m.own_headers);
         self.state = self.model.send(intent);
+        if let Some(own) = moved
+            && before == S::Checking
+            && self.state.step == S::Found
+            && let Some(card) = &self.state.server_card
+        {
+            // The code of the other device is asked for where the server answers now.
+            self.base = Some(card.address.clone());
+            self.came = self.asked.clone().filter(|_| own);
+            left = !own;
+        }
+        if left && !self.typed_headers.is_empty() {
+            self.typed_headers.clear();
+            self.headers_left = true;
+        }
         self.effects();
         if self.state.step == S::WelcomeIn && before != S::WelcomeIn {
             self.hello_image = self
@@ -362,7 +394,10 @@ impl FlowRun {
                 }
                 _ => {}
             }
+            let moved = matches!(&i, I::CheckedMoved { .. });
             self.send(i);
+            // The people are asked for only when the check goes on under the new address.
+            self.users_pending |= moved && self.core.is_some() && self.state.step == S::Found;
         }
         if self.state.code.is_some() && now_ms - self.last_tick >= 250.0 {
             self.last_tick = now_ms;
@@ -444,6 +479,11 @@ impl FlowRun {
                     .iter()
                     .map(|h| OwnHeader::new(&h.name, &h.value))
                     .collect();
+                self.came = None;
+                self.asked = Some(CameFrom {
+                    asked: url.clone(),
+                    typed: OwnHeaders::cleaned(&own),
+                });
                 rt.spawn(async move { check(&core, &tx, mark, url, kind, own).await });
             }
             E::StoreInsecure { host } => core.store_insecure_host(&host),
@@ -453,11 +493,13 @@ impl FlowRun {
                 password,
                 kind,
             } => {
+                let came = self.came.clone();
                 rt.spawn(async move {
                     let result = match core.client(&url, kind) {
                         Ok(c) => c.authenticate(&user, &password).await,
                         Err(e) => Err(e),
                     };
+                    let result = result.map(|s| core.settled_session(s, came.as_ref()));
                     if let Ok(s) = &result {
                         // The same password opens Seerr later without asking again (`AccountsHost.signIn`).
                         core.seerr_password_remember(&s.server_url, &s.user_name, &password);
@@ -507,11 +549,13 @@ impl FlowRun {
                 let base = self.base.clone().unwrap_or_default();
                 let login = LoginCode { code, confidential };
                 let kind = self.state.kind.unwrap_or(ServerKind::Jellyfin);
+                let came = self.came.clone();
                 rt.spawn(async move {
                     let result = match core.client(&base, kind) {
                         Ok(c) => c.sign_in_with_quick_connect(&login).await,
                         Err(e) => Err(e),
                     };
+                    let result = result.map(|s| core.settled_session(s, came.as_ref()));
                     signed_in(&core, &tx, result, kind);
                 });
             }
@@ -749,10 +793,13 @@ async fn check(
         crate::live::put_headers(core, &own, &url);
     }
     let asked = match core.client(&url, kind) {
-        Ok(client) => client.detect().await.map(|d| (client, d)),
+        Ok(client) => client
+            .detect_moved()
+            .await
+            .map(|(d, moved)| (client, d, moved)),
         Err(e) => Err(e),
     };
-    let (client, detected) = match asked {
+    let (client, detected, moved) = match asked {
         Ok(x) => x,
         Err(e) => {
             if !own.is_empty() {
@@ -773,12 +820,42 @@ async fn check(
             .and_then(|u| u.host_str().map(str::to_owned))
             .unwrap_or_else(|| url.clone())
     });
-    let _ = tx.send(I::CheckedOk {
+    let Some(moved) = moved else {
+        let _ = tx.send(I::CheckedOk {
+            mark,
+            kind: found,
+            name,
+            version,
+        });
+        return people(tx, &client).await;
+    };
+    let address = crate::own_headers_kept::settled(
+        &*core.settings,
+        &url,
+        Some(&moved),
+        !own.is_empty(),
+        Some(before.clone()),
+    );
+    if moved.ask && !own.is_empty() {
+        crate::live::put_headers(core, &before, &url);
+    }
+    let _ = tx.send(I::CheckedMoved {
         mark,
         kind: found,
         name,
         version,
+        to: moved.to,
     });
+    // Under another name nothing more is asked until the user has decided.
+    if !moved.ask
+        && let Ok(client) = core.client(&address, kind)
+    {
+        people(tx, &client).await;
+    }
+}
+
+/// The people who may sign in at the checked server, and whether it offers Quick Connect.
+async fn people(tx: &Sender<I>, client: &crate::live::Client) {
     let users = client.public_users().await.unwrap_or_default();
     let users = users
         .iter()
@@ -886,6 +963,46 @@ mod race_tests {
             kept_kind(ServerKind::Emby, ServerKind::Jellyfin),
             ServerKind::Emby
         );
+    }
+
+    /// The answer to the question about another name reaches the core, once a page draws it (the switch is on): yes goes on
+    /// with the new address and without the typed headers, no goes back to the old one with them.
+    #[test]
+    fn the_answer_about_another_name_goes_through() {
+        for take in [true, false] {
+            let mut run = FlowRun::new(LoginFlowEntry::FirstRun, None);
+            run.state = run.model.set_move_question(true);
+            run.send(I::PickKind {
+                kind: ServerKind::Jellyfin,
+            });
+            run.send(I::EditAddress {
+                text: "http://a.test".into(),
+            });
+            run.typed_headers.push(("X-Tor".into(), "auf".into()));
+            run.send(I::AddHeader);
+            run.send(I::Connect);
+            run.send(I::CheckedMoved {
+                mark: 1,
+                kind: ServerKind::Jellyfin,
+                name: "Kino".into(),
+                version: None,
+                to: "https://b.test".into(),
+            });
+            let asked = run.state.moved.clone().map(|m| m.to);
+            assert_eq!(asked.as_deref(), Some("https://b.test"));
+            assert!(!run.headers_left);
+            run.send(I::AnswerMove { take });
+            assert_eq!(run.headers_left, take);
+            let (step, address) = if take {
+                (S::Checking, "https://b.test")
+            } else {
+                (S::Address, "http://a.test")
+            };
+            assert_eq!(
+                (run.state.step, run.state.address.as_str()),
+                (step, address)
+            );
+        }
     }
 
     /// The server answered, the user list is still on its way: the Found card must wait for it, so "Wer schaut?"

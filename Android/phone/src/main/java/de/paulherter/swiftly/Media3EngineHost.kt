@@ -31,6 +31,8 @@ import de.paulherter.swiftly.rustcore.PlayerEngine as CoreEngine
 class Media3EngineHost(
     private val engine: PlayerEngine,
     private val clockMs: Long = 250,
+    /** Behind a proxy the forwarder fetches the channel with the own headers, as for a film. Without headers the address stays as it is. */
+    private val through: (String) -> String = { StreamForwarder.gemeinsam.address(it) },
 ) : CoreEngine {
     /** Set to `{ vm.engineEvent(it) }` after `Core.playerVm`. */
     @Volatile var sink: ((PlayerEngineEvent) -> Unit)? = null
@@ -135,10 +137,10 @@ class Media3EngineHost(
             configure?.invoke(request)
             val files = request.externalSubtitles.mapIndexedNotNull { i, s ->
                 // The core hands the files in the order of their engine track ids; the server index sits in the name.
-                (subtitleOrder.getOrNull(i) ?: (-1L - i)) to s.url
+                (subtitleOrder.getOrNull(i) ?: (-1L - i)) to through(s.url)
             }
             // A live channel has no start and no probe of a duration: the engine plays it from its live edge.
-            engine.openMedia3(request.url, if (request.live != null) null else request.start, files, channel = request.live != null)
+            engine.openMedia3(through(request.url), if (request.live != null) null else request.start, files, channel = request.live != null)
             emit(PlayerEngineEvent.LoadFinished(n.toUInt()))
         }
     }

@@ -309,7 +309,9 @@ fn shade_unmasked(q: &DrawQuad, x: f32, y: f32, s: f32, src: &Sources) -> Option
         let d = (dx + (x - ox) / w * sx).hypot(dy + (y - oy) / h * sy);
         let t = ((d - 0.4) / 0.6).clamp(0.0, 1.0);
         let mask = 1.0 - t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-        result = result.map(|v| v * mask);
+        // What the layers over it hide does not shine through the mask (`DrawList::settle_corner_fades`).
+        let share = (1.0 - q.covered) / (1.0 - mask * q.opacity * q.covered).max(0.0001);
+        result = result.map(|v| v * mask * share);
     }
     let mut result = result.map(|v| v * q.opacity);
     if q.kind == QuadKind::Gradient || q.kind == QuadKind::Radial || q.dither {
@@ -1068,6 +1070,51 @@ mod tests {
             assert_eq!(out.pixel(19, 0), out.pixel(20, 0));
             assert_eq!(out.pixel(119, 60), out.pixel(119, 59));
             assert!(out.pixel(119, 0)[0] >= (255.0 * alpha) as u8);
+        }
+    }
+
+    /// A picture that fades in over another one: the run-out is as strong at every moment as with one picture alone.
+    #[test]
+    fn the_corner_fade_counts_once_however_many_pictures_lie_in_it() {
+        let mut images = PixelPage::new(2, 2, AtlasFormat::Rgba8);
+        images.put(0, 0, 2, 2, &[255; 16]);
+        let src = Sources {
+            images: Some(&images),
+            glyphs: None,
+        };
+        let frame = Rect::new(0.0, 0.0, 100.0, 60.0);
+        let draw = |under: bool, over: Option<f32>, group: f32| {
+            let mut list = DrawList::new(100.0, 60.0, 1.0);
+            list.push_opacity(group);
+            list.fill(frame, Color::WHITE, 0.0);
+            for alpha in under.then_some(1.0).into_iter().chain(over) {
+                let tint = Color::new(1.0, 1.0, 1.0, alpha);
+                list.image(frame, [0.0, 0.0, 1.0, 1.0], tint, 0.0);
+            }
+            list.fade_top_right(0, frame);
+            list.pop_opacity();
+            SoftwareRenderer::render(&list, Color::BLACK, &src)
+        };
+        for group in [1.0, 0.5] {
+            let one = draw(true, None, group);
+            assert!((60..200).contains(&one.pixel(35, 10)[0]) || group < 1.0);
+            for (under, over) in [
+                (true, Some(0.0)),
+                (true, Some(0.25)),
+                (true, Some(0.5)),
+                (true, Some(0.95)),
+                (true, Some(1.0)),
+                (false, Some(1.0)),
+            ] {
+                let now = draw(under, over, group);
+                for (x, y) in [(5, 5), (20, 10), (35, 10), (50, 30), (70, 45), (95, 5)] {
+                    let (a, b) = (one.pixel(x, y)[0], now.pixel(x, y)[0]);
+                    assert!(
+                        a.abs_diff(b) <= 2,
+                        "at {x},{y} with {under} {over:?} in {group}: {b} instead of {a}"
+                    );
+                }
+            }
         }
     }
 

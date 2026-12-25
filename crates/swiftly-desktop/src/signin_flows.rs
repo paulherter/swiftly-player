@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use swiftly_jellyfin::discovery::{self, DatagramSocket, FoundServer};
-use swiftly_jellyfin::{ClientConfig, JellyfinClient, ServerKind};
+use swiftly_jellyfin::{ClientConfig, JellyfinClient, OwnHeaders, ServerKind};
 use swiftly_jellyfin::{
     EmbyAttempt, EmbyProblem, emby_classify_attempt, emby_classify_failure, emby_sign_in_header,
     not_emby_jellyfin,
@@ -25,6 +25,8 @@ use swiftly_vm::Shared;
 pub struct EmbyFound {
     /// The address that answered.
     pub address: String,
+    /// The address that was asked, when the own server answered it from another one.
+    pub asked: Option<String>,
     /// The server's own name (else the host).
     pub name: String,
     /// The server's version.
@@ -74,8 +76,14 @@ pub async fn emby_connect<T: HttpTransport + 'static>(
             config(device, ServerKind::Emby),
         )
         .map_err(|_| swiftly_l10n::tr("Die Adresse ist nicht gültig.").to_owned())?;
-        let answer = client.check_reachability().await;
+        let (answer, moved) = match client.check_reachability_moved().await {
+            Ok((info, moved)) => (Ok(info), moved),
+            Err(e) => (Err(e), None),
+        };
         match emby_classify_attempt(&answer) {
+            EmbyAttempt::Accepted if moved.as_ref().is_some_and(|m| m.ask) => {
+                return Err(crate::live::moved_say(&address));
+            }
             EmbyAttempt::Accepted => {
                 let info = answer.map_err(|_| swiftly_l10n::tr(EMBY_DOWN).to_owned())?;
                 let host = address
@@ -85,7 +93,8 @@ pub async fn emby_connect<T: HttpTransport + 'static>(
                     .to_owned();
                 let (name, version) = emby_sign_in_header(&info, Some(&host));
                 return Ok(EmbyFound {
-                    address,
+                    asked: moved.as_ref().filter(|m| m.own).map(|_| address.clone()),
+                    address: OwnHeaders::settled(&address, moved.as_ref(), false, None),
                     name: name.unwrap_or(host),
                     version,
                 });
@@ -640,7 +649,8 @@ fn clipboard_text(text: String) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// Puts `text` on the system clipboard (`pbcopy`, `clip`, `wl-copy` or `xclip`).
+/// Puts `text` on the system clipboard (`pbcopy`, `clip`, `wl-copy` or `xclip`). Linux without a helper tool keeps the
+/// text itself, for as long as the app runs.
 pub fn copy_text(text: &str) -> bool {
     use std::io::Write;
     let tools: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
@@ -667,7 +677,28 @@ pub fn copy_text(text: &str) -> bool {
             return true;
         }
     }
-    false
+    #[cfg(target_os = "linux")]
+    {
+        hold_text(text)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Copies without a helper tool. On X11 the text is gone once the clipboard handle is dropped, so the app keeps it.
+#[cfg(target_os = "linux")]
+fn hold_text(text: &str) -> bool {
+    static HELD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
+    let mut held = HELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if held.is_none() {
+        *held = arboard::Clipboard::new().ok();
+    }
+    held.as_mut()
+        .is_some_and(|clipboard| clipboard.set_text(text).is_ok())
 }
 
 #[cfg(test)]

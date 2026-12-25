@@ -16,7 +16,9 @@ use swiftly_jellyfin::{
     reversed_server_url_string,
 };
 use swiftly_l10n::{Arg, Locale, Translator, error_text::readable_error};
-use swiftly_net::{CertificateReason, ErrorKind, InsecureChoice, SchemeFallback, scheme_fallback};
+use swiftly_net::{
+    CertificateReason, ErrorKind, InsecureChoice, SchemeFallback, ServerMove, scheme_fallback,
+};
 use swiftly_plex::PlexError;
 
 /// A value that never shows up in `Debug` output or a log line.
@@ -414,6 +416,20 @@ pub enum Event {
         /// What came back.
         result: Result<CheckedServer, ErrorKind>,
     },
+    /// The answer of [`Effect::CheckAddress`] when the server answered from another address (`ServerMove`). The same name is
+    /// taken without a question; for another one the flow stays on [`Step::Checking`] with [`LoginFlow::moved`] set until
+    /// [`Event::AnswerMove`].
+    CheckedMoved {
+        /// The number of the check.
+        mark: u64,
+        /// What came back.
+        server: CheckedServer,
+        /// The address that answered.
+        to: String,
+    },
+    /// The answer to the question of [`LoginFlow::moved`]: `true` checks the new address (without the headers typed for the
+    /// old one), `false` goes back to the entry.
+    AnswerMove(bool),
     /// The found card stood long enough. The flow goes on once [`Event::UsersLoaded`] is in as well.
     FoundShown,
     /// "Cancel" while checking.
@@ -587,6 +603,9 @@ pub enum Effect {
 /// is for a wait whose answer never comes at all. An answer that comes later still counts.
 pub const PLEX_WAIT_SECONDS: u32 = 30;
 
+/// The status named on the page when a server answers under another name and no question is drawn.
+pub const MOVED_STATUS: u16 = 308;
+
 /// The sign-in flow.
 #[derive(Debug, Clone)]
 pub struct LoginFlow {
@@ -599,6 +618,8 @@ pub struct LoginFlow {
     tried_reverse: bool,
     allowed_hosts: Vec<String>,
     pending_http: Option<String>,
+    /// The server answered under another name and the user has not said yet whether to go there.
+    moved: Option<ServerMove>,
     users: Vec<WhoUser>,
     /// The list of the server checked last has come (it may be empty).
     users_known: bool,
@@ -628,6 +649,8 @@ pub struct LoginFlow {
     found_cards: Vec<ServerCard>,
     locale: Locale,
     side_code: bool,
+    /// The page draws the question of [`LoginFlow::moved`] ([`LoginFlow::set_move_question`]).
+    move_question: bool,
     code_wait: CodeWait,
     code_login: Option<LoginCode>,
     code_asked: bool,
@@ -691,6 +714,7 @@ impl LoginFlow {
             tried_reverse: false,
             allowed_hosts: Vec::new(),
             pending_http: None,
+            moved: None,
             users: Vec::new(),
             users_known: false,
             found_shown: false,
@@ -711,6 +735,7 @@ impl LoginFlow {
             found_cards: Vec::new(),
             locale,
             side_code: false,
+            move_question: false,
             code_wait: CodeWait::new(QuickConnectDeadline::TICK as f64),
             code_login: None,
             code_asked: false,
@@ -948,6 +973,7 @@ impl LoginFlow {
 
     /// One step back; the effects are those of a flow opened afresh.
     fn back(&mut self) -> Vec<Effect> {
+        self.moved = None;
         if matches!(self.step, Step::Checking { .. }) {
             self.checks += 1;
         }
@@ -1026,6 +1052,7 @@ impl LoginFlow {
         self.users.clear();
         self.users_known = false;
         self.found_shown = false;
+        self.moved = None;
         let mark = self.checks;
         self.go(Step::Checking {
             kind,
@@ -1083,6 +1110,12 @@ impl LoginFlow {
         let mut effects = Vec::new();
         self.settle_code(&mut effects);
         effects
+    }
+
+    /// Whether the page draws the question of [`Self::moved`] and answers it ([`Event::AnswerMove`]). Off at first: a server
+    /// that answers under another name then ends the check like one that refused it ([`Step::Unreachable`]).
+    pub fn set_move_question(&mut self, on: bool) {
+        self.move_question = on;
     }
 
     /// The side panel is on screen: asked for by the layout, offered by the server, on one of its steps.
@@ -1533,6 +1566,25 @@ impl LoginFlow {
                 }
             }
             Event::Checked { mark, result } => return self.checked(mark, result),
+            Event::CheckedMoved { mark, server, to } => {
+                return self.checked_moved(mark, server, &to);
+            }
+            Event::AnswerMove(take) => {
+                if let (Step::Checking { kind, .. }, Some(moved)) =
+                    (self.step.clone(), self.moved.take())
+                {
+                    if take {
+                        // The address is a whole one now: no other scheme is tried for it.
+                        self.explicit_scheme = true;
+                        self.leave_headers(&moved);
+                        self.address.clone_from(&moved.to);
+                        return self.begin_check(kind, moved.to);
+                    }
+                    // A late answer of this check counts for nothing.
+                    self.checks += 1;
+                    self.return_to_address();
+                }
+            }
             Event::SwitchKind => {
                 if let Step::WrongKind { found, address } = self.step.clone() {
                     self.kind = found;
@@ -1770,7 +1822,57 @@ impl LoginFlow {
         Vec::new()
     }
 
+    /// The question that is open: the server answered under another name (`from`, `to`). Only on [`Step::Checking`].
+    pub fn moved(&self) -> Option<&ServerMove> {
+        self.moved
+            .as_ref()
+            .filter(|_| matches!(self.step, Step::Checking { .. }))
+    }
+
+    fn checked_moved(&mut self, mark: u64, server: CheckedServer, to: &str) -> Vec<Effect> {
+        if let Step::Checking {
+            address,
+            mark: current,
+            ..
+        } = &mut self.step
+            && mark == *current
+            && self.moved.is_none()
+            && let Some(moved) = ServerMove::between(address, to)
+        {
+            if moved.ask && !self.move_question {
+                let address = address.clone();
+                self.step = Step::Unreachable {
+                    cause: ErrorKind::Http {
+                        status: MOVED_STATUS,
+                        body: None,
+                    },
+                    address,
+                };
+                return Vec::new();
+            }
+            if moved.ask {
+                self.moved = Some(moved);
+                return Vec::new();
+            }
+            address.clone_from(&moved.to);
+            self.leave_headers(&moved);
+        }
+        self.checked(mark, Ok(server))
+    }
+
+    /// The headers were typed for the old address. Where that is not the own server any more, they stay behind: whoever wants
+    /// some there types them anew.
+    fn leave_headers(&mut self, moved: &ServerMove) {
+        if !moved.own {
+            self.headers.clear();
+        }
+    }
+
     fn checked(&mut self, mark: u64, result: Result<CheckedServer, ErrorKind>) -> Vec<Effect> {
+        // The question comes first.
+        if self.moved().is_some() {
+            return Vec::new();
+        }
         let Step::Checking {
             kind,
             address,

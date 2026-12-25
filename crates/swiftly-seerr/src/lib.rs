@@ -7,7 +7,7 @@
 //!   sign-in state machine [`SeerrSetup`].
 //! * [`https_move`]: the silent move of a session left on http to the Seerr on https.
 //! * [`client`]: [`SeerrClient`] over an `HttpTransport` and an explicit [`CookieJar`].
-//! * [`stray`]: clears passwords earlier versions kept under names of nobody signed in.
+//! * [`stray`]: clears passwords stored under names of nobody signed in.
 //! * [`errors`], [`perms`], [`status`], [`types`]: typed failures, the permission bitmask, the one
 //!   status vocabulary (`SeerrStatus`) and the wire types of the full API.
 //! * [`titles`], [`discover`], [`requests`], [`issues`]: the calls (account, search, title pages,

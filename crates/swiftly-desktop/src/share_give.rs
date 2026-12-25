@@ -120,7 +120,7 @@ pub struct GiveView {
     /// The device "Entfernen" asks about, and where the question hangs.
     pub ask: Option<String>,
     /// The spot that question hangs under.
-    pub ask_at: (f32, f32),
+    pub ask_at: Option<(f32, f32)>,
 }
 
 /// Giving as the support page uses it.

@@ -384,10 +384,9 @@ fn read_grid(tv: &LiveTv, built: (u32, u32), s: &mut Snap) {
     let from = from.min(s.grid_total.saturating_sub(count));
     s.grid_first = from;
     s.grid = guide
-        .rows(from, count)
+        .detailed_rows(from, count)
         .into_iter()
-        .enumerate()
-        .map(|(ri, g)| {
+        .map(|(g, details)| {
             let c = state.channel(&g.channel);
             GRow {
                 id: g.channel.0.clone(),
@@ -398,14 +397,10 @@ fn read_grid(tv: &LiveTv, built: (u32, u32), s: &mut Snap) {
                 cells: {
                     let raw = g.cells;
                     raw.iter()
-                        .enumerate()
-                        .map(|(ci, c)| {
-                            let d = match &c.kind {
-                                swiftly_livetv::CellKind::Program(_) => {
-                                    guide.cell_detail(from + ri as u32, ci as u32)
-                                }
-                                _ => None,
-                            };
+                        .zip(details)
+                        .map(|(c, d)| {
+                            let d = d
+                                .filter(|_| matches!(c.kind, swiftly_livetv::CellKind::Program(_)));
                             Cell {
                                 meta: match &c.kind {
                                     swiftly_livetv::CellKind::Gap => String::new(),

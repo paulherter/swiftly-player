@@ -34,6 +34,7 @@ mod components;
 mod desktop;
 mod fixture_admin;
 mod fixture_big;
+mod fixture_blurhash;
 mod fixture_emby_prefs;
 mod fixture_extreme;
 mod fixture_hls;

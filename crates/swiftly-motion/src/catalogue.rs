@@ -287,7 +287,7 @@ table! {
         "SwiftlyMotion.spring(SwiftlyTokens.Motion.sheet).delay(lag)", "Shared/AccountTransition.swift:324",
         "rows of the account switch, staggered by lag (0.08 s per row)";
     AccountRowsOut, "account switch rows out", token(role::QUICK), 0.0, Repeat::Once,
-        "SwiftlyMotion.quick", "Shared/AccountTransition.swift:323,326",
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.quick)", "Shared/AccountTransition.swift:323,326",
         "rows leave";
     AccountRailsFade, "account switch rails fade", Spec::Linear(0.22), 0.0, Repeat::Once,
         ".linear(duration: AccountSwitchCurve.railsFade).delay(lag)", "Shared/AccountTransition.swift:315, JellyfinKit/AccountSwitchCurve.swift:117",

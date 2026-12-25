@@ -17,6 +17,11 @@ pub(crate) fn after(id: &str) -> Option<Option<Item>> {
     after_in(&mut RUN.lock().unwrap_or_else(PoisonError::into_inner), id)
 }
 
+/// Ends the running order: its episodes belong to the account that was signed in.
+pub(crate) fn forget() {
+    *RUN.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 fn after_in(run: &mut Option<ShuffleRun>, id: &str) -> Option<Option<Item>> {
     if !run.as_ref()?.contains(id) {
         *run = None;

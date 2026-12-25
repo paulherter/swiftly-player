@@ -637,6 +637,11 @@ impl KeyValueStore for ProfileStore {
     fn keys(&self) -> Vec<String> {
         self.store.keys()
     }
+    fn is_unreadable(&self, key: &str) -> bool {
+        let _slots = slots_lock();
+        self.place(key)
+            .is_some_and(|at| self.store.is_unreadable(&at))
+    }
 }
 
 /// Gives a change that waits to sync back to the account it was made on (u4-13), like `scope_seerr` does for the Seerr
@@ -762,9 +767,14 @@ pub fn scope_seerr(store: &dyn KeyValueStore, suffix: &str, account_key: &str) {
     let (slot, time) = (seerr_key(suffix), seerr_time_key(suffix));
     if let Some(previous) = owner {
         let (p_slot, p_time) = seerr_parked_keys(suffix, &previous);
+        let (n_slot, n_time) = seerr_parked_keys(suffix, account_key);
+        // A session that cannot be read now cannot be moved either. The slot stays the other profile's; the next call tries
+        // again.
+        if store.is_unreadable(&slot) || store.is_unreadable(&n_slot) {
+            return;
+        }
         move_value(store, &slot, &p_slot);
         move_value(store, &time, &p_time);
-        let (n_slot, n_time) = seerr_parked_keys(suffix, account_key);
         move_value(store, &n_slot, &slot);
         move_value(store, &n_time, &time);
     }
@@ -912,6 +922,10 @@ pub fn scope_profile_slots(store: &dyn KeyValueStore, suffix: &str, account_key:
             store.get(&keys.kept).is_some(),
             store.get(&keys.begun).is_some(),
         );
+        // See `scope_seerr`: nothing moves while a value that has to cannot be read.
+        if plan.moves.iter().any(|m| store.is_unreadable(&m.from)) {
+            continue;
+        }
         for (from, to) in plan.copies {
             if let Some(v) = store.get(&from) {
                 let _ = store.set(&to, v);
@@ -1092,6 +1106,73 @@ pub fn drop_seerr(store: &dyn KeyValueStore, suffix: &str) {
     seerr_own_doing(store, suffix);
 }
 
+/// The settings of a media server that hold a session or the headers of a gateway: they belong in the protected place of a
+/// device ([`swiftly_settings::ProtectedPlace`]), not in a readable file. The sessions of Seerr (also the one without
+/// a server in its key), where Seerr and the music server are, and the headers of the servers.
+pub fn is_protected_setting(key: &str) -> bool {
+    let name = key.split('|').next().unwrap_or(key);
+    key == OWN_HEADERS_KEY || matches!(name, "seerr" | "seerrParked") || {
+        let name = name
+            .strip_suffix("Parked")
+            .or_else(|| name.strip_suffix("Kept"))
+            .unwrap_or(name);
+        matches!(name, "seerrServer" | "droppedneedleServer")
+    }
+}
+
+/// The settings key of the own headers of all servers.
+pub const OWN_HEADERS_KEY: &str = "net.ownHeaders";
+
+/// The Seerr session of `account_key` goes with its sign-out, on this device only: the other devices are not told. The other
+/// profiles of the server keep theirs. With `last` ([`swiftly_accounts::is_last_of_server`]) everything of Seerr on that
+/// server goes: where it is, its headers, the mode, and what profiles left that are gone.
+pub fn forget_seerr(store: &dyn KeyValueStore, suffix: &str, account_key: &str, last: bool) {
+    let _slots = slots_lock();
+    if last {
+        for key in store.keys() {
+            if is_seerr_of(&key, suffix) {
+                let _ = store.remove(&key);
+            }
+        }
+        return;
+    }
+    let (parked, parked_time) = seerr_parked_keys(suffix, account_key);
+    let mut gone = vec![parked, parked_time];
+    // The owner stays noted: the next profile parks the empty slot and brings its own session (`scope_seerr`).
+    if store.get_string(&seerr_owner_key(suffix)).as_deref() == Some(account_key) {
+        gone.extend([seerr_key(suffix), seerr_time_key(suffix)]);
+    }
+    for key in gone {
+        let _ = store.remove(&key);
+    }
+}
+
+/// Whether `key` is an entry of Seerr (or of the music server beside it) for the server of `suffix`, however its address is
+/// written.
+fn is_seerr_of(key: &str, suffix: &str) -> bool {
+    const NAMES: [&str; 8] = [
+        "seerr",
+        "seerrSyncTime",
+        "seerrOwner",
+        "seerrParked",
+        "seerrParkedTime",
+        "seerrServer",
+        "seerrModus",
+        "droppedneedleServer",
+    ];
+    let server = |s: &str| swiftly_accounts::identity_of_address(s.trim_start_matches('|'));
+    let Some((name, rest)) = key.split_once('|') else {
+        return false;
+    };
+    let plain = name
+        .strip_suffix("Parked")
+        .or_else(|| name.strip_suffix("Kept"))
+        .unwrap_or(name);
+    (NAMES.contains(&name) || NAMES.contains(&plain))
+        && !suffix.is_empty()
+        && server(rest.split('|').next().unwrap_or(rest)) == server(suffix)
+}
+
 /// Keeps a server's Seerr session after the silent move to https. Every device moves by itself, so the sync is not told: the
 /// others would take the address without a cookie and lose the session they have.
 pub fn move_seerr(store: &dyn KeyValueStore, suffix: &str, access: &swiftly_seerr::SeerrAccess) {
@@ -1234,6 +1315,14 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
             scope_seerr(&*self.store, &self.suffix, &self.account_key);
             scope_sync_times(&*self.store, &self.suffix, &self.account_key);
             scope_profile_slots(&*self.store, &self.suffix, &self.account_key);
+        }
+        // A session or an address the device cannot read now is not one it has not got: the server is not told so, and the
+        // next run looks again.
+        let held_back = ["seerr", "seerrServer", "droppedneedleServer"]
+            .iter()
+            .any(|name| store.is_unreadable(&format!("{name}{}", self.suffix)));
+        if held_back {
+            return Ran::Unreachable;
         }
         let started = millis(store, keys::TIME);
         let remote_seen = millis(store, keys::REMOTE);
@@ -1445,6 +1534,173 @@ mod tests {
         assert_eq!(step.write_time, Some(1000.0));
         assert!(!settle(Settled::Applied { changed: 2.0 }, Some(1.0), Some(2.0)).apply_values);
         assert!(account_switched(Some("a"), "b") && !account_switched(None, "b"));
+    }
+
+    const HOME: &str = "https://home.example.de";
+
+    /// Seerr of two servers: anna in front at `HOME`, ben parked there, cleo at the other one.
+    fn two_seerrs() -> MemoryStore {
+        let store = MemoryStore::new();
+        for key in [
+            "net.ownHeaders",
+            "seerr|https://home.example.de",
+            "seerrSyncTime|https://home.example.de",
+            "seerrParked|https://home.example.de|https://home.example.de|ben",
+            "seerrParkedTime|https://home.example.de|https://home.example.de|ben",
+            "seerrServer|https://home.example.de",
+            "seerrServerParked|https://home.example.de|https://home.example.de|ben",
+            "seerrModus|https://home.example.de",
+            "droppedneedleServer|https://home.example.de",
+            "startReihenfolge|https://home.example.de",
+            "seerr|https://away.example.de",
+            "seerrServer|https://away.example.de",
+            "seerrModus|https://away.example.de",
+        ] {
+            store.set(key, Stored::Str(key.to_owned())).unwrap();
+        }
+        for (server, who) in [(HOME, "anna"), ("https://away.example.de", "cleo")] {
+            let owner = Stored::Str(format!("{server}|{who}"));
+            store.set(&format!("seerrOwner|{server}"), owner).unwrap();
+        }
+        store
+    }
+
+    #[test]
+    fn a_sign_out_forgets_the_session_of_that_account_only() {
+        let (suffix, before) = (format!("|{HOME}"), two_seerrs().keys());
+        let gone = |who: &str| {
+            let store = two_seerrs();
+            forget_seerr(&store, &suffix, &format!("{HOME}|{who}"), false);
+            let left = store.keys();
+            let mut gone = before.clone();
+            gone.retain(|k| !left.contains(k));
+            gone
+        };
+        assert_eq!(
+            gone("anna"),
+            [
+                "seerrSyncTime|https://home.example.de",
+                "seerr|https://home.example.de"
+            ]
+        );
+        assert_eq!(
+            gone("ben"),
+            [
+                "seerrParkedTime|https://home.example.de|https://home.example.de|ben",
+                "seerrParked|https://home.example.de|https://home.example.de|ben"
+            ]
+        );
+        assert!(gone("dora").is_empty());
+
+        // Who comes next finds their own session, and nobody parks anything for the one who left.
+        let (store, ben) = (two_seerrs(), format!("{HOME}|ben"));
+        forget_seerr(&store, &suffix, &format!("{HOME}|anna"), false);
+        scope_seerr(&store, &suffix, &ben);
+        let session = store.get_string(&seerr_key(&suffix)).unwrap();
+        assert!(session.ends_with("|ben"));
+        assert!(!store.keys().iter().any(|k| k.ends_with("|anna")));
+    }
+
+    #[test]
+    fn the_last_sign_out_forgets_seerr_of_that_server_only() {
+        // Also when the address of the settings is written differently.
+        for suffix in ["|https://home.example.de", "|https://Home.example.de/"] {
+            let store = two_seerrs();
+            forget_seerr(&store, suffix, &format!("{HOME}|anna"), true);
+            assert_eq!(
+                store.keys(),
+                [
+                    "net.ownHeaders",
+                    "seerrModus|https://away.example.de",
+                    "seerrOwner|https://away.example.de",
+                    "seerrServer|https://away.example.de",
+                    "seerr|https://away.example.de",
+                    "startReihenfolge|https://home.example.de",
+                ],
+                "{suffix}"
+            );
+        }
+    }
+
+    #[test]
+    fn sessions_and_headers_are_protected_settings() {
+        for key in two_seerrs().keys() {
+            let name = key.split('|').next().unwrap();
+            let expected = [
+                "net.ownHeaders",
+                "seerr",
+                "seerrParked",
+                "seerrServer",
+                "seerrServerParked",
+                "droppedneedleServer",
+            ];
+            assert_eq!(
+                is_protected_setting(&key),
+                expected.contains(&name),
+                "{key}"
+            );
+        }
+        assert!(is_protected_setting("seerr") && is_protected_setting("seerrServerKept|a|b"));
+        assert!(!is_protected_setting("seerrModusParked|a|b"));
+    }
+
+    /// A store whose vault fails for one key.
+    struct Failing(MemoryStore, String);
+
+    impl KeyValueStore for Failing {
+        fn get(&self, key: &str) -> Option<Stored> {
+            self.0.get(key).filter(|_| key != self.1)
+        }
+        fn set(&self, key: &str, value: Stored) -> Result<(), swiftly_settings::StoreError> {
+            self.0.set(key, value)
+        }
+        fn remove(&self, key: &str) -> Result<(), swiftly_settings::StoreError> {
+            self.0.remove(key)
+        }
+        fn keys(&self) -> Vec<String> {
+            self.0.keys()
+        }
+        fn is_unreadable(&self, key: &str) -> bool {
+            key == self.1
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_read_does_not_change_places() {
+        let ben = format!("{HOME}|ben");
+        for key in [
+            format!("seerr|{HOME}"),
+            format!("seerrParked|{HOME}|{ben}"),
+            format!("seerrServer|{HOME}"),
+            format!("seerrServerParked|{HOME}|{ben}"),
+        ] {
+            let store = Failing(two_seerrs(), key.clone());
+            scope_seerr(&store, &format!("|{HOME}"), &ben);
+            scope_profile_slots(&store, &format!("|{HOME}"), &ben);
+            assert_eq!(store.0.get_string(&key), Some(key));
+        }
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_read_is_not_synced_as_missing() {
+        let server = Arc::new(Server(Mutex::new(b"{}".to_vec())));
+        let store = Arc::new(Failing(two_seerrs(), format!("seerr|{HOME}")));
+        store.0.set(keys::TIME, Stored::Double(9e12)).unwrap();
+        let core = SettingsSyncCore {
+            transport: Arc::clone(&server),
+            base: HOME.into(),
+            user_id: "u1".into(),
+            headers: Vec::new(),
+            kind: swiftly_jellyfin::ServerKind::Jellyfin,
+        };
+        let who = format!("{HOME}|anna");
+        let suffix = format!("|{HOME}");
+        let sync = StoreSync::new(core, Arc::<Failing>::clone(&store), &suffix, &who);
+        let before = store.0.keys();
+        let ran = futures_executor::block_on(sync.run(10_000.0));
+        assert!(matches!(ran, Ran::Unreachable));
+        assert_eq!(*server.0.lock().unwrap(), b"{}");
+        assert!(before.iter().all(|k| store.0.contains(k)));
     }
 
     /// A server that keeps one display-preferences document, like Jellyfin does.

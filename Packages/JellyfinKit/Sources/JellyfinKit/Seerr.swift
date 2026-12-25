@@ -485,19 +485,21 @@ public enum SeerrSessionState: Sendable, Equatable {
 }
 
 /// Refuses a redirect that would change the method (POST -> GET); the 3xx answer then
-/// comes back as the result instead of a misleading 405 from the target.
-final class KeepPostRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+/// comes back as the result instead of a misleading 405 from the target. What it follows
+/// keeps to ``OriginGuard``.
+final class KeepPostRedirects: OriginGuard, @unchecked Sendable {
     static func keepsMethod(original: String?, redirected: String?) -> Bool {
         (original ?? "GET").uppercased() == (redirected ?? "GET").uppercased()
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
+    override func urlSession(_ session: URLSession, task: URLSessionTask,
+                             willPerformHTTPRedirection response: HTTPURLResponse,
+                             newRequest request: URLRequest,
+                             completionHandler: @escaping (URLRequest?) -> Void) {
+        let request = RedirectedContent.kept(request, after: response, of: task)
         let keeps = Self.keepsMethod(original: task.originalRequest?.httpMethod,
                                      redirected: request.httpMethod)
-        completionHandler(keeps ? request : nil)
+        completionHandler(keeps ? Self.next(request, after: response, of: task) : nil)
     }
 }
 

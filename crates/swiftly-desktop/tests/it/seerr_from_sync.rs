@@ -1,4 +1,4 @@
-//! F-464: a Seerr session on http that the settings sync brings after the start, next to a media server on https. It moves to
+//! A Seerr session on http that the settings sync brings after the start, next to a media server on https. It moves to
 //! the Seerr on https before anything asks Seerr with it. The sync thread of the app (`settings_run::start_sync`) runs over a
 //! scripted server.
 //!
@@ -154,7 +154,7 @@ fn old_session() -> SeerrAccess {
 /// What an earlier version left in the synced settings: the session and where Seerr is.
 fn left_behind(config: &SeerrServerConfig) -> Doc {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let at = (now.as_millis() + 1).to_string();
+    let at = (now.as_millis() + 2).to_string();
     let session = serde_json::to_string(&old_session()).unwrap();
     [
         ("seerr", session),

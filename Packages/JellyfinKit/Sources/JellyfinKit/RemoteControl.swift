@@ -96,12 +96,13 @@ public actor RemoteControl {
     /// Using `.shared` here brings the bug back, on one platform only.
     public static let durationSession: URLSession = {
         let k = URLSessionConfiguration.default
+        k.keepNothing()
         k.timeoutIntervalForRequest = 86_400
         k.timeoutIntervalForResource = 86_400
         // `waitsForConnectivity` exists on swift-corelibs-foundation only as
         // read-only. It was an extra anyway: the reconnect after a drop is already
         // in `newConnect`.
-        return URLSession(configuration: k)
+        return URLSession(configuration: k, delegate: OriginGuard(), delegateQueue: nil)
     }()
 
     public init(base: URL, token: String, devicesIdentifier: String, credential: String,

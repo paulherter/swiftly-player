@@ -7,6 +7,7 @@
 //! (`SWIFTLY_PLEX_FIXTURE`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use crate::local_services::{Service, reply};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -476,6 +477,147 @@ fn a_sign_in_that_could_not_be_written_says_so() {
     App::open().ends_on_start(ServerKind::Jellyfin, "demo");
 }
 
+/// A server that sends every request on to `to` (307: a password goes along where the client allows it).
+fn sends_on(to: String) -> Service {
+    Service::http(move |raw| {
+        let target = raw.split(' ').nth(1).unwrap_or("/").to_owned();
+        reply(
+            "307 Temporary Redirect",
+            &format!("Location: {to}{target}\r\n"),
+            "",
+        )
+    })
+}
+
+/// The server has moved, the name is the same: the sign-in goes on there without a word, and the account is stored under
+/// the new address. Emby too, whose people are asked for under it.
+#[test]
+fn a_server_that_moved_under_its_name_is_signed_in_to_where_it_is() {
+    if in_child("a_server_that_moved_under_its_name_is_signed_in_to_where_it_is") {
+        return;
+    }
+    let server = serve(Is::Jellyfin);
+    let old = sends_on(server.url.clone());
+    let mut a = App::open();
+    a.open_who(JELLYFIN, &format!("http://127.0.0.1:{}", old.port));
+    a.tap("user:u1");
+    a.type_into("field:pass", "geheim");
+    a.tap("signin");
+    a.ends_on_start(ServerKind::Jellyfin, "demo");
+    assert_eq!(a.core.active_entry().unwrap().server, server.url);
+    assert!(
+        !old.seen().iter().any(|r| r.contains("Users/")),
+        "only the check goes to the old address"
+    );
+}
+
+/// The code of the other device is asked for and answered under the new address.
+#[test]
+fn quick_connect_goes_to_where_the_server_is() {
+    if in_child("quick_connect_goes_to_where_the_server_is") {
+        return;
+    }
+    let server = serve(Is::Jellyfin);
+    let old = sends_on(server.url.clone());
+    let mut a = App::open();
+    a.open_who(JELLYFIN, &format!("http://127.0.0.1:{}", old.port));
+    a.tap("user:u1");
+    a.tap("quick");
+    a.wait("the code", |_| server.asked("QuickConnect/Initiate"));
+    server.approved.store(true, SeqCst);
+    a.ends_on_start(ServerKind::Jellyfin, "demo");
+    assert!(!old.seen().iter().any(|r| r.contains("QuickConnect")));
+}
+
+/// Another name answers: the check ends on the page that offers a new try, the typed address stays, nobody is asked who is
+/// watching and no password goes anywhere.
+#[test]
+fn a_server_under_another_name_ends_the_check() {
+    if in_child("a_server_under_another_name_ends_the_check") {
+        return;
+    }
+    let server = serve(Is::Jellyfin);
+    let old = sends_on(server.url.replace("127.0.0.1", "localhost"));
+    let mut a = App::open();
+    a.tap(JELLYFIN);
+    a.type_into("field:addr", &format!("127.0.0.1:{}", old.port));
+    a.tap("connect");
+    a.until("retry");
+    a.run(1500.0);
+    a.until("retry");
+    assert!(a.core.active_entry().is_none());
+    assert!(!server.asked("/Users/") && !server.asked("QuickConnect"));
+    assert!(!old.seen().iter().any(|r| r.contains("/Users/")));
+}
+
+/// Headers typed under "Erweitert" are for the server they were typed for: on another port nobody gets them.
+#[test]
+fn typed_headers_stay_with_the_old_address() {
+    if in_child("typed_headers_stay_with_the_old_address") {
+        return;
+    }
+    let server = serve(Is::Jellyfin);
+    let old = sends_on(server.url.clone());
+    let mut a = App::open();
+    a.tap(JELLYFIN);
+    a.type_into("field:addr", &format!("127.0.0.1:{}", old.port));
+    a.tap("adv:toggle");
+    a.type_into("field:hn0", "X-Tor");
+    a.type_into("field:hv0", "auf");
+    a.tap("connect");
+    a.until("otheruser");
+    a.tap("user:u1");
+    a.type_into("field:pass", "geheim");
+    a.tap("signin");
+    a.ends_on_start(ServerKind::Jellyfin, "demo");
+    assert!(
+        old.seen()
+            .iter()
+            .all(|r| r.to_lowercase().contains("x-tor: auf"))
+    );
+    assert!(
+        !server
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.to_lowercase().contains("x-tor"))
+    );
+    let stored = swiftly_jellyfin::OwnHeaders::store();
+    assert_eq!(stored, "{}", "nothing is kept for either address");
+}
+
+/// The older sign-in behind `Backend` (also the unattended one) keeps to the same.
+#[test]
+fn the_plain_backend_follows_the_same_name_only() {
+    if in_child("the_plain_backend_follows_the_same_name_only") {
+        return;
+    }
+    let core = Arc::new(Core::open().unwrap());
+    let backend = core.sign_in_backend();
+    for (is, emby) in [(Is::Jellyfin, false), (Is::Emby, true)] {
+        let server = serve(is);
+        let there = sends_on(server.url.clone());
+        let elsewhere = sends_on(server.url.replace("127.0.0.1", "localhost"));
+        let ask = |port: u16| {
+            let typed = format!("http://127.0.0.1:{port}");
+            let wait = Duration::from_secs(12);
+            if emby {
+                backend
+                    .emby_connect(&typed)
+                    .0
+                    .recv_timeout(wait)
+                    .unwrap()
+                    .map(|f| f.address)
+            } else {
+                backend.connect(&typed).0.recv_timeout(wait).unwrap()
+            }
+        };
+        assert_eq!(ask(there.port), Ok(server.url.clone()));
+        assert!(ask(elsewhere.port).is_err());
+    }
+}
+
 #[test]
 fn emby_signs_in_and_ends_on_start() {
     if in_child("emby_signs_in_and_ends_on_start") {
@@ -655,6 +797,141 @@ fn two_accounts_switch_and_sign_out() {
     a.until(JELLYFIN);
 }
 
+/// Every command that leads to a page, from the keys, the menus and the scripts.
+const PAGES: [&str; 14] = [
+    "cmd.start",
+    "cmd.movies",
+    "cmd.series",
+    "cmd.search",
+    "cmd.watchlist",
+    "cmd.downloads",
+    "cmd.live_tv",
+    "cmd.live_guide",
+    "cmd.live_play",
+    "cmd.settings",
+    "cmd.profile",
+    "cmd.sidebar",
+    "cmd.context",
+    "cmd.forward",
+];
+
+/// The sign-in stays the whole window: no key, menu or script leads past it, and the page is the same one afterwards.
+fn the_sign_in_stays(a: &mut App, key: &str) {
+    a.until(key);
+    a.run(1000.0);
+    let before = a.labels();
+    let mut left = Vec::new();
+    let mut look = |a: &mut App, way: &str, did: bool| {
+        a.run(700.0);
+        if did || a.s.sidebar_shown() || a.labels() != before {
+            left.push(way.to_owned());
+        }
+    };
+    for n in 0..5 {
+        let did = a.s.goto_tab(n, a.now);
+        look(a, &format!("section {n}"), did);
+    }
+    let did = a.s.open_settings(a.now);
+    look(a, "settings", did);
+    for cmd in PAGES {
+        let did = a.s.run_command(cmd, a.now);
+        look(a, cmd, did);
+    }
+    assert!(left.is_empty(), "these leave the sign-in: {left:?}");
+}
+
+/// The first page of the sign-in has nothing before it: Escape and the other ways back leave it where it is.
+fn nothing_is_before(a: &mut App, key: &str) {
+    a.until(key);
+    a.run(1000.0);
+    let before = a.labels();
+    for way in ["Escape", "back", "Escape again"] {
+        if way == "back" {
+            let _ = a.s.run_command("cmd.back", a.now);
+        } else {
+            let _ = a.s.nav_key(swiftly_ui::NavKey::Escape, true, a.now);
+            let _ = a.s.nav_key(swiftly_ui::NavKey::Escape, false, a.now);
+        }
+        a.run(900.0);
+        assert!(!a.s.sidebar_shown() && a.labels() == before, "{way}");
+    }
+}
+
+/// Once somebody is signed in, the sections open again.
+fn the_sections_open(a: &mut App) {
+    for (cmd, tab) in [
+        ("cmd.movies", 1),
+        ("cmd.series", 2),
+        ("cmd.search", 3),
+        ("cmd.start", 0),
+    ] {
+        assert!(a.s.run_command(cmd, a.now), "{cmd}");
+        a.run(700.0);
+        assert_eq!(a.s.tab(), tab, "{cmd}");
+    }
+}
+
+/// The commands wait for an account: at the first start and after the last account is signed out.
+#[test]
+fn no_command_leads_past_the_sign_in() {
+    if in_child("no_command_leads_past_the_sign_in") {
+        return;
+    }
+    let server = serve(Is::Jellyfin);
+    let mut a = App::open();
+    the_sign_in_stays(&mut a, JELLYFIN);
+    nothing_is_before(&mut a, JELLYFIN);
+    for _ in 0..2 {
+        a.open_who(JELLYFIN, &server.url);
+        a.tap("user:u1");
+        a.type_into("field:pass", "geheim");
+        a.tap("signin");
+        a.ends_on_start(ServerKind::Jellyfin, "demo");
+        the_sections_open(&mut a);
+
+        assert!(a.s.open_settings(a.now));
+        a.run(600.0);
+        a.tap("go:signout");
+        a.tap("pick.o.0");
+        a.wait("the account is gone", |a| a.core.accounts_list().is_empty());
+        a.run(1500.0);
+        the_sign_in_stays(&mut a, JELLYFIN);
+        nothing_is_before(&mut a, JELLYFIN);
+    }
+}
+
+/// The same while the sign-in asks again for an account the server refused.
+#[test]
+fn no_command_leads_past_signing_in_again() {
+    if in_child("no_command_leads_past_signing_in_again") {
+        return;
+    }
+    let server = serve(Is::Jellyfin);
+    let mut a = App::open();
+    a.open_who(JELLYFIN, &server.url);
+    a.tap("user:u1");
+    a.type_into("field:pass", "geheim");
+    a.tap("signin");
+    a.ends_on_start(ServerKind::Jellyfin, "demo");
+    drop(a);
+
+    server.refuses.store(true, SeqCst);
+    let mut a = App::open();
+    let row = format!("needs:{}", a.core.sign_in_rows()[0].row_key());
+    a.until_text("Die Anmeldung gilt nicht mehr.");
+    the_sign_in_stays(&mut a, &row);
+    nothing_is_before(&mut a, &row);
+    server.refuses.store(false, SeqCst);
+    a.tap(&row);
+    the_sign_in_stays(&mut a, "again");
+    a.tap("again");
+    the_sign_in_stays(&mut a, "field:pass");
+    a.type_into("field:pass", "geheim");
+    a.tap("signin");
+    a.ends_on_start(ServerKind::Jellyfin, "demo");
+    the_sections_open(&mut a);
+}
+
 /// Takes `secrets.json` away and puts a folder in its place, so that every write fails as on a full disk. The returned
 /// function gives the file back as it was.
 fn no_write() -> impl FnOnce() {
@@ -808,6 +1085,263 @@ fn a_refused_engine_account_signs_in_again() {
         return;
     }
     signs_in_again(Is::Engine, ENGINE, ServerKind::Swiftly);
+}
+
+/// A Jellyfin that is reached over http until `moved`, and from then on sends every request on to its https port.
+struct MovedToHttps {
+    old: Service,
+    new: Service,
+    moved: Arc<AtomicBool>,
+    /// The tokens of before are refused.
+    refuses: Arc<AtomicBool>,
+}
+
+impl MovedToHttps {
+    /// Sends on with 301, as most of the services in front of a server do.
+    fn start() -> Self {
+        Self::with("301 Moved Permanently")
+    }
+
+    fn with(status: &'static str) -> Self {
+        let (moved, refuses) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
+        let speaks = |raw: &str, refused: bool| {
+            let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((raw, ""));
+            let mut first = head.split(' ');
+            let (method, target) = (first.next().unwrap_or(""), first.next().unwrap_or("/"));
+            let (status, out) = if refused && head.contains("tok-") {
+                (401, String::new())
+            } else {
+                answer(Is::Jellyfin, "", false, method, target, body)
+            };
+            reply(&format!("{status} X"), "", &out)
+        };
+        let refused = Arc::clone(&refuses);
+        let new = Service::https(move |raw| speaks(raw, refused.load(SeqCst)));
+        let (to, gone) = (new.port, Arc::clone(&moved));
+        let old = Service::http(move |raw| {
+            if !gone.load(SeqCst) {
+                return speaks(raw, false);
+            }
+            let target = raw.split(' ').nth(1).unwrap_or("/");
+            let there = format!("Location: https://127.0.0.1:{to}{target}\r\n");
+            reply(status, &there, "")
+        });
+        // Its certificate is its own; the settings name it as one to trust.
+        let ca = swiftly_desktop::store::config_dir().join("server.pem");
+        let core = Core::open().unwrap();
+        std::fs::write(&ca, &new.certificate).unwrap();
+        swiftly_settings::KeyValueStore::set(
+            &*core.settings,
+            "tls.ca",
+            swiftly_settings::Value::Str(ca.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+        Self {
+            old,
+            new,
+            moved,
+            refuses,
+        }
+    }
+
+    fn http(&self) -> String {
+        format!("http://127.0.0.1:{}", self.old.port)
+    }
+
+    fn https(&self) -> String {
+        format!("https://127.0.0.1:{}", self.new.port)
+    }
+}
+
+/// The server moved to https and refuses the old sign-in. Signed in again, the account is the one it was: its downloads and
+/// what is set for its server are there.
+#[test]
+fn a_refused_account_keeps_its_downloads_and_settings_when_the_server_moved_to_https() {
+    if in_child("a_refused_account_keeps_its_downloads_and_settings_when_the_server_moved_to_https")
+    {
+        return;
+    }
+    signs_in_again_after_the_move(&MovedToHttps::start());
+}
+
+#[test]
+fn a_refused_account_keeps_everything_when_the_server_moved_with_307() {
+    if in_child("a_refused_account_keeps_everything_when_the_server_moved_with_307") {
+        return;
+    }
+    signs_in_again_after_the_move(&MovedToHttps::with("307 Temporary Redirect"));
+}
+
+fn signs_in_again_after_the_move(server: &MovedToHttps) {
+    let mut a = App::open();
+    a.open_who(JELLYFIN, &server.http());
+    a.tap("user:u1");
+    a.type_into("field:pass", "geheim");
+    a.tap("signin");
+    a.ends_on_start(ServerKind::Jellyfin, "demo");
+    let before = a.core.active_entry().unwrap();
+    let limit = |server: &str| swiftly_settings::server_key("bitratenGrenze", server);
+    swiftly_settings::KeyValueStore::set(
+        &*a.core.settings,
+        &limit(&before.server),
+        swiftly_settings::Value::Int(8),
+    )
+    .unwrap();
+    // Signed in to Seerr with an account of its own there; nobody answers at the address.
+    let own = swiftly_seerr::SeerrAccess::new("http://127.0.0.1:9", "connect.sid=made-up", &[]);
+    a.core.seerr_set(Some(&own));
+    drop(a);
+    let dir = swiftly_desktop::live_downloads::downloads_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let film = serde_json::json!([{
+        "id": "f1", "konto": before.key, "art": "film", "titel": "Film", "laufzeitTicks": 72_000_000_000_i64,
+        "container": "mp4", "bytes": 4, "geladen": 4, "stand": "fertig", "gesehen": false,
+        "angelegt": 819_650_463.5, "nochAufDemServer": true
+    }]);
+    std::fs::write(dir.join("liste.json"), film.to_string()).unwrap();
+    let films = || {
+        swiftly_downloads::load_list(std::fs::read(dir.join("liste.json")).ok().as_deref()).items
+    };
+    std::fs::write(dir.join(films()[0].file_name()), b"film").unwrap();
+
+    server.moved.store(true, SeqCst);
+    server.refuses.store(true, SeqCst);
+    let mut a = App::open();
+    a.wait("the refusal", |a| !a.core.sign_in_rows().is_empty());
+    let row = format!("needs:{}", a.core.sign_in_rows()[0].row_key());
+    a.until(&row);
+    server.refuses.store(false, SeqCst);
+    a.tap(&row);
+    a.tap("again");
+    a.type_into("field:pass", "geheim");
+    a.tap("signin");
+    a.ends_on_start(ServerKind::Jellyfin, "demo");
+
+    let after = a.core.active_entry().unwrap();
+    assert_eq!((&after.key, &after.server), (&before.key, &before.server));
+    let of_mine: Vec<_> = films()
+        .into_iter()
+        .filter(|f| f.account == after.key)
+        .collect();
+    assert_eq!(of_mine.len(), 1);
+    assert!(dir.join(of_mine[0].file_name()).exists());
+    assert_eq!(
+        swiftly_settings::KeyValueStore::get(&*a.core.settings, &limit(&after.server)),
+        Some(swiftly_settings::Value::Int(8))
+    );
+    assert!(a.core.sign_in_rows().is_empty());
+    let cookie = a.core.seerr_stored().map(|access| access.cookie);
+    assert_eq!(cookie.as_deref(), Some("connect.sid=made-up"));
+    let seerr = |server: &str| a.core.seerr_password(server, "demo");
+    assert_eq!(seerr(&after.server).as_deref(), Some("geheim"));
+    assert_eq!(seerr(&server.https()), None, "one place for the password");
+    let password = |s: &Service| s.seen().iter().any(|r| r.contains("geheim"));
+    assert!(password(&server.new), "signed in where the server is");
+    let gave = |r: &String| r.contains("geheim");
+    assert_eq!(server.old.seen().iter().filter(|r| gave(r)).count(), 1);
+
+    // What the account changes from now on starts at the kept address and arrives as it was sent.
+    let client = a.core.client_for(&a.core.account().unwrap()).unwrap();
+    let done = futures_executor::block_on(async {
+        client.set_watched("f1", true).await?;
+        client.set_watchlist("f1", true).await?;
+        client.quick_connect_share("482915").await?;
+        client.set_watchlist("f1", false).await
+    });
+    assert_eq!(done, Ok(()));
+    let arrived = |call: &str| server.new.seen().iter().any(|r| r.starts_with(call));
+    for call in [
+        "POST /UserPlayedItems/f1",
+        "POST /UserFavoriteItems/f1",
+        "POST /QuickConnect/Authorize",
+        "DELETE /UserFavoriteItems/f1",
+    ] {
+        assert!(arrived(call), "{call}");
+    }
+}
+
+/// With "any certificate on every host" nothing proves whose server answers at the https address, and the way there is followed
+/// without the access: the account goes to the https address, where it works.
+#[test]
+fn an_unproven_https_address_is_the_one_that_is_kept() {
+    if in_child("an_unproven_https_address_is_the_one_that_is_kept") {
+        return;
+    }
+    let server = MovedToHttps::start();
+    let core = Core::open().unwrap();
+    swiftly_settings::KeyValueStore::set(
+        &*core.settings,
+        "tls.acceptSelfSigned",
+        swiftly_settings::Value::Bool(true),
+    )
+    .unwrap();
+    drop(core);
+    let core = Arc::new(Core::open().unwrap());
+    let backend = core.sign_in_backend();
+    let wait = Duration::from_secs(12);
+    for (moved, at) in [(false, server.http()), (true, server.https())] {
+        server.moved.store(moved, SeqCst);
+        let asked = backend.connect(&server.http()).0.recv_timeout(wait);
+        assert_eq!(asked.unwrap(), Ok(at.clone()));
+        let signed = backend.password("demo", "geheim").0.recv_timeout(wait);
+        assert_eq!(signed.unwrap().as_deref(), Ok("demo"));
+        assert_eq!(core.active_entry().unwrap().server, at);
+    }
+}
+
+/// Nobody knew the http address: the account is the one of the https address.
+#[test]
+fn a_first_sign_in_stays_on_https() {
+    if in_child("a_first_sign_in_stays_on_https") {
+        return;
+    }
+    let server = MovedToHttps::start();
+    server.moved.store(true, SeqCst);
+    let mut a = App::open();
+    a.open_who(JELLYFIN, &server.http());
+    a.tap("user:u1");
+    a.type_into("field:pass", "geheim");
+    a.tap("signin");
+    a.ends_on_start(ServerKind::Jellyfin, "demo");
+    assert_eq!(a.core.active_entry().unwrap().server, server.https());
+}
+
+/// A second person on a server that moved meanwhile is on the same server, and the headers typed for the sign-in are kept for it.
+#[test]
+fn a_second_person_is_on_the_same_server_and_typed_headers_stand_there() {
+    if in_child("a_second_person_is_on_the_same_server_and_typed_headers_stand_there") {
+        return;
+    }
+    let server = MovedToHttps::start();
+    let core = Arc::new(Core::open().unwrap());
+    let backend = core.sign_in_backend();
+    let wait = Duration::from_secs(12);
+    let sign = |user: &str| {
+        let at = backend
+            .connect(&server.http())
+            .0
+            .recv_timeout(wait)
+            .unwrap();
+        let signed = backend
+            .password(user, "geheim")
+            .0
+            .recv_timeout(wait)
+            .unwrap();
+        assert_eq!(signed.as_deref(), Ok(user));
+        at.unwrap()
+    };
+    assert_eq!(sign("demo"), server.http());
+    server.moved.store(true, SeqCst);
+    backend.set_headers(&[("X-Gate".into(), "made-up".into())]);
+    assert_eq!(sign("gast"), server.https());
+    let list = core.accounts_list();
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|e| e.server == server.http()), "{list:?}");
+    let table = swiftly_settings::KeyValueStore::get(&*core.settings, swiftly_vm::OWN_HEADERS_KEY);
+    let Some(swiftly_settings::Value::Str(table)) = table else {
+        panic!("no headers are kept");
+    };
+    assert!(table.contains(&server.http()), "{table}");
 }
 
 /// plex.tv is a server of the parent process (the variable has to stand before the child begins); the child tells it here

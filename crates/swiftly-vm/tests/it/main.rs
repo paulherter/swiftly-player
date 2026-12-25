@@ -105,6 +105,7 @@ mod series_paths;
 mod series_vm;
 mod server_admin_vm;
 mod server_factory;
+mod server_moved;
 mod settings_confirms;
 mod settings_effect;
 mod settings_features_order;

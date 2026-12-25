@@ -17,6 +17,8 @@ fn main() -> ExitCode {
     {
         swiftly_desktop::own_dir::require();
     }
+    // While there is only this thread.
+    swiftly_desktop::local_address::keep_from_the_proxy();
     // A panic is written to `<config dir>/crash.log` and stderr, and ends the process with a defined exit code.
     swiftly_desktop::crash::install();
     match std::panic::catch_unwind(run) {

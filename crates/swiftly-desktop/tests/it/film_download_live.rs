@@ -88,6 +88,8 @@ fn the_film_page_downloads_the_title_and_it_plays_offline_with_its_subtitle() {
                 "--test-threads=1",
             ])
             .env("SWIFTLY_CONFIG_DIR", &dir)
+            // 1 July 2026, outside every season window: the offer of a look would lie over the page and take the click.
+            .env("SWIFTLY_LOOK_DATE", "1782864000")
             .output()
             .expect("child");
         let _ = std::fs::remove_dir_all(&dir);

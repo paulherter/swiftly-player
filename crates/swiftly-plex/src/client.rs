@@ -616,6 +616,7 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
         if let Some(size) = size {
             req.set_header("X-Plex-Container-Size", &size.to_string());
         }
+        swiftly_jellyfin::OwnHeaders::apply(&mut req);
         Ok(req)
     }
 
@@ -1429,6 +1430,7 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
             request.set_header(&name, &value);
         }
         request.set_header("Accept", "*/*");
+        swiftly_jellyfin::OwnHeaders::apply(&mut request);
         match self.fetch_once(request).await {
             Ok(data) => {
                 let bif = PlexBif::parse(&data).map(Arc::new);

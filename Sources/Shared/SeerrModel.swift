@@ -1,6 +1,7 @@
 import Foundation
 import JellyfinKit
 import Observation
+import class SwiftlyCore.ProtectedSettings
 
 
 /// The Seerr integration, as seen by the UI.
@@ -109,11 +110,11 @@ final class SeerrModel {
     /// The suffix of this server's settings (`Session.serverSuffix`): the key `seerrServer` + suffix holds where Seerr is.
     @ObservationIgnored var serverSuffix: (() -> String?)?
 
-    /// Where Seerr is for this server (address and gateway headers as the core's JSON; no session). Set up once by the
+    /// Where Seerr is for this server (address and gateway headers as the core's JSON; no session), in the Keychain. Set up once by the
     /// admin; every profile of the server only signs in. Synced per server (`SettingsSync`, key `seerrServer`).
     var serverConfig: String? {
         guard let suffix = serverSuffix?(),
-              let data = UserDefaults.standard.data(forKey: "seerrServer" + suffix) else { return nil }
+              let data = ProtectedSettings.shared.data("seerrServer" + suffix) else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
@@ -121,7 +122,7 @@ final class SeerrModel {
     /// The sync sees the removed setting itself; ``changed`` would stamp the session as well.
     func forgetServerConfig() {
         guard let suffix = serverSuffix?() else { return }
-        UserDefaults.standard.removeObject(forKey: "seerrServer" + suffix)
+        ProtectedSettings.shared.set(nil, "seerrServer" + suffix)
     }
 
     init() { access = loaded() }
@@ -157,7 +158,7 @@ final class SeerrModel {
     func adoptFixtureLeftover(address: String) {
         guard let suffix = serverSuffix?(),
               let config = try? JSONSerialization.data(withJSONObject: ["address": address, "source": "found"]) else { return }
-        UserDefaults.standard.set(config, forKey: "seerrServer" + suffix)
+        ProtectedSettings.shared.set(config, "seerrServer" + suffix)
     }
     #endif
 
@@ -184,7 +185,7 @@ final class SeerrModel {
         guard new != server || user != profile else { return }
         server = new
         profile = user
-        // An earlier version kept one password per server for every profile: dropped, each profile asks once.
+        // Every profile has its own password: one stored for the whole server is dropped, each profile asks once.
         if let new { Keychain.delete(key: KeychainSeerrPassword.legacySlot(server: new)) }
         #if DEBUG
         // `-SwiftlySeerrReset` (the sign-in live tests): every run starts without a session, password or stored address.
@@ -192,7 +193,7 @@ final class SeerrModel {
             Keychain.delete(key: serverSlot(new))
             Keychain.delete(key: key)
             Keychain.delete(key: KeychainSeerrPassword.legacySlot(server: new))
-            if let suffix = serverSuffix?() { UserDefaults.standard.removeObject(forKey: "seerrServer" + suffix) }
+            if let suffix = serverSuffix?() { ProtectedSettings.shared.set(nil, "seerrServer" + suffix) }
         }
         #if DEBUG
         // `-SwiftlySeerrPassword <pw>` (proof runs, own bundle id): the media server account's password for the automatic
@@ -291,7 +292,7 @@ final class SeerrModel {
     private func take(_ new: SeerrAccess, serverConfig: String?) {
         secure(new)
         if let serverConfig, let suffix = serverSuffix?() {
-            UserDefaults.standard.set(Data(serverConfig.utf8), forKey: "seerrServer" + suffix)
+            ProtectedSettings.shared.set(Data(serverConfig.utf8), "seerrServer" + suffix)
         }
         access = new
         sessionState = .valid

@@ -110,6 +110,8 @@ final class TakeoverModel {
         _ = try? flow.step(event: .start)
         tick = Task { [weak self] in
             while !Task.isCancelled {
+                // Signed out: the page that started this may stay in memory, and the next account's page asks for itself.
+                guard model.phase == .ready else { self?.finish(); return }
                 await self?.inTimesAsk(model)
                 // While another device's title stands in the mini player, its play/pause is what the person watches:
                 // ask every two seconds then, not five. The other side reports a pause at once.

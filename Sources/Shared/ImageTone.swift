@@ -95,7 +95,7 @@ final class ImageTone {
         // actor, and `audioOut` ran on it despite `nonisolated`: decoding, downscaling
         // and a histogram over every pixel, in the middle of a focus change.
         let task = Task.detached(priority: .userInitiated) { () -> [Double] in
-            guard let (data, _) = try? await URLSession.shared.data(for: .settled(url)) else { return [] }
+            guard let data = await ImageStore.bytes(of: url) else { return [] }
             return Self.audioOut(data)
         }
         ongoing[name] = task

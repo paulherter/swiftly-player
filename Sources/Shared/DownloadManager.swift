@@ -321,7 +321,7 @@ final class DownloadManager {
     func imageCatchUp(account: String, identifier: String, from address: URL) async {
         let target = Self.imageDistance(account, identifier)
         guard !FileManager.default.fileExists(atPath: target.path) else { return }
-        guard let (data, response) = try? await URLSession.shared.data(for: .settled(address)),
+        guard let (data, response) = try? await URLSession.shared.guardedData(for: .settled(address)),
               (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
               data.count > 0 else { return }
         try? data.write(to: target, options: .atomic)
@@ -331,7 +331,7 @@ final class DownloadManager {
     func headerImageCatchUp(series seriesIdentifier: String, account: String, from address: URL) async -> URL? {
         let target = Self.imageDistance(account, seriesIdentifier + "-kopf")
         guard !FileManager.default.fileExists(atPath: target.path) else { return target }
-        guard let (data, _) = try? await URLSession.shared.data(for: .settled(address)),
+        guard let (data, _) = try? await URLSession.shared.guardedData(for: .settled(address)),
               data.count > 0, (try? data.write(to: target, options: .atomic)) != nil
         else { return nil }
         return target
@@ -513,7 +513,7 @@ final class DownloadManager {
                 var silent = false
                 var fetched = Set<Int>()
                 for d in files {
-                    guard let (data, answer) = try? await URLSession.shared.data(for: .settled(d.address)) else {
+                    guard let (data, answer) = try? await URLSession.shared.guardedData(for: .settled(d.address)) else {
                         silent = true
                         continue
                     }

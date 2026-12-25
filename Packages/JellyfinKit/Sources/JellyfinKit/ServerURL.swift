@@ -4,9 +4,8 @@ import Foundation
 ///
 /// Which scheme a typed address starts on, whether a host is on the home network and whether plain
 /// `http` may be tried at all is decided by the Rust core alone (`typedServerAddresses`,
-/// `LegacyLogin.linkUp`, `swiftly_net::scheme_fallback`). The Swift copy of that rule that lived
-/// here took every IP literal for the home network and sent a password over plain http for a public
-/// IP (u7-2b). `Werkzeuge/lint-no-shell-scheme.py` keeps a copy from coming back.
+/// `LegacyLogin.linkUp`, `swiftly_net::scheme_fallback`). A public IP is not the home
+/// network. `Werkzeuge/lint-no-shell-scheme.py` keeps a copy of that rule out of the shells.
 public enum AppModelURLNormalizer {
 
     /// **Append a server-relative path to the server address, keeping its path.**

@@ -1,9 +1,8 @@
-//! u7-2b: the scheme guessed for an address typed WITHOUT one.
+//! The scheme guessed for an address typed WITHOUT one.
 //!
 //! `http` first only for what the scheme policy (`swiftly_net::host_kind`) calls the local network,
-//! plus the home names of the old rule (`.lan`, `.home`, `.internal`, a bare name). A public IP
-//! literal, in any spelling the URL parser accepts, starts on `https`: before, every dotted quad and
-//! every IPv6 literal counted as "home" and the password went out over plain http without a question.
+//! plus the home names (`.lan`, `.home`, `.internal`, a bare name). A public IP
+//! literal, in any spelling the URL parser accepts, starts on `https`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::process::Command;

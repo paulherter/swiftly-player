@@ -10,16 +10,21 @@
 //! * [`ErrorKind`]: the error cases of `JellyfinError` without any user text.
 #![deny(missing_docs)]
 
+#[cfg(feature = "reqwest")]
+mod cookies;
 mod error;
 mod http;
 mod layer;
 mod mock;
 mod reach;
 pub mod redact;
+mod redirects;
 mod refusal;
 #[cfg(feature = "reqwest")]
 mod reqwest_transport;
 mod scheme_policy;
+mod server_move;
+mod sign_in;
 mod transport;
 
 pub use error::{
@@ -35,6 +40,7 @@ pub use layer::{
 };
 pub use mock::{MockTransport, Recorded};
 pub use reach::{Reach, reach};
+pub use redirects::{HopAnswer, MAX_REDIRECTS, WHOLE_WAY, follow};
 pub use refusal::{note_refusal, refusal_sentence, refusal_sentence_in};
 #[cfg(feature = "reqwest")]
 pub use reqwest_transport::{
@@ -43,5 +49,6 @@ pub use reqwest_transport::{
 pub use scheme_policy::{
     HostKind, InsecureChoice, SchemeFallback, host_kind, scheme_fallback, starts_on_http,
 };
+pub use server_move::{ServerMove, same_server};
 pub use transport::HttpTransport;
 pub use url::Url;

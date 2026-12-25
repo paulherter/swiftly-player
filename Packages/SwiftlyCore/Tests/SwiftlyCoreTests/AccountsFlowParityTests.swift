@@ -134,10 +134,9 @@ struct AccountsFlowParityTests {
     }
 
     /// What the app shows for a failed call of the core (`AccountsHost.failure`).
-    private func shown(_ error: any Error, _ model: AccountsModel) -> String {
+    private func shown(_ error: any Error, _ model: AccountsModel, host: String? = nil) -> String {
         guard case CoreError.Failed(let message) = error else { return "\(error)" }
-        guard let last = NetworkMemory.shared.take() else { return message }
-        return model.failureTextSystem(message: message, code: last.code, systemText: last.text)
+        return NetworkMemory.shared.sentence(message, host: host) { model.failureTextSystem(message: message, code: $0, systemText: $1) }
     }
 
     private func object(_ text: String?) throws -> NSDictionary? {
@@ -261,6 +260,20 @@ struct AccountsFlowParityTests {
         #expect(AccountBundle.outStore(bundle: nil, individual: Data(legacy.utf8))?.accounts.count == 1)
     }
 
+    @Test func whoIsTheLastOneOfAServer() async throws {
+        let model = try newModel(FakeSecrets())
+        for (host, name) in [("shared.example", "anna"), ("shared.example", "ben"), ("alone.example", "anna")] {
+            CannedServer.serve(host, jellyfin())
+            _ = try await model.signIn(address: "https://\(host)", kind: .jellyfin, user: name, password: "pw")
+        }
+        func last() -> [Bool] { model.accounts().map { model.isLastOfServer(key: $0.key) } }
+        let keys = model.accounts().map(\.key)
+        #expect(last() == [false, false, true])
+        _ = try model.remove(key: keys[0])
+        #expect(last() == [true, true], "Ben is the last one there now")
+        #expect(!model.isLastOfServer(key: keys[0]), "nobody signed in")
+    }
+
     // MARK: Error texts
 
     @Test func everyFailureOfASignInReadsTheSame() async throws {
@@ -299,8 +312,25 @@ struct AccountsFlowParityTests {
                 _ = try await model.signIn(address: "https://\(host)", kind: .jellyfin, user: "paul", password: "pw")
                 Issue.record("\(name): the core did not fail")
                 continue
-            } catch { newText = shown(error, model) }
+            } catch { newText = shown(error, model, host: host) }
             #expect(newText == oldText, "\(name)")
+        }
+    }
+
+    /// The home page or another call fails at the same time, for a reason of its own.
+    @Test func anotherCallThatFailsMeanwhileLeavesTheReason() async throws {
+        let host = "meanwhile.example"
+        CannedServer.serve(host, broken(.badServerResponse))
+        let model = try newModel(FakeSecrets())
+        NetworkMemory.shared.clear()
+        do {
+            _ = try await model.signIn(address: "https://\(host)", kind: .jellyfin, user: "demo", password: "pw")
+            Issue.record("the core did not fail")
+        } catch {
+            for code in [URLError.Code.notConnectedToInternet, .networkConnectionLost, .dnsLookupFailed] {
+                _ = URLSessionHttpClient.failure(URLError(code), host: "elsewhere.example")
+            }
+            #expect(shown(error, model, host: host) == URLError(.badServerResponse).localizedDescription)
         }
     }
 

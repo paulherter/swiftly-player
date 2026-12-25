@@ -432,6 +432,7 @@ impl Shell {
         env.safe = self.safe;
         env.reduce_motion = self.reduce_motion;
         self.scale = scale;
+        env.strip = self.strip_pt();
         self.size_pt = (env.size.w, env.size.h);
         self.demo.set_env(env);
         if let Some(s) = &mut self.suite {

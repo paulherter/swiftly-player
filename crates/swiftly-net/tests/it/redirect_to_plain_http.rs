@@ -68,13 +68,14 @@ async fn content_does_not_move_on_a_later_hop_either() {
         "307 Temporary Redirect",
         format!("http://127.0.0.1:{}/in", plain.port),
     ));
-    let first = Service::https(moved(
+    // http moving to https of the same name is the own server; https on another port would be another one.
+    let first = Service::http(moved(
         "307 Temporary Redirect",
         format!("https://127.0.0.1:{}/in", second.port),
     ));
     let answer = send(
         Method::Post,
-        &format!("https://127.0.0.1:{}/in", first.port),
+        &format!("http://127.0.0.1:{}/in", first.port),
         Some(CONTENT),
     )
     .await;
@@ -99,12 +100,16 @@ async fn a_get_without_content_still_follows() {
 }
 
 #[tokio::test]
-async fn content_still_follows_from_http_to_http_and_to_https() {
+async fn content_still_follows_from_http_to_https_but_to_no_other_port_on_http() {
     let plain = target();
     let secure = Service::https(|_| reply("200 OK", "", "{}"));
-    for (to, service) in [
-        (format!("http://127.0.0.1:{}/in", plain.port), &plain),
-        (format!("https://127.0.0.1:{}/in", secure.port), &secure),
+    for (to, service, led_on) in [
+        (format!("http://127.0.0.1:{}/in", plain.port), &plain, false),
+        (
+            format!("https://127.0.0.1:{}/in", secure.port),
+            &secure,
+            true,
+        ),
     ] {
         let from = Service::http(moved("307 Temporary Redirect", to));
         let answer = send(
@@ -113,7 +118,9 @@ async fn content_still_follows_from_http_to_http_and_to_https() {
             Some(CONTENT),
         )
         .await;
-        assert_eq!(answer.status, 200);
-        assert!(service.seen()[0].contains("made-up"));
+        assert_eq!(answer.status, if led_on { 200 } else { 307 });
+        let seen = service.seen();
+        assert_eq!(seen.len(), usize::from(led_on));
+        assert!(seen.iter().all(|r| r.contains("made-up")));
     }
 }

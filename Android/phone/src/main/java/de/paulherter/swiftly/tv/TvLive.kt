@@ -1162,7 +1162,7 @@ private fun TvLiveSearch(live: TvLiveModel, onTune: (String) -> Unit, onLater: (
     LaunchedEffect(Unit) { delay(TvTheme.focusDeadline); focus.toKeys() }
     val term = live.searchText
     Row(Modifier.fillMaxSize().padding(top = tvDp(SwiftlyTokens.TV.Spacing.sm)), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-        TvSearchKeyboard(term, { live.search(it) }, focus, speaking = false, speak = null, modifier = Modifier.fitHeight())
+        TvSearchKeyboard(term, { edit -> live.search(edit(live.searchText)) }, focus, speaking = false, speak = null, modifier = Modifier.fitHeight())
         LazyColumn(Modifier.fillMaxHeight().weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (term.isNotEmpty()) {
                 val h = live.hits

@@ -4,7 +4,7 @@ import Testing
 
 @testable import SwiftlyCore
 
-/// The Seerr passwords earlier versions kept under names of nobody signed in here, over a Keychain in memory; the system's is
+/// The Seerr passwords stored under names of nobody signed in here, over a Keychain in memory; the system's is
 /// never asked. The rule itself is tested in the core (`crates/swiftly-seerr/tests/it/stray_tests.rs`).
 @Suite("Stray Seerr passwords")
 struct StraySeerrPasswordsTests {

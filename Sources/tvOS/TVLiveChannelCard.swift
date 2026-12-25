@@ -124,7 +124,7 @@ private struct LogoMark: View {
         ZStack {
             Color(hue: Double(channel.hue) / 360, saturation: 0.35, brightness: 0.35)  // lint-components: allow tv colour without token pending (Design)
             if let logo = channel.logo, let url = URL(string: logo.url) {
-                SettledImage(url: url) { $0.resizable().scaledToFit().padding(SwiftlyTokens.TV.Spacing.xs) }
+                NetworkImage(url: url, art: .fit).arrivesStill().padding(SwiftlyTokens.TV.Spacing.xs)
             } else {
                 Text(channel.name).font(.app(size: SwiftlyPending.tvChannelName.size, weight: .semibold)).foregroundStyle(Theme.fontQuiet)
                     .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8).padding(.horizontal, SwiftlyTokens.TV.Spacing.xs)

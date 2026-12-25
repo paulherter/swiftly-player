@@ -31,6 +31,9 @@ impl KeyValueStore for Shared {
     fn keys(&self) -> Vec<String> {
         self.0.keys()
     }
+    fn is_unreadable(&self, key: &str) -> bool {
+        self.0.is_unreadable(key)
+    }
 }
 
 /// The stored records and the playback counter.

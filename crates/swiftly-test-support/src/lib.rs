@@ -76,6 +76,9 @@ pub fn fresh_profile() -> Option<std::path::PathBuf> {
 
 /// Placed once in the root of a test executable: hands `$set` (a `fn(&Path)`) a fresh folder before `main`, so no test can
 /// forget it. The test harness has no start hook of its own, hence the initialiser table of the executable.
+///
+/// `unsafe` here is the attribute that places one pointer in that table; no block runs unchecked code, and only test
+/// executables contain it (`#[cfg(test)]` or a file below `tests/`).
 #[macro_export]
 macro_rules! own_test_profile {
     ($set:path) => {
@@ -86,6 +89,10 @@ macro_rules! own_test_profile {
                     $set(&dir);
                 }
             }
+            // SAFETY: the section is a list of C function pointers the system's start code calls once each, on one thread,
+            // before `main`. The entry is exactly one such pointer to a function that lives as long as the program.
+            // `choose` reads none of the arguments some systems pass, which the C calling convention allows, and a panic
+            // in it ends the process instead of unwinding into the start code (`extern "C"`).
             #[used]
             #[cfg_attr(
                 target_vendor = "apple",

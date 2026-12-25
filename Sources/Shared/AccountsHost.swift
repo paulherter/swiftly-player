@@ -47,6 +47,8 @@ final class AccountsHost {
 
     /// The key of the account the core stored last and made active (what `done` carries back).
     var activeAccountKey: String? { (try? fresh())?.accounts().first(where: \.active)?.key }
+    /// The address the active account is saved under.
+    var activeAccountAddress: String? { (try? fresh())?.accounts().first(where: \.active)?.serverUrl }
     /// The active account's user name (Quick Connect: the server picks the user, not the page).
     var activeAccountName: String? { (try? fresh())?.accounts().first(where: \.active)?.userName }
     /// The active account's own picture on its server (no token needed for a user's picture; Plex has none here).
@@ -68,7 +70,7 @@ final class AccountsHost {
         ["\(key).neu", "\(key).neu.2", "\(key).neu.3", "\(key).neu.4"].lazy.compactMap { Keychain.load(key: $0) }.first
     }
 
-    /// Once per device, a moment after the launch: the Seerr passwords earlier versions kept under names of nobody signed in
+    /// Once per device, a moment after the launch: the Seerr passwords stored under names of nobody signed in
     /// here go (the core's rule, which keeps everything while names or accounts cannot be read). Later launches do nothing.
     func clearStraySeerrPasswords() {
         guard !clearingSeerr else { return }
@@ -116,9 +118,10 @@ final class AccountsHost {
 
     /// The core's address check (`checkServer`): who answers at `address`. An Engine also answers the old public info as
     /// "Jellyfin Server 10.x", so kind, name and version are taken from here, never from that answer.
-    func check(address: URL) async -> SwiftlyCore.ServerCheck? {
+    /// It also says where the server answers from now (`moved`).
+    func check(address: URL, kind: JellyfinKit.ServerKind = .jellyfin) async -> SwiftlyCore.ServerCheck? {
         guard let m = try? fresh() else { return nil }
-        return try? await m.checkServer(address: address.absoluteString, kind: .jellyfin)
+        return try? await m.checkServer(address: address.absoluteString, kind: Self.coreKind(kind))
     }
 
     #if DEBUG
@@ -130,7 +133,7 @@ final class AccountsHost {
         let m = try fresh()
         NetworkMemory.shared.clear()
         do { _ = try await m.signIn(address: address.absoluteString, kind: kind, user: user, password: password) }
-        catch { throw Self.failure(error, in: m) }
+        catch { throw Self.failure(error, in: m, at: address) }
     }
 
     /// `-SwiftlyLiveRevoked <kind> <address>`: marks that kind as refused through the core's own `markRevoked`.
@@ -144,14 +147,13 @@ final class AccountsHost {
     #endif
 
     /// The core's sentence; for a network code it has no sentence for, the system's text (the old
-    /// `readableError` on Apple), from the answer the HTTP client saw last.
-    private static func failure(_ error: any Error, in model: AccountsModel? = nil) -> any Error {
+    /// `readableError` on Apple), from the failures the HTTP client saw.
+    private static func failure(_ error: any Error, in model: AccountsModel? = nil, at address: URL? = nil) -> any Error {
         guard case CoreError.Failed(let message) = error else { return error }
-        if let model, let last = NetworkMemory.shared.take() {
-            return AccountFailure(
-                text: model.failureTextSystem(message: message, code: last.code, systemText: last.text))
-        }
-        return AccountFailure(text: message)
+        guard let model else { return AccountFailure(text: message) }
+        return AccountFailure(text: NetworkMemory.shared.sentence(message, host: address?.host) {
+            model.failureTextSystem(message: message, code: $0, systemText: $1)
+        })
     }
 
     private static func coreKind(_ kind: JellyfinKit.ServerKind) -> SwiftlyCore.ServerKind {
@@ -164,23 +166,33 @@ final class AccountsHost {
 
     // MARK: Password
 
-    /// Signs in at `address` and saves the account (it becomes the one in use).
+    /// Signs in at `address` and saves the account (it becomes the one in use). `from`: the check before it, when it was led there
+    /// from another address; the core may then save the account under that one (`savedAddress`).
     @discardableResult
-    func signIn(address: URL, kind: JellyfinKit.ServerKind, user: String, password: String) async throws -> SwiftlyCore.SignedIn {
+    func signIn(address: URL, kind: JellyfinKit.ServerKind, user: String, password: String,
+                from: SwiftlyCore.SignInFrom? = nil) async throws -> SwiftlyCore.SignedIn {
         let m = try fresh()
         NetworkMemory.shared.clear()
         let signed: SwiftlyCore.SignedIn
         do {
             signed = try await m.signIn(
-                address: address.absoluteString, kind: Self.coreKind(kind), user: user, password: password)
-        } catch { throw Self.failure(error, in: m) }
+                address: address.absoluteString, kind: Self.coreKind(kind), user: user, password: password, from: from)
+        } catch { throw Self.failure(error, in: m, at: address) }
+        keepHeaders(signed, asked: address, from: from, in: m)
         // Seerr signs in with this account without asking: the password goes to the Keychain, nowhere else.
         if kind != .plex {
-            let server = Session.serverIdentity(of: address)
+            let server = Session.serverIdentity(of: signed.savedAddress(asked: address))
             KeychainSeerrPassword(server: server, user: user).remember(password: password)
             SeerrCore.moveRetry(server: server, user: user, core: AppCore.shared.raw)
         }
         return signed
+    }
+
+    /// The own headers belong to the address the account is saved under.
+    private func keepHeaders(_ signed: SwiftlyCore.SignedIn, asked: URL, from: SwiftlyCore.SignInFrom?, in m: AccountsModel) {
+        for (headers, address) in signed.headersToStore(asked: asked, from: from, accounts: m.accounts().map(\.serverUrl)) {
+            AppModel.ownHeadersKeep(headers, for: address)
+        }
     }
 
     // MARK: Quick Connect
@@ -191,7 +203,7 @@ final class AccountsHost {
         let answer: SwiftlyCore.QuickConnectStart
         do {
             answer = try await m.quickConnectBegin(address: address.absoluteString)
-        } catch { throw Self.failure(error, in: m) }
+        } catch { throw Self.failure(error, in: m, at: address) }
         switch answer {
         case .code(let code): return LoginCode(code: code.code, confidential: code.confidential)
         case .switchedOff(let text): throw AccountFailure(text: text, quickConnectOff: true)
@@ -214,22 +226,25 @@ final class AccountsHost {
         func rest(seconds: Int64) { handler(seconds) }
     }
 
-    /// Waits for the approval of `code`; `rest` hears the seconds left once a second.
-    func quickWait(address: URL, code: LoginCode, rest: @escaping @Sendable (Int64) -> Void) async throws
-        -> QuickOutcome
+    /// Waits for the approval of `code`; `rest` hears the seconds left once a second. `from` as in `signIn`.
+    func quickWait(address: URL, code: LoginCode, from: SwiftlyCore.SignInFrom? = nil,
+                   rest: @escaping @Sendable (Int64) -> Void) async throws -> QuickOutcome
     {
         let m = try fresh()
         NetworkMemory.shared.clear()
         do {
             let end = try await m.quickConnectWait(
                 address: address.absoluteString,
-                code: QuickCode(code: code.code, confidential: code.confidential), listener: Rest(rest))
-            if end.signedIn != nil { return .approved }
+                code: QuickCode(code: code.code, confidential: code.confidential), listener: Rest(rest), from: from)
+            if let signed = end.signedIn {
+                keepHeaders(signed, asked: address, from: from, in: m)
+                return .approved
+            }
             if let message = end.message { return .ended(message) }
             return .stopped
         } catch is CancellationError {
             return .stopped
-        } catch { throw Self.failure(error, in: m) }
+        } catch { throw Self.failure(error, in: m, at: address) }
     }
 
     // MARK: Server check (Emby)
@@ -250,6 +265,8 @@ final class AccountsHost {
         let ablehnen: String?
         let host: String?
         let fehler: String?
+        /// The server answered from another address; `adresse` is the one to go on with.
+        let moved: ServerMoved?
 
         /// The `InsecureServer` question when `result == "insecure"`.
         var insecureAsk: InsecureAsk? {
@@ -283,7 +300,9 @@ final class AccountsHost {
     struct Linked: Decodable {
         let name: String
         let version: String
+        /// The address to go on with: the new one when the server has moved under the same name.
         let adresse: String
+        let moved: ServerMoved?
     }
 
     /// Checks `raw` as a Jellyfin server: the scheme guess and, only for an address typed without
@@ -371,6 +390,10 @@ final class AccountsHost {
         do { _ = try fresh().remove(key: key) } catch { return Self.sentence(error, else: String(localized: "Das hat nicht geklappt.")) }
         return nil
     }
+
+    /// Whether the saved account `key` is the last one of its server, so what is kept for the server as a whole goes with it. The
+    /// core's answer, asked before the account goes; there is no second rule here.
+    func isLastOfServer(key: String) -> Bool { (try? fresh())?.isLastOfServer(key: key) ?? false }
 
     /// Signs the account out for real: gone locally at once, the server told afterwards. The sentence for the user when it
     /// could not be saved: then the account is still signed in, here and at the server.
@@ -466,10 +489,10 @@ final class PlexRest: PlexPinListener {
     func rest(seconds: Int64) { handler(seconds) }
 }
 
-/// **A typed server address, as the core reads it** (u7-2b).
+/// **A typed server address, as the core reads it.**
 ///
-/// The app never guesses a scheme and never decides whether a host is on the home network: a Swift copy of
-/// that rule sent a password over plain http for a public IP. These are the core's answers, as `URL`s.
+/// The app never guesses a scheme and never decides whether a host is on the home network.
+/// These are the core's answers, as `URL`s.
 enum TypedAddress {
     /// The addresses a check of `raw` may try, in order: the one the core starts on, then (only for an address
     /// typed without a scheme) the other scheme. The app needs both for its header table; whether the second is

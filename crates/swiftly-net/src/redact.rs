@@ -27,6 +27,7 @@ const SECRET_QUERY: &[&str] = &[
     "pw",
     "password",
     "pass",
+    "pin",
     "key",
     "sig",
     "signature",

@@ -23,9 +23,7 @@ public enum ImageMetric: Sendable {
 
 /// Builds the address of an image on the server.
 ///
-/// This used to exist in seven nearly identical places. Two attached the access token, two
-/// did not, which went unnoticed as long as the server serves images without
-/// authentication.
+/// The one place that does, the same for every page.
 public struct ImageAddress: Sendable {
     public let base: URL
     public let token: String?

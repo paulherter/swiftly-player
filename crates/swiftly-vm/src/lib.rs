@@ -311,13 +311,13 @@ pub use server_admin::{
 };
 pub use server_probe::{ProbeBoard, ProbeEvent, ServerProbe};
 pub use settings_sync_run::{
-    InheritGroup, ProfileStore, Ran as SyncRan, SeerrOutcome, SettingsSyncCore, Settle, Settled,
-    SlotAccount, SlotKeys, SlotMove, SlotPlan, StoreSync, SyncOutcome, SyncRound, account_switched,
-    drop_seerr, inherit_groups, inherit_plan, inherit_profile_slots, keys as sync_keys,
-    last_synced, move_seerr, profile_slot_keys, profile_slot_plan, scope_profile_slots,
-    scope_seerr, scope_sync_times, seerr_key, settle, stamp_change, stamp_change_for, store_seerr,
-    store_seerr_with, stored_seerr, stored_seerr_with, stored_sync_state, sync_event,
-    synced_values,
+    InheritGroup, OWN_HEADERS_KEY, ProfileStore, Ran as SyncRan, SeerrOutcome, SettingsSyncCore,
+    Settle, Settled, SlotAccount, SlotKeys, SlotMove, SlotPlan, StoreSync, SyncOutcome, SyncRound,
+    account_switched, drop_seerr, forget_seerr, inherit_groups, inherit_plan,
+    inherit_profile_slots, is_protected_setting, keys as sync_keys, last_synced, move_seerr,
+    profile_slot_keys, profile_slot_plan, scope_profile_slots, scope_seerr, scope_sync_times,
+    seerr_key, settle, stamp_change, stamp_change_for, store_seerr, store_seerr_with, stored_seerr,
+    stored_seerr_with, stored_sync_state, sync_event, synced_values,
 };
 pub use settings_vm::{
     Capabilities, ChoiceOption, Confirm, HomeEdit, Platform, Rejected, Row, RowControl, Section,

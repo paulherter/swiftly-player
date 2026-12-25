@@ -149,11 +149,20 @@ mod tests {
         assert_eq!(s.none, !s.wlan);
     }
 
-    /// Every machine has a way to itself; the broadcast address is refused to a plain socket everywhere.
+    /// Every machine has a way to itself. A plain socket is refused the broadcast address on Linux and Windows; macOS
+    /// connects it. An address of one link without the name of the link leads nowhere on Linux and macOS.
     #[test]
     fn the_system_is_asked_for_a_way() {
         assert!(way_out(SocketAddr::from(([127, 0, 0, 1], 9))));
-        assert!(!way_out(SocketAddr::from(([255, 255, 255, 255], 9))));
+        if cfg!(not(target_vendor = "apple")) {
+            assert!(!way_out(SocketAddr::from(([255, 255, 255, 255], 9))));
+        }
+        if cfg!(not(windows)) {
+            assert!(!way_out(SocketAddr::from((
+                [0xfe80, 0, 0, 0, 0, 0, 0, 1],
+                9
+            ))));
+        }
     }
 
     /// Linux said "online" whatever happened. A process in a network namespace of its own has no network at all:

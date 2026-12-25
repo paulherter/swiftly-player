@@ -128,9 +128,12 @@ internal object SearchTiles {
  *
  * The field is never focusable. It shows what was typed, cut at the front when it gets long so the last
  * letter stays visible, with a caret that stands still (a blinking one would be a pulse).
+ *
+ * [change] gets the edit, not the finished word: it is applied to the word as it is at that moment. The [term] drawn here can be a
+ * letter or two behind (quick typing, a busy moment while results arrive), and a word built from it would lose those letters.
  */
 @Composable
-internal fun TvSearchKeyboard(term: String, change: (String) -> Unit, focus: SearchFocus,
+internal fun TvSearchKeyboard(term: String, change: ((String) -> String) -> Unit, focus: SearchFocus,
                               speaking: Boolean, speak: (() -> Unit)?, below: () -> FocusRequester? = { null }, modifier: Modifier = Modifier) {
     val rows = remember(speak != null) { searchKeyRows(speech = speak != null) }
     Column(modifier
@@ -143,14 +146,13 @@ internal fun TvSearchKeyboard(term: String, change: (String) -> Unit, focus: Sea
             // the focused key had its turn, so Enter and the D-pad still press the key.
             .onPreviewKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                if (e.key == Key.Backspace || e.key == Key.Delete) { change(KernRules.searchKeyDelete(term)); return@onPreviewKeyEvent true }
+                if (e.key == Key.Backspace || e.key == Key.Delete) { change { KernRules.searchKeyDelete(it) }; return@onPreviewKeyEvent true }
                 val n = e.nativeKeyEvent
                 if (n.isCtrlPressed || n.isAltPressed || n.isMetaPressed) return@onPreviewKeyEvent false
                 val typed = n.unicodeChar.takeIf { it > 0 }?.let { String(Character.toChars(it)) } ?: return@onPreviewKeyEvent false
-                val next = KernRules.searchKeyHardware(typed, term)
-                if (next == term) return@onPreviewKeyEvent false
-                change(next)
-                true
+                var taken = false
+                change { now -> KernRules.searchKeyHardware(typed, now).also { taken = it != now } }
+                taken
             },
         verticalArrangement = Arrangement.spacedBy(TvSpec.searchFieldGap)) {
         Field(term)
@@ -233,7 +235,7 @@ private fun Caret() {
 }
 
 @Composable
-private fun KeyButton(key: SearchKey, term: String, change: (String) -> Unit, focus: SearchFocus,
+private fun KeyButton(key: SearchKey, term: String, change: ((String) -> String) -> Unit, focus: SearchFocus,
                       speaking: Boolean, speak: (() -> Unit)?, tall: Boolean = false, below: () -> FocusRequester? = { null }) {
     val muted = when (key.kind) {
         "space" -> !KernRules.searchKeySpaceFits(term)
@@ -254,12 +256,12 @@ private fun KeyButton(key: SearchKey, term: String, change: (String) -> Unit, fo
         magnifier = TvTheme.focusPillMagnifier, lift = true, liftCorner = TvTheme.cornerSmall, press = true,
         focusChanged = { if (it) focus.lastKey = key.id },
         // Hold OK on "delete" for half a second: everything goes. No fourth key "clear all".
-        lengthy = if (key.kind == "delete") ({ if (term.isNotEmpty()) change("") }) else null,
+        lengthy = if (key.kind == "delete") ({ change { "" } }) else null,
         perform = {
             when (key.kind) {
-                "letter" -> change(KernRules.searchKeyTyped(key.character, term))
-                "space" -> change(KernRules.searchKeySpace(term))
-                "delete" -> change(KernRules.searchKeyDelete(term))
+                "letter" -> change { KernRules.searchKeyTyped(key.character, it) }
+                "space" -> change { KernRules.searchKeySpace(it) }
+                "delete" -> change { KernRules.searchKeyDelete(it) }
                 "speak" -> speak?.invoke()
             }
         }) { focused ->

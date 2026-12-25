@@ -131,6 +131,7 @@ Status is one of `planned`, `in progress` or `done`. `in progress` is part of 1.
 | SP-205 | 3 | Apple TV | While the Apple TV player controls are showing, every left or right press seeks, and fast presses add up (1.2.0 Beta 9). The new picture while paused is still being checked. (requested by the team) | in progress |
 | SP-223 | 3 | Subtitles | Subtitles can follow the caption style from the system settings on Apple devices. On Apple TV you choose it in the player. It is in 1.2.0 Beta 9 and still being checked. (requested by `2i60p`) | in progress |
 | SP-236 | 3 | Settings | Custom headers entered while signing in stay saved after the app restarts, on iPhone, iPad, Mac and Apple TV. It is in 1.2.0 Beta 10. (requested by the team) | in progress |
+| SP-237 | 3 | Seerr | With several accounts, signing in to one of them again keeps its Seerr sign-in, on iPhone, iPad, Mac and Apple TV. It comes with 1.2.0 Beta 11. (requested by the team) | in progress |
 | SP-187 | 3 | Mac | Winter snowfall stays behind the profile, and a seasonal look you claimed can glow in its own colour. It is in 1.2.0 Beta 9 and still being checked. (reported by the team during Mac testing) | in progress |
 | SP-198 | 3 | Apple | On the iPad episode list the description no longer runs into the remaining-time label. The fix is in 1.2.0 Beta 9 and still being checked. (reported by the team during beta testing) | in progress |
 | SP-006 | 3 | Subtitles | Subtitles that follow each other directly show without a gap or flicker in between. (requested by the team) | done |

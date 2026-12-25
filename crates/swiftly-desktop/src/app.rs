@@ -70,6 +70,8 @@ struct Gpu {
     ctx: GpuContext,
     renderer: WgpuRenderer,
     config: wgpu::SurfaceConfiguration,
+    /// The window currently tells the compositor that it may be see-through (its corners are cut).
+    see_through: bool,
     /// Set by the driver callback when the device is gone (driver reset, GPU removed): everything is built again.
     lost: Arc<std::sync::atomic::AtomicBool>,
     /// The video layer under the UI; `None` = the player screen copies frames into the image page (CPU path).
@@ -90,6 +92,7 @@ impl Gpu {
     fn new(
         event_loop: &ActiveEventLoop,
         window: Arc<Window>,
+        alpha: bool,
         opts_dump: bool,
     ) -> Result<Gpu, String> {
         let build = |backends: wgpu::Backends| -> Result<_, String> {
@@ -144,6 +147,16 @@ impl Gpu {
         }
         config.present_mode = wgpu::PresentMode::Fifo;
         config.desired_maximum_frame_latency = if cfg!(windows) { 2 } else { 1 };
+        // Cut corners need an alpha channel the compositor reads, premultiplied like the renderer's output. A backend
+        // that does not offer it keeps the opaque surface, and the window stays square.
+        if alpha
+            && surface
+                .get_capabilities(ctx.adapter())
+                .alpha_modes
+                .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
+        {
+            config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
+        }
         surface.configure(ctx.device(), &config);
         let renderer = WgpuRenderer::new(&ctx, config.format).map_err(|e| e.to_string())?;
         crate::stats::phase("swap chain + renderer pipelines", t_renderer);
@@ -177,6 +190,7 @@ impl Gpu {
             ctx,
             renderer,
             config,
+            see_through: alpha,
             lost,
             last_render_ms: 0.0,
             last_present_ms: 0.0,
@@ -235,6 +249,19 @@ impl Gpu {
         if let Some(host) = &self.video {
             host.sync(&shell.video(), &mut self.renderer);
         }
+        let corner = crate::window_rules::frame_corner_px(
+            self.config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied,
+            self.window.scale_factor() as f32,
+            self.window.fullscreen().is_some(),
+            self.window.is_maximized(),
+        );
+        self.renderer.set_window_corner(corner);
+        // A window without cut corners says that it is opaque, so the compositor need not blend it (a film in fullscreen).
+        // The hint is part of the surface state that this frame's present commits.
+        if self.see_through != (corner > 0.0) {
+            self.see_through = corner > 0.0;
+            self.window.set_transparent(self.see_through);
+        }
         // The player's ground is black like the Mac's: the letterbox, and the whole window once the controls are gone. It
         // comes and goes with the player's fade.
         let ground = window_ground(shell.player_shown());
@@ -267,6 +294,19 @@ fn reveal(window: &Window, offscreen: bool) {
     window.set_visible(true);
     if !offscreen {
         window.focus_window();
+    }
+}
+
+/// Whether the event loop talks to a Wayland compositor (not X11, not another system).
+fn on_wayland(event_loop: &ActiveEventLoop) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        winit::platform::wayland::ActiveEventLoopExtWayland::is_wayland(event_loop)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = event_loop;
+        false
     }
 }
 
@@ -434,6 +474,12 @@ struct App {
         not(any(target_os = "macos", target_os = "ios", target_os = "android"))
     ))]
     toplevel_icon: Option<crate::toplevel_icon::Held>,
+    /// Keeps the window's KDE shadow alive.
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
+    window_shadow: Option<crate::window_shadow::Held>,
 }
 
 impl App {
@@ -463,13 +509,20 @@ impl App {
         crate::win_dark::ensure(&run.window);
         // The driver took the device away (reset, GPU removed): build surface, device and renderer again.
         if run.gpu.device_lost() {
+            let see_through = run.gpu.see_through;
             match Gpu::new(
                 event_loop,
                 Arc::clone(&run.window),
+                crate::window_rules::window_wants_alpha(
+                    crate::window_strip::wanted(self.opts.form),
+                    on_wayland(event_loop),
+                ),
                 self.opts.dump_frame.is_some() || self.opts.script.is_some(),
             ) {
                 Ok(g) => {
                     run.gpu = g;
+                    // The window is the same one: what it was last told still holds.
+                    run.gpu.see_through = see_through;
                     run.last_fp = None;
                 }
                 Err(e) => {
@@ -852,6 +905,11 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         crate::win_shell::set_app_user_model_id();
+        // Linux: nobody rounds a window without a system caption, so the renderer cuts the corners and the window needs alpha.
+        let alpha = crate::window_rules::window_wants_alpha(
+            crate::window_strip::wanted(self.opts.form),
+            on_wayland(event_loop),
+        );
         let attrs = Window::default_attributes()
             .with_title(crate::window_extras::PRODUCT_NAME)
             .with_window_icon(crate::window_extras::window_icon(false))
@@ -872,6 +930,7 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 LogicalSize::new(m.0, m.1)
             })
+            .with_transparent(alpha)
             // The screen-reader adapter must exist before the window is shown.
             .with_visible(false);
         // The shell matches the window to its launcher by this id: the taskbar then shows the app's icon and its name
@@ -926,6 +985,16 @@ impl ApplicationHandler<UserEvent> for App {
                     self.toplevel_icon.is_some()
                 );
             }
+            // A system caption brings its own shadow; the app's own caption has to ask for one.
+            if crate::window_strip::wanted(self.opts.form) {
+                self.window_shadow = crate::window_shadow::apply(&window);
+                if std::env::var_os("SWIFTLY_TRACE").is_some() {
+                    eprintln!(
+                        "swiftly-desktop: window shadow set: {}",
+                        self.window_shadow.is_some()
+                    );
+                }
+            }
         }
         // The first rectangle never leaves the work area (a 1440x900 default on a 1280x800 screen) and is centred.
         #[cfg(target_os = "windows")]
@@ -969,6 +1038,7 @@ impl ApplicationHandler<UserEvent> for App {
         let gpu = match Gpu::new(
             event_loop,
             Arc::clone(&window),
+            alpha,
             self.opts.dump_frame.is_some() || self.opts.script.is_some(),
         ) {
             Ok(g) => g,
@@ -2297,6 +2367,11 @@ pub fn run(opts: Options) -> Result<(), String> {
             not(any(target_os = "macos", target_os = "ios", target_os = "android"))
         ))]
         toplevel_icon: None,
+        #[cfg(all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        ))]
+        window_shadow: None,
     };
     event_loop
         .run_app(&mut app)

@@ -141,8 +141,8 @@ enum RedirectRule: Int32 {
     }
 }
 
-/// As `RedirectGuard` of the real app: a redirect to another origin keeps only Accept, User-Agent and (with a body)
-/// Content-Type, so the token never leaves its server.
+/// As `RedirectGuard` of the real app: a redirect to another server keeps only Accept, User-Agent, Range and (with a body)
+/// Content-Type, and an address made for it (`AddressAccess`).
 final class RedirectGuard: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -150,21 +150,43 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate {
     ) async -> URLRequest? {
         guard RedirectRule.allows(task.taskDescription, original: task.originalRequest?.httpMethod, redirected: request.httpMethod)
         else { return nil }
+        // Content is for the server it was sent to: where the method stays (307, 308) the 3xx answer is the result.
+        let sent = task.originalRequest
+        if let from = response.url ?? sent?.url, let to = request.url, !Self.sameServer(from, to),
+           sent?.httpBody != nil || sent?.httpBodyStream != nil,
+           RedirectRule.allows(RedirectRule.keepMethod.name, original: sent?.httpMethod, redirected: request.httpMethod) { return nil }
+        return Self.next(request, after: response, of: task)
+    }
+
+    /// Judged step by step, from the address that answered: what another server did not get is gone for the rest of the way,
+    /// also when it leads back. The own server keeps everything; `Authorization` the system takes out at every step.
+    static func next(_ request: URLRequest, after response: HTTPURLResponse, of task: URLSessionTask) -> URLRequest {
+        let sent = task.currentRequest ?? task.originalRequest
         var next = request
-        let from = task.originalRequest?.url
         let hasBody = next.httpBody != nil || next.httpBodyStream != nil
-        if let from, let to = next.url, !Self.sameOrigin(from, to) {
-            let kept = ["accept", "user-agent"] + (hasBody ? ["content-type"] : [])
-            next.allHTTPHeaderFields = (next.allHTTPHeaderFields ?? [:]).filter { kept.contains($0.key.lowercased()) }
-        } else if !hasBody {
-            next.setValue(nil, forHTTPHeaderField: "Content-Type")
+        if let from = response.url ?? sent?.url, let to = next.url, !sameServer(from, to) {
+            // Without the range the other server would send the whole file.
+            let kept = ["accept", "user-agent", "range"] + (hasBody ? ["content-type"] : [])
+            // One by one: setting `allHTTPHeaderFields` only adds, what is missing in it stays.
+            for name in (next.allHTTPHeaderFields ?? [:]).keys where !kept.contains(name.lowercased()) {
+                next.setValue(nil, forHTTPHeaderField: name)
+            }
+            next.url = AddressAccess.without(to, sentBy: task.originalRequest)
+        } else {
+            if next.value(forHTTPHeaderField: "Authorization") == nil {
+                next.setValue(sent?.value(forHTTPHeaderField: "Authorization"), forHTTPHeaderField: "Authorization")
+            }
+            if !hasBody { next.setValue(nil, forHTTPHeaderField: "Content-Type") }
         }
         return next
     }
 
-    static func sameOrigin(_ a: URL, _ b: URL) -> Bool {
-        func port(_ u: URL) -> Int { u.port ?? (u.scheme?.lowercased() == "https" ? 443 : 80) }
-        return a.scheme?.lowercased() == b.scheme?.lowercased() && a.host?.lowercased() == b.host?.lowercased()
-            && port(a) == port(b)
+    /// The same name on the same port, or the same name moving from http to https on any port; never from https to http.
+    /// Nothing goes out over https before the system has accepted the certificate.
+    static func sameServer(_ from: URL, _ to: URL) -> Bool {
+        func secure(_ url: URL) -> Bool { url.scheme?.lowercased() == "https" }
+        func port(_ url: URL) -> Int { url.port ?? (secure(url) ? 443 : 80) }
+        guard from.host?.lowercased() == to.host?.lowercased() else { return false }
+        return secure(from) == secure(to) ? port(from) == port(to) : secure(to)
     }
 }

@@ -64,16 +64,30 @@ extension AppModel {
     ///
     /// **In the keychain, not in the settings**: the values are credentials like the
     /// header itself. Only the names go to the log.
-    func ownHeadersSafe(_ headers: [OwnHeader], for server: URL) {
+    func ownHeadersSafe(_ headers: [OwnHeader], for server: URL) { Self.ownHeadersKeep(headers, for: server) }
+
+    static func ownHeadersKeep(_ headers: [OwnHeader], for server: URL) {
         OwnHeaders.setDown(headers, for: server)
-        let panel = OwnHeaders.store()
-        if panel == Data("{}".utf8) {
-            Keychain.delete(key: Self.headersKey)
-        } else {
-            try? Keychain.save(panel, key: Self.headersKey)
-        }
+        _ = ownHeadersStore()
         let names = OwnHeaders.names(OwnHeaders.registered(for: server))
-        Self.log.info("Eigene Header gesichert: \(names, privacy: .public)")
+        log.info("Eigene Header gesichert: \(names, privacy: .public)")
+    }
+
+    private static func ownHeadersStore() -> Bool {
+        let panel = OwnHeaders.store()
+        guard panel != Data("{}".utf8) else { return Keychain.delete(key: headersKey) }
+        do { try Keychain.save(panel, key: headersKey) } catch { return false }
+        return true
+    }
+
+    /// The last account of `server` signed out: its headers go, those the servers in `others` use stay. `false` when the Keychain
+    /// cannot be read or written now; then the next launch tries again.
+    static func ownHeadersForget(_ server: URL, others: [URL]) -> Bool {
+        // A table that could not be read at the launch would be written over with an empty one.
+        do {
+            if let stored = try Keychain.find(key: headersKey), OwnHeaders.store() == Data("{}".utf8) { OwnHeaders.load(stored) }
+        } catch { return false }
+        return !OwnHeaders.forget(server, others: others) || ownHeadersStore()
     }
 
     // MARK: - Who is watching
@@ -123,7 +137,8 @@ extension AppModel {
                           rest: @escaping @Sendable (Int64) -> Void) async -> QuickConnectOutcome {
         guard let server = atNewServer ? onboardingServer : client else { return .failed(readable(JellyfinError.notAuthenticated)) }
         do {
-            switch try await AccountsHost.shared.quickWait(address: server.baseURL, code: preGait, rest: rest) {
+            switch try await AccountsHost.shared.quickWait(address: server.baseURL, code: preGait,
+                                                                 from: atNewServer ? onboardingFrom : clientFrom, rest: rest) {
             case .approved: return .approved
             case .ended(let text): return .ended(text)
             case .stopped: return .stopped

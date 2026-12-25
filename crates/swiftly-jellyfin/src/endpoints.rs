@@ -7,7 +7,7 @@ use serde::Serialize;
 use swiftly_model::{
     Item, ItemsResponse, Lenient, PlaybackInfoResponse, PublicSystemInfo, UserItemData,
 };
-use swiftly_net::{ErrorKind, HttpTransport, Method, TransportReason, Url};
+use swiftly_net::{ErrorKind, HttpTransport, Method, ServerMove, TransportReason, Url};
 
 use crate::address::ADDRESS_CHECK_DEADLINE;
 use crate::client::{JellyfinClient, Query};
@@ -159,9 +159,19 @@ impl<T: HttpTransport> JellyfinClient<T> {
 
     /// The same question with the short timeout of address entry (:386, `AddressCheck.deadline`).
     pub async fn check_reachability(&self) -> Result<PublicSystemInfo, ErrorKind> {
+        self.check_reachability_moved().await.map(|(info, _)| info)
+    }
+
+    /// Like [`Self::check_reachability`], with the address the server has moved to. Only where a media server names itself
+    /// (its id) there is one; any other JSON is no reason to go there.
+    pub async fn check_reachability_moved(
+        &self,
+    ) -> Result<(PublicSystemInfo, Option<ServerMove>), ErrorKind> {
         let mut req = self.get("System/Info/Public", &Query::new())?;
         req.timeout = Some(ADDRESS_CHECK_DEADLINE);
-        self.send(req).await
+        let (info, moved) = self.send_moved::<PublicSystemInfo>(req).await?;
+        let named = info.id.as_deref().is_some_and(|id| !id.trim().is_empty());
+        Ok((info, moved.filter(|_| named)))
     }
 
     /// `POST Users/AuthenticateByName {Username, Pw}` (:390). Sets the session. A 401 with a

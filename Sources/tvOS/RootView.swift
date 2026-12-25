@@ -49,7 +49,10 @@ struct RootView: View {
             case let .needsLogin(serverName, version):
                 SignInView(model: model, serverName: serverName, version: version)
             case .ready:
-                MainView(model: model)
+                MainView(model: model, entry: model.entry)
+                    // A new sign-in starts at Start: SwiftUI keeps the page of the account that signed out until the next one
+                    // stands, and would show it again as it was left, with the profile open.
+                    .id(model.entry)
                     // **Blur from the first frame**, never animated: a radius animation
                     // would run on the main thread while the home page builds.
                     // Not `opaque`: it clips to the safe area and left a hard dark band in

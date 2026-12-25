@@ -114,6 +114,39 @@ pub fn without_secret(url: &Url) -> String {
     text
 }
 
+/// `address` (whole or without its server) without the access token in its query; `None` when it carries none, and for a text
+/// that is no address. For what is written to the disk.
+pub fn without_token(address: &str) -> Option<String> {
+    if address.contains(char::is_whitespace) {
+        return None;
+    }
+    let (path, rest) = address.split_once('?')?;
+    let (query, fragment) = match rest.split_once('#') {
+        Some((query, fragment)) => (query, Some(fragment)),
+        None => (rest, None),
+    };
+    let is_token = |item: &&str| {
+        let name = decoded_name(item.split('=').next().unwrap_or_default());
+        ["api_key", "apikey", "x-emby-token", "x-plex-token"]
+            .iter()
+            .any(|t| name.eq_ignore_ascii_case(t))
+    };
+    if !query.split('&').any(|item| is_token(&item)) {
+        return None;
+    }
+    let kept: Vec<&str> = query.split('&').filter(|i| !is_token(i)).collect();
+    let mut out = path.to_owned();
+    if !kept.is_empty() {
+        out.push('?');
+        out.push_str(&kept.join("&"));
+    }
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    Some(out)
+}
+
 /// What stands in the place of the token in a Plex picture address on http, before the number of who gives the real address
 /// at the fetch. [`image_key`] leaves it out like the token.
 pub const HELD_TOKEN: &str = "held-";

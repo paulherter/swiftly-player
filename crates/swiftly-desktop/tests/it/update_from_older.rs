@@ -5,6 +5,7 @@
 
 use crate::common;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use swiftly_desktop::live::Core;
 use swiftly_desktop::{live_downloads, store};
 use swiftly_settings::{KeyValueStore as _, Settings, Value, keys, server_key};
@@ -26,9 +27,14 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// A copy of the profile `name`.
+/// A copy of the profile `name`, in a folder of its own: two tests start from the same one at the same time.
 fn profile(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("swiftly-update-{name}-{}", std::process::id()));
+    static COPIES: AtomicU32 = AtomicU32::new(0);
+    let copy_number = COPIES.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "swiftly-update-{name}-{}-{copy_number}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     copy(
         &common::manifest_dir()
@@ -215,4 +221,135 @@ fn downloads_a_version_took_over_without_their_address_are_back() {
         assert!(before.iter().all(|f| after.contains(f)), "as they were");
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Changes the choices the old app left in `dir`.
+fn old_choices(dir: &Path, change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) {
+    let file = dir.join("wahlen.json");
+    let mut all = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    change(&mut all);
+    std::fs::write(file, serde_json::to_string(&all).unwrap()).unwrap();
+}
+
+/// Whether subtitles come by themselves, at the first start and at the next one.
+fn automatic(dir: &Path) -> bool {
+    let read = || {
+        let core = start(dir);
+        Settings::new(swiftly_desktop::settings_screen::Mem::shared(
+            std::sync::Arc::<swiftly_settings::JsonFileStore>::clone(&core.settings),
+        ))
+        .get(&keys::UT_AUTO)
+    };
+    let first = read();
+    assert_eq!(read(), first, "the next start");
+    first
+}
+
+/// The old app had them off until they were switched on, whether the file says so or not, and also with a language chosen.
+#[test]
+fn automatic_subtitles_stay_as_they_were_in_the_old_app() {
+    const NAME: &str = "untertitelAutomatisch";
+    let dir = profile("gtk-1.0.9");
+    assert!(!automatic(&dir), "off in the file");
+    std::fs::remove_dir_all(dir).unwrap();
+
+    let dir = profile("gtk-1.0.9");
+    old_choices(&dir, |all| drop(all.remove(NAME)));
+    assert!(!automatic(&dir), "not in the file");
+    std::fs::remove_dir_all(dir).unwrap();
+
+    let dir = profile("gtk-1.0.9");
+    std::fs::remove_file(dir.join("wahlen.json")).unwrap();
+    assert!(!automatic(&dir), "nothing was ever changed");
+    std::fs::remove_dir_all(dir).unwrap();
+
+    let dir = profile("gtk-1.0.9");
+    old_choices(&dir, |all| drop(all.insert(NAME.into(), true.into())));
+    assert!(automatic(&dir), "switched on there");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn automatic_subtitles_chosen_here_stay_and_new_profiles_have_them_on() {
+    for (key, value, on) in [
+        ("utAuto", Value::Bool(true), true),
+        ("utAuto", Value::Bool(false), false),
+        // A language chosen here, where they are on.
+        ("utSprache", Value::Str("fre".into()), true),
+        // Nothing chosen: they were on here all the same.
+        ("vorSek", Value::Int(15), true),
+    ] {
+        let dir = profile("gtk-1.0.9");
+        let store = swiftly_settings::JsonFileStore::open(dir.join("settings.json")).unwrap();
+        store.set(key, value).unwrap();
+        // Every start of this app notes that.
+        store.set("utAutoNachgezogen", Value::Bool(true)).unwrap();
+        drop(store);
+        assert_eq!(automatic(&dir), on, "{key}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    // The same without the old settings, only with the old sign-in.
+    let dir = profile("gtk-1.0.9");
+    std::fs::remove_file(dir.join("wahlen.json")).unwrap();
+    std::fs::write(dir.join("settings.json"), r#"{"utAutoNachgezogen":true}"#).unwrap();
+    assert!(automatic(&dir), "used here before, no old settings");
+    std::fs::remove_dir_all(dir).unwrap();
+    let dir = profile("rust-1.1.1");
+    assert!(automatic(&dir), "no old app");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(automatic(&dir), "a new profile");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Two files of the old app that are not taken over yet stay as they are, also when the account signs out: the stops its
+/// server does not know, and the tracks picked per title (written beside the folder).
+#[test]
+fn what_is_not_taken_over_yet_stays_where_it_is() {
+    let base = profile("gtk-1.0.9");
+    let dir = base.join("swiftly");
+    copy(
+        &common::manifest_dir().join("tests/fixtures/update/gtk-1.0.9"),
+        &dir,
+    );
+    // Nobody answers there.
+    let accounts = std::fs::read_to_string(dir.join("konten.json")).unwrap();
+    let nowhere = accounts.replace(SERVER, "http://127.0.0.1:9");
+    std::fs::write(dir.join("konten.json"), nowhere).unwrap();
+    let stops = dir.join("nachmeldungen.json");
+    let tracks = base.join("de.paulherter.swiftly.plist");
+    let (was_stops, was_tracks) = (
+        format!(r#"[{{"itemID":"{TITLE}","account":"{USER}","ticks":20000000,"when":790000000}}]"#),
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>utJeTitel</key><dict><key>{USER}|{TITLE}</key><string>Deutsch</string></dict></dict></plist>"#
+        ),
+    );
+    std::fs::write(&stops, &was_stops).unwrap();
+    std::fs::write(&tracks, &was_tracks).unwrap();
+    let same = |when: &str| {
+        assert_eq!(
+            std::fs::read_to_string(&stops).unwrap(),
+            was_stops,
+            "{when}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&tracks).unwrap(),
+            was_tracks,
+            "{when}"
+        );
+    };
+    drop(start(&dir));
+    same("taken over");
+    let core = start(&dir);
+    same("the next start");
+    let key = core.accounts_list()[0].key.clone();
+    assert!(store::open_in_config_dir(&dir, || core.sign_out_account(&key)));
+    assert!(
+        !std::fs::read_to_string(dir.join("konten.json"))
+            .is_ok_and(|t| t.contains("made-up-token")),
+        "the old sign-in goes"
+    );
+    same("signed out");
+    drop(core);
+    std::fs::remove_dir_all(base).unwrap();
 }

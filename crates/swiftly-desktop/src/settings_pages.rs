@@ -117,15 +117,17 @@ pub struct SubView {
     pub adjustable: bool,
     /// The menu box that is open: `sub.style` ("Stil") or `sub.file` ("Gestaltung").
     pub choice: Option<String>,
-    /// Where the pointer was when the box opened (the box hangs under it).
-    pub at: (f32, f32),
-    /// The question before the reset is open; the box hangs under this spot.
-    pub ask: Option<(f32, f32)>,
+    /// Where the pointer was when the box opened (the box hangs under it; without a spot it stands in the middle).
+    pub at: Option<(f32, f32)>,
+    /// The question before the reset is open.
+    pub ask: bool,
+    /// The spot that question hangs under.
+    pub ask_at: Option<(f32, f32)>,
 }
 
 /// "Untertitel-Aussehen zurücksetzen?" in the box at the click (`SubtitleLookView`: `swiftlyActionList`): the whole question
 /// and a red "Zurücksetzen" without a symbol. A click beside it or Esc changes nothing.
-fn look_reset_dialog(cx: &Cx, env: &Env, at: (f32, f32)) -> Node {
+fn look_reset_dialog(cx: &Cx, env: &Env, at: Option<(f32, f32)>) -> Node {
     crate::load_panel::ask_box_in_profile(
         cx,
         env,
@@ -844,14 +846,14 @@ pub fn subtitle_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm, v: &SubView) -> 
             cx,
             icons,
             env,
-            Some(v.at),
+            v.at,
             title,
             &entries,
             "sub.pick.",
             "menu.close",
         )
     });
-    let ask = v.ask.map(|at| look_reset_dialog(cx, env, at));
+    let ask = v.ask.then(|| look_reset_dialog(cx, env, v.ask_at));
     // One shape with and without either: the strip stays the same node when the box opens over it.
     let slot = |n: Option<Node>| n.unwrap_or_else(|| Node::fixed(0.0, 0.0));
     let overlay = Some(Node::zstack(
@@ -2108,12 +2110,12 @@ fn give_body(cx: &Cx, icons: &Icons, f: &Fm, v: &crate::share_give::GiveView) ->
 
 /// What a removed device loses, and the one action, in the box at the click.
 #[cfg(feature = "share")]
-fn remove_dialog(cx: &Cx, icons: &Icons, env: &Env, name: &str, at: (f32, f32)) -> Node {
+fn remove_dialog(cx: &Cx, icons: &Icons, env: &Env, name: &str, at: Option<(f32, f32)>) -> Node {
     crate::load_panel::action_sheet(
         cx,
         icons,
         env,
-        Some(at),
+        at,
         name,
         Some(swiftly_l10n::tr(
             "Das Gerät verliert dann seine Looks und Icons. Das kann bis zu 30 Tage dauern. Du kannst es jederzeit neu verbinden.",

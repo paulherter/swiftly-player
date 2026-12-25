@@ -6,7 +6,8 @@ use swiftly_net::{
 };
 
 /// A blocking HTTP stack the platform provides (Android: `HttpURLConnection` over JNI, so system trust, user CAs and
-/// proxies apply). One call is one complete exchange; it runs on a blocking thread of the network runtime.
+/// proxies apply). One call is one exchange with one address: a redirect is never followed here, the 3xx comes back as the
+/// answer and the core decides (`swiftly_net::follow`). It runs on a blocking thread of the network runtime.
 pub trait HostHttp: Send + Sync {
     /// Sends the request and returns the complete answer.
     ///
@@ -257,7 +258,53 @@ pub fn page_trouble(own: &str) -> (String, String) {
     trouble_words(page_failure(), &own, &server)
 }
 
+/// The clock of a runtime for a request that is awaited outside of it.
+struct OnRuntime<'a>(&'a tokio::runtime::Handle);
+
+impl swiftly_net::Timer for OnRuntime<'_> {
+    fn sleep(
+        &self,
+        duration: std::time::Duration,
+    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+        let _inside = self.0.enter();
+        Box::pin(tokio::time::sleep(duration))
+    }
+}
+
 impl AppTransport {
+    /// Whether an https answer of this address proves whose server it is; without that the way from http to it is followed
+    /// without the access (`swiftly_net::follow`).
+    pub(crate) fn certificate_counts(&self, url: &swiftly_net::Url) -> bool {
+        match self {
+            AppTransport::Real(r, _) => r.certificate_counts(url),
+            AppTransport::Watched(inner, _) => inner.certificate_counts(url),
+            AppTransport::Mock(_) | AppTransport::Host(..) => true,
+        }
+    }
+
+    /// Whether [`Self::leads_to`] can answer: the scripted server and the platform's own stack cannot.
+    pub(crate) fn can_tell_the_way(&self) -> bool {
+        match self {
+            AppTransport::Real(..) => true,
+            AppTransport::Watched(inner, _) => inner.can_tell_the_way(),
+            AppTransport::Mock(_) | AppTransport::Host(..) => false,
+        }
+    }
+
+    /// The address at another server a player would be led to from `url` (`ReqwestTransport::leads_to`); `None` when it stays
+    /// at its own, and when nothing was learnt within `limit`.
+    pub(crate) async fn leads_to(
+        &self,
+        url: swiftly_net::Url,
+        limit: std::time::Duration,
+    ) -> Option<swiftly_net::Url> {
+        match self {
+            AppTransport::Real(r, _) => r.leads_to(url, limit).await.ok().flatten(),
+            AppTransport::Watched(inner, _) => Box::pin(inner.leads_to(url, limit)).await,
+            AppTransport::Mock(_) | AppTransport::Host(..) => None,
+        }
+    }
+
     /// The three real transports (a watched one wraps one of them, never another watcher).
     async fn send_plain(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
         match self {
@@ -270,11 +317,22 @@ impl AppTransport {
                     .unwrap_or(Err(ErrorKind::Cancelled))
             }
             AppTransport::Host(h, handle) => {
-                let h = std::sync::Arc::clone(h);
-                handle
-                    .spawn_blocking(move || h.send(request))
-                    .await
-                    .unwrap_or(Err(ErrorKind::Cancelled))
+                // The platform checks every certificate, so an https answer says whose server it is.
+                swiftly_net::follow(
+                    request,
+                    (&OnRuntime(handle), swiftly_net::WHOLE_WAY),
+                    |_| true,
+                    |request, _| {
+                        let h = std::sync::Arc::clone(h);
+                        async move {
+                            handle
+                                .spawn_blocking(move || h.send(request))
+                                .await
+                                .unwrap_or(Err(ErrorKind::Cancelled))
+                        }
+                    },
+                )
+                .await
             }
             AppTransport::Watched(..) => Err(ErrorKind::Cancelled),
         }
@@ -348,5 +406,50 @@ mod failure_tests {
             trouble_words(LoadFailure::Failed(FailKind::Unreadable), own, "x").0,
             "Antwort unlesbar"
         );
+    }
+}
+
+#[cfg(test)]
+mod host_redirect_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use swiftly_net::{Method, Url};
+
+    /// Leads `own.test` on to the address it holds and keeps every request.
+    struct Leads(&'static str, Mutex<Vec<HttpRequest>>);
+
+    impl HostHttp for Leads {
+        fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+            let first = request.url.as_str() == "http://own.test/in";
+            self.1.lock().unwrap().push(request);
+            Ok(if first {
+                HttpResponse::new(308, "").with_header("Location", self.0)
+            } else {
+                HttpResponse::new(200, "{}")
+            })
+        }
+    }
+
+    /// The platform's own stack is asked for one address at a time; content goes to the own server only.
+    #[test]
+    fn content_goes_through_the_platform_to_the_own_server_only() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for (to, status, asked) in [
+            ("https://other.test/in", 308, 1),
+            ("http://own.test:8096/in", 308, 1),
+            ("https://own.test:8920/in", 200, 2),
+        ] {
+            let host = Arc::new(Leads(to, Mutex::default()));
+            let transport = AppTransport::Host(
+                Arc::clone(&host) as Arc<dyn HostHttp>,
+                runtime.handle().clone(),
+            );
+            let mut r = HttpRequest::new(Method::Post, Url::parse("http://own.test/in").unwrap());
+            r.body = Some(b"made-up".to_vec());
+            let answer = runtime.block_on(transport.send(r)).unwrap();
+            let seen = host.1.lock().unwrap();
+            assert_eq!((answer.status, seen.len()), (status, asked), "{to}");
+            assert!(seen.iter().all(|r| r.no_redirects), "{to}");
+        }
     }
 }

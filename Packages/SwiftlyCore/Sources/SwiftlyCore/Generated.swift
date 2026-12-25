@@ -726,7 +726,7 @@ public protocol AccountsModelProtocol: AnyObject, Sendable {
     func checkServer(address: String, kind: ServerKind) async throws  -> ServerCheck
     
     /**
-     * Clears, once per device, the Seerr passwords earlier versions kept under names of nobody signed in here
+     * Clears, once per device, the Seerr passwords stored under names of nobody signed in here
      * (`swiftly_seerr::clear_stray_passwords`); `true` when the device is done. The host only lists and removes names.
      */
     func clearStraySeerrPasswords(names: SeerrPasswordNames)  -> Bool
@@ -743,6 +743,12 @@ public protocol AccountsModelProtocol: AnyObject, Sendable {
      * The user signed in through the row of `server_url`: it is done, also when the server has a new address now.
      */
     func forgetSignIn(kind: ServerKind, serverUrl: String) 
+    
+    /**
+     * Whether the saved account `key` is the last one of its server. Ask before signing it out: then what is kept for the
+     * server as a whole (own headers, Seerr, pictures) goes with it, the headers after the server's answer.
+     */
+    func isLastOfServer(key: String)  -> Bool
     
     /**
      * The server refused the token of this kind's last account in a host that keeps its own copy (Android's legacy
@@ -788,9 +794,9 @@ public protocol AccountsModelProtocol: AnyObject, Sendable {
     /**
      * Waits for the approval of `code`: tells the listener the seconds left once a second, keeps
      * asking when one question fails (only a 404 ends the wait), signs in when the code is
-     * approved and saves the account. Dropping the call (cancelling the task) stops it.
+     * approved and saves the account. Dropping the call (cancelling the task) stops it. `from` as in [`Self::sign_in`].
      */
-    func quickConnectWait(address: String, code: QuickCode, listener: QuickConnectListener) async throws  -> QuickEnd
+    func quickConnectWait(address: String, code: QuickCode, listener: QuickConnectListener, from: SignInFrom?) async throws  -> QuickEnd
     
     /**
      * Reads the stored accounts again (after another process wrote them).
@@ -826,9 +832,10 @@ public protocol AccountsModelProtocol: AnyObject, Sendable {
     
     /**
      * Signs in with name and password and saves the account. A second server is added the same
-     * way: see `SignedIn::new_server`.
+     * way: see `SignedIn::new_server`. `from`: the check before it, when the server answered from another address; the
+     * address the account is saved under is in the answer, and the host keeps the typed headers for that one.
      */
-    func signIn(address: String, kind: ServerKind, user: String, password: String) async throws  -> SignedIn
+    func signIn(address: String, kind: ServerKind, user: String, password: String, from: SignInFrom?) async throws  -> SignedIn
     
     /**
      * Where a kind that needs a new sign-in was signed in before, so the sign-in form opens with the address filled
@@ -1039,7 +1046,7 @@ open func checkServer(address: String, kind: ServerKind)async throws  -> ServerC
 }
     
     /**
-     * Clears, once per device, the Seerr passwords earlier versions kept under names of nobody signed in here
+     * Clears, once per device, the Seerr passwords stored under names of nobody signed in here
      * (`swiftly_seerr::clear_stray_passwords`); `true` when the device is done. The host only lists and removes names.
      */
 open func clearStraySeerrPasswords(names: SeerrPasswordNames) -> Bool  {
@@ -1081,6 +1088,20 @@ open func forgetSignIn(kind: ServerKind, serverUrl: String)  {try! rustCall() {
         FfiConverterString.lower(serverUrl),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Whether the saved account `key` is the last one of its server. Ask before signing it out: then what is kept for the
+     * server as a whole (own headers, Seerr, pictures) goes with it, the headers after the server's answer.
+     */
+open func isLastOfServer(key: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_accountsmodel_is_last_of_server(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(key),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -1198,14 +1219,14 @@ open func quickConnectStart(address: String)async throws  -> QuickCode  {
     /**
      * Waits for the approval of `code`: tells the listener the seconds left once a second, keeps
      * asking when one question fails (only a 404 ends the wait), signs in when the code is
-     * approved and saves the account. Dropping the call (cancelling the task) stops it.
+     * approved and saves the account. Dropping the call (cancelling the task) stops it. `from` as in [`Self::sign_in`].
      */
-open func quickConnectWait(address: String, code: QuickCode, listener: QuickConnectListener)async throws  -> QuickEnd  {
+open func quickConnectWait(address: String, code: QuickCode, listener: QuickConnectListener, from: SignInFrom? = nil)async throws  -> QuickEnd  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_swiftly_uniffi_fn_method_accountsmodel_quick_connect_wait(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(address),FfiConverterTypeQuickCode_lower(code),FfiConverterTypeQuickConnectListener_lower(listener)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(address),FfiConverterTypeQuickCode_lower(code),FfiConverterTypeQuickConnectListener_lower(listener),FfiConverterOptionTypeSignInFrom.lower(from)
                 )
             },
             pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
@@ -1288,14 +1309,15 @@ open func removeAndSignOffLater(key: String)throws  -> AccountRef?  {
     
     /**
      * Signs in with name and password and saves the account. A second server is added the same
-     * way: see `SignedIn::new_server`.
+     * way: see `SignedIn::new_server`. `from`: the check before it, when the server answered from another address; the
+     * address the account is saved under is in the answer, and the host keeps the typed headers for that one.
      */
-open func signIn(address: String, kind: ServerKind, user: String, password: String)async throws  -> SignedIn  {
+open func signIn(address: String, kind: ServerKind, user: String, password: String, from: SignInFrom? = nil)async throws  -> SignedIn  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_swiftly_uniffi_fn_method_accountsmodel_sign_in(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(address),FfiConverterTypeServerKind_lower(kind),FfiConverterString.lower(user),FfiConverterString.lower(password)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(address),FfiConverterTypeServerKind_lower(kind),FfiConverterString.lower(user),FfiConverterString.lower(password),FfiConverterOptionTypeSignInFrom.lower(from)
                 )
             },
             pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
@@ -2692,7 +2714,7 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func cacheSizeBytes()  -> UInt64
     
     /**
-     * Clears, once per device, the Seerr passwords earlier versions kept under names of nobody signed in here, for the host
+     * Clears, once per device, the Seerr passwords stored under names of nobody signed in here, for the host
      * that keeps its accounts as one text (Android); `true` when the device is done.
      */
     func clearStraySeerrPasswords(names: SeerrPasswordNames, accounts: SeerrAccountsText)  -> Bool
@@ -3360,7 +3382,7 @@ open func cacheSizeBytes() -> UInt64  {
 }
     
     /**
-     * Clears, once per device, the Seerr passwords earlier versions kept under names of nobody signed in here, for the host
+     * Clears, once per device, the Seerr passwords stored under names of nobody signed in here, for the host
      * that keeps its accounts as one text (Android); `true` when the device is done.
      */
 open func clearStraySeerrPasswords(names: SeerrPasswordNames, accounts: SeerrAccountsText) -> Bool  {
@@ -9541,7 +9563,7 @@ public func FfiConverterTypeHomeVm_lower(_ value: HomeVm) -> UInt64 {
 public protocol HttpClient: AnyObject, Sendable {
     
     /**
-     * Sends the request, follows redirects, returns the complete answer.
+     * Sends the request and returns the complete answer. Follows redirects only where the request does not forbid it.
      */
     func send(request: NetRequest) async throws  -> NetResponse
     
@@ -9603,7 +9625,7 @@ open class HttpClientImpl: HttpClient, @unchecked Sendable {
 
     
     /**
-     * Sends the request, follows redirects, returns the complete answer.
+     * Sends the request and returns the complete answer. Follows redirects only where the request does not forbid it.
      */
 open func send(request: NetRequest)async throws  -> NetResponse  {
     return
@@ -12313,7 +12335,7 @@ public func FfiConverterTypeLegacyLibrary_lower(_ value: LegacyLibrary) -> UInt6
 public protocol LegacyLoginProtocol: AnyObject, Sendable {
     
     /**
-     * `Kern.embyCheck`: `{"result","name","version","adresse","konten":[{"id","name","image"?}],"found"?,"message"?}`; an Emby found is the server being added.
+     * `Kern.embyCheck`: `{"result","name","version","adresse","konten":[{"id","name","image"?}],"found"?,"message"?,"moved"?}`; an Emby found is the server being added.
      */
     func embyCheck(address: String, headers: String) async  -> String
     
@@ -12340,7 +12362,8 @@ public protocol LegacyLoginProtocol: AnyObject, Sendable {
     func onboardingCancel() 
     
     /**
-     * `Kern.onboardingConnect`: checks a server without touching the session. `{"name","version","adresse"}`.
+     * `Kern.onboardingConnect`: checks a server without touching the session. `{"name","version","adresse","moved"?}`: `adresse`
+     * is the address to go on with, `moved` there when the server answered from another one ([`note_move`]).
      */
     func onboardingConnect(address: String, headers: String) async throws  -> String
     
@@ -12426,6 +12449,15 @@ public protocol LegacyLoginProtocol: AnyObject, Sendable {
     func sessionSet(json: String) 
     
     /**
+     * The session of a sign-in as it is recorded, for `legacy_bundle_record`, [`Self::session_set`] and `forget_sign_in` alike:
+     * when the last address check led from a known address of the own server to a new one, it has the known address
+     * (`swiftly_accounts::settle_session`), else it is `session` unchanged. `refused`: the address of the row "sign in again" it was
+     * opened from. `bundle`: the accounts the host keeps. Headers typed for the check are registered under that
+     * address as well: the host stores the table (`legacy_own_headers_store`) after this call.
+     */
+    func sessionSettled(session: String, refused: String?, bundle: String)  -> String
+    
+    /**
      * `Kern.signIn`: at the connected server; the new session is the connected one.
      */
     func signIn(user: String, password: String) async throws  -> String
@@ -12503,7 +12535,7 @@ open class LegacyLogin: LegacyLoginProtocol, @unchecked Sendable {
 
     
     /**
-     * `Kern.embyCheck`: `{"result","name","version","adresse","konten":[{"id","name","image"?}],"found"?,"message"?}`; an Emby found is the server being added.
+     * `Kern.embyCheck`: `{"result","name","version","adresse","konten":[{"id","name","image"?}],"found"?,"message"?,"moved"?}`; an Emby found is the server being added.
      */
 open func embyCheck(address: String, headers: String)async  -> String  {
     return
@@ -12590,7 +12622,8 @@ open func onboardingCancel()  {try! rustCall() {
 }
     
     /**
-     * `Kern.onboardingConnect`: checks a server without touching the session. `{"name","version","adresse"}`.
+     * `Kern.onboardingConnect`: checks a server without touching the session. `{"name","version","adresse","moved"?}`: `adresse`
+     * is the address to go on with, `moved` there when the server answered from another one ([`note_move`]).
      */
 open func onboardingConnect(address: String, headers: String)async throws  -> String  {
     return
@@ -12881,6 +12914,25 @@ open func sessionSet(json: String)  {try! rustCall() {
         FfiConverterString.lower(json),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * The session of a sign-in as it is recorded, for `legacy_bundle_record`, [`Self::session_set`] and `forget_sign_in` alike:
+     * when the last address check led from a known address of the own server to a new one, it has the known address
+     * (`swiftly_accounts::settle_session`), else it is `session` unchanged. `refused`: the address of the row "sign in again" it was
+     * opened from. `bundle`: the accounts the host keeps. Headers typed for the check are registered under that
+     * address as well: the host stores the table (`legacy_own_headers_store`) after this call.
+     */
+open func sessionSettled(session: String, refused: String?, bundle: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_legacylogin_session_settled(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(session),
+        FfiConverterOptionString.lower(refused),
+        FfiConverterString.lower(bundle),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -18774,6 +18826,13 @@ public protocol LoginFlowModelProtocol: AnyObject, Sendable {
     func send(intent: LoginFlowIntent)  -> LoginFlowState
     
     /**
+     * A page that draws the question of `LoginFlowState.moved` and answers it with `AnswerMove` switches it on once. Off at
+     * first: a server that answers under another name (`CheckedMoved`) then ends the check on `Unreachable`, with a title
+     * and a line; nothing goes to the new address, and "Andere Adresse" leads back to the typed one.
+     */
+    func setMoveQuestion(on: Bool)  -> LoginFlowState
+    
+    /**
      * Tells the flow how this device types the profile PIN (once, after `new`).
      */
     func setPinInput(input: LoginPinInput) 
@@ -18874,6 +18933,21 @@ open func send(intent: LoginFlowIntent) -> LoginFlowState  {
     uniffi_swiftly_uniffi_fn_method_loginflowmodel_send(
             self.uniffiCloneHandle(),
         FfiConverterTypeLoginFlowIntent_lower(intent),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * A page that draws the question of `LoginFlowState.moved` and answers it with `AnswerMove` switches it on once. Off at
+     * first: a server that answers under another name (`CheckedMoved`) then ends the check on `Unreachable`, with a title
+     * and a line; nothing goes to the new address, and "Andere Adresse" leads back to the typed one.
+     */
+open func setMoveQuestion(on: Bool) -> LoginFlowState  {
+    return try!  FfiConverterTypeLoginFlowState_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_loginflowmodel_set_move_question(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(on),uniffiCallStatus
     )
 })
 }
@@ -49325,6 +49399,11 @@ public struct LoginFlowState: Equatable, Hashable {
      * The kind chosen on the welcome page, or the one that is expected.
      */
     public var kind: ServerKind?
+    /**
+     * Only on `Checking`: the server answered under another name. The page asks whether to go there, before any name or
+     * password (`AnswerMove`); until then the flow waits.
+     */
+    public var moved: ServerMoveInfo?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -49365,7 +49444,11 @@ public struct LoginFlowState: Equatable, Hashable {
          */servers: [LoginPlexServer], pin: ProfilePinPart?, bannerOffline: Bool, canConnect: Bool, canSignIn: Bool, 
         /**
          * The kind chosen on the welcome page, or the one that is expected.
-         */kind: ServerKind?) {
+         */kind: ServerKind?, 
+        /**
+         * Only on `Checking`: the server answered under another name. The page asks whether to go there, before any name or
+         * password (`AnswerMove`); until then the flow waits.
+         */moved: ServerMoveInfo?) {
         self.step = step
         self.entry = entry
         self.title = title
@@ -49399,6 +49482,7 @@ public struct LoginFlowState: Equatable, Hashable {
         self.canConnect = canConnect
         self.canSignIn = canSignIn
         self.kind = kind
+        self.moved = moved
     }
 
     
@@ -49449,7 +49533,8 @@ public struct FfiConverterTypeLoginFlowState: FfiConverterRustBuffer {
                 bannerOffline: FfiConverterBool.read(from: &buf), 
                 canConnect: FfiConverterBool.read(from: &buf), 
                 canSignIn: FfiConverterBool.read(from: &buf), 
-                kind: FfiConverterOptionTypeServerKind.read(from: &buf)
+                kind: FfiConverterOptionTypeServerKind.read(from: &buf), 
+                moved: FfiConverterOptionTypeServerMoveInfo.read(from: &buf)
         )
     }
 
@@ -49487,6 +49572,7 @@ public struct FfiConverterTypeLoginFlowState: FfiConverterRustBuffer {
         FfiConverterBool.write(value.canConnect, into: &buf)
         FfiConverterBool.write(value.canSignIn, into: &buf)
         FfiConverterOptionTypeServerKind.write(value.kind, into: &buf)
+        FfiConverterOptionTypeServerMoveInfo.write(value.moved, into: &buf)
     }
 }
 
@@ -51389,9 +51475,14 @@ public struct NetRequest: Equatable, Hashable {
      */
     public var keepMethod: Bool
     /**
-     * Follow no redirect at all and return the 3xx answer (a proof of purchase goes to one service only).
+     * Follow no redirect at all and return the 3xx answer. Set on every request of the core: it follows by its own rules
+     * (`swiftly_net::follow`).
      */
     public var noRedirects: Bool
+    /**
+     * The way has led over another server: the host adds none of the user's own headers, whatever the address.
+     */
+    public var noOwnHeaders: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -51416,8 +51507,12 @@ public struct NetRequest: Equatable, Hashable {
          * answer instead (`KeepPostRedirects`; the Seerr sign-in sets it).
          */keepMethod: Bool = false, 
         /**
-         * Follow no redirect at all and return the 3xx answer (a proof of purchase goes to one service only).
-         */noRedirects: Bool = false) {
+         * Follow no redirect at all and return the 3xx answer. Set on every request of the core: it follows by its own rules
+         * (`swiftly_net::follow`).
+         */noRedirects: Bool = false, 
+        /**
+         * The way has led over another server: the host adds none of the user's own headers, whatever the address.
+         */noOwnHeaders: Bool = false) {
         self.method = method
         self.url = url
         self.headers = headers
@@ -51425,6 +51520,7 @@ public struct NetRequest: Equatable, Hashable {
         self.timeoutMs = timeoutMs
         self.keepMethod = keepMethod
         self.noRedirects = noRedirects
+        self.noOwnHeaders = noOwnHeaders
     }
 
     
@@ -51449,7 +51545,8 @@ public struct FfiConverterTypeNetRequest: FfiConverterRustBuffer {
                 body: FfiConverterOptionData.read(from: &buf), 
                 timeoutMs: FfiConverterOptionUInt64.read(from: &buf), 
                 keepMethod: FfiConverterBool.read(from: &buf), 
-                noRedirects: FfiConverterBool.read(from: &buf)
+                noRedirects: FfiConverterBool.read(from: &buf), 
+                noOwnHeaders: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -51461,6 +51558,7 @@ public struct FfiConverterTypeNetRequest: FfiConverterRustBuffer {
         FfiConverterOptionUInt64.write(value.timeoutMs, into: &buf)
         FfiConverterBool.write(value.keepMethod, into: &buf)
         FfiConverterBool.write(value.noRedirects, into: &buf)
+        FfiConverterBool.write(value.noOwnHeaders, into: &buf)
     }
 }
 
@@ -51481,7 +51579,7 @@ public func FfiConverterTypeNetRequest_lower(_ value: NetRequest) -> RustBuffer 
 
 
 /**
- * The complete answer. Redirects are followed by the host (unless the request says otherwise); `url` is the final address.
+ * The complete answer. `url` is the address that answered.
  */
 public struct NetResponse: Equatable, Hashable {
     /**
@@ -64819,6 +64917,10 @@ public struct ServerCheck: Equatable, Hashable {
      * Users to pick from, if the server lists them: `(id, name)` pairs.
      */
     public var publicUsers: [PublicUserInfo]
+    /**
+     * The server answers from another address: the one to sign in at and to store (`ask`: only after the user said so).
+     */
+    public var moved: ServerMoveInfo?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -64846,7 +64948,10 @@ public struct ServerCheck: Equatable, Hashable {
          */quickConnect: Bool, 
         /**
          * Users to pick from, if the server lists them: `(id, name)` pairs.
-         */publicUsers: [PublicUserInfo]) {
+         */publicUsers: [PublicUserInfo], 
+        /**
+         * The server answers from another address: the one to sign in at and to store (`ask`: only after the user said so).
+         */moved: ServerMoveInfo?) {
         self.name = name
         self.version = version
         self.id = id
@@ -64855,6 +64960,7 @@ public struct ServerCheck: Equatable, Hashable {
         self.features = features
         self.quickConnect = quickConnect
         self.publicUsers = publicUsers
+        self.moved = moved
     }
 
     
@@ -64880,7 +64986,8 @@ public struct FfiConverterTypeServerCheck: FfiConverterRustBuffer {
                 requestsEnabled: FfiConverterBool.read(from: &buf), 
                 features: FfiConverterSequenceString.read(from: &buf), 
                 quickConnect: FfiConverterBool.read(from: &buf), 
-                publicUsers: FfiConverterSequenceTypePublicUserInfo.read(from: &buf)
+                publicUsers: FfiConverterSequenceTypePublicUserInfo.read(from: &buf), 
+                moved: FfiConverterOptionTypeServerMoveInfo.read(from: &buf)
         )
     }
 
@@ -64893,6 +65000,7 @@ public struct FfiConverterTypeServerCheck: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.features, into: &buf)
         FfiConverterBool.write(value.quickConnect, into: &buf)
         FfiConverterSequenceTypePublicUserInfo.write(value.publicUsers, into: &buf)
+        FfiConverterOptionTypeServerMoveInfo.write(value.moved, into: &buf)
     }
 }
 
@@ -65333,6 +65441,95 @@ public func FfiConverterTypeServerMeter_lift(_ buf: RustBuffer) throws -> Server
 #endif
 public func FfiConverterTypeServerMeter_lower(_ value: ServerMeter) -> RustBuffer {
     return FfiConverterTypeServerMeter.lower(value)
+}
+
+
+/**
+ * The address a server answers under now, when it is another one than the address that was asked.
+ */
+public struct ServerMoveInfo: Equatable, Hashable {
+    /**
+     * The address that was asked.
+     */
+    public var from: String
+    /**
+     * The address that answered.
+     */
+    public var to: String
+    /**
+     * Another name: ask the user first. `false`: the same name, the new address is simply used from now on.
+     */
+    public var ask: Bool
+    /**
+     * The user's own headers of the old address may be set down for the new one, too. `false`: they stay behind.
+     */
+    public var ownHeaders: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The address that was asked.
+         */from: String, 
+        /**
+         * The address that answered.
+         */to: String, 
+        /**
+         * Another name: ask the user first. `false`: the same name, the new address is simply used from now on.
+         */ask: Bool, 
+        /**
+         * The user's own headers of the old address may be set down for the new one, too. `false`: they stay behind.
+         */ownHeaders: Bool) {
+        self.from = from
+        self.to = to
+        self.ask = ask
+        self.ownHeaders = ownHeaders
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ServerMoveInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeServerMoveInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ServerMoveInfo {
+        return
+            try ServerMoveInfo(
+                from: FfiConverterString.read(from: &buf), 
+                to: FfiConverterString.read(from: &buf), 
+                ask: FfiConverterBool.read(from: &buf), 
+                ownHeaders: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ServerMoveInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.from, into: &buf)
+        FfiConverterString.write(value.to, into: &buf)
+        FfiConverterBool.write(value.ask, into: &buf)
+        FfiConverterBool.write(value.ownHeaders, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeServerMoveInfo_lift(_ buf: RustBuffer) throws -> ServerMoveInfo {
+    return try FfiConverterTypeServerMoveInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeServerMoveInfo_lower(_ value: ServerMoveInfo) -> RustBuffer {
+    return FfiConverterTypeServerMoveInfo.lower(value)
 }
 
 
@@ -67624,6 +67821,75 @@ public func FfiConverterTypeShelfSource_lift(_ buf: RustBuffer) throws -> ShelfS
 #endif
 public func FfiConverterTypeShelfSource_lower(_ value: ShelfSource) -> RustBuffer {
     return FfiConverterTypeShelfSource.lower(value)
+}
+
+
+/**
+ * The address check a sign-in comes from, when the server answered it from another address (`ServerCheck::moved`).
+ */
+public struct SignInFrom: Equatable, Hashable {
+    /**
+     * The address that was asked.
+     */
+    public var asked: String
+    /**
+     * The own headers typed for this check; empty when none were.
+     */
+    public var typed: [OwnHeader]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The address that was asked.
+         */asked: String, 
+        /**
+         * The own headers typed for this check; empty when none were.
+         */typed: [OwnHeader]) {
+        self.asked = asked
+        self.typed = typed
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SignInFrom: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSignInFrom: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SignInFrom {
+        return
+            try SignInFrom(
+                asked: FfiConverterString.read(from: &buf), 
+                typed: FfiConverterSequenceTypeOwnHeader.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SignInFrom, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.asked, into: &buf)
+        FfiConverterSequenceTypeOwnHeader.write(value.typed, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignInFrom_lift(_ buf: RustBuffer) throws -> SignInFrom {
+    return try FfiConverterTypeSignInFrom.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSignInFrom_lower(_ value: SignInFrom) -> RustBuffer {
+    return FfiConverterTypeSignInFrom.lower(value)
 }
 
 
@@ -83664,6 +83930,19 @@ public enum LoginFlowIntent: Equatable, Hashable {
      */
     case plexOverdue(ticket: UInt32
     )
+    /**
+     * Instead of `CheckedOk` when the check says the server has moved (`ServerCheck.moved`, `moved` in the Android JSON).
+     * `to`: the new address. The same name goes on by itself; for another one `LoginFlowState.moved` is set and waits for
+     * `AnswerMove` when the page draws that question (`set_move_question`); else the check ends on `Unreachable`.
+     */
+    case checkedMoved(mark: UInt64, kind: ServerKind, name: String, version: String?, to: String
+    )
+    /**
+     * The answer to `LoginFlowState.moved`. `true`: the new address is checked (a new `CheckAddress` effect). `false`: back
+     * to the address entry.
+     */
+    case answerMove(take: Bool
+    )
 
 
 
@@ -83808,6 +84087,12 @@ public struct FfiConverterTypeLoginFlowIntent: FfiConverterRustBuffer {
         case 47: return .back
         
         case 48: return .plexOverdue(ticket: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 49: return .checkedMoved(mark: try FfiConverterUInt64.read(from: &buf), kind: try FfiConverterTypeServerKind.read(from: &buf), name: try FfiConverterString.read(from: &buf), version: try FfiConverterOptionString.read(from: &buf), to: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 50: return .answerMove(take: try FfiConverterBool.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -84055,6 +84340,20 @@ public struct FfiConverterTypeLoginFlowIntent: FfiConverterRustBuffer {
         case let .plexOverdue(ticket):
             writeInt(&buf, Int32(48))
             FfiConverterUInt32.write(ticket, into: &buf)
+            
+        
+        case let .checkedMoved(mark,kind,name,version,to):
+            writeInt(&buf, Int32(49))
+            FfiConverterUInt64.write(mark, into: &buf)
+            FfiConverterTypeServerKind.write(kind, into: &buf)
+            FfiConverterString.write(name, into: &buf)
+            FfiConverterOptionString.write(version, into: &buf)
+            FfiConverterString.write(to, into: &buf)
+            
+        
+        case let .answerMove(take):
+            writeInt(&buf, Int32(50))
+            FfiConverterBool.write(take, into: &buf)
             
         }
     }
@@ -101919,6 +102218,30 @@ fileprivate struct FfiConverterOptionTypeServerMeter: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeServerMoveInfo: FfiConverterRustBuffer {
+    typealias SwiftType = ServerMoveInfo?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeServerMoveInfo.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeServerMoveInfo.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeServerReminderInfo: FfiConverterRustBuffer {
     typealias SwiftType = ServerReminderInfo?
 
@@ -101983,6 +102306,30 @@ fileprivate struct FfiConverterOptionTypeShelfSource: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeShelfSource.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeSignInFrom: FfiConverterRustBuffer {
+    typealias SwiftType = SignInFrom?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSignInFrom.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSignInFrom.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -113738,6 +114085,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_forget_sign_in() != 11965) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_is_last_of_server() != 18203) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_mark_revoked() != 55401) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -113759,7 +114109,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_quick_connect_start() != 65020) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_quick_connect_wait() != 14822) {
+    if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_quick_connect_wait() != 47287) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_reload() != 41084) {
@@ -113774,7 +114124,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_remove_and_sign_off_later() != 8123) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_sign_in() != 45766) {
+    if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_sign_in() != 6954) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_sign_in_hint() != 11302) {
@@ -114767,7 +115117,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_legacylibrary_start_selection() != 47499) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_legacylogin_emby_check() != 36402) {
+    if (uniffi_swiftly_uniffi_checksum_method_legacylogin_emby_check() != 63391) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_legacylogin_emby_sign_in() != 48623) {
@@ -114782,7 +115132,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_legacylogin_onboarding_cancel() != 47055) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_legacylogin_onboarding_connect() != 41472) {
+    if (uniffi_swiftly_uniffi_checksum_method_legacylogin_onboarding_connect() != 21916) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_legacylogin_onboarding_remember() != 8286) {
@@ -114831,6 +115181,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_legacylogin_session_set() != 51351) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_legacylogin_session_settled() != 28888) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_legacylogin_sign_in() != 60289) {
@@ -115575,6 +115928,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_loginflowmodel_send() != 33132) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_loginflowmodel_set_move_question() != 11748) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_loginflowmodel_set_pin_input() != 630) {
@@ -116717,7 +117073,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_takeovercalls_play_targets() != 50809) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_httpclient_send() != 34987) {
+    if (uniffi_swiftly_uniffi_checksum_method_httpclient_send() != 21154) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_constructor_applifecycle_new() != 63153) {

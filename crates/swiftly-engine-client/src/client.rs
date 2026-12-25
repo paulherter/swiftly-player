@@ -165,6 +165,7 @@ impl<T: HttpTransport> EngineClient<T> {
             req.set_header("Content-Type", "application/json");
             req.body = Some(body);
         }
+        swiftly_jellyfin::OwnHeaders::apply(&mut req);
         Ok(req)
     }
 

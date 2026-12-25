@@ -73,6 +73,6 @@ public enum Prebuffer {
         let setting = URLSessionConfiguration.ephemeral
         setting.urlCache = nil
         setting.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: setting)
+        return URLSession(configuration: setting, delegate: OriginGuard(), delegateQueue: nil)
     }()
 }

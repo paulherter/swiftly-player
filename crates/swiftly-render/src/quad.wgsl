@@ -305,7 +305,10 @@ fn shape_main(in: Varyings) -> vec4<f32> {
         // Mask the source itself. A separate opaque cover would fade with it and leak the image edge.
         let d = length(in.grad.xy + (p - origin) / size * in.grad.zw);
         let t = clamp((d - 0.4) / 0.6, 0.0, 1.0);
-        result = result * (1.0 - t * t * t * (t * (t * 6.0 - 15.0) + 10.0));
+        let mask = 1.0 - t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+        // What the layers over it hide (round_radius.z) does not shine through the mask: the stack is masked as one picture.
+        let covered = in.round_radius.z;
+        result = result * (mask * (1.0 - covered) / max(1.0 - mask * opacity * covered, 0.0001));
     }
     result = result * opacity;
     if kind == KIND_GRADIENT || kind == KIND_RADIAL || (u32(in.params.w) & 32u) != 0u {

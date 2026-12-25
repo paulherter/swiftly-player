@@ -150,6 +150,63 @@ fn a_failed_start_shows_the_mac_page_with_two_buttons() {
     assert!(!text.contains("Die Wiedergabe hat nicht geklappt"));
 }
 
+/// The page of a failed start lies under the top bar of the player (`player_desktop_error` on the Mac: the title, hand over,
+/// full screen and X); it stays up, its buttons work, and what they open lies over the page.
+#[test]
+fn a_failed_start_keeps_the_top_bar() {
+    let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);
+    let mut s = PlayerScreen::new(env, Cx::deterministic(), PlayerScenario::Failed, 0.0);
+    let mut now = 0.0;
+    let run = |s: &mut PlayerScreen, now: &mut f64, ms: f64| {
+        let to = *now + ms;
+        while *now < to {
+            *now += 16.0;
+            let _ = s.frame(*now);
+        }
+        let (list, _) = s.frame(*now);
+        s.render_software(&list)
+    };
+    // Pixels of white words or symbols in a frame.
+    let white = |img: &swiftly_render::RgbaImage, [x, y, w, h]: [f32; 4]| {
+        (x as usize..(x + w) as usize)
+            .flat_map(|x| (y as usize..(y + h) as usize).map(move |y| (x, y)))
+            .filter(|&(x, y)| img.pixel(x, y)[..3].iter().all(|v| *v > 200))
+            .count()
+    };
+    let title = [16.0, 16.0, 500.0, 60.0];
+    // Longer than the four seconds after which the controls of a running film go.
+    for wait in [600.0, 6_000.0] {
+        let img = run(&mut s, &mut now, wait);
+        assert!(white(&img, title) > 50, "the title after {now} ms");
+        let mut right = 0.0;
+        for key in ["handover", "fullscreen", "close"] {
+            let at = s.frame_of(key).unwrap_or_else(|| panic!("no {key}"));
+            assert!(at[0] > right, "{key} stands right of the one before");
+            right = at[0];
+            assert!(white(&img, at) > 10, "{key} after {now} ms");
+        }
+    }
+    let press = |s: &mut PlayerScreen, now: f64, key: &str| {
+        let [x, y, w, h] = s.frame_of(key).unwrap();
+        s.touch_down(x + w / 2.0, y + h / 2.0, now);
+        s.touch_up(x + w / 2.0, y + h / 2.0, now + 40.0);
+    };
+    let _ = s.take_fullscreen_request();
+    press(&mut s, now, "fullscreen");
+    assert!(s.take_fullscreen_request());
+    now += 1_000.0;
+    let before = run(&mut s, &mut now, 100.0);
+    press(&mut s, now, "handover");
+    now += 40.0;
+    let after = run(&mut s, &mut now, 900.0);
+    let row = s.frame_of("pm-device-icon").expect("the device's row");
+    let near = [row[0], row[1], 160.0, row[3]];
+    assert!(
+        white(&after, near) > white(&before, near) + 10,
+        "the list of devices lies over the page"
+    );
+}
+
 /// The media key "next" is the next episode (the demo has one); the key does not act without one.
 #[test]
 fn the_next_media_key_starts_the_next_episode() {

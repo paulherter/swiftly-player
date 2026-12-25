@@ -43,6 +43,7 @@ public extension URLSession {
     /// on top of the same behavior.
     static func localNetworkConfiguration() -> URLSessionConfiguration {
         let k = URLSessionConfiguration.default
+        k.keepNothing()
         // **Read-only on Linux.** swift-corelibs-foundation knows the property but does not
         // implement it, so there is no waiting for a connection. The two timeouts below
         // still apply and are what makes a typo in the address fail.
@@ -60,8 +61,9 @@ public extension URLSession {
 }
 
 #if canImport(Darwin)
-/// Session delegate that cancels a call still "waiting for connectivity" after ``URLSession/waitGrace``.
-final class WaitGrace: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+/// Session delegate that cancels a call still "waiting for connectivity" after ``URLSession/waitGrace``, and keeps own
+/// headers and the sign-in from going along to another server (``OriginGuard``).
+final class WaitGrace: OriginGuard, @unchecked Sendable {
     func urlSession(_ session: URLSession, taskIsWaitingForConnectivity task: URLSessionTask) {
         Task {
             try? await Task.sleep(for: URLSession.waitGrace)

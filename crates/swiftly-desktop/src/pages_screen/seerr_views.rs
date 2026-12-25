@@ -1336,19 +1336,20 @@ pub(crate) fn title_page(
     });
     let stack = Node::vstack(Align::Start, Some(0.0), kids);
     // The mood colour scrolls with the page under the head and the rows, as on the library page.
-    let tones = k.art.tones_for(head.image.as_ref(), &head.id);
+    let tones = k.art.glow_for_head(&head);
     let page = if tones.is_empty() || k.lk.form != Form::Desktop {
         stack
     } else {
         let total = crate::detail_screen::HERO_DESKTOP + swiftly_images::mood::RUN_OUT as f32;
         stack.background(
-            crate::detail_screen::mood_strips_fine(
+            crate::detail_screen::mood_strips(
                 &tones,
                 crate::detail_screen::HERO_DESKTOP,
                 (0.0, total),
                 0.0,
                 k.env.size.w,
                 |_| 1.0,
+                true,
             ),
             Alignment::TOP_LEADING,
         )

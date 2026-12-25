@@ -22,6 +22,7 @@ import de.paulherter.swiftly.CaptionLayer
 import de.paulherter.swiftly.DelayAudioProcessor
 import de.paulherter.swiftly.LIVE_TRACK_BASE
 import de.paulherter.swiftly.ScreenKeep
+import de.paulherter.swiftly.StreamForwarder
 import de.paulherter.swiftly.SwiftlyRenderersFactory
 import de.paulherter.swiftly.channelSource
 import de.paulherter.swiftly.errorKindOf
@@ -48,6 +49,8 @@ import de.paulherter.swiftly.soundSelector
  * [LIVE_TRACK_BASE]: the core finds the server's track for each and sends the same ids back with `selectAudio`/`selectSubtitle`.
  */
 class TvLiveEngine(private val context: Context,
+                   /** Behind a proxy the forwarder fetches the channel with the own headers, as for a film. Without headers the address stays as it is. */
+                   private val through: (String) -> String = { StreamForwarder.gemeinsam.address(it) },
                    /** "Mehrkanal-Ton (5.1)", asked before every load: off sends stereo out. */
                    private val multichannel: () -> Boolean) : PlayerEngine {
     /** Receives every event (set once, before the first load). */
@@ -215,7 +218,7 @@ class TvLiveEngine(private val context: Context,
         val p = player()
         val headers = request.headers.associate { it.name to it.value }
         val http = DefaultHttpDataSource.Factory().setUserAgent("Swiftly").setAllowCrossProtocolRedirects(true).setDefaultRequestProperties(headers)
-        val item = MediaItem.fromUri(request.url)
+        val item = MediaItem.fromUri(through(request.url))
         p.setMediaSource(channelSource(http, item) ?: DefaultMediaSourceFactory(context).setDataSourceFactory(http).createMediaSource(item))
         p.prepare()
         p.playWhenReady = true

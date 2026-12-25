@@ -71,6 +71,7 @@ impl SignInBackend for Fake {
     fn emby_connect(&self, _t: &str) -> Pending<Result<EmbyFound, String>> {
         done(Ok(EmbyFound {
             address: "https://emby.test".into(),
+            asked: None,
             name: "Emby Zuhause".into(),
             version: "4.8.8.0".into(),
         }))

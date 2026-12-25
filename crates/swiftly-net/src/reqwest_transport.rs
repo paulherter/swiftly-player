@@ -13,31 +13,26 @@
 //! 20 s for the whole call (`timeoutIntervalForResource`). A request can carry its own timeout
 //! (the 8 s address check, AddressCheck.swift).
 //!
-//! **Cookies** are kept in a jar per transport (Seerr needs a session cookie).
+//! **Cookies** are kept per transport and server (Seerr needs a session cookie); once a redirect has led to another server,
+//! that request neither sends nor keeps any.
 //!
-//! **Redirects.** `NetworkSession.swift` sets no redirect rule, so URLSession's default
-//! applies: follow. Here they are followed by hand (up to [`MAX_REDIRECTS`]) so that headers
-//! can be handled: 301, 302 and 303 turn a POST into a GET without body (as URLSession does);
-//! 307 and 308 keep method and body. When the target is another origin (scheme, host or
-//! port), every header except `Accept`, `Content-Type` and `User-Agent` is dropped, so the
-//! token and the user's own gateway headers (`Authorization`, `CF-Access-*`) never leave the
-//! server they were meant for. A PATCH is never followed: the 3xx answer is the result (as on iOS and Android).
-//! A request that was sent with content never moves from https to http, whatever the status: the 3xx answer is the
-//! result there, too (the same rule on iOS and Android).
+//! **Redirects** are followed by hand, by the rules of [`crate::follow`]: what stays with the own server and what goes to
+//! another one is decided there, for this transport and for those of the hosts.
 
 use std::error::Error as StdError;
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
 use url::Url;
 
+use crate::cookies::{self, Cookies};
+use crate::redirects::{HopAnswer, follow};
+use crate::sign_in::SignIn;
 use crate::{
     CertificateReason, ErrorKind, HttpRequest, HttpResponse, HttpStream, HttpTransport, Method,
-    TransportReason, certificate_reason, peer_is_not_tls, url_error,
+    TokioTimer, TransportReason, certificate_reason, peer_is_not_tls, url_error,
 };
-
-/// Most redirects followed for one request.
-pub const MAX_REDIRECTS: usize = 10;
 
 /// Timeouts and switches of [`ReqwestTransport`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,7 +103,12 @@ pub struct ReqwestTransport {
     own_timeout: reqwest::Client,
     own_timeout_lenient: Option<reqwest::Client>,
     lenient_hosts: Vec<String>,
+    /// The switch "any certificate on every host" is on: a certificate then says nothing about its server.
+    any_certificate: bool,
+    /// The cookies of the first two clients and those of the two with their own timeout; `None` keeps none.
+    cookies: Option<Arc<[Cookies; 2]>>,
     max_response_bytes: usize,
+    resource_timeout: Duration,
 }
 
 impl ReqwestTransport {
@@ -139,7 +139,6 @@ impl ReqwestTransport {
         let base = |insecure: bool, read_limit: bool| -> Result<reqwest::Client, ErrorKind> {
             let mut builder = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
-                .cookie_store(config.cookies)
                 .pool_idle_timeout(config.pool_idle_timeout)
                 .tcp_nodelay(true)
                 .connect_timeout(config.connect_timeout.min(config.request_timeout))
@@ -182,7 +181,10 @@ impl ReqwestTransport {
             own_timeout: base(tls.accept_invalid_certs, false)?,
             own_timeout_lenient,
             lenient_hosts,
+            any_certificate: tls.accept_invalid_certs,
+            cookies: config.cookies.then(Arc::default),
             max_response_bytes: config.max_response_bytes,
+            resource_timeout: config.resource_timeout,
         })
     }
 
@@ -198,12 +200,15 @@ impl ReqwestTransport {
             _ => strict,
         }
     }
-}
 
-fn same_origin(a: &Url, b: &Url) -> bool {
-    a.scheme() == b.scheme()
-        && a.host_str() == b.host_str()
-        && a.port_or_known_default() == b.port_or_known_default()
+    /// Whether an https answer of this host proves whose server it is: its certificate is checked, or the user accepted
+    /// it for this host. Checked before the request goes out, so a certificate that fails gets nothing.
+    pub fn certificate_counts(&self, url: &Url) -> bool {
+        !self.any_certificate
+            || url
+                .host_str()
+                .is_some_and(|h| self.lenient_hosts.iter().any(|a| a.eq_ignore_ascii_case(h)))
+    }
 }
 
 fn to_reqwest(method: Method) -> reqwest::Method {
@@ -224,78 +229,141 @@ struct Opened {
     url: Url,
 }
 
+impl HopAnswer for Opened {
+    fn status(&self) -> u16 {
+        self.status
+    }
+    fn location(&self) -> Option<&str> {
+        self.response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+    }
+}
+
+/// An answer of the own server, or the address of another one, which is not asked.
+enum Way {
+    Own(Opened),
+    Elsewhere(Url),
+}
+
+impl HopAnswer for Way {
+    fn status(&self) -> u16 {
+        match self {
+            Self::Own(opened) => opened.status(),
+            Self::Elsewhere(_) => 200,
+        }
+    }
+    fn location(&self) -> Option<&str> {
+        match self {
+            Self::Own(opened) => opened.location(),
+            Self::Elsewhere(_) => None,
+        }
+    }
+}
+
 impl ReqwestTransport {
-    /// Sends the request and follows redirects; the body of the final answer is left unread.
+    /// Where a player that opens `url` would be led: the address at another server, without the sign-in ([`follow`]). `None`
+    /// when the own server answers, and for an address that carries no sign-in. Asks for one byte and reads none; the other
+    /// server is not asked. No cookie goes along: the player has none.
+    ///
+    /// # Errors
+    /// As [`HttpTransport::send`].
+    pub async fn leads_to(&self, url: Url, limit: Duration) -> Result<Option<Url>, ErrorKind> {
+        let mut request = HttpRequest::new(Method::Get, url);
+        if SignIn::of(&request).is_empty() {
+            return Ok(None);
+        }
+        request.set_header("Range", "bytes=0-0");
+        request.timeout = Some(limit);
+        let way = follow(
+            request,
+            (&TokioTimer, limit),
+            |url| self.certificate_counts(url),
+            |request, elsewhere| async move {
+                if elsewhere {
+                    return Ok(Way::Elsewhere(request.url));
+                }
+                self.open_once(request, None).await.map(Way::Own)
+            },
+        );
+        match tokio::time::timeout(limit, way).await {
+            Ok(Ok(Way::Elsewhere(url))) => Ok(Some(url)),
+            Ok(Ok(Way::Own(_))) => Ok(None),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(ErrorKind::Network {
+                code: url_error::TIMED_OUT,
+            }),
+        }
+    }
+
+    /// Sends the request and follows redirects ([`follow`]); the body of the final answer is left unread.
     async fn open(&self, request: HttpRequest) -> Result<Opened, ErrorKind> {
-        let mut current = request;
-        let with_content = current.body.is_some();
-        for _ in 0..=MAX_REDIRECTS {
-            let mut builder = self
-                .client_for(&current.url, current.timeout.is_some())
-                .request(to_reqwest(current.method), current.url.clone());
-            for (name, value) in &current.headers {
-                builder = builder.header(name, value);
-            }
-            if let Some(body) = &current.body {
-                builder = builder.body(body.clone());
-            }
-            if let Some(t) = current.timeout {
-                builder = builder.timeout(t);
-            }
-            // Name and port: two servers on one machine are two.
-            let host = &current.url[url::Position::BeforeHost..url::Position::AfterPort];
-            let response = builder
-                .send()
-                .await
-                .map_err(map_error)
-                .inspect_err(|e| crate::reach().failed(host, e))?;
-            if let Some(peer) = response.remote_addr() {
-                crate::reach().answered(host, peer);
-            }
-            let status = response.status().as_u16();
-            let headers: Vec<(String, String)> = response
+        // The servers so far: all of them are the own one, or no cookie is touched any more.
+        let mut way: Vec<String> = Vec::new();
+        follow(
+            request,
+            (&TokioTimer, self.resource_timeout),
+            |url| self.certificate_counts(url),
+            |request, elsewhere| {
+                way.push(cookies::server(&request.url));
+                self.open_once(request, (!elsewhere).then(|| way.clone()))
+            },
+        )
+        .await
+    }
+
+    /// One request to one address. `way`: the servers whose cookies go along, `None` for a request without any.
+    async fn open_once(
+        &self,
+        mut request: HttpRequest,
+        way: Option<Vec<String>>,
+    ) -> Result<Opened, ErrorKind> {
+        let kept = way.and_then(|way| {
+            let both = self.cookies.as_deref()?;
+            Some((&both[usize::from(request.timeout.is_some())], way))
+        });
+        // A cookie the request brings itself counts alone.
+        if let Some((cookies, way)) = &kept
+            && request.header("Cookie").is_none()
+            && let Some(field) = cookies.field(way, &request.url)
+        {
+            request.set_header("Cookie", &field);
+        }
+        let mut builder = self
+            .client_for(&request.url, request.timeout.is_some())
+            .request(to_reqwest(request.method), request.url.clone());
+        for (name, value) in &request.headers {
+            builder = builder.header(name, value);
+        }
+        if let Some(body) = request.body {
+            builder = builder.body(body);
+        }
+        if let Some(t) = request.timeout {
+            builder = builder.timeout(t);
+        }
+        // Name and port: two servers on one machine are two.
+        let host = &request.url[url::Position::BeforeHost..url::Position::AfterPort];
+        let response = builder
+            .send()
+            .await
+            .map_err(map_error)
+            .inspect_err(|e| crate::reach().failed(host, e))?;
+        if let Some(peer) = response.remote_addr() {
+            crate::reach().answered(host, peer);
+        }
+        if let Some((cookies, _)) = &kept {
+            cookies.keep(response.headers(), response.url());
+        }
+        Ok(Opened {
+            status: response.status().as_u16(),
+            headers: response
                 .headers()
                 .iter()
                 .filter_map(|(n, v)| v.to_str().ok().map(|v| (n.to_string(), v.to_string())))
-                .collect();
-            let location = response
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|l| current.url.join(l).ok());
-            // A sign-in session never turns its POST into a GET: the 3xx answer is the result.
-            let changes_method = matches!(status, 301..=303) && current.method != Method::Get;
-            // A PATCH is never followed (iOS and Android hand the 3xx back too): the answer is the result.
-            let is_redirect = matches!(status, 301 | 302 | 303 | 307 | 308);
-            // Content sent over https stays there.
-            let leaves_https = current.url.scheme() == "https"
-                && location.as_ref().is_some_and(|l| l.scheme() == "http");
-            if (current.no_redirects && is_redirect)
-                || (current.keep_method && changes_method)
-                || (is_redirect
-                    && (current.method == Method::Patch || (with_content && leaves_https)))
-            {
-                // fall through to the answer below
-            } else if let (true, Some(next)) =
-                (matches!(status, 301 | 302 | 303 | 307 | 308), location)
-            {
-                // Only http(s) targets: a redirect to file:, ftp: and the like is refused outright.
-                if !matches!(next.scheme(), "http" | "https") {
-                    return Err(ErrorKind::InvalidServerUrl);
-                }
-                current = redirect(current, next, status);
-                continue;
-            }
-            let url = response.url().clone();
-            return Ok(Opened {
-                status,
-                headers,
-                response,
-                url,
-            });
-        }
-        Err(ErrorKind::Network {
-            code: url_error::TOO_MANY_REDIRECTS,
+                .collect(),
+            url: response.url().clone(),
+            response,
         })
     }
 }
@@ -306,14 +374,23 @@ const STREAM_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 impl HttpTransport for ReqwestTransport {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
-        let opened = self.open(request).await?;
-        let body = read_capped(opened.response, self.max_response_bytes).await?;
-        Ok(HttpResponse {
-            status: opened.status,
-            headers: opened.headers,
-            body,
-            url: Some(opened.url),
-        })
+        // The body belongs to the time of the whole way, too.
+        let whole = request.timeout.unwrap_or(self.resource_timeout);
+        let answer = async {
+            let opened = self.open(request).await?;
+            let body = read_capped(opened.response, self.max_response_bytes).await?;
+            Ok(HttpResponse {
+                status: opened.status,
+                headers: opened.headers,
+                body,
+                url: Some(opened.url),
+            })
+        };
+        tokio::time::timeout(whole, answer)
+            .await
+            .unwrap_or(Err(ErrorKind::Network {
+                code: url_error::TIMED_OUT,
+            }))
     }
 
     async fn send_stream(&self, mut request: HttpRequest) -> Result<HttpStream, ErrorKind> {
@@ -355,26 +432,6 @@ async fn read_capped(mut response: reqwest::Response, cap: usize) -> Result<Vec<
         body.extend_from_slice(&chunk);
     }
     Ok(body)
-}
-
-/// The request for the redirect target (rules in the module documentation).
-fn redirect(mut from: HttpRequest, next: Url, status: u16) -> HttpRequest {
-    let drop_body = matches!(status, 301..=303) && from.method != Method::Get;
-    if drop_body {
-        from.method = Method::Get;
-        from.body = None;
-    }
-    if !same_origin(&from.url, &next) {
-        from.headers.retain(|(n, _)| {
-            let n = n.to_ascii_lowercase();
-            n == "accept" || n == "user-agent" || (n == "content-type" && from.body.is_some())
-        });
-    } else if drop_body {
-        from.headers
-            .retain(|(n, _)| !n.eq_ignore_ascii_case("content-type"));
-    }
-    from.url = next;
-    from
 }
 
 fn chain_text(e: &reqwest::Error) -> (String, Option<io::ErrorKind>) {
@@ -475,58 +532,6 @@ fn tls_reason(text: &str) -> Option<CertificateReason> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn req(method: Method, url: &str, body: bool) -> HttpRequest {
-        let mut r = HttpRequest::new(method, Url::parse(url).expect("url"));
-        r.set_header("Authorization", "MediaBrowser x");
-        r.set_header("Accept", "application/json");
-        r.set_header("CF-Access-Client-Id", "id");
-        if body {
-            r.set_header("Content-Type", "application/json");
-            r.body = Some(b"{}".to_vec());
-        }
-        r
-    }
-
-    #[test]
-    fn same_origin_keeps_headers() {
-        let next = Url::parse("https://a.test/other").expect("url");
-        let r = redirect(req(Method::Get, "https://a.test/x", false), next, 302);
-        assert!(r.header("Authorization").is_some());
-        assert!(r.header("CF-Access-Client-Id").is_some());
-    }
-
-    #[test]
-    fn other_origin_drops_everything_but_accept() {
-        let next = Url::parse("https://b.test/x").expect("url");
-        let r = redirect(req(Method::Get, "https://a.test/x", false), next, 302);
-        assert_eq!(
-            r.headers,
-            vec![("Accept".to_string(), "application/json".to_string())]
-        );
-        // http -> https on the same host and a changed port count as another origin, too.
-        let r = redirect(
-            req(Method::Get, "https://a.test/x", false),
-            Url::parse("http://a.test/x").expect("url"),
-            301,
-        );
-        assert!(r.header("Authorization").is_none());
-    }
-
-    #[test]
-    fn post_becomes_get_on_302_but_not_on_307() {
-        let next = Url::parse("https://a.test/y").expect("url");
-        let r = redirect(
-            req(Method::Post, "https://a.test/x", true),
-            next.clone(),
-            302,
-        );
-        assert_eq!((r.method, r.body.is_none()), (Method::Get, true));
-        assert!(r.header("Content-Type").is_none());
-        let r = redirect(req(Method::Post, "https://a.test/x", true), next, 307);
-        assert_eq!(r.method, Method::Post);
-        assert!(r.body.is_some());
-    }
 
     #[test]
     fn rustls_words_map_to_reasons() {

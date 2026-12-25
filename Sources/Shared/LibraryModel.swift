@@ -393,7 +393,7 @@ final class LibraryModel {
 
     @ObservationIgnored private var listEnd = ListEnd()
 
-    /// **The next page after a list was taken over in place** (F-442): its tiles already stand, so none of them appears and asks.
+    /// **The next page after a list was taken over in place**: its tiles already stand, so none of them appears and asks.
     /// Ends with the list, with a failure, or as soon as a page brings nothing new.
     private func goOnByItself(_ model: AppModel, from source: ShelfSource) {
         Task { [weak self, weak model] in

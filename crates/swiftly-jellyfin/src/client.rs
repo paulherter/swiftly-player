@@ -3,7 +3,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use swiftly_net::{
-    ErrorKind, HttpRequest, HttpResponse, HttpTransport, Method, TransportReason, Url,
+    ErrorKind, HttpRequest, HttpResponse, HttpTransport, Method, ServerMove, TransportReason, Url,
 };
 
 use crate::own_headers::OwnHeaders;
@@ -248,12 +248,29 @@ impl<T: HttpTransport> JellyfinClient<T> {
     /// [`ErrorKind::Http`] with the first 400 bytes, except 401/403 from a gateway's login
     /// page; HTML instead of JSON also means a gateway answered.
     pub(crate) async fn send<D: DeserializeOwned>(&self, req: HttpRequest) -> Result<D, ErrorKind> {
+        Self::read(&self.execute(req).await?)
+    }
+
+    /// Like [`Self::send`], with the address the server has moved to when the answer came from another one.
+    pub(crate) async fn send_moved<D: DeserializeOwned>(
+        &self,
+        req: HttpRequest,
+    ) -> Result<(D, Option<ServerMove>), ErrorKind> {
+        let asked = req.url.clone();
         let response = self.execute(req).await?;
+        let moved = response
+            .url
+            .as_ref()
+            .and_then(|at| ServerMove::of_answer(&self.base_url, &asked, at));
+        Ok((Self::read(&response)?, moved))
+    }
+
+    fn read<D: DeserializeOwned>(response: &HttpResponse) -> Result<D, ErrorKind> {
         if !response.is_success() {
             if matches!(response.status, 401 | 403) && response.is_login_page() {
                 return Err(ErrorKind::Transport(TransportReason::LoginPage));
             }
-            swiftly_net::note_refusal(&response);
+            swiftly_net::note_refusal(response);
             return Err(ErrorKind::Http {
                 status: response.status,
                 body: response.text_prefix(400),

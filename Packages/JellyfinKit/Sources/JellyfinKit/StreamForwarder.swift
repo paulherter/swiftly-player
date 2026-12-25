@@ -562,7 +562,7 @@ final class Line: @unchecked Sendable {
 }
 
 /// The session's single delegate; assigns each callback to its line.
-final class Splitter: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class Splitter: OriginGuard, URLSessionDataDelegate, @unchecked Sendable {
     private let barrier = NSLock()
     private var conduits: [Int: Line] = [:]
 

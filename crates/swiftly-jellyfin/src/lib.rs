@@ -59,7 +59,7 @@ pub use music_connect::{
 };
 pub use own_headers::{OwnHeader, OwnHeaders};
 pub use pending::{PendingReport, PostReportOutput, PostReportRules};
-pub use query::{HELD_TOKEN, encode_query_value, image_key, without_secret};
+pub use query::{HELD_TOKEN, encode_query_value, image_key, without_secret, without_token};
 pub use quick_phase::{QuickEvent, QuickPhase};
 pub use quick_wait::{QuickConnectWait, WaitClock, WaitEvent, WaitStep};
 pub use remote_subtitles::RemoteSubtitle;

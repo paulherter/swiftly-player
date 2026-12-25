@@ -30,7 +30,7 @@ pub fn reveal_alpha(age_ms: f64) -> f32 {
 }
 
 /// Whether `a` and `b` are one picture at two sizes: the same path and tag (a poster and a backdrop never are).
-fn same_source(a: &ImageRef, b: &ImageRef) -> bool {
+pub(crate) fn same_source(a: &ImageRef, b: &ImageRef) -> bool {
     let key = |r: &ImageRef| {
         let u = Url::parse(&r.address).ok()?;
         let tag = u
@@ -829,6 +829,8 @@ impl ImageHub {
                 q.color.a *= *a;
             }
         }
+        // The layers of a title page's head picture follow the alphas just set.
+        list.settle_corner_fades();
         if stale > 0 {
             s.wake_all();
             s.stale_total += stale as u64;

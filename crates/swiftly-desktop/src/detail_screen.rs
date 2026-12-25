@@ -11,6 +11,7 @@ use crate::net::AppTransport;
 use crate::title_data;
 use crate::title_fade::TitleFade;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use swiftly_design::tokens::{touch, tv};
@@ -201,6 +202,53 @@ pub(crate) struct Art {
     pub(crate) hub: HubSlot,
     /// Pictures draw nothing (the parity fixture of the SwiftUI side has none seeded for the title).
     pub(crate) blank: std::cell::Cell<bool>,
+    /// The hues the head of a title stands in on this page, and what they are of (see [`Art::glow_for_head`]).
+    head_tones: RefCell<HashMap<String, HeadHues>>,
+}
+
+/// The mood-colour hues under a title page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct HeadGlow {
+    pub tones: Vec<f64>,
+    /// The hues the page showed until the title named another picture: it goes over from them.
+    pub before: Option<Vec<f64>>,
+}
+
+impl HeadGlow {
+    /// Whether the page has no colour of its own (and had none).
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tones.is_empty() && self.before.is_none()
+    }
+}
+
+/// What the hues of a head were taken for: the head picture the title named, the tile picture they are of, the BlurHash.
+#[derive(Clone)]
+struct HeadHues {
+    image: Option<swiftly_vm::ImageRef>,
+    tile: Option<swiftly_vm::ImageRef>,
+    blur: Option<String>,
+    glow: HeadGlow,
+}
+
+/// The hues of what stands in the head's frame first, and the tile picture they are of.
+fn first_hues(
+    hub: &crate::hub::ImageHub,
+    head: &Head,
+) -> Option<(Vec<f64>, Option<swiftly_vm::ImageRef>)> {
+    if let Some(own) = head.image.as_ref().and_then(|i| hub.tones(i)) {
+        return Some((own, None));
+    }
+    let of_tile = head.stand.pictures.iter().find_map(|i| {
+        let tones = hub.tones(i).filter(|t| !t.is_empty())?;
+        Some((tones, Some(i.clone())))
+    });
+    of_tile.or_else(|| Some((hues_of_hash(hub, &head.stand)?, None)))
+}
+
+/// The hues of the BlurHash, if it is valid and has a colour.
+fn hues_of_hash(hub: &crate::hub::ImageHub, stand: &Stand) -> Option<Vec<f64>> {
+    let of_hash = stand.blur.as_deref().map(|b| hub.tones_of_blur(b));
+    of_hash.filter(|t| !t.is_empty())
 }
 
 /// The hues of the demo landscape pictures, worked out once per process: the pictures are generated from their variant
@@ -223,6 +271,7 @@ impl Art {
             tones: demo_tones().to_vec(),
             hub: Rc::new(RefCell::new(None)),
             blank: std::cell::Cell::new(false),
+            head_tones: RefCell::default(),
         }
     }
 
@@ -376,29 +425,78 @@ impl Art {
         }
     }
 
-    /// The mood-colour hues of a title page's head: the loaded picture's own once it is there, until then the BlurHash's
-    /// (`MoodLoader`: `remembered(for: url)` wins over `ImageTone.tones(blurHash:)`, the hash only stands in for the first
-    /// frames). The BlurHash gives them with no download (`swiftly_images::tone::tones_from_blurhash`, the core's own
-    /// function), so the page colour does not wait for the sharp picture. A server whose hash is of another picture than the
-    /// header one (a series with only the poster's hash) therefore ends in the header picture's colour, as on the Mac.
-    pub(crate) fn tones_for_head(&self, head: &Head) -> Vec<f64> {
-        let own = self.tones_for(head.image.as_ref(), &head.id);
-        if !own.is_empty() {
-            return own;
+    /// The mood-colour hues of a title page's head: those of what stands in the frame first, and they stay as long as the page
+    /// shows this picture. The loaded picture's own when it is there already, else those of the tile picture that stands in, else
+    /// the BlurHash's (no download, `swiftly_images::tone::tones_from_blurhash`). Going over to the sharp picture's hues when it
+    /// arrived changed the glow under a picture that already stood.
+    ///
+    /// A tile may name no head picture and know only the poster (its answer carries no thumbnail). When the title then names
+    /// another picture than the one the hues are of, they are taken anew once, and the page goes over to them softly
+    /// ([`HeadGlow::before`]).
+    pub(crate) fn glow_for_head(&self, head: &Head) -> HeadGlow {
+        let hub = self.hub.borrow().clone();
+        let stand = &head.stand;
+        let known = head.image.is_some() || !stand.pictures.is_empty() || stand.blur.is_some();
+        let Some(hub) = hub.filter(|_| known && !self.blank.get()) else {
+            return HeadGlow {
+                tones: self.tones_for(head.image.as_ref(), &head.id),
+                before: None,
+            };
+        };
+        let mut all = self.head_tones.borrow_mut();
+        let Some(kept) = all.get_mut(&head.id) else {
+            // Nothing in the frame yet: asked again with the next build.
+            let Some((tones, tile)) = first_hues(&hub, head) else {
+                return HeadGlow::default();
+            };
+            let glow = HeadGlow {
+                tones,
+                before: None,
+            };
+            let of = HeadHues {
+                image: head.image.clone(),
+                tile,
+                blur: stand.blur.clone(),
+                glow: glow.clone(),
+            };
+            all.insert(head.id.clone(), of);
+            return glow;
+        };
+        let Some(image) = &head.image else {
+            return kept.glow.clone();
+        };
+        let same = |of: &swiftly_vm::ImageRef| of == image || crate::hub::same_source(of, image);
+        let stays = match &kept.image {
+            Some(of) => same(of),
+            None => {
+                stand.blur.is_none()
+                    || stand.blur == kept.blur
+                    || kept.tile.as_ref().is_some_and(same)
+            }
+        };
+        if !stays {
+            // Of the tile pictures only one of this very picture counts: the poster would give its colour again.
+            let tile = stand.pictures.iter().find(|p| same(p));
+            let tones = hub.tones(image).or_else(|| {
+                let of_tile = tile.and_then(|p| hub.tones(p)).filter(|t| !t.is_empty());
+                of_tile.or_else(|| hues_of_hash(&hub, stand))
+            });
+            // Not known yet: the old ones stand until they are.
+            let Some(tones) = tones else {
+                return kept.glow.clone();
+            };
+            if tones != kept.glow.tones {
+                let old = std::mem::replace(&mut kept.glow.tones, tones);
+                if kept.glow.before.is_none() {
+                    kept.glow.before = Some(old);
+                }
+            }
         }
-        if !self.blank.get()
-            && self.hub.borrow().is_some()
-            && head.image.is_some()
-            && let Some(hash) = head.stand.blur.as_deref()
-        {
-            return self
-                .hub
-                .borrow()
-                .as_ref()
-                .map(|hub| hub.tones_of_blur(hash))
-                .unwrap_or_default();
+        if !stays || kept.image.is_none() {
+            kept.image = Some(image.clone());
+            kept.blur.clone_from(&stand.blur);
         }
-        own
+        kept.glow.clone()
     }
 
     pub(crate) fn pick(&self, landscape: bool, id: &str) -> Option<ImageId> {
@@ -441,39 +539,62 @@ fn thumb_tones(rgba: &[u8]) -> Vec<f64> {
 
 /// The mood-colour mesh of rows `y0..y1` (points from the top of the page), as stacked strips: a horizontal gradient per
 /// column pair, rows blended linearly between the mesh rows (`MoodReason.network`; the Swift mesh interpolates smoother
-/// in a perceptual space, and the 0.8 % noise against banding is not laid over it). `alpha(y)` multiplies the strip.
+/// in a perceptual space, and the 0.8 % noise against banding is not laid over it). `alpha(y)` multiplies the strip. `fine`
+/// is for the desktop pages: thin strips, so no stair shows from left to right across the page. When the hues of the page
+/// change ([`HeadGlow::before`]) the mesh goes over to the new ones softly.
 pub(crate) fn mood_strips(
-    tones: &[f64],
+    glow: &HeadGlow,
     since: f32,
     rows: (f32, f32),
-    origin: f32,
-    w: f32,
-    alpha: impl Fn(f32) -> f32,
-) -> Node {
-    mood_strips_at(tones, since, rows, origin, w, alpha, false)
-}
-
-/// [`mood_strips`] on the desktop pages: thin strips, so no stair shows from left to right across the page.
-pub(crate) fn mood_strips_fine(
-    tones: &[f64],
-    since: f32,
-    rows: (f32, f32),
-    origin: f32,
-    w: f32,
-    alpha: impl Fn(f32) -> f32,
-) -> Node {
-    mood_strips_at(tones, since, rows, origin, w, alpha, true)
-}
-
-fn mood_strips_at(
-    tones: &[f64],
-    since: f32,
-    (y0, y1): (f32, f32),
     origin: f32,
     w: f32,
     alpha: impl Fn(f32) -> f32,
     fine: bool,
 ) -> Node {
+    let (cells, height) = mood_cells(&glow.tones, since, rows, w, &alpha, fine);
+    let paint = match &glow.before {
+        Some(old) => {
+            let old = mood_cells(old, since, rows, w, &alpha, fine).0;
+            Paint::CellsTo(old.into(), cells.into())
+        }
+        None => Paint::Cells(cells.into()),
+    };
+    let mut mesh = Node::flexible().paint(paint);
+    if glow.before.is_some() {
+        mesh = mesh
+            .chosen(true, swiftly_ui::feel::reveal())
+            .chosen_from_next_frame();
+    }
+    mesh.frame(Some(w), Some(height), Alignment::CENTER)
+        .padding(ins(rows.0 - origin, 0.0, 0.0, 0.0))
+}
+
+/// [`mood_strips`] of a desktop page that keeps its hues.
+#[cfg(test)]
+fn mood_strips_fine(
+    tones: &[f64],
+    since: f32,
+    rows: (f32, f32),
+    origin: f32,
+    w: f32,
+    alpha: impl Fn(f32) -> f32,
+) -> Node {
+    let glow = HeadGlow {
+        tones: tones.to_vec(),
+        before: None,
+    };
+    mood_strips(&glow, since, rows, origin, w, alpha, true)
+}
+
+/// The cells of the mesh and their height together: where they lie follows from the rows alone, never from the hues.
+fn mood_cells(
+    tones: &[f64],
+    since: f32,
+    (y0, y1): (f32, f32),
+    w: f32,
+    alpha: impl Fn(f32) -> f32,
+    fine: bool,
+) -> (Vec<([f32; 4], LinearGradient)>, f32) {
     let mesh = swiftly_images::mood::title_mesh(tones, f64::from(since));
     let total = since + swiftly_images::mood::RUN_OUT as f32;
     let at = |r: usize, c: usize| mesh.points[r * mesh.columns + c].color;
@@ -532,10 +653,7 @@ fn mood_strips_at(
             y += sb - sa;
         }
     }
-    Node::flexible()
-        .paint(Paint::Cells(cells.into()))
-        .frame(Some(w), Some(y), Alignment::CENTER)
-        .padding(ins(y0 - origin, 0.0, 0.0, 0.0))
+    (cells, y)
 }
 
 /// Whether a tone waits before the page draws it (`InTravel.land`): one that was not there at the first build (`first`) comes
@@ -1200,7 +1318,11 @@ pub(crate) struct Head {
     pub overview_wait: bool,
     pub directors: Vec<String>,
     pub label: String,
+    /// The label is not final yet: the desktop's button shows the triangle alone, a screen reader still gets `label`.
+    pub label_wait: bool,
     pub enabled: bool,
+    /// Without an episode to play the desktop's button is grey (`SeriesView`: `.disabled`); a film's stays white.
+    pub grey_off: bool,
     pub remaining: Option<String>,
     pub progress: Option<f32>,
     pub watched: bool,
@@ -1411,12 +1533,18 @@ pub(crate) fn version_entries(versions: &[swiftly_vm::VersionOption]) -> Vec<Pop
         .collect()
 }
 
+/// The width of the label's place while the label is not final: the triangle stands 5.75 pt left of the button's middle on the
+/// Mac (`series_desktop_loading`), half of the gap of 8 and of this.
+const BLANK_LABEL_WIDTH: f32 = 3.5;
+
 /// The primary button: white surface, label left, play triangle right (`PrimaryButtonStyle`); tv uses the focus pill.
 pub(crate) fn play_button(k: &Kit, h: &Head, action: &str) -> Node {
     let lk = &k.lk;
     let on = h.enabled;
-    // The Mac's `DetailPlayButton` has no disabled look: it stays white (a press without an episode does nothing).
-    let (fg, bg) = if on || lk.form == Form::Desktop {
+    // The Mac: a film's button is white from the first frame (the core holds an early press), a series without an episode to
+    // play has the grey, disabled one (`SwiftlyButtonStyle.play`: `lockedFill` under the quietest text).
+    let white = on || (lk.form == Form::Desktop && !h.grey_off);
+    let (fg, bg) = if white {
         (color::SURFACE_BASE, color::TEXT_PRIMARY)
     } else {
         (color::TEXT_TERTIARY, color::SURFACE_CONTROL)
@@ -1476,7 +1604,13 @@ pub(crate) fn play_button(k: &Kit, h: &Head, action: &str) -> Node {
             tracking: 0.15,
             ..weight(lk.body, 17.0, 600)
         };
-        let label = txt_onest(k.cx, &h.label, label_style, on_fill, Some(1));
+        // `SeriesView.primaryButton`: until the label is final the button is blank but for the triangle, beside the room of the
+        // hidden space that holds the label's place.
+        let label = if h.label_wait {
+            Node::fixed(BLANK_LABEL_WIDTH, 0.0)
+        } else {
+            txt_onest(k.cx, &h.label, label_style, on_fill, Some(1))
+        };
         // The fill is `SwiftlyButtonStyle` minHeight 52 (`Size.primaryHeight`) inside the page's 56 frame, centred (measured on
         // the Mac picture: fill 52 in a 56 slot).
         // Catalyst: the button is 350 wide (`titleActionBlock`) and its own 52 high, no slot around it.
@@ -1522,6 +1656,11 @@ pub(crate) fn play_button(k: &Kit, h: &Head, action: &str) -> Node {
             .on_tap(Action::from(action))
             // Right click lists only the versions; with one version nothing opens.
             .on_secondary(Action::from(PLAY_MENU));
+        let n = if h.label_wait {
+            n.a11y_label(swiftly_ui::a11y::Role::Button, h.label.clone())
+        } else {
+            n
+        };
         // A long press (touch) lists them too, but only when there is a choice: else a slow click must still play.
         let n = with_versions_hold(n, h);
         let n = if on {
@@ -2205,7 +2344,7 @@ pub(crate) fn hero(k: &Kit, h: &Head, buttons: Vec<Node>) -> Node {
             };
             let stops: Vec<(f32, f32)> = cover.iter().map(|&(loc, op)| (loc, op)).collect();
             let mut run = ramp(ground, &stops, 1.0, w, 240.0);
-            let tones = k.art.tones_for_head(h);
+            let tones = k.art.glow_for_head(h);
             if !tones.is_empty() {
                 let since = height;
                 let mood = mood_strips(
@@ -2215,6 +2354,7 @@ pub(crate) fn hero(k: &Kit, h: &Head, buttons: Vec<Node>) -> Node {
                     since - 240.0,
                     w,
                     move |y| coverage((y - (since - 240.0)) / 240.0),
+                    false,
                 );
                 run = run.overlay(mood, Alignment::TOP_LEADING);
             }
@@ -3880,7 +4020,9 @@ fn head_of(h: &HeroPart, a: &ActionsPart, trailer: bool) -> Head {
         overview_wait: false,
         directors: h.directors.clone(),
         label: a.play.label.clone(),
+        label_wait: false,
         enabled: a.play.ready.is_ready(),
+        grey_off: false,
         remaining: a.play.remaining.clone(),
         progress: a.play.progress,
         watched: a.watched,
@@ -3970,9 +4112,9 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
             }
             let since = if lk.pad { 420.0 } else { HERO_TOUCH };
             let tones = if d.hold_mood {
-                Vec::new()
+                HeadGlow::default()
             } else {
-                art.tones_for_head(h)
+                art.glow_for_head(h)
             };
             let stack = wide(
                 Node::vstack(Align::Start, Some(0.0), kids),
@@ -3983,7 +4125,7 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
             } else {
                 let total = since + swiftly_images::mood::RUN_OUT as f32;
                 stack.background(
-                    mood_strips(&tones, since, (0.0, total), 0.0, env.size.w, |_| 1.0),
+                    mood_strips(&tones, since, (0.0, total), 0.0, env.size.w, |_| 1.0, false),
                     Alignment::TOP_LEADING,
                 )
             }
@@ -4010,16 +4152,24 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
             );
             // The mood colour scrolls with the page (`DetailView.swift:182`): the mesh under hero and rails.
             let tones = if d.hold_mood {
-                Vec::new()
+                HeadGlow::default()
             } else {
-                art.tones_for_head(h)
+                art.glow_for_head(h)
             };
             if tones.is_empty() {
                 stack
             } else {
                 let total = HERO_DESKTOP + swiftly_images::mood::RUN_OUT as f32;
                 stack.background(
-                    mood_strips_fine(&tones, HERO_DESKTOP, (0.0, total), 0.0, env.size.w, |_| 1.0),
+                    mood_strips(
+                        &tones,
+                        HERO_DESKTOP,
+                        (0.0, total),
+                        0.0,
+                        env.size.w,
+                        |_| 1.0,
+                        true,
+                    ),
                     Alignment::TOP_LEADING,
                 )
             }
@@ -4340,7 +4490,7 @@ impl DetailScreen {
             self.settled_once = true;
         }
         let travelling = self.host.depth() > 1 && !self.host.covers() && !self.settled_once;
-        let tones = !self.art.tones_for_head(&d.head).is_empty();
+        let tones = !self.art.glow_for_head(&d.head).is_empty();
         let first = *self.first_ready.get_or_insert((d.bottom.ready, tones));
         d.hold_bottom = travelling && !first.0;
         d.hold_mood = holds_tone(first.1, travelling);
@@ -5607,6 +5757,118 @@ mod round3_tests {
         }
     }
 
+    const HASH_A: &str = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
+    const HASH_B: &str = "LGF5]+Yk^6#M@-5c,1J5@[or[Q6.";
+
+    /// A title's head with this picture (its id) and BlurHash.
+    fn head_with(image: Option<&str>, blur: Option<&str>) -> Head {
+        Head {
+            id: "title".into(),
+            image: image.map(|id| swiftly_vm::ImageRef {
+                address: format!("http://h/Items/{id}/Images/Thumb?tag=t&maxWidth=1200&quality=90"),
+                kind: swiftly_vm::ImageKind::Backdrop,
+                wanted_width: 1200,
+                wanted_height: 675,
+            }),
+            stand: Stand {
+                pictures: Vec::new(),
+                blur: blur.map(str::to_owned),
+            },
+            ..Head::default()
+        }
+    }
+
+    /// Draws the head's picture and waits until it is there.
+    fn load(w: &World, head: &Head) {
+        for _ in 0..2 {
+            let _ = w
+                .art
+                .hero_for(head.image.as_ref(), &head.stand, &head.id, 794.0, 446.0);
+            w.art.hub.settle(16.0);
+        }
+    }
+
+    /// The glow of a title page stays what it was when the first picture stood: the sharp picture brings no other one. A page
+    /// opened with the picture there already takes the picture's own.
+    #[test]
+    fn the_glow_of_a_title_page_stays_when_the_sharp_picture_arrives() {
+        let w = world(true);
+        let head = head_with(Some("back1"), Some(HASH_A));
+        let first = w.art.glow_for_head(&head);
+        assert!(!first.tones.is_empty(), "the hash gives the glow at once");
+
+        load(&w, &head);
+        let own = w.art.tones_for(head.image.as_ref(), &head.id);
+        assert!(
+            !own.is_empty() && own != first.tones,
+            "the sharp picture has its own"
+        );
+        assert_eq!(w.art.glow_for_head(&head), first, "the glow stays");
+
+        // A new page over the same pictures.
+        let mut again = Art::new(&w.cx);
+        again.hub.clone_from(&w.art.hub);
+        assert_eq!(again.glow_for_head(&head).tones, own);
+    }
+
+    /// The tile knew only the poster, the title names another picture: its hues are taken once, and from the old ones.
+    #[test]
+    fn the_glow_goes_over_once_when_the_title_names_another_picture_than_the_tile() {
+        let w = world(true);
+        let first = w.art.glow_for_head(&head_with(None, Some(HASH_A)));
+        assert!(!first.tones.is_empty() && first.before.is_none());
+
+        let head = head_with(Some("thumb1"), Some(HASH_B));
+        let then = w.art.glow_for_head(&head);
+        assert_eq!(
+            then.tones,
+            swiftly_images::tone::tones_from_blurhash(HASH_B)
+        );
+        assert_ne!(then.tones, first.tones);
+        assert_eq!(then.before, Some(first.tones), "it goes over from the old");
+
+        load(&w, &head);
+        let own = w.art.tones_for(head.image.as_ref(), &head.id);
+        assert!(!own.is_empty() && own != then.tones);
+        assert_eq!(w.art.glow_for_head(&head), then, "once and no more");
+    }
+
+    /// The same with the poster already drawn: the hues of the poster do not stand for the other picture.
+    #[test]
+    fn the_glow_of_a_drawn_poster_gives_way_to_the_picture_the_title_names() {
+        let w = world(true);
+        let poster = head_with(Some("poster1"), None).image;
+        let mut seed = head_with(None, Some(HASH_A));
+        seed.stand.pictures.extend(poster.clone());
+        let _ = w
+            .art
+            .node_for(poster.as_ref(), false, "poster1", 160.0, 240.0, 0.0);
+        w.art.hub.settle(16.0);
+        let first = w.art.glow_for_head(&seed);
+        assert_eq!(first.tones, w.art.tones_for(poster.as_ref(), "poster1"));
+
+        let mut head = head_with(Some("thumb1"), Some(HASH_B));
+        head.stand.pictures.extend(poster);
+        let then = w.art.glow_for_head(&head);
+        assert_eq!(
+            then.tones,
+            swiftly_images::tone::tones_from_blurhash(HASH_B)
+        );
+        assert_eq!(then.before, Some(first.tones));
+    }
+
+    /// The title names the picture the tile's BlurHash was of: nothing changes, not even when it is loaded.
+    #[test]
+    fn the_glow_stays_when_the_title_names_the_picture_of_the_same_hash() {
+        let w = world(true);
+        let first = w.art.glow_for_head(&head_with(None, Some(HASH_A)));
+        let head = head_with(Some("poster1"), Some(HASH_A));
+        assert!(!first.tones.is_empty());
+        assert_eq!(w.art.glow_for_head(&head), first);
+        load(&w, &head);
+        assert_eq!(w.art.glow_for_head(&head), first);
+    }
+
     #[test]
     fn a_live_tile_without_a_picture_shows_the_character_of_its_kind() {
         let w = world(true);
@@ -6160,6 +6422,67 @@ mod mood_mesh_tests {
                 }
             }
         }
+    }
+
+    /// Hues that change go over without a jump: the first frame is the old mesh, the last one the new mesh, and no frame of the
+    /// way is far from the one before.
+    #[test]
+    fn the_mood_mesh_goes_over_to_new_hues_without_a_jump() {
+        let (old, new) = (vec![20.0, 30.0], vec![200.0, 210.0]);
+        let rest = |tones: &Vec<f64>| HeadGlow {
+            tones: tones.clone(),
+            before: None,
+        };
+        let page = |glow: HeadGlow| {
+            Ui::new(
+                |g: &HeadGlow, _: &Env, _: &Cx| {
+                    mood_strips(g, HERO_DESKTOP, (0.0, 400.0), 0.0, 320.0, |_| 1.0, true)
+                },
+                glow,
+                Env::new(Size::new(320.0, 400.0), 1.0, swiftly_ui::Idiom::Desktop),
+                Cx::deterministic(),
+            )
+        };
+        let shot = |ui: &mut Ui<HeadGlow>, now: f64| {
+            let list = ui.frame(now);
+            ui.render(&list, Color::BLACK)
+        };
+        let far = |a: &swiftly_render::RgbaImage, b: &swiftly_render::RgbaImage| {
+            let mut most = 0_u8;
+            for y in (0..400).step_by(7) {
+                for x in (0..320).step_by(7) {
+                    for (p, q) in a.pixel(x, y).iter().zip(b.pixel(x, y)) {
+                        most = most.max(p.abs_diff(q));
+                    }
+                }
+            }
+            most
+        };
+        let (from, to) = (
+            shot(&mut page(rest(&old)), 0.0),
+            shot(&mut page(rest(&new)), 0.0),
+        );
+        let whole = far(&from, &to);
+        assert!(whole > 20, "the two meshes differ: {whole}");
+
+        let mut ui = page(rest(&old));
+        let mut last = shot(&mut ui, 0.0);
+        assert!(ui.set_parts(HeadGlow {
+            tones: new.clone(),
+            before: Some(old.clone()),
+        }));
+        let mut on_the_way = 0;
+        for i in 1..=60 {
+            // The page was at rest for five seconds, without a frame, when the title answered.
+            let now = shot(&mut ui, 5000.0 + f64::from(i) * 1000.0 / 60.0);
+            let step = far(&last, &now);
+            assert!(step < whole / 2, "frame {i} jumps by {step} of {whole}");
+            on_the_way += usize::from(far(&now, &from) > 2 && far(&now, &to) > 2);
+            last = now;
+        }
+        assert!(on_the_way > 5, "it is seen going over: {on_the_way}");
+        assert!(far(&last, &to) <= 1, "it ends at the new hues");
+        assert!(!ui.needs_frame(), "and rests there");
     }
 
     /// F-79: no row of the real mesh is darker than its neighbours, at the scales of the Windows and the Linux picture. The Mac's

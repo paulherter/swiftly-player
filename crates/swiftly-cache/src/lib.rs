@@ -315,6 +315,8 @@ fn open_connection_as(
         conn.pragma_update(None, "journal_mode", "WAL")?;
     }
     conn.pragma_update(None, "synchronous", "NORMAL")?;
+    // What a sign-out deletes is overwritten in the file, not only released.
+    conn.execute_batch("PRAGMA secure_delete=ON;")?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if path.is_some() {
         let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
@@ -845,6 +847,36 @@ impl EntityCache {
         });
         lock(&self.inner.mem).drop_scope(&scope.0);
         self.notify(&CacheChange::ScopeDropped(scope.clone()));
+    }
+
+    /// [`drop_scope`](Self::drop_scope) for every scope whose name begins with `prefix`; how many there were. The file's
+    /// write-ahead log is emptied as well, so nothing of them stays in it.
+    pub fn drop_scopes_from(&self, prefix: &str) -> usize {
+        // Through the primary keys, which begin with the scope: nothing else is read.
+        let end = format!("{prefix}\u{10FFFF}");
+        let scopes: Vec<String> = self
+            .with_db(|c| {
+                c.prepare(
+                    "SELECT DISTINCT scope FROM entity WHERE scope>=?1 AND scope<?2
+                     UNION SELECT DISTINCT scope FROM list WHERE scope>=?1 AND scope<?2
+                     UNION SELECT DISTINCT scope FROM blob WHERE scope>=?1 AND scope<?2",
+                )?
+                .query_map(params![prefix, end], |r| r.get(0))?
+                .collect()
+            })
+            .unwrap_or_default();
+        for scope in &scopes {
+            self.drop_scope(&Scope(scope.clone()));
+        }
+        if !scopes.is_empty() {
+            self.empty_log();
+        }
+        scopes.len()
+    }
+
+    /// Writes the write-ahead log into the file and empties it.
+    pub fn empty_log(&self) {
+        let _ = self.with_db(|c| c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())));
     }
 
     // -------------------------------------------------------------- budget

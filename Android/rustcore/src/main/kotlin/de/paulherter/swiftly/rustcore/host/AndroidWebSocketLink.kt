@@ -17,8 +17,12 @@ import java.util.concurrent.TimeUnit
  * in the app (Coil's network layer), uses the system trust store like [AndroidHttpClient], and pings so a dead
  * link ends instead of hanging. One object serves all reconnects: `connect` replaces the socket behind it, and a
  * pending `receive` of the old socket fails.
+ *
+ * [headers] names the own headers for an address (a service in front of the server lets nothing through without them).
+ * With such headers no redirect is followed: OkHttp takes only `Authorization` off on the way to another host.
  */
 class AndroidWebSocketLink(
+    private val headers: (address: String) -> Map<String, String>,
     private val client: OkHttpClient = OkHttpClient.Builder()
         .pingInterval(30, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -53,7 +57,12 @@ class AndroidWebSocketLink(
             }
         }
         // OkHttp wants http(s) in the request; the scheme of ws(s) addresses is mapped the same way it does.
-        fresh.socket = client.newWebSocket(Request.Builder().url(url.replaceFirst("ws", "http")).build(), listener)
+        val address = url.replaceFirst("ws", "http")
+        val request = Request.Builder().url(address)
+        val own = headers(address)
+        own.forEach { (name, value) -> request.header(name, value) }
+        val caller = if (own.isEmpty()) client else client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        fresh.socket = caller.newWebSocket(request.build(), listener)
         link = fresh
         opened.await()
     }

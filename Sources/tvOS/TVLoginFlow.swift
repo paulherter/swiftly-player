@@ -97,6 +97,7 @@ struct TVLoginFlowView: View {
         .onExitCommand {
             if canGoBack { run.send(.back) } else if s.entry != .firstRun { close() }
         }
+        .onChange(of: run.headersLeft) { headers = [] }
         .onChange(of: s.step) { _, step in
             focusFirst()
             if step == .found { Task { try? await Task.sleep(for: .milliseconds(700)); run.send(.foundShown) } }

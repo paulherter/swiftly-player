@@ -62,7 +62,7 @@ struct TVLiveOnNowRail: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                 if let logo, let url = URL(string: logo) {
-                    SettledImage(url: url) { $0.resizable().scaledToFit() }
+                    NetworkImage(url: url, art: .fit).arrivesStill()
                         .frame(height: 56, alignment: .leading)
                 }
                 Spacer(minLength: 0)

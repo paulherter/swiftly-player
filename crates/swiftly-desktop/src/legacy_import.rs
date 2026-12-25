@@ -4,8 +4,8 @@
 //! `konten.json` (Jellyfin bundle), `konten.emby.json`, `konten.plex.json`, `aktiveArt` (which kind is current),
 //! `sitzung.json` (the single session from before bundles, German keys), `seerr.json` and `eigenkoepfe.json` (own
 //! headers). The new app reads them once, on first start, into its own store (system vault, else the private file) and
-//! then leaves a marker `legacy-import.done`. **The old files are only read, never changed or deleted**, so the old app
-//! keeps working next to the new one.
+//! then leaves a marker `legacy-import.done`. **The take-over only reads the old files**, so the old app keeps working next to
+//! the new one. Only a sign-out takes the sign-in of that account out of them ([`crate::old_sign_ins`]).
 //!
 //! The supporter key in the old app's `support.json` is taken over on its own terms ([`take_key`]), also when the sign-ins
 //! came over long ago; so are the look, the settings and the downloads ([`take_settings`], [`crate::old_app_settings`]).
@@ -84,7 +84,7 @@ pub struct Report {
 
 /// Reads the old bundles from `read` (a file name to its bytes). The single session `sitzung.json` stands in for a
 /// missing Jellyfin bundle (older versions of the old app).
-fn old_bundles(read: &dyn Fn(&str) -> Option<Vec<u8>>) -> ServerBundles {
+pub(crate) fn old_bundles(read: &dyn Fn(&str) -> Option<Vec<u8>>) -> ServerBundles {
     // `ServerBundles::load` asks for the keys `konten`, `konten.emby`, `konten.plex`, `aktiveArt`; on disk the
     // bundle files carry `.json`, the pointer does not.
     let mut all = ServerBundles::load(|key| {
@@ -153,6 +153,7 @@ pub fn run_in(dir: &Path, secrets: &dyn SecretStore, settings: &JsonFileStore) -
     report.kinds = old.kinds().len();
     // Seerr: the same JSON the new app keeps (`{"adresse","keks"}`), checked before it is taken.
     if settings.get("seerr").is_none()
+        && !settings.is_unreadable("seerr")
         && let Some(raw) = read("seerr.json")
         && serde_json::from_slice::<SeerrAccess>(&raw).is_ok()
     {
@@ -160,6 +161,7 @@ pub fn run_in(dir: &Path, secrets: &dyn SecretStore, settings: &JsonFileStore) -
     }
     // Own headers: the table text of `OwnHeaders.store()`; valid JSON object only.
     if settings.get("net.ownHeaders").is_none()
+        && !settings.is_unreadable("net.ownHeaders")
         && let Some(raw) = read("eigenkoepfe.json")
         && serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&raw)
             .is_ok_and(|m| !m.is_empty())

@@ -31,8 +31,7 @@ final class TitleLogoCache {
         if empty.contains(name) { return nil }
         if let run = ongoing[name] { return await run.value }
         let run = Task<TitleLogo?, Never> {
-            guard let (data, answer) = try? await URLSession.shared.data(for: .settled(url)),
-                  (answer as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            guard let data = await ImageStore.bytes(of: url) else { return nil }
             return await Task.detached(priority: .userInitiated) { Self.gauge(data) }.value
         }
         ongoing[name] = run

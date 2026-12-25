@@ -46,10 +46,10 @@ settings:
     # The counter applies per version (iOS, iPadOS, tvOS), so it restarts at 1 for a new version.
     # Before resetting it, check the highest build number already uploaded for
     # that version on all platforms in App Store Connect.
-    CURRENT_PROJECT_VERSION: "10"
+    CURRENT_PROJECT_VERSION: "11"
     # The one exception: Mac builds must be higher than every build ever uploaded for the Mac
     # app, across versions (Apple TN2420). Highest Mac build so far: 59. Keep it above that.
-    "CURRENT_PROJECT_VERSION[sdk=macosx*]": "63"
+    "CURRENT_PROJECT_VERSION[sdk=macosx*]": "64"
     # Same identifier as in the free-account days: Apple converted the personal
     # team into the paid one instead of creating a second one.
     DEVELOPMENT_TEAM: 63L6TSM2Y9
@@ -72,12 +72,7 @@ targets:
         excludes:
           # The launch animation is gone on Apple, Android and the Rust desktop; only the old Swift Linux and Windows apps still read this file.
           - Assets/startanimation.json
-          # Swiftly Music's own parts in the shared folder; the Player has these in SwiftlyDesign.
-          - StyleMusic.swift
           - MenuBox.swift
-          - SettingRows.swift
-          - RedesignFlags.swift
-          - SoftShadow.swift
       - path: Sources/iOS
       # **Licenses come from one source**: `LICENSES/` (components.json and the
       # full texts) is copied into the bundle unchanged; `Lizenzbestand` reads
@@ -390,6 +385,7 @@ targets:
       - path: Sources/Shared/HomePageModel.swift
       - path: Sources/Shared/AppCore.swift
       - path: Sources/Shared/AccountsHost.swift
+      - path: Sources/Shared/CheckHeaders.swift
       - path: Sources/Shared/LoginFlowRun.swift
       - path: Sources/Shared/LoginPlexPinFixture.swift
       - path: Sources/Shared/ServerAdminHost.swift
@@ -651,10 +647,8 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # **Needed here too, although the extension fetches nothing itself.**
         #
-        # It only hands the system image URLs (`setImageURL`); loading happens
-        # outside. If the images are on a server reachable only over http, ATS
-        # decides as well, and an empty shelf would be an error nobody links to
-        # a missing plist key. Setting it costs nothing.
+        # The pictures are files the app put into the shared folder. The key stays
+        # from the time when the system fetched them; it costs nothing.
         NSAppTransportSecurity:
           # See app target: the second key would disable the first.
           NSAllowsArbitraryLoads: true
@@ -683,6 +677,8 @@ targets:
       - path: Sources/RustUI
         excludes:
           - Info-tvOS.plist
+      # The one rule for the sign-in in a redirected address; this app links no package.
+      - path: Packages/JellyfinKit/Sources/JellyfinKit/AddressAccess.swift
     info:
       path: Sources/RustUI/Info-iOS.plist
       properties:
@@ -721,6 +717,8 @@ targets:
       - path: Sources/RustUI
         excludes:
           - Info-iOS.plist
+      # The one rule for the sign-in in a redirected address; this app links no package.
+      - path: Packages/JellyfinKit/Sources/JellyfinKit/AddressAccess.swift
     info:
       path: Sources/RustUI/Info-tvOS.plist
       properties:
@@ -785,6 +783,7 @@ targets:
       - path: Sources/Shared/HomePageModel.swift
       - path: Sources/Shared/AppCore.swift
       - path: Sources/Shared/AccountsHost.swift
+      - path: Sources/Shared/CheckHeaders.swift
       - path: Sources/Shared/LoginFlowRun.swift
       - path: Sources/Shared/LoginPlexPinFixture.swift
       - path: Sources/Shared/ServerAdminHost.swift

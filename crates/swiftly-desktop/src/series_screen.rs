@@ -5,9 +5,8 @@
 use crate::detail_screen::{
     Art, HERO_DESKTOP, Head, Kit, Pushed, UiState, VERSION_MENU_WIDTH, body_touch, cast_grid,
     cast_grid_slot, cast_rail, disturb_hint, extras_row, fill_frame, hero, hero_buttons,
-    holds_tone, ins, look, menu_key, mood_strips, mood_strips_fine, resume_info, rgba, sheet,
-    sized_tile, status_card, tile_rail, title_ground, txt, txt_onest, version_entries, weight,
-    wide,
+    holds_tone, ins, look, menu_key, mood_strips, resume_info, rgba, sheet, sized_tile,
+    status_card, tile_rail, title_ground, txt, txt_onest, version_entries, weight, wide,
 };
 use crate::home::Form;
 use crate::home_data::Scenario;
@@ -106,7 +105,9 @@ fn head_of(b: &SeriesButtonPart, directors: Vec<String>, load: bool) -> Head {
         overview_wait: b.overview.is_none() && !b.label_ready && !b.state_failed,
         directors,
         label: b.label.clone(),
+        label_wait: !b.label_ready,
         enabled: b.enabled,
+        grey_off: true,
         remaining: b.remaining.clone(),
         progress: b.progress,
         watched: b.watched,
@@ -1018,23 +1019,31 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
         Alignment::TOP_LEADING,
     );
     let tones = if d.hold_mood {
-        Vec::new()
+        crate::detail_screen::HeadGlow::default()
     } else {
-        k.art.tones_for_head(h)
+        k.art.glow_for_head(h)
     };
     if lk.form == Form::Touch && !tones.is_empty() {
         // The mood-colour backdrop of the title pages (`StretchedMood` over `since + 1300`), as on the Detail page.
         let since = if lk.pad { 420.0 } else { 350.0 };
         let total = since + swiftly_images::mood::RUN_OUT as f32;
         column = column.background(
-            mood_strips(&tones, since, (0.0, total), 0.0, env.size.w, |_| 1.0),
+            mood_strips(&tones, since, (0.0, total), 0.0, env.size.w, |_| 1.0, false),
             Alignment::TOP_LEADING,
         );
     }
     if lk.form == Form::Desktop && !tones.is_empty() {
         let total = HERO_DESKTOP + swiftly_images::mood::RUN_OUT as f32;
         column = column.background(
-            mood_strips_fine(&tones, HERO_DESKTOP, (0.0, total), 0.0, env.size.w, |_| 1.0),
+            mood_strips(
+                &tones,
+                HERO_DESKTOP,
+                (0.0, total),
+                0.0,
+                env.size.w,
+                |_| 1.0,
+                true,
+            ),
             Alignment::TOP_LEADING,
         );
     }
@@ -1268,8 +1277,8 @@ impl SeriesScreen {
             .as_deref()
             .and_then(crate::detail_screen::share_link);
         drop(t);
-        let t = crate::stats::span("data: tones_for_head");
-        let tones = !art.tones_for_head(&head).is_empty();
+        let t = crate::stats::span("data: glow_for_head");
+        let tones = !art.glow_for_head(&head).is_empty();
         drop(t);
         let t = crate::stats::span("data: seasons");
         let seasons = vm.seasons();

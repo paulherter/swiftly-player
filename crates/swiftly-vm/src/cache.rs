@@ -18,6 +18,44 @@ use swiftly_model::Item;
 
 use crate::account::AccountRef;
 
+/// `value` as JSON for the disk, without the token in any address it holds.
+fn stored<V: serde::Serialize + ?Sized>(value: &V) -> Option<Vec<u8>> {
+    let bytes = serde_json::to_vec(value).ok()?;
+    Some(without_tokens(bytes))
+}
+
+/// JSON without the token items of the addresses in it. What names no token (nearly everything) is returned as it is.
+fn without_tokens(bytes: Vec<u8>) -> Vec<u8> {
+    const NAMES: [&[u8]; 4] = [b"api_key=", b"apikey=", b"x-emby-token=", b"x-plex-token="];
+    let named = |name: &[u8]| {
+        bytes
+            .windows(name.len())
+            .any(|w| w.eq_ignore_ascii_case(name))
+    };
+    if !bytes.contains(&b'=') || !NAMES.into_iter().any(named) {
+        return bytes;
+    }
+    let Ok(mut json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return bytes;
+    };
+    clean(&mut json);
+    serde_json::to_vec(&json).unwrap_or(bytes)
+}
+
+fn clean(json: &mut serde_json::Value) {
+    use serde_json::Value as J;
+    match json {
+        J::String(text) => {
+            if let Some(clean) = swiftly_jellyfin::without_token(text) {
+                *text = clean;
+            }
+        }
+        J::Array(all) => all.iter_mut().for_each(clean),
+        J::Object(all) => all.values_mut().for_each(clean),
+        _ => {}
+    }
+}
+
 const TILE: &str = "tile";
 const TITLE: &str = "title";
 
@@ -67,7 +105,10 @@ impl ViewCache {
         });
         on_disk
             .or_else(|| EntityCache::in_memory(CacheConfig::default()).ok())
-            .map(Self::new)
+            .map(|cache| {
+                cache.drop_scopes_from(crate::seerr_stash::OLD_SCOPE);
+                Self::new(cache)
+            })
     }
 
     /// The server link came back after a real outage: what was open meanwhile may rest on a failed attempt that a
@@ -158,7 +199,7 @@ impl ViewCache {
         let before = self.cache.get_entities(scope, TILE, &ids);
         let rows: Vec<(String, Vec<u8>)> = items
             .iter()
-            .filter_map(|i| Some((i.id.clone(), serde_json::to_vec(i).ok()?)))
+            .filter_map(|i| Some((i.id.clone(), stored(i)?)))
             .collect();
         let content_changed = rows.iter().zip(&before).any(|((_, now), old)| {
             old.as_ref()
@@ -193,7 +234,7 @@ impl ViewCache {
             .filter_map(|(item, old)| {
                 let old = old.and_then(|row| serde_json::from_slice::<Item>(&row.data).ok());
                 let merged = crate::seed::seeded(item.clone(), old);
-                Some((item.id.clone(), serde_json::to_vec(&merged).ok()?))
+                Some((item.id.clone(), stored(&merged)?))
             })
             .collect();
         let _ = self.cache.put_entities(ticket, TILE, &rows);
@@ -218,7 +259,7 @@ impl ViewCache {
         id: &str,
         value: &V,
     ) {
-        if let Ok(bytes) = serde_json::to_vec(value) {
+        if let Some(bytes) = stored(value) {
             let _ = self
                 .cache
                 .put_entities(ticket, kind, &[(id.to_owned(), bytes)]);
@@ -233,7 +274,7 @@ impl ViewCache {
 
     /// Stores a full title. `ticket` was taken before the fetch started.
     pub fn write_title(&self, ticket: &Ticket, item: &Item) {
-        if let Ok(bytes) = serde_json::to_vec(item) {
+        if let Some(bytes) = stored(item) {
             let _ = self
                 .cache
                 .put_entities(ticket, TITLE, &[(item.id.clone(), bytes)]);
@@ -266,7 +307,7 @@ impl Store for Layered {
         self.primary.read(name).or_else(|| self.fallback.read(name))
     }
     fn write(&self, name: &str, data: &[u8]) {
-        self.primary.write(name, data);
+        self.primary.write(name, &without_tokens(data.to_vec()));
         // The old copy would come back after the cache was cleared; it is replaced, not kept.
         self.fallback.remove(name);
     }

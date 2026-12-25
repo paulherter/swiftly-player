@@ -106,6 +106,12 @@ pub enum Paint {
     /// own start colour unless it is opaque. A colour mesh of thin strips is hundreds of cells; as nodes of their own they were most of a title
     /// page's tree and most of the time its first frame took.
     Cells(Rc<[([f32; 4], swiftly_render::LinearGradient)]>),
+    /// [`Paint::Cells`] in two colourings of the same cells: the first while the node is not chosen, the second once it is
+    /// ([`Node::chosen`]), and mixed on the way. Two layers with one fading in would draw the lines between the cells.
+    CellsTo(
+        Rc<[([f32; 4], swiftly_render::LinearGradient)]>,
+        Rc<[([f32; 4], swiftly_render::LinearGradient)]>,
+    ),
     /// A multi-stop gradient along one axis (the Mac header backdrop has 10 stops): `(position 0..1, colour)`.
     Stops {
         /// Stops sorted by position.
@@ -1134,6 +1140,13 @@ impl Node {
     #[must_use]
     pub fn chosen(mut self, on: bool, motion: Motion) -> Node {
         self.interact.chosen = Some((on, motion));
+        self
+    }
+    /// A change of [`Node::chosen`] runs from the next frame on. A page at rest draws no frames: for a change that comes from
+    /// outside (an answer of the server) the last one may be long ago, and the motion would be over in its first frame.
+    #[must_use]
+    pub fn chosen_from_next_frame(mut self) -> Node {
+        self.interact.chosen_late = true;
         self
     }
     /// Paints this node and everything in it in one colour that follows the state of the node around it: fills, strokes,

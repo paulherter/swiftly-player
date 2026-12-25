@@ -1,5 +1,6 @@
 import Foundation
 import JellyfinKit
+import struct SwiftlyCore.SignInFrom
 
 // MARK: - Signing in at Emby and Plex
 //
@@ -14,6 +15,8 @@ import JellyfinKit
 @MainActor
 private final class EmbyHeld {
     var server: (any MediaServer)?
+    /// The check that led there, when the server answered from another address.
+    var from: SwiftlyCore.SignInFrom?
 }
 
 extension AppModel {
@@ -90,22 +93,21 @@ extension AppModel {
         model.problem = nil
         defer { model.checking = false }
         // The HTTP client reads the app's header table, so the new headers go in before the core asks.
-        let new = OwnHeaders.cleaned(headers)
-        let target = Self.normalizeServerURL(raw)
-        let before = target.map { OwnHeaders.registered(for: $0) } ?? []
-        if let target, !new.isEmpty { OwnHeaders.setDown(new, for: target) }
+        let typed = CheckHeaders(headers, for: Self.normalizeServerURL(raw).map { [$0] } ?? [])
         let found = await AccountsHost.shared.embyCheck(raw)
-        func undo() { if let target, !new.isEmpty { OwnHeaders.setDown(before, for: target) } }
+        func undo() { typed.undo() }
         guard let found else { undo(); model.problem = .unreachable(address: raw); return }
         switch found.result {
         case "ok":
             guard let address = URL(string: found.adresse), let client = Self.makeServer(kind: .emby, baseURL: address) else {
                 undo(); model.problem = .unreachable(address: raw); return
             }
-            // The core may have used the other scheme: the headers belong to the address that answered.
-            if address != target { undo(); if !new.isEmpty { OwnHeaders.setDown(new, for: address) } }
-            if !new.isEmpty { ownHeadersSafe(new, for: address) }
+            // It answers under another name: nobody has agreed to that yet, so there is no sign-in here.
+            if found.moved?.ask == true { undo(); model.problem = .unreachable(address: raw); return }
+            // The core may have used the other scheme: the headers belong to the address that answered, if it is the own server.
+            if let keep = typed.settled(at: address, moved: found.moved) { ownHeadersSafe(keep, for: address) }
             held.server = client
+            held.from = typed.signInFrom(found.moved)
             model.address = found.adresse
             model.users = nil
             model.step = .signIn(serverName: found.name, version: found.version)
@@ -147,7 +149,7 @@ extension AppModel {
         defer { model.signingIn = false }
         do {
             try await AccountsHost.shared.signIn(
-                address: client.baseURL, kind: .emby, user: user, password: password)
+                address: client.baseURL, kind: .emby, user: user, password: password, from: held.from)
             accountAdded()
             finished()
         } catch {

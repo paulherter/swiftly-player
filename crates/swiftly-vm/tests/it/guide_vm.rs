@@ -23,7 +23,9 @@ use swiftly_livetv::{
     LiveStreamHandle, LiveTvProvider, Program, ProgramId, ServerFamily, TuneFailure, TuneRef,
     TunerInfo, UtcMs,
 };
-use swiftly_vm::channels_vm::{ChannelsInput, ChannelsIntent, ChannelsVm, FavouriteMode};
+use swiftly_vm::channels_vm::{
+    ChannelList, ChannelsInput, ChannelsIntent, ChannelsState, ChannelsVm, Effect, FavouriteMode,
+};
 use swiftly_vm::guide_vm::{
     Activation, DayLabel, Dir, Focus, GuideBody, GuideIntent, GuideOut, GuideVm, Neighbour,
     PAGE_OVERLAP, PAGE_ROWS, guide_part, pages_for,
@@ -1672,6 +1674,60 @@ fn rows_follow_the_channel_list_order_without_hidden_channels() {
     assert_eq!(r.fake.calls()[0].ids, order);
     let indexes: Vec<u32> = r.vm.rows(0, 10).iter().map(|x| x.index).collect();
     assert_eq!(indexes, (0..7).collect::<Vec<u32>>());
+}
+
+/// The channel list, counting how often the guide asks it for the order.
+struct Counted(List, AtomicUsize);
+impl ChannelList for Counted {
+    fn snapshot(&self) -> ChannelsState {
+        self.0.state()
+    }
+    fn zap_order(&self) -> Vec<ChannelId> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.state().zap_order()
+    }
+    fn send_intent(&self, intent: ChannelsIntent) -> Vec<Effect> {
+        self.0.send(intent)
+    }
+}
+
+/// A page draws forty rows of a list of 500 with every programme's texts: the order of the whole list is worked out once
+/// for that, not once or twice per programme.
+#[test]
+fn the_details_of_many_rows_ask_for_the_order_once() {
+    let r = rig(GuideScope::PerChannel, 500);
+    r.fake.rich.lock().unwrap().push("c451".into());
+    let list = Arc::new(Counted(list_of(500, r.clock.ms()), AtomicUsize::new(0)));
+    r.vm.attach_channel_list(Arc::clone(&list) as _);
+    r.vm.send(GuideIntent::ScrollTo {
+        first_row: 440,
+        count: 40,
+    });
+    r.vm.send(GuideIntent::Open);
+    wait_for("live", || live(&r));
+    wait_for("the rows", || r.vm.rows(440, 40).iter().all(|x| x.loaded));
+
+    list.1.store(0, Ordering::SeqCst);
+    let rows = r.vm.detailed_rows(440, 40);
+    assert_eq!(list.1.load(Ordering::SeqCst), 1);
+
+    let plain = r.vm.rows(440, 40);
+    assert_eq!(rows.len(), 40);
+    for ((row, details), same) in rows.iter().zip(&plain) {
+        assert_eq!(row, same);
+        assert_eq!(details.len(), row.cells.len());
+        for (i, d) in details.iter().enumerate() {
+            let alone = r.vm.cell_detail(row.index, u32::try_from(i).unwrap());
+            assert_eq!(*d, alone, "row {} cell {i}", row.index);
+        }
+    }
+    let rich = rows[11].1.iter().flatten().next().expect("a programme");
+    assert_eq!(rich.episode_title.as_deref(), Some("Pilot"));
+    assert!(
+        rich.tune_label.contains("Channel 451"),
+        "{}",
+        rich.tune_label
+    );
 }
 
 /// The last start knew six channels and its cache is still fresh, so the guide asks for none. The list gets 300 from the

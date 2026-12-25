@@ -10,7 +10,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use swiftly_accounts::{
-    Account, AccountBundle, SecretStore, ServerBundles, load_bundles, save_bundles,
+    Account, AccountBundle, CameFrom, SecretStore, ServerBundles, load_bundles, save_bundles,
 };
 use swiftly_jellyfin::discovery::FoundServer;
 use swiftly_jellyfin::{
@@ -75,6 +75,8 @@ pub struct Core {
     pub(crate) revoked: Arc<std::sync::atomic::AtomicBool>,
     /// The first Seerr requests of a start wait here while the silent move to https is decided.
     pub seerr_start: Arc<crate::seerr_start::SeerrStart>,
+    /// Where the player's addresses lead.
+    pub(crate) ways: Arc<crate::stream_way::Ways>,
     /// The one receiver of a support from another device.
     #[cfg(feature = "share")]
     pub(crate) support: swiftly_licence::receive::OneReceiver<swiftly_vm::Shared<AppTransport>>,
@@ -85,7 +87,7 @@ pub struct Core {
 
 /// Drops the active account when `token` is its token (the core rule `sign_out_revoked`: nobody else is touched).
 /// `true` when an account was dropped.
-fn revoke_active_by_token(secrets: &dyn SecretStore, token: &str) -> bool {
+pub(crate) fn revoke_active_by_token(secrets: &dyn SecretStore, token: &str) -> bool {
     let mut all = load_bundles(secrets);
     let Some(account) = all.active().map(|b| b.active()) else {
         return false;
@@ -97,6 +99,7 @@ fn revoke_active_by_token(secrets: &dyn SecretStore, token: &str) -> bool {
     if swiftly_accounts::sign_out_revoked(&mut all, &key).is_none() {
         return false;
     }
+    crate::sign_out::note_refused(&key);
     save_bundles(secrets, &all);
     true
 }
@@ -219,18 +222,28 @@ impl Core {
             crate::crash::note_error("settings recovered", &r.line());
         }
         let settings = Arc::new(settings);
+        crate::store::close_to_others(&dir);
         let kv = Arc::new(FileKeyValue::open(dir.join("library.json")));
         // First start after the old Windows/Linux app: take over what it kept, once (read only on its files). Before anything
         // reads a setting, so that it counts from this start on.
         let secrets: Arc<PlatformSecrets> = Arc::new(PlatformSecrets::new());
+        // Sessions and own headers leave the settings file for the place of the accounts. What it does not take now stays
+        // where it is and counts; the next start tries again.
+        let place = crate::store::Protected(Arc::<PlatformSecrets>::clone(&secrets));
+        let stayed = settings.protect(Arc::new(place), swiftly_vm::is_protected_setting);
+        if stayed > 0 {
+            crate::crash::note_error("settings not moved", &format!("{stayed} stay in the file"));
+        }
         let mock_is_none = mock.is_none();
         let t_step = std::time::Instant::now();
         if mock_is_none {
+            crate::sign_out::before_the_take_over(secrets.as_ref(), &settings);
             crate::legacy_import::run_at_start(secrets.as_ref(), &settings);
             #[cfg(feature = "supporter-key")]
             crate::legacy_import::take_key(&settings);
             crate::legacy_import::take_settings(secrets.as_ref(), &settings, &*kv);
         }
+        crate::live_play::track_texts_to_tables(&settings);
         crate::stats::phase("core: import from the old app", t_step);
         crate::desk::set_ui_percent(crate::settings_run::ui_percent(&*settings));
         // The core's own switches (empty series, delete lock) count from the first list on, not from the settings page.
@@ -263,8 +276,13 @@ impl Core {
             }
         };
         crate::stats::phase("core: TLS stack and transport", t_step);
-        if let Some(Value::Str(table)) = settings.get("net.ownHeaders") {
-            OwnHeaders::load(Some(&table));
+        if !crate::own_headers_kept::load(&*settings) {
+            let settings = Arc::clone(&settings);
+            rt.spawn(async move {
+                while !crate::own_headers_kept::catch_up(&*settings) {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+            });
         }
         let device_id = match settings.get("device.id") {
             Some(Value::Str(s)) if !s.is_empty() => s,
@@ -313,10 +331,13 @@ impl Core {
                 }),
             ))
         };
-        Ok(Core {
-            rt: Some(rt),
+        let core = Core {
             revoked,
             seerr_start: Arc::default(),
+            ways: Arc::new(crate::stream_way::Ways::new(
+                Arc::clone(&net),
+                rt.handle().clone(),
+            )),
             #[cfg(feature = "share")]
             support: Default::default(),
             #[cfg(feature = "share")]
@@ -327,7 +348,11 @@ impl Core {
             kv,
             device_id,
             host,
-        })
+            rt: Some(rt),
+        };
+        // A sign-out the last run did not get to finish.
+        crate::sign_out::Traces::of(&core).finish_all();
+        Ok(core)
     }
 
     /// The same core under another device name: two of them on one machine are two devices for the server.
@@ -439,13 +464,25 @@ impl Core {
     /// Forgets all accounts (sign out).
     pub fn sign_out(&self) {
         crate::live_downloads::retire_shared(None);
-        for e in self.accounts_list() {
-            self.seerr_password_forget(&e.server, &e.name);
-        }
+        let traces = crate::sign_out::Traces::of(self);
+        let before = load_bundles(&*self.secrets);
+        let leaving: Vec<_> = self
+            .accounts_list()
+            .iter()
+            .filter_map(|e| {
+                self.seerr_password_forget(&e.server, &e.name);
+                let account = before.bundle(e.kind)?.account(&e.key)?;
+                Some(crate::sign_out::Leaving::of(account, &e.suffix))
+            })
+            .inspect(|l| traces.begin(l))
+            .collect();
         save_bundles(
             &*self.secrets,
             &ServerBundles::new(Vec::new(), ServerKind::Jellyfin),
         );
+        for l in &leaving {
+            traces.finish(l, crate::own_headers_kept::changes());
+        }
     }
 
     /// The backend of the sign-in screen.
@@ -499,6 +536,32 @@ impl Core {
         }
     }
 
+    /// `session` as it is recorded ([`swiftly_accounts::settle_session`]), its headers kept. Where the transport follows
+    /// the way to the new address without the access, the old one would be of no use: the session keeps the new one.
+    pub(crate) fn settled_session(
+        &self,
+        session: swiftly_jellyfin::Session,
+        came: Option<&CameFrom>,
+    ) -> swiftly_jellyfin::Session {
+        let at = session.server_url.clone();
+        let url = |address: &str| swiftly_net::Url::parse(address).ok();
+        let came = came.filter(|c| {
+            url(&c.asked).zip(url(&at)).is_some_and(|(asked, new)| {
+                swiftly_net::same_server(&asked, &new, self.net.certificate_counts(&new))
+            })
+        });
+        let all = load_bundles(&*self.secrets);
+        let session = swiftly_accounts::settle_session(&all, session, came, None);
+        if session.server_url != at
+            && came.is_some_and(|c| !c.typed.is_empty())
+            && let Some(url) = url(&session.server_url)
+        {
+            let now = OwnHeaders::registered(&url);
+            crate::own_headers_kept::keep(&*self.settings, &now, &url);
+        }
+        session
+    }
+
     pub(crate) fn store_session(&self, session: swiftly_jellyfin::Session) {
         self.store_account(Account::new(session));
     }
@@ -545,6 +608,8 @@ struct Flow {
     code: Option<LoginCode>,
     kind: ServerKind,
     headers: Vec<OwnHeader>,
+    /// The address the last check asked, when its own server answered from another one.
+    came: Option<CameFrom>,
     /// The picture addresses of the Emby users the last list held (`emby_user_pictures`).
     user_pictures: Vec<Option<String>>,
     plex: SharedPlex,
@@ -566,6 +631,15 @@ pub(crate) fn say(e: &ErrorKind) -> String {
 }
 
 /// The line for a failed address check (`AppModel.connectionError`).
+/// What is said when the server answers under another name: nothing goes on there without the user's word.
+pub(crate) fn moved_say(address: &str) -> String {
+    let refused = ErrorKind::Http {
+        status: swiftly_vm::login_flow::MOVED_STATUS,
+        body: None,
+    };
+    connection_say(&refused, address)
+}
+
 fn connection_say(e: &ErrorKind, address: &str) -> String {
     swiftly_vm::connection_error_text(
         &swiftly_l10n::Translator::new(swiftly_l10n::current_locale()),
@@ -584,6 +658,9 @@ impl Backend {
             let _ = tx.send(fut.await);
         });
         rx
+    }
+    fn came(&self) -> Option<CameFrom> {
+        self.state.lock().ok()?.came.clone()
     }
     fn base(&self) -> Option<String> {
         self.state.lock().ok()?.base.clone()
@@ -606,8 +683,6 @@ impl Backend {
     }
 }
 
-/// Registers the typed headers for `address` (the transport adds them to every request to that server) and keeps the
-/// table in the settings file.
 /// The stored answers to "connect over http anyway?" (`unsichereServer`, per server, on this device).
 fn insecure_store(settings: &JsonFileStore) -> String {
     match settings.get(swiftly_settings::keys::UNSICHERE_SERVER.name) {
@@ -618,10 +693,7 @@ fn insecure_store(settings: &JsonFileStore) -> String {
 
 pub(crate) fn put_headers(core: &Core, headers: &[OwnHeader], address: &str) {
     if let Ok(url) = swiftly_net::Url::parse(address) {
-        OwnHeaders::set_down(headers, &url);
-        let _ = core
-            .settings
-            .set("net.ownHeaders", Value::Str(OwnHeaders::store()));
+        crate::own_headers_kept::keep(&*core.settings, headers, &url);
     }
 }
 
@@ -692,14 +764,32 @@ impl SignInBackend for Backend {
                     put_headers(&core, &cleaned, &address);
                 }
                 let answer = match core.client(&address, ServerKind::Jellyfin) {
-                    Ok(c) => c.check_reachability().await,
+                    Ok(c) => c.check_reachability_moved().await,
                     Err(e) => Err(e),
                 };
                 match answer {
-                    Ok(_) => {
+                    Ok((_, moved)) => {
+                        if moved.as_ref().is_some_and(|m| m.ask) {
+                            if !cleaned.is_empty() {
+                                put_headers(&core, &before.unwrap_or_default(), &address);
+                            }
+                            return Err(moved_say(&address));
+                        }
+                        let came = moved.as_ref().filter(|m| m.own).map(|_| CameFrom {
+                            asked: address.clone(),
+                            typed: cleaned.clone(),
+                        });
+                        let address = crate::own_headers_kept::settled(
+                            &*core.settings,
+                            &address,
+                            moved.as_ref(),
+                            !cleaned.is_empty(),
+                            before,
+                        );
                         if let Ok(mut s) = state.lock() {
                             s.base = Some(address.clone());
                             s.kind = ServerKind::Jellyfin;
+                            s.came = came;
                         }
                         return Ok(address);
                     }
@@ -707,10 +797,7 @@ impl SignInBackend for Backend {
                         if let (Some(u), Some(b), false) =
                             (url.as_ref(), before, cleaned.is_empty())
                         {
-                            OwnHeaders::set_down(&b, u);
-                            let _ = core
-                                .settings
-                                .set("net.ownHeaders", Value::Str(OwnHeaders::store()));
+                            crate::own_headers_kept::keep(&*core.settings, &b, u);
                         }
                         shown.get_or_insert_with(|| connection_say(&e, &address));
                         // u7-9: http only on the local network or after the stored answer; a public host
@@ -751,6 +838,7 @@ impl SignInBackend for Backend {
     fn password(&self, user: &str, password: &str) -> Pending<Result<String, String>> {
         let (core, base, kind) = (Arc::clone(&self.core), self.base(), self.kind());
         let (user, password) = (user.to_owned(), password.to_owned());
+        let came = self.came();
         self.spawn(async move {
             let base = base.ok_or(swiftly_l10n::tr("Erst die Serveradresse eingeben."))?;
             let client = core.client(&base, kind).map_err(|e| say(&e))?;
@@ -758,6 +846,7 @@ impl SignInBackend for Backend {
                 .authenticate(&user, &password)
                 .await
                 .map_err(|e| say(&e))?;
+            let session = core.settled_session(session, came.as_ref());
             let name = session.user_name.clone();
             if kind != ServerKind::Plex {
                 core.seerr_password_remember(&session.server_url, &name, &password);
@@ -786,6 +875,7 @@ impl SignInBackend for Backend {
     fn quick_poll(&self) -> Pending<signin_flows::QuickAnswer> {
         use signin_flows::QuickAnswer;
         let (core, base, state) = (Arc::clone(&self.core), self.base(), Arc::clone(&self.state));
+        let came = self.came();
         self.spawn(async move {
             let Some(base) = base else {
                 return QuickAnswer::Failed;
@@ -801,7 +891,7 @@ impl SignInBackend for Backend {
                     match client.sign_in_with_quick_connect(&code).await {
                         Ok(session) => {
                             let name = session.user_name.clone();
-                            core.store_session(session);
+                            core.store_session(core.settled_session(session, came.as_ref()));
                             match core.kept(name) {
                                 Ok(name) => QuickAnswer::SignedIn(name),
                                 Err(why) => QuickAnswer::SignInFailed(why),
@@ -880,9 +970,20 @@ impl SignInBackend for Backend {
                 put_headers(&core, &headers, &address);
             }
             let found = signin_flows::emby_connect(Arc::clone(&core.net), &device, &typed).await?;
+            // The headers of a server that has moved went along to its new address.
+            if let Ok(url) = swiftly_net::Url::parse(&found.address)
+                && let now = OwnHeaders::registered(&url)
+                && !now.is_empty()
+            {
+                crate::own_headers_kept::keep(&*core.settings, &now, &url);
+            }
             if let Ok(mut s) = state.lock() {
                 s.base = Some(found.address.clone());
                 s.kind = ServerKind::Emby;
+                s.came = found.asked.clone().map(|asked| CameFrom {
+                    asked,
+                    typed: OwnHeaders::cleaned(&headers),
+                });
             }
             Ok(found)
         })
@@ -970,11 +1071,16 @@ impl SignInBackend for Backend {
     }
 }
 
+/// The folder of the stored pictures.
+pub(crate) fn image_folder() -> std::path::PathBuf {
+    cache_dir().join("images")
+}
+
 /// The disk cache of the pictures: `cache/images` with the Swift limit of the device (512 MB, 256 MB on tv). Old files
 /// beyond the limit are cleaned up in the background, oldest use first, like the Swift `ImageStore` at launch.
 pub fn image_disk_cache(device: swiftly_images::Device) -> Arc<dyn swiftly_images::DiskCache> {
     let plate = Arc::new(swiftly_images::FolderPlate::new(
-        cache_dir().join("images"),
+        image_folder(),
         device.disk_limit(),
     ));
     let cleaner = Arc::clone(&plate);

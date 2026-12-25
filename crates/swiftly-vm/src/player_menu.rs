@@ -1291,18 +1291,15 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
         }),
     }
     let footer = [
-        ("Bildschirm sperren", MenuAction::LockScreen),
-        ("Problem melden", MenuAction::ReportProblem),
+        (key("Bildschirm sperren"), MenuAction::LockScreen),
+        (key("Problem melden"), MenuAction::ReportProblem),
     ];
     let options = OptionsPage {
         rows,
         footer: footer
             .into_iter()
             .filter(|(_, action)| inputs.system.can(action))
-            .map(|(title, action)| ActionRow {
-                title: key(title),
-                action,
-            })
+            .map(|(title, action)| ActionRow { title, action })
             .collect(),
     };
 

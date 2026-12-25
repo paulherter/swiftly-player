@@ -1,4 +1,5 @@
 import AVFoundation
+import JellyfinKit
 import OSLog
 import SwiftlyDesign
 import SwiftUI
@@ -510,17 +511,14 @@ final class SwiftlyAppDelegate: UIResponder, UIApplicationDelegate {
     /// `AsyncImage` stores nothing itself; it relies entirely on
     /// `URLCache.shared`, whose default memory capacity (half a megabyte) is so
     /// small that the second row evicts the first. Scrolling back then refetches
-    /// every poster. 64 MB holds a few hundred posters; the disk cache can be
-    /// more generous since it is cheap.
+    /// every poster. 64 MB holds a few hundred posters. On the disk pictures lie in
+    /// `ImageStore` only.
     private func growImageCache() {
         // Must happen before the first request: `URLSession.shared` reads
         // `URLCache.shared` on first access and keeps whatever is set then.
         // `didFinishLaunching` is the earliest point where our code runs, before any
         // view and thus before any image.
-        let cache = URLCache(memoryCapacity: 64 * 1024 * 1024,
-                                diskCapacity: 512 * 1024 * 1024)
-        URLCache.shared = cache
-        Self.log.info("Bildspeicher: \(cache.memoryCapacity / 1024 / 1024) MB im Arbeitsspeicher")
+        SystemCache.inMemoryOnly(bytes: 64 * 1024 * 1024)
     }
 
     func application(_ application: UIApplication,

@@ -266,12 +266,20 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
     /** Called on connect and disconnect here; the sync carries it to the other devices. */
     var seerrChanged: (() -> Unit)? = null
 
-    /** The server's connection of the profile with this [slot] was newer: take it over, as `SeerrModel.adopt`. "" = disconnected. */
-    fun seerrAdopt(access: String, slot: String) {
+    /**
+     * The server's connection of the profile with this [slot] was newer: take it over, as `SeerrModel.adopt`. "" = disconnected.
+     * [timed] keeps its change time, before a move to https can mark that time as the app's own doing ([ownDoing]). For the
+     * active profile the move is decided before anything may ask Seerr ([SeerrStartGate.adopt]).
+     */
+    fun seerrAdopt(access: String, slot: String, timed: () -> Unit) {
         val old = store.vaultRead(slot)
-        if (old == access || (old == null && access.isEmpty())) return
-        store.vaultWrite(slot, access.ifEmpty { null })
-        if (slot == seerrKey()) seerrConnected.value = access.isNotEmpty()
+        if (old == access || (old == null && access.isEmpty())) return timed()
+        if (slot != seerrKey()) { store.vaultWrite(slot, access.ifEmpty { null }); return timed() }
+        seerrStart.adopt(run, SeerrHttpsMove(seerrMoveState) { rk.core() }, access) {
+            store.vaultWrite(slot, access.ifEmpty { null })
+            timed()
+            seerrConnected.value = access.isNotEmpty()
+        }
     }
 
     /** The active account's name for the automatic Seerr sign-in; `null` while it is not known. */

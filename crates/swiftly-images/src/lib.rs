@@ -28,7 +28,7 @@ pub use decode::{Decoded, PixelDecoder, RustDecoder, border_for};
 pub use loader::{ImageLoader, Limits, LoadError, Priority, Slot};
 pub use memory::{Device, MemoryImageCache};
 pub use selection::{ImageSelection, Landscape};
-pub use slab::{DiskCache, FolderPlate, MemoryPlate, file_name, name};
+pub use slab::{DiskCache, FolderPlate, MemoryPlate, file_name, keep_pictures_of, name};
 pub use store_key::{image_key, store_key};
 pub use tone::ToneCache;
 pub use trim::{MemoryPressure, Trim, TrimLevel};

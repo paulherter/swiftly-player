@@ -20,7 +20,7 @@ import org.junit.Test
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * The Seerr passwords earlier versions kept under names of nobody signed in here, and which password the Seerr form keeps.
+ * The Seerr passwords stored under names of nobody signed in here, and which password the Seerr form keeps.
  * The real core and the real secret store over preferences in memory and a made-up key.
  *
  * Green (host core from `Werkzeuge/rust-kern-android.sh host direct` and `bindings direct`), in `Android/`:
@@ -53,7 +53,7 @@ class SeerrStrayTest {
 
     @Test fun onlyTheStrangersPasswordGoesAndOnlyOnce() {
         fill()
-        // What an earlier version set aside of it, and of the own one.
+        // What was set aside of it, and of the own one.
         prefs.put("$stray.tresor.defekt", "old")
         prefs.put("$own.tresor.defekt", "old")
         val before = prefs.keys()

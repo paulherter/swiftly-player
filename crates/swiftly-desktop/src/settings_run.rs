@@ -118,6 +118,18 @@ impl Watch {
         changed
     }
 
+    /// [`Self::changed`] for an account that signed out: what the sign-out itself took away is no change of the person's.
+    fn changed_before_leaving(&mut self, store: &dyn KeyValueStore, suffix: &str) -> bool {
+        let now = snapshot(store, suffix);
+        if let Some(last) = &mut self.last {
+            last.retain(|name, _| {
+                now.contains_key(name)
+                    || !["seerrServer", "seerrModus", "droppedneedleServer"].contains(&&**name)
+            });
+        }
+        self.changed(store, suffix)
+    }
+
     /// Takes the current values as the baseline (after a run wrote values into the store, or the account changed).
     pub fn rebase(&mut self, store: &dyn KeyValueStore, suffix: &str) {
         self.last = Some(snapshot(store, suffix));
@@ -207,11 +219,19 @@ fn sync_loop(core: &Arc<crate::live::Core>) {
             if let Some(leaving) = previous.take()
                 && account_seen.is_some()
             {
-                let fresh = watch.changed(&leaving);
+                // Signed out: a change waits for its return. Its access is gone, and a run would bring its Seerr back.
+                let stays = core.accounts_list().iter().any(|e| e.key == leaving.key);
+                let fresh = if stays {
+                    watch.changed(&leaving)
+                } else {
+                    watch
+                        .of(&leaving)
+                        .changed_before_leaving(&leaving.mine, &leaving.suffix)
+                };
                 if fresh {
                     stamp_change_for(&store, &leaving.key, now_seconds());
                 }
-                if fresh || pending {
+                if stays && (fresh || pending) {
                     run_account(core, &store, &leaving, &mut watch);
                 }
             }
@@ -316,7 +336,7 @@ fn run_account(
     });
     if let Ok(sync) = swiftly_vm::SettingsSyncCore::new(&net, &core.host(), &who.account) {
         let before = Seerr::of(who);
-        // A Seerr session the run brings is not used before it is decided whether it moves to https (F-464).
+        // A Seerr session the run brings is not used before it is decided whether it moves to https.
         let taking = crate::seerr_start::Taking::new(core, store, &who.suffix);
         let into: Arc<dyn KeyValueStore> = Arc::<crate::seerr_start::Taking>::clone(&taking);
         let run = StoreSync::new(sync, into, &who.suffix, &who.key).in_place();
@@ -337,6 +357,7 @@ fn run_account(
         if let Some(answer) = answer {
             before.complete(who, ran, &answer);
         }
+        crate::sign_out::clear_late(core, &who.key, &who.suffix);
         taking.decide(core);
     }
     *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = false;

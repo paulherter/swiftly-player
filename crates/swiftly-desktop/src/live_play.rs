@@ -164,20 +164,56 @@ pub struct ReadyExtra {
     pub code: Option<String>,
 }
 
-/// The track memory (`utJeTitel` / `tonJeTitel`) as JSON texts in settings.json.
+/// The track memory (`utJeTitel` / `tonJeTitel`): a table in settings.json, the form the settings sync reads and writes.
 pub struct SettingsMemory(Arc<swiftly_settings::JsonFileStore>);
+
+impl SettingsMemory {
+    /// The memory in these settings.
+    pub fn new(settings: Arc<swiftly_settings::JsonFileStore>) -> Self {
+        Self(settings)
+    }
+}
 
 impl TrackMemoryStore for SettingsMemory {
     fn load(&self, key: &str) -> std::collections::HashMap<String, String> {
         match self.0.get(key) {
+            Some(Value::StrMap(all)) => all.into_iter().collect(),
             Some(Value::Str(s)) => serde_json::from_str(&s).unwrap_or_default(),
             _ => std::collections::HashMap::new(),
         }
     }
     fn save(&self, key: &str, all: &std::collections::HashMap<String, String>) {
-        if let Ok(text) = serde_json::to_string(all) {
-            crate::store::set_logged(&*self.0, key, Value::Str(text));
+        let all = all.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        crate::store::set_logged(&*self.0, key, Value::StrMap(all));
+    }
+}
+
+/// Versions up to 1.2.0 beta 10 kept the track memory as a JSON text, which the settings sync does not see and replaces.
+/// Makes a table of every such text, also of the profiles that are not in front. Before the first sync. A text that cannot
+/// be read is kept under a name of its own.
+pub(crate) fn track_texts_to_tables(store: &swiftly_settings::JsonFileStore) {
+    for key in store.keys() {
+        if ![track_rule::SUBTITLE_KEY, track_rule::AUDIO_KEY]
+            .iter()
+            .any(|name| key.starts_with(name))
+        {
+            continue;
         }
+        let Some(Value::Str(text)) = store.get(&key) else {
+            continue;
+        };
+        let written = if let Ok(all) = serde_json::from_str(&text) {
+            store.set(&key, Value::StrMap(all))
+        } else {
+            let aside = format!("damaged.{key}");
+            if store.contains(&aside) {
+                continue;
+            }
+            store
+                .set(&aside, Value::Str(text))
+                .and_then(|()| store.remove(&key))
+        };
+        crate::store::logged(&key, written);
     }
 }
 
@@ -907,6 +943,7 @@ impl Core {
         req: PlayRequest,
     ) -> Pending<Result<Prepared, String>> {
         let (tx, rx) = Pending::channel();
+        let ways = Arc::clone(&self.ways);
         match self.server_for(account) {
             Ok(Server::Jellyfin(client)) => {
                 let key = account.key();
@@ -925,6 +962,9 @@ impl Core {
                         Some(file) => file,
                         None => prepare(client, key, req, store, Extras::default()).await,
                     };
+                    if let Ok(Prepared::Ready(ready)) = &done {
+                        ask_the_way(&ways, ready, false).await;
+                    }
                     let _ = tx.send(done);
                 });
             }
@@ -976,6 +1016,9 @@ impl Core {
                             Some(Err(text)) => done = Err(text),
                             None => {}
                         }
+                    }
+                    if let Ok(Prepared::Ready(ready)) = &done {
+                        ask_the_way(&ways, ready, false).await;
                     }
                     let _ = tx.send(done);
                 });
@@ -1244,10 +1287,11 @@ pub fn card_still_with(
                                 )?
                                 .to_string(),
                         };
-                        let request = swiftly_net::HttpRequest::new(
+                        let mut request = swiftly_net::HttpRequest::new(
                             swiftly_net::Method::Get,
                             swiftly_vm::settled_picture(&url.parse().ok()?).await?,
                         );
+                        swiftly_jellyfin::OwnHeaders::apply(&mut request);
                         let response = swiftly_net::HttpTransport::send(&*net, request)
                             .await
                             .ok()?;
@@ -1322,10 +1366,11 @@ impl Core {
         let Prepared::Ready(p) = p;
         let mut p = *p;
         let late = p.late.take().map(|late| self.late_parts(&p, late));
+        let kind = kind_of(&p.server);
         let (engine, feed) = match FACTORY.get() {
-            Some(f) => f()?,
+            Some(f) => relayed(f()?, self, kind),
             None => {
-                let (engine, feed) = engine()?;
+                let (engine, feed) = relayed(engine()?, self, kind);
                 ContainerIds::wrap(engine, feed, &p.spec.request.streams, &p.spec.request.url)
             }
         };
@@ -1465,6 +1510,7 @@ pub struct CorePlanner {
     account: swiftly_vm::AccountRef,
     sleeper: Arc<dyn swiftly_vm::Sleeper>,
     warm: Mutex<Option<Warm>>,
+    ways: Arc<crate::stream_way::Ways>,
 }
 
 /// The part of a per-server settings key that names the account's server.
@@ -1522,6 +1568,7 @@ impl CorePlanner {
 
     fn start(&self, ask: &PlanAsk) -> Pending<Result<Switched, String>> {
         let (tx, rx) = Pending::channel();
+        let ways = Arc::clone(&self.ways);
         let (handle, net, host, settings, account, ask) = (
             self.handle.clone(),
             Arc::clone(&self.net),
@@ -1583,7 +1630,14 @@ impl CorePlanner {
                     }
                 };
                 match prepared {
-                    Prepared::Ready(r) => Ok((*r).whole().await.into_switched(&handle, &net)),
+                    Prepared::Ready(r) => {
+                        // The title before plays until the player goes over, so the way is known by then.
+                        let r = *r;
+                        ask_the_way(&ways, &r, false).await;
+                        let r = r.whole().await;
+                        ask_the_way(&ways, &r, true).await;
+                        Ok(r.into_switched(&handle, &net))
+                    }
                 }
             }
             .await;
@@ -1750,6 +1804,7 @@ impl Core {
             account: account.clone(),
             sleeper: self.sleeper(),
             warm: Mutex::new(None),
+            ways: Arc::clone(&self.ways),
         })
     }
 }
@@ -1761,11 +1816,43 @@ pub type Engines = (Arc<dyn PlaybackEngine>, Arc<dyn LiveEngine>);
 ///
 /// # Errors
 /// Text when the engine cannot start.
-pub fn live_engines() -> Result<Engines, String> {
-    match FACTORY.get() {
+pub fn live_engines(core: &Core, kind: swiftly_jellyfin::ServerKind) -> Result<Engines, String> {
+    let engines = match FACTORY.get() {
         Some(f) => f(),
         None => engine(),
+    };
+    Ok(relayed(engines?, core, kind))
+}
+
+/// The engine behind the question where an address leads ([`crate::stream_way`]) and the relay for servers with own headers
+/// ([`crate::stream_relay`]).
+fn relayed((engine, feed): Engines, core: &Core, kind: swiftly_jellyfin::ServerKind) -> Engines {
+    let tls = crate::live::tls_options(&core.settings);
+    let relayed = (crate::stream_relay::in_front_of(engine, &tls), feed);
+    crate::stream_way::in_front_of(relayed, Arc::clone(&core.ways), kind)
+}
+
+/// What the server of a title is.
+fn kind_of(server: &Server) -> swiftly_jellyfin::ServerKind {
+    match server {
+        Server::Jellyfin(c) => c.server_kind(),
+        Server::Plex(_) => swiftly_jellyfin::ServerKind::Plex,
     }
+}
+
+/// Asks where the title's addresses lead while the player is still being built; `wait`: until it is known.
+async fn ask_the_way(ways: &crate::stream_way::Ways, ready: &Ready, wait: bool) {
+    let request = &ready.spec.request;
+    // The files the player loads beside the film (`external_subtitles` of the load), in its order.
+    let external = |index: i64| {
+        let mut streams = request.streams.iter();
+        streams.any(|s| s.index == Some(index) && s.is_external == Some(true))
+    };
+    let files = request.subtitle_files.iter();
+    let files = files.filter(|f| external(f.index));
+    let files = files.map(|f| f.address.clone()).collect();
+    ways.ahead(&request.url, files, kind_of(&ready.server), wait)
+        .await;
 }
 
 /// Makes the engine of a platform that brings its own (Android: Media3 over JNI).

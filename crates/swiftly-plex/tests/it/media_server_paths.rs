@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use common::*;
 use futures_executor::block_on;
-use swiftly_jellyfin::{ItemsQuery, PendingReport, ServerKind, TrackIndices};
+use swiftly_jellyfin::{
+    ItemsQuery, OwnHeader, OwnHeaders, PendingReport, ServerKind, TrackIndices,
+};
 use swiftly_library::ShelfSource;
 use swiftly_library::home::HomePageSource;
 use swiftly_model::Item;
@@ -1594,6 +1596,51 @@ fn preview_pictures_are_single_images_with_a_fixed_step() {
             .query_pairs()
             .any(|(k, v)| k == "X-Plex-Token" && v == "TOK")
     );
+}
+
+/// Every request to a server with own headers carries them: the lists, the preview file and the question who answers.
+#[test]
+fn own_headers_go_with_every_request_to_their_server() {
+    let base = Url::parse("http://gated-plex.test:32400").unwrap();
+    let gate = "made-up, with,commas";
+    OwnHeaders::set_down(&[OwnHeader::new("X-Gate", gate)], &base);
+    let t = Bytes::new(Some((200, bif(&[jpeg(1), jpeg(2)]))));
+    let c = PlexClient::new(base.clone(), "TOK", identity(), Arc::clone(&t));
+    assert!(block_on(c.previews("1", None)).unwrap().is_some());
+    let wait = std::time::Duration::from_secs(2);
+    block_on(PlexConnector::identity_matches(
+        t.as_ref(),
+        &base,
+        &identity(),
+        "M",
+        wait,
+    ));
+    // Another address of the same machine is another server.
+    let other = Url::parse("http://other-plex.test:32400").unwrap();
+    block_on(PlexConnector::identity_matches(
+        t.as_ref(),
+        &other,
+        &identity(),
+        "M",
+        wait,
+    ));
+    let seen = t.seen.lock().unwrap();
+    for path in [
+        "/library/metadata/1",
+        "/library/parts/1/indexes/sd",
+        "/identity",
+    ] {
+        assert!(seen.iter().any(|r| r.url.path() == path), "{path}");
+    }
+    for r in seen.iter() {
+        let own = r.url.host_str() == base.host_str();
+        assert_eq!(
+            header(r, "X-Gate").as_deref(),
+            own.then_some(gate),
+            "{}",
+            r.url.path()
+        );
+    }
 }
 
 #[test]

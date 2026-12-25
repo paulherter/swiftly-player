@@ -210,9 +210,8 @@ pub fn reversed(url: &Url) -> Option<Url> {
 ///
 /// The host is read by the URL parser first, then `swiftly_net::starts_on_http` decides: the local
 /// network (private, loopback, link-local, CGNAT and ULA ranges, `localhost`, `.local`) and the home
-/// names (`.lan`, `.home`, `.internal`, a bare name). A public IP literal is NOT home (u7-2b): the
-/// Swift rule this replaced took every IP literal for the home network, so a password typed for a
-/// public IP went out over plain http unasked.
+/// names (`.lan`, `.home`, `.internal`, a bare name). A public IP literal is NOT home: it
+/// starts on https.
 pub fn is_home_network(text: &str) -> bool {
     let text = text.trim();
     let bracketed = if !text.starts_with('[') && is_ipv6(text) {

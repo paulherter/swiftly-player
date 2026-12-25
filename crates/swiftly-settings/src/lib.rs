@@ -12,6 +12,7 @@ pub mod extras;
 pub mod key;
 pub mod keys;
 pub mod options;
+mod protect;
 mod settings;
 pub mod store;
 pub mod sync;
@@ -19,6 +20,7 @@ pub mod sync_state;
 pub mod value;
 
 pub use key::{Key, KeyInfo, Scope, SettingValue, jellyfin_server, plex_server, server_key};
+pub use protect::{MARK, ProtectedPlace, ProtectedRead};
 pub use settings::Settings;
 pub use store::{JsonFileStore, KeyValueStore, MemoryStore, Recovered, StoreError};
 pub use value::{Value, ValueType};

@@ -706,26 +706,34 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
             |c: &SeerrServerConfig| may_sign_in_by_itself(media_address, Some(c), &c.address);
         let blocked =
             mode == SeerrMode::Auto && config.as_ref().is_some_and(|c| c.trusted() && !allowed(c));
-        // A session of an address the search would not come back to: an http one an earlier search found, or one an
-        // older version stored without saying where the address came from. It is asked first and never lost unseen.
+        // A session the search would not come back to: one of an http address an earlier search found, one an older version
+        // stored without saying where the address came from, or one of another address than the search found. It is asked
+        // first, at its own address, and never lost unseen.
+        let on_http = media_address.is_some_and(|m| has_scheme(m, "http"));
+        let elsewhere = on_http
+            && config.as_ref().is_some_and(|c| {
+                c.is_found()
+                    && stored
+                        .as_ref()
+                        .is_some_and(|a| !same_address(&c.address, &a.address))
+            });
         let unsure = mode == SeerrMode::Auto
-            && !media_address.is_some_and(|m| has_scheme(m, "http"))
-            && (blocked || !config.as_ref().is_some_and(SeerrServerConfig::trusted));
-        if unsure
-            && stored
-                .as_ref()
-                .is_some_and(|a| !is_local_address(&a.address))
-        {
-            let known = config.clone().filter(|c| !is_local_address(&c.address));
+            && (blocked || elsewhere || !config.as_ref().is_some_and(SeerrServerConfig::trusted));
+        // An address of this device is what a test run left in the sync, unless the media server runs here too.
+        let here = on_http && media_address.is_some_and(is_local_address);
+        let stray = |address: &str| is_local_address(address) && !here;
+        if unsure && stored.as_ref().is_some_and(|a| !stray(&a.address)) {
+            let known = config.clone().filter(|c| !elsewhere && !stray(&c.address));
             self.start_core(is_admin || known.is_none(), known, stored.clone(), || None)
                 .await;
-            // Still good: nothing to change. No answer: no verdict, unless Seerr is found on https below.
+            // Still good: nothing to change. No answer: no verdict, unless a server on https has its Seerr
+            // on https below.
             let (works, silent) = match &self.lock().state {
                 SeerrSetup::Connected { .. } => (true, false),
                 SeerrSetup::Failed { .. } => (false, true),
                 _ => (false, false),
             };
-            if works || (silent && self.find(media_address).await.is_none()) {
+            if works || (silent && (on_http || self.find(media_address).await.is_none())) {
                 {
                     let mut g = self.lock();
                     g.forget_server_config = false;

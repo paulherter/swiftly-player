@@ -237,7 +237,7 @@ internal class RustSyncPlay(
     /** `Kern.remoteControlStart`: report the capabilities, listen, feed the group. */
     fun controlStart() {
         if (channel != null) return
-        val made = core.remoteChannel(account, AndroidWebSocketLink(), LambdaRemoteListener({ event -> events.execute { runCatching { arrived(event) } } }, {
+        val made = core.remoteChannel(account, AndroidWebSocketLink(::ownHeadersFields), LambdaRemoteListener({ event -> events.execute { runCatching { arrived(event) } } }, {
             scope.launch { runCatching { core.reportCapabilities(account) }.onFailure { log("Fähigkeiten nicht gemeldet: ${it.message}") } }
         }))
         synchronized(lock) { if (channel != null) { made.stop(); return }; channel = made }

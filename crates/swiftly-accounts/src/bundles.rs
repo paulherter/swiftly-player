@@ -342,6 +342,16 @@ impl ServerBundles {
         !self.any_held() && !self.waiting_unread
     }
 
+    /// True while accounts may be stored that are not in this list: an entry the vault keeps to itself or that is damaged. A
+    /// refused server is none, its account is gone.
+    pub(crate) fn may_lack_accounts(&self) -> bool {
+        self.waiting_unread
+            || self
+                .held
+                .iter()
+                .any(|h| matches!(h, Some(Held::Unreadable | Held::Damaged)))
+    }
+
     pub(crate) fn any_held(&self) -> bool {
         self.held.iter().any(Option::is_some)
     }

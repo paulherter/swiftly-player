@@ -403,6 +403,11 @@ pub fn list_write(
         }
         a.to_owned()
     };
+    list_map(text, &mut bend)
+}
+
+/// The playlist `text` with every address in it, as written there, replaced by `bend`.
+pub fn list_map(text: &str, bend: &mut dyn FnMut(&str) -> String) -> String {
     text.split('\n')
         .map(|raw| {
             let (row, cr) = match raw.strip_suffix('\r') {

@@ -88,7 +88,7 @@ const EFFECTS: &[(&str, Effect)] = &[
     ("seerrRequestsRail", Core),
     ("seerrArrivalDismissed", Host(&[Ap, An, De])),
     ("seerrArrivalExpanded", Host(&[Ap, De])),
-    ("startReihen", Host(&[Ap, An])),
+    ("startReihen", Host(&[Ap, An, De])),
     ("startAus", Host(&[Ap, An, De])),
     ("startGenres", Core),
     ("startLive", Core),
@@ -754,6 +754,10 @@ fn apple_sources_carry_no_settings_titles() {
         titles.len()
     );
     let sources = root().join("Sources");
+    let mut allowed = KNOWN_APPLE_WORDING.to_vec();
+    if sources.join("Music").is_dir() {
+        allowed.extend_from_slice(KNOWN_MUSIC_WORDING);
+    }
     let apple = files_by_path(&sources, "swift", &[]);
     let mut found = Vec::new();
     for (path, text) in &apple {
@@ -762,7 +766,7 @@ fn apple_sources_carry_no_settings_titles() {
         let name = path.file_name().unwrap().to_string_lossy();
         for t in &titles {
             if text.contains(&format!("\"{t}\"")) {
-                let by_path = KNOWN_APPLE_WORDING.contains(&(&*relative, *t));
+                let by_path = allowed.contains(&(&*relative, *t));
                 let file = if by_path { &relative } else { &name };
                 found.push(format!("{file}: \"{t}\""));
             }
@@ -770,7 +774,7 @@ fn apple_sources_carry_no_settings_titles() {
     }
     // Ratchet: what the Apple pages still type themselves today (ledger rows B-apple-wording). New wording fails; so does a
     // line that was cleaned up and not removed from the list.
-    let known: Vec<String> = KNOWN_APPLE_WORDING
+    let known: Vec<String> = allowed
         .iter()
         .map(|(f, t)| format!("{f}: \"{t}\""))
         .collect();
@@ -787,6 +791,16 @@ fn apple_sources_carry_no_settings_titles() {
         "cleaned up, remove from KNOWN_APPLE_WORDING: {gone:?}"
     );
 }
+
+/// The same for Swiftly Music, whose sources are not in every checkout.
+const KNOWN_MUSIC_WORDING: &[(&str, &str)] = &[
+    ("MusicMacPanes.swift", "Läuft gerade"),
+    (
+        "Music/iOS/Settings/MusicSettingsScreen.swift",
+        "Verbindung prüfen",
+    ),
+    ("Music/macOS/MusicMacSettings.swift", "Verbindung prüfen"),
+];
 
 /// Settings titles that Apple sources still carry (file, title). Shrinks only. "Nächste Folge" is also the Home/player label.
 const KNOWN_APPLE_WORDING: &[(&str, &str)] = &[
@@ -815,16 +829,10 @@ const KNOWN_APPLE_WORDING: &[(&str, &str)] = &[
     // Added with the redesign line: a label above an episode card and the Music queue header (not settings rows), and the
     // profile-picker switch of the new profile page and its style board (a settings row still typed in Swift).
     ("EpisodeCardsView.swift", "Nächste Folge"),
-    ("MusicMacPanes.swift", "Läuft gerade"),
     ("ProfileView.swift", "Beim Start fragen, wer schaut"),
     ("StylePlayer.swift", "Beim Start fragen, wer schaut"),
     // Typed there before the core built this row for iPhone and iPad. Music has a settings core of its own, the third file is
     // the old Mac app. By path: the page of today, `Shared/SettingsView.swift`, has the same file name and stays checked.
-    (
-        "Music/iOS/Settings/MusicSettingsScreen.swift",
-        "Verbindung prüfen",
-    ),
-    ("Music/macOS/MusicMacSettings.swift", "Verbindung prüfen"),
     ("macOS/SettingsView.swift", "Verbindung prüfen"),
 ];
 

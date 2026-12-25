@@ -94,14 +94,37 @@ jobs:
       # Every file that `project.yml` puts into a target must exist. If one
       # is missing, a fresh checkout does not build, and the error looks
       # like a missing symbol.
+      #
+      # `optional: true` is what XcodeGen itself reads: such an entry may be
+      # absent. Only the test folders that are not public may say so; on
+      # an app's source it would hide exactly the error looked for here.
       - name: Quellen vollstaendig?
         run: |
           set -euo pipefail
           fehlt=0
-          while read -r pfad; do
+          while read -r art pfad; do
+            if [ "$art" = optional ]; then
+              case "${pfad%%/*}" in  # the first folder, by its whole name
+                LiveTests|LiveTests-tvOS|MacTests|Tests) continue ;;
+                *) echo "OPTIONAL, aber keine Testdatei: $pfad"; fehlt=1 ;;
+              esac
+            fi
             [ -e "$pfad" ] || { echo "FEHLT: $pfad"; fehlt=1; }
-          done < <(grep -oE '^[[:space:]]+- (path: )?[A-Za-z0-9_.-]+/[A-Za-z0-9_/.-]+\.swift' project.yml \
-                   | sed -E 's/^[[:space:]]+- (path: )?//' | sort -u)
+          done < <(awk '
+            function melden() {
+              if (optional || pfad ~ /\/.*\.swift$/) print (optional ? "optional" : "noetig"), pfad
+              pfad = ""; optional = 0
+            }
+            /^[[:space:]]*- / {
+              melden()
+              zeile = $0
+              sub(/^[[:space:]]*- (path: )?/, "", zeile)
+              if (match(zeile, /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_\/.-]+)?/)) pfad = substr(zeile, 1, RLENGTH)
+              next
+            }
+            /^[[:space:]]+optional: true/ { optional = 1 }
+            END { melden() }
+          ' project.yml | sort -u)
           exit $fehlt
 
   # **Translation pull requests are validated here.** Missing keys, placeholder mismatches, plural forms, German text

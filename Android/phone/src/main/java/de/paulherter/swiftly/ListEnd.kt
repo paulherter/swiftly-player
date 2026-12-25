@@ -19,7 +19,7 @@ interface PagedTiles {
 }
 
 /**
- * **When the end of a list asks for its next page** (F-442, iOS `ListEnd`). Scrolling into the last rows asks. A list that is taken over
+ * **When the end of a list asks for its next page** (iOS `ListEnd`). Scrolling into the last rows asks. A list that is taken over
  * in place moves nothing, so it asks by itself, once: with other titles, or when a reload is over, because a request during a reload may
  * have been dropped. When asking brought nothing, only scrolling, another list or a reload asks again.
  */

@@ -9,8 +9,9 @@
 //! start cleans up.
 
 use crate::store_key::store_key;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -41,6 +42,9 @@ pub trait DiskCache: Send + Sync {
     /// Removes the files not used for the longest time until the total is below three quarters
     /// of the limit (only if it is above the limit at all). Returns how many went.
     fn clean_up(&self) -> usize;
+    /// Notes which server the picture `name` was shown from (`url` is its address), so the pictures of one server can go
+    /// without those of the others. A cache that is not kept keeps this default.
+    fn note(&self, _name: &str, _url: &Url) {}
 }
 
 /// The eviction rule shared by both stores: oldest first while the sum stays above three
@@ -178,6 +182,80 @@ pub struct FolderPlate {
     folder: PathBuf,
     limit: u64,
     index: Arc<Mutex<Option<Index>>>,
+    /// The notes of [`DiskCache::note`] this run knows to be in their file; read at the first one.
+    noted: Arc<Mutex<Option<HashSet<String>>>>,
+}
+
+/// Where the notes of the pictures in `folder` stand: beside it, one line `<name> <address>` each. The address has no query
+/// and no user, so no token either. The names themselves say nothing about the server.
+fn notes_of(folder: &Path) -> PathBuf {
+    let mut name = folder.file_name().unwrap_or_default().to_os_string();
+    name.push(".from");
+    folder.with_file_name(name)
+}
+
+/// Above this size the notes lose the lines of pictures that are gone, once per start.
+const NOTES_LIMIT: u64 = 2 * 1024 * 1024;
+
+fn note_line(name: &str, url: &Url) -> Option<String> {
+    let (host, port) = (url.host_str()?, url.port_or_known_default()?);
+    Some(format!(
+        "{name} {}://{host}:{port}{}",
+        url.scheme(),
+        url.path()
+    ))
+}
+
+/// Whether a noted address lies under the server at `base`.
+fn is_under(address: &str, base: &Url) -> bool {
+    let Ok(url) = Url::parse(address) else {
+        return false;
+    };
+    let folder = base.path().trim_end_matches('/');
+    url.host_str() == base.host_str()
+        && url.port_or_known_default() == base.port_or_known_default()
+        && url
+            .path()
+            .strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Removes every picture in `folder` that was not shown from one of `servers`, also the ones nobody noted a server for.
+/// Returns how many went.
+pub fn keep_pictures_of(folder: &Path, servers: &[Url]) -> usize {
+    let notes = fs::read_to_string(notes_of(folder)).unwrap_or_default();
+    let kept: Vec<(&str, &str)> = notes
+        .lines()
+        .filter_map(|line| line.split_once(' ').map(|(name, at)| (name, line, at)))
+        .filter(|(_, _, at)| servers.iter().any(|base| is_under(at, base)))
+        .map(|(name, line, _)| (name, line))
+        .collect();
+    let names: HashSet<&str> = kept.iter().map(|(name, _)| *name).collect();
+    let mut gone = 0;
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        if !name.to_str().is_some_and(|n| names.contains(n))
+            && entry.file_type().is_ok_and(|t| t.is_file())
+            && fs::remove_file(entry.path()).is_ok()
+        {
+            gone += 1;
+        }
+    }
+    if kept.is_empty() {
+        let _ = fs::remove_file(notes_of(folder));
+    } else {
+        write_notes(folder, kept.iter().map(|(_, line)| *line));
+    }
+    gone
+}
+
+fn write_notes<'a>(folder: &Path, lines: impl Iterator<Item = &'a str>) {
+    let mut text = String::new();
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    let _ = swiftly_atomic::write(&notes_of(folder), text.as_bytes());
 }
 
 impl FolderPlate {
@@ -189,7 +267,23 @@ impl FolderPlate {
             folder,
             limit,
             index: Arc::new(Mutex::new(None)),
+            noted: Arc::default(),
         }
+    }
+
+    /// The notes of the last run.
+    fn read_notes(&self) -> HashSet<String> {
+        let path = notes_of(&self.folder);
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        let mut lines: HashSet<String> = text.lines().map(str::to_owned).collect();
+        if text.len() as u64 > NOTES_LIMIT {
+            lines.retain(|line| {
+                line.split_once(' ')
+                    .is_some_and(|(name, _)| self.folder.join(name).is_file())
+            });
+            write_notes(&self.folder, lines.iter().map(String::as_str));
+        }
+        lines
     }
 
     /// The folder.
@@ -296,5 +390,28 @@ impl DiskCache for FolderPlate {
             index.remove(name);
         }
         gone.len()
+    }
+
+    fn note(&self, name: &str, url: &Url) {
+        let Some(line) = note_line(name, url) else {
+            return;
+        };
+        let mut noted = self
+            .noted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lines = noted.get_or_insert_with(|| self.read_notes());
+        if lines.contains(&line) {
+            return;
+        }
+        // Not flushed: a lost note costs the picture at a sign-out, nothing else.
+        let written = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(notes_of(&self.folder))
+            .and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()));
+        if written.is_ok() {
+            lines.insert(line);
+        }
     }
 }

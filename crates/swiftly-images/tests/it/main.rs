@@ -5,6 +5,7 @@ mod cache;
 mod golden;
 mod held;
 mod loader;
+mod of_a_server;
 mod pipeline;
 mod robust;
 mod selection;

@@ -126,7 +126,7 @@ class LegacySyncPlayParityTest {
         get("/fixture/syncplay/reset")
         val player = Steps()
         val model = core.syncPlayModel(account, "en", "demo", player)
-        val channel = core.remoteChannel(account, AndroidWebSocketLink(), LambdaRemoteListener(
+        val channel = core.remoteChannel(account, AndroidWebSocketLink({ emptyMap() }), LambdaRemoteListener(
             { e -> if (e is RemoteEvent.SyncPlay) model.feed(e.text) else if (e is RemoteEvent.ConnectionLost) model.linkLost() else if (e is RemoteEvent.ConnectionAgain) model.linkAgain() },
             {},
         ))

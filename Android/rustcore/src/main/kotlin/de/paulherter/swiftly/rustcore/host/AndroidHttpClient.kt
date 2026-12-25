@@ -71,7 +71,8 @@ class AndroidHttpClient(
         var body = request.body
         val withContent = request.body != null
         var headers = request.headers.toMutableList()
-        prepare?.invoke(target, headers)
+        // The way led over another server: nothing of the user's own goes out, also not back to the own one.
+        if (!request.noOwnHeaders) prepare?.invoke(target, headers)
         // HttpURLConnection refuses PATCH (ProtocolException on Android and the JVM): PATCH goes out through OkHttp, one hop, a 3xx is the answer.
         if (method == NetMethod.PATCH) {
             return try {

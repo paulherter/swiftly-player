@@ -16,6 +16,7 @@ use std::future::poll_fn;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::task::Poll;
+use swiftly_jellyfin::OwnHeaders;
 use swiftly_net::{HttpRequest, HttpTransport, Method};
 use url::Url;
 
@@ -583,6 +584,9 @@ impl<T: HttpTransport + 'static> ImageLoader<T> {
             .as_deref()
             .and_then(|n| self.shared.disk.as_ref().and_then(|d| d.read(n)));
         let data = if let Some(bytes) = from_disk {
+            if let (Some(n), Some(d)) = (slab.as_deref(), self.shared.disk.as_ref()) {
+                d.note(n, &job.url);
+            }
             lock(&self.shared.state).stats.disk_hits += 1;
             self.release_fetch();
             bytes
@@ -614,6 +618,9 @@ impl<T: HttpTransport + 'static> ImageLoader<T> {
             }
             lock(&self.shared.state).stats.fetches += 1;
             let mut request = HttpRequest::new(Method::Get, job.url.clone());
+            // A server behind an access guard wants the user's own headers with its pictures too. Only its own origin gets them
+            // (`OwnHeaders::of`), and the transport drops them on a redirect to another one.
+            OwnHeaders::apply(&mut request);
             request.set_header("Accept", "image/*");
             let answer = self.shared.transport.send(request).await;
             self.release_fetch();
@@ -622,6 +629,7 @@ impl<T: HttpTransport + 'static> ImageLoader<T> {
                 Ok(r) if r.status != 200 => return Some(Err(LoadError::Status(r.status))),
                 Ok(r) => {
                     if let (Some(n), Some(d)) = (slab.as_deref(), self.shared.disk.as_ref()) {
+                        d.note(n, &job.url);
                         d.write(&r.body, n);
                     }
                     r.body

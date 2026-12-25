@@ -73,6 +73,9 @@ pub struct Env {
     /// Room something that floats over the foot of the window takes (the mini player of another device): a page scrolls that
     /// much further, so its last lines come clear of it.
     pub foot: f32,
+    /// Height of the window strip above `size` (Windows and Linux draw their title bar themselves), 0 without one. What stands
+    /// in the middle of the window, not of the page, needs it.
+    pub strip: f32,
 }
 
 /// Size classes by RF section 6: a phone is horizontally regular from 900 pt (only Plus/Max landscape, ~930; a plain iPhone landscape is ~852 and compact; the research text says "~700", which contradicts its own table) and
@@ -116,6 +119,7 @@ impl Env {
             reduce_motion: false,
             window_nav: false,
             foot: 0.0,
+            strip: 0.0,
         }
     }
 

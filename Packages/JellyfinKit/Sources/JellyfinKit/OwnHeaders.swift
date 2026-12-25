@@ -106,16 +106,34 @@ public enum OwnHeaders {
     private final class Panel: @unchecked Sendable {
         let barrier = NSLock()
         var entries: [String: [OwnHeader]] = [:]
+        /// How often somebody set headers in this launch.
+        var changes = 0
+        var listener: (@Sendable (Data) -> Void)?
+
+        /// Under the barrier, so the listener hears the changes in their order.
+        func tell() { listener?(encoded) }
+        var encoded: Data { (try? JSONEncoder().encode(entries)) ?? Data("{}".utf8) }
     }
     private static let panel = Panel()
+
+    /// `hear` gets the whole table as ``store()`` gives it, now and after every change; it must not ask this table itself. The
+    /// core holds the same table: its requests carry the headers from the first address on, and keep them where the own server
+    /// leads on to its new address.
+    public static func follow(_ hear: @escaping @Sendable (Data) -> Void) {
+        panel.barrier.lock(); defer { panel.barrier.unlock() }
+        panel.listener = hear
+        panel.tell()
+    }
 
     /// Sets the headers for a server. An empty list removes it.
     public static func setDown(_ headers: [OwnHeader], for base: URL) {
         guard let key = key(base) else { return }
         let clean = cleaned(headers)
         panel.barrier.lock(); defer { panel.barrier.unlock() }
+        panel.changes += 1
         if clean.isEmpty { panel.entries[key] = nil }
         else { panel.entries[key] = clean }
+        panel.tell()
     }
 
     /// What is registered for exactly this base URL, for the input that should show
@@ -131,19 +149,23 @@ public enum OwnHeaders {
     /// **The longest matching base wins.** If Jellyfin under `/jellyfin` and Seerr under
     /// `/seerr` are behind the same host, each gets its own.
     public static func of(_ url: URL) -> [OwnHeader] {
-        guard let target = parts(url) else { return [] }
         panel.barrier.lock(); defer { panel.barrier.unlock() }
-        guard !panel.entries.isEmpty else { return [] }
-        var bester: (length: Int, headers: [OwnHeader])?
+        return entry(url)?.headers ?? []
+    }
+
+    /// The entry of the table an address gets its headers from. Only behind the lock.
+    private static func entry(_ url: URL) -> (key: String, headers: [OwnHeader])? {
+        guard !panel.entries.isEmpty, let target = parts(url) else { return nil }
+        var bester: (length: Int, key: String, headers: [OwnHeader])?
         for (key, headers) in panel.entries {
             guard let base = URL(string: key).flatMap(parts),
                   base.provenance == target.provenance,
                   base.path.isEmpty || target.path == base.path
                     || target.path.hasPrefix(base.path + "/")
             else { continue }
-            if base.path.count >= (bester?.length ?? -1) { bester = (base.path.count, headers) }
+            if base.path.count >= (bester?.length ?? -1) { bester = (base.path.count, key, headers) }
         }
-        return bester?.headers ?? []
+        return bester.map { ($0.key, $0.headers) }
     }
 
     /// The same headers as a dictionary, for `AVURLAsset` and anything that takes no
@@ -164,13 +186,48 @@ public enum OwnHeaders {
         for k in cleaned(headers) { petition.setValue(k.value, forHTTPHeaderField: k.name) }
     }
 
+    // MARK: Forgetting
+
+    /// How often somebody set headers in this launch: whoever compares two numbers knows whether a sign-in came in between.
+    public static var changes: Int {
+        panel.barrier.lock(); defer { panel.barrier.unlock() }
+        return panel.changes
+    }
+
+    /// Forgets the headers of `server`, for a server nobody on the device needs any more: its entry in either scheme and on
+    /// every port, because an address typed without a scheme registers more than one. What a server in `others` gets its
+    /// headers from stays. The same rule as the core's `forget_server`. Returns whether an entry went.
+    @discardableResult
+    public static func forget(_ server: URL, others: [URL]) -> Bool {
+        func place(_ url: URL) -> String? {
+            guard let p = parts(url), let host = URLComponents(string: p.provenance)?.host else { return nil }
+            return host + p.path
+        }
+        guard let gone = place(server) else { return false }
+        panel.barrier.lock(); defer { panel.barrier.unlock() }
+        let used = Set(others.compactMap { entry($0)?.key })
+        let before = panel.entries.count
+        panel.entries = panel.entries.filter { key, _ in
+            used.contains(key) || URL(string: key).flatMap(place) != gone
+        }
+        guard panel.entries.count != before else { return false }
+        panel.tell()
+        return true
+    }
+
+    /// Whether `address` lies on the server at `base`: scheme, host, port and the folder of the base address.
+    public static func lies(_ address: URL, under base: URL) -> Bool {
+        guard let a = parts(address), let b = parts(base) else { return false }
+        return a.provenance == b.provenance && (b.path.isEmpty || a.path == b.path || a.path.hasPrefix(b.path + "/"))
+    }
+
     // MARK: Storage
 
     /// The whole table for storing, **in the keychain**, not in settings:
     /// the values are credentials.
     public static func store() -> Data {
         panel.barrier.lock(); defer { panel.barrier.unlock() }
-        return (try? JSONEncoder().encode(panel.entries)) ?? Data("{}".utf8)
+        return panel.encoded
     }
 
     /// Restore a stored table. Replaces what was there.
@@ -183,6 +240,7 @@ public enum OwnHeaders {
         }
         panel.barrier.lock(); defer { panel.barrier.unlock() }
         panel.entries = clean
+        panel.tell()
     }
 
     // MARK: Address comparison
@@ -238,9 +296,8 @@ public extension URLRequest {
     /// Adds the target server's custom headers, if there are any.
     mutating func ownHeadersSet() { OwnHeaders.apply(on: &self) }
 
-    /// A plain fetch of `url`, with the custom headers of its server, for the places that
-    /// used to say `data(from: url)`: images, subtitles, downloads. Without an entry it is
-    /// the same request as before.
+    /// A plain fetch of `url`, with the custom headers of its server, for
+    /// images, subtitles, downloads. Without an entry it is a plain request.
     static func withOwnHeaders(_ url: URL) -> URLRequest {
         var r = URLRequest(url: url)
         r.ownHeadersSet()

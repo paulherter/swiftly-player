@@ -113,6 +113,9 @@ pub struct DrawQuad {
     pub dither: bool,
     /// For pictures and solid fills only, `gradient` maps the quad to a shared top-right ellipse.
     pub corner_fade: bool,
+    /// Only with `corner_fade`: how much of the quad the layers of its stack over it hide (0 nothing, 1 all). The mask counts
+    /// once for the whole stack then ([`DrawList::settle_corner_fades`]).
+    pub covered: f32,
 }
 
 impl DrawQuad {
@@ -176,12 +179,13 @@ impl DrawQuad {
             grouped: false,
             dither: false,
             corner_fade: false,
+            covered: 0.0,
         }
     }
 
     /// Appends the 176-byte little-endian instance: rect, clip, colour, colour2, border colour, radii, uv,
     /// `(border_width, blur, opacity, kind + 16 * flags)`, gradient, rounded clip rectangle, `(radius, blur share of a backdrop
-    /// blur, 0, 0)`.
+    /// blur, covered share under a corner fade, 0)`.
     pub fn write_bytes(&self, out: &mut Vec<u8>) {
         let r = &self.rect;
         let flags =
@@ -235,7 +239,7 @@ impl DrawQuad {
                 } else {
                     0.0
                 },
-                0.0,
+                self.covered,
                 0.0,
             ]
         };
@@ -298,6 +302,43 @@ impl DrawList {
                     q.rect.w / frame.w,
                     q.rect.h / frame.h,
                 ];
+            }
+        }
+        self.settle_corner_fades();
+    }
+
+    /// Tells every layer of a corner-faded stack how much the layers over it hide. A mask on each layer alone let the lower
+    /// ones shine through in the run-out: there the picture grew stronger while the next one faded in over it and fell back in
+    /// one step when the lower one went. With this share the stack is masked as one picture, whatever it is made of. Call it
+    /// again after changing the alpha of a layer.
+    pub fn settle_corner_fades(&mut self) {
+        let mut over: Option<Rect> = None;
+        let mut hidden = 0.0_f32;
+        for q in self.quads.iter_mut().rev() {
+            if !q.corner_fade {
+                over = None;
+                continue;
+            }
+            // The frame of the stack, back from the quad's own share of it.
+            let [dx, dy, sx, sy] = q.gradient;
+            let (w, h) = (q.rect.w / sx, q.rect.h / sy);
+            let frame = Rect::new(q.rect.x - dx * w - w, q.rect.y - dy * h, w, h);
+            let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+            let same = over.is_some_and(|o| {
+                near(o.x, frame.x) && near(o.y, frame.y) && near(o.w, frame.w) && near(o.h, frame.h)
+            });
+            if !same {
+                hidden = 0.0;
+            }
+            over = Some(frame);
+            q.covered = hidden;
+            // Pixel snapping moves an edge by less than a point.
+            let whole = q.rect.x <= frame.x + 1.0
+                && q.rect.y <= frame.y + 1.0
+                && q.rect.max_x() >= frame.max_x() - 1.0
+                && q.rect.max_y() >= frame.max_y() - 1.0;
+            if whole {
+                hidden = 1.0 - (1.0 - hidden) * (1.0 - q.color.a.clamp(0.0, 1.0));
             }
         }
     }

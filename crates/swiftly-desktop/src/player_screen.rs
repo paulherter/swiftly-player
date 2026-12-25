@@ -1718,6 +1718,12 @@ pub(crate) fn skip_symbol(
     Node::zstack(Alignment::CENTER, vec![arrow, number])
 }
 
+/// `n` in the middle of the whole window: the page starts under the window strip, so its own middle is half a strip too low.
+/// In full screen there is no strip and both are the same.
+fn window_middle(c: &Ctx<'_>, n: Node, side: Alignment) -> Node {
+    fill_frame(n.padding(ins(0.0, 0.0, c.env.strip, 0.0)), side)
+}
+
 fn center(c: &Ctx<'_>) -> Node {
     // While the scrubber is dragged the picture is free: the row is gone at once and takes no press.
     let away = c.m.form == Form::Desktop && c.p.c.scrubbing;
@@ -1762,16 +1768,14 @@ fn center(c: &Ctx<'_>) -> Node {
         vec![skip(false, back, "back"), mid, skip(true, fwd, "fwd")]
     };
     let row = Node::hstack(Align::Center, Some(m.gap), kids);
-    // Desktop (Catalyst): the row stands on the middle of the area below the 32 pt title bar (measured: centre 416 of 800), with no
-    // key hints under it (`catalyst-player.png` has none).
-    if m.form == Form::Desktop {
-        return fill_frame(
-            row.padding(ins(m.top, 0.0, 0.0, 0.0))
-                .opacity(if away { 0.0 } else { 1.0 }, Motion::Instant),
-            Alignment::CENTER,
-        );
-    }
-    fill_frame(row, Alignment::CENTER)
+    // Desktop (Catalyst, `centerControls`): the row stands on the middle of the screen, not of the area below the title bar, with
+    // no key hints under it (`catalyst-player.png` has none).
+    let row = if m.form == Form::Desktop {
+        row.opacity(if away { 0.0 } else { 1.0 }, Motion::Instant)
+    } else {
+        row
+    };
+    window_middle(c, row, Alignment::CENTER)
 }
 
 /// `playerTrack`: the track of Catalyst's scrubber, white at this alpha.
@@ -2656,7 +2660,7 @@ fn jump_mark(c: &Ctx<'_>) -> Option<Node> {
         swiftly_ui::feel::of(swiftly_motion::catalogue::Id::SkipDisplay)
     };
     Some(
-        fill_frame(n.padding(ins(0.0, pad, 0.0, pad)), side)
+        window_middle(c, n.padding(ins(0.0, pad, 0.0, pad)), side)
             .appear_from(1.0, 0.0)
             .appear_after_first_build()
             .exit_to(1.0, 0.0)
@@ -4881,8 +4885,7 @@ fn strip_geometry(env: &Env) -> StripGeometry {
 
 /// Desktop: the Mac's start-failed page (`PlayerScreen.swift:891`): `SwiftlyStatusPage(.error)` with the warning symbol in
 /// the 64 pt disc, the core's header (20/600) and text (15, 300 wide), the compact main button "Erneut versuchen" and the
-/// quiet accent button "Schließen" under it (`StatusPage.swift`, the same numbers as every status page); the X stays at the
-/// rail position.
+/// quiet accent button "Schließen" under it (`StatusPage.swift`, the same numbers as every status page).
 fn failure_strip(c: &Ctx<'_>, f: &swiftly_vm::Failure) -> Node {
     let icons = swiftly_ui::icons::Icons::new(c.cx, c.env.scale);
     let col = crate::home::status_page_with_quiet(
@@ -4903,27 +4906,41 @@ fn broke_off(p: &Params) -> bool {
     p.live_failure.is_none() && p.t.failure == Some(swiftly_vm::Failure::MID)
 }
 
-/// The page of a failure: `col` in the middle, the X at the rail position. On the desktop the error's glow lies at the top
-/// (`PlayerErrorGround`), over black or, once a picture was there, over the controls' own dim.
+/// The film never started ("Das startet nicht"): the page lies under the top bar, which has been up since the start
+/// (`PlayerScreen.topBarPresent`) and stays.
+fn did_not_start(p: &Params) -> bool {
+    let failure = p.t.failure.as_ref();
+    p.live_failure.is_none() && failure.is_some_and(|f| *f != swiftly_vm::Failure::MID)
+}
+
+/// The page of a failure: `col` in the middle, the X at the rail position (the page of a failed start has the whole top bar
+/// over it instead). On the desktop the error's glow lies at the top (`PlayerErrorGround`), over black or, once a picture was
+/// there, over the controls' own dim.
 fn failure_over(c: &Ctx<'_>, col: Node) -> Node {
     let m = &c.m;
-    let x = if m.form == Form::Desktop {
-        glass_circle(
-            c,
-            "x",
-            "fail-close",
-            "fail-close",
-            swiftly_l10n::tr("Schließen"),
-            true,
+    let x = if m.form != Form::Desktop {
+        Some(
+            icon_button(c, "x", "fail-close", "fail-close", true).padding(ins(
+                m.rail_top,
+                0.0,
+                0.0,
+                m.edge - (m.button - m.glyph) / 2.0,
+            )),
         )
-        .padding(ins(m.rail_top, 0.0, 0.0, m.edge))
+    } else if did_not_start(c.p) {
+        None
     } else {
-        icon_button(c, "x", "fail-close", "fail-close", true).padding(ins(
-            m.rail_top,
-            0.0,
-            0.0,
-            m.edge - (m.button - m.glyph) / 2.0,
-        ))
+        Some(
+            glass_circle(
+                c,
+                "x",
+                "fail-close",
+                "fail-close",
+                swiftly_l10n::tr("Schließen"),
+                true,
+            )
+            .padding(ins(m.rail_top, 0.0, 0.0, m.edge)),
+        )
     };
     let mut layers = Vec::new();
     if m.form == Form::Desktop {
@@ -4940,7 +4957,7 @@ fn failure_over(c: &Ctx<'_>, col: Node) -> Node {
         layers.push(Node::rect(Color::new(0.0, 0.0, 0.0, 1.0), 0.0));
     }
     layers.push(fill_frame(col, Alignment::CENTER));
-    layers.push(fill_frame(x, Alignment::TOP_TRAILING));
+    layers.extend(x.map(|x| fill_frame(x, Alignment::TOP_TRAILING)));
     let n = Node::zstack(Alignment::TOP_LEADING, layers).key("failure");
     fill_frame(n, Alignment::CENTER)
 }
@@ -5176,10 +5193,7 @@ fn hold_layer(c: &Ctx<'_>) -> Vec<Node> {
             .exit_to(1.0, 0.0)
     };
     let mut layers = vec![faded(
-        fill_frame(
-            loader(c.p.turn).padding(ins(c.m.top, 0.0, 0.0, 0.0)),
-            Alignment::CENTER,
-        ),
+        window_middle(c, loader(c.p.turn), Alignment::CENTER),
         "stall-ring",
     )];
     if stall == swiftly_vm::Stall::Hint {
@@ -5214,7 +5228,7 @@ fn hold_layer(c: &Ctx<'_>) -> Vec<Node> {
             Node::rect(rgba(color::SURFACE_OVERLAY, 0.7), dtok::RADIUS_CONTROL),
             Alignment::CENTER,
         );
-        let top = (c.env.size.h + c.m.top - LOADER_SIZE) / 2.0 + STALL_HINT_GAP;
+        let top = (c.env.size.h - c.env.strip - LOADER_SIZE) / 2.0 + STALL_HINT_GAP;
         layers.push(faded(
             fill_frame(words.padding(ins(top, 0.0, 0.0, 0.0)), Alignment::TOP),
             "stall-hint",
@@ -5242,7 +5256,7 @@ fn picture_layers(c: &Ctx<'_>, surface: Node) -> Vec<Node> {
     }
     layers.push(black().key("change").opacity(dim, Motion::Instant));
     if c.p.switch_ring {
-        layers.push(fill_frame(loader(c.p.turn), Alignment::CENTER).key("switch-ring"));
+        layers.push(window_middle(c, loader(c.p.turn), Alignment::CENTER).key("switch-ring"));
     }
     layers
 }
@@ -5265,7 +5279,7 @@ fn loading_veil(c: &Ctx<'_>, up: bool) -> Node {
             c.env.size.h,
         ));
     }
-    layers.push(fill_frame(spin, Alignment::CENTER));
+    layers.push(window_middle(c, spin, Alignment::CENTER));
     let n = Node::zstack(Alignment::CENTER, layers).key("loading");
     if c.m.form != Form::Desktop {
         return n;
@@ -5309,6 +5323,65 @@ fn step_back(c: &Ctx<'_>, n: Node) -> Node {
     if up { n.a11y_hidden() } else { n }
 }
 
+/// What lies over the picture's place when the film did not start: the page, over it the top bar (title, hand over, full
+/// screen, X) as during the start, and over both what the bar opens.
+fn start_failed_layers(c: &Ctx<'_>) -> Vec<Node> {
+    let covered = menu_up(c);
+    let hide = |n: Node| if covered { n.a11y_hidden() } else { n };
+    let mut kids: Vec<Node> = failure_view(c).map(hide).into_iter().collect();
+    kids.push(hide(
+        Node::zstack(Alignment::TOP_LEADING, vec![header(c)])
+            .frame(
+                Some(c.env.size.w),
+                Some(c.env.size.h),
+                Alignment::TOP_LEADING,
+            )
+            .key("controls"),
+    ));
+    kids.push(title_layer(c, swiftly_ui::feel::controls_in()));
+    kids.extend(layer_boxes(c));
+    kids.extend(group_event(c));
+    kids.extend(group_error(c));
+    kids.extend(full_menus(c));
+    kids
+}
+
+/// The panel of an open layer, and the box at its button.
+fn layer_boxes(c: &Ctx<'_>) -> Vec<Node> {
+    let p = c.p;
+    let mut kids = Vec::new();
+    if let Some(layer) = p.c.layer {
+        // The Tracks and Settings layers of the desktop are the menu box (below); only the subtitle search keeps its panel.
+        let boxed = p.pm.is_some() && !(layer == PlayerLayer::Tracks && p.search.is_some());
+        // The Folgen box (the capsule's Folgen key) is the episodes layer of the desktop: it draws nothing of its own.
+        if !boxed && layer != PlayerLayer::Episodes {
+            kids.push(layer_panel(c, layer));
+        }
+    }
+    if !menu_up(c) {
+        if let Some((pm, page)) = p.pm.as_ref().filter(|_| p.search.is_none()) {
+            kids.push(pm_overlay(c, pm, page));
+        }
+        kids.extend(channel_box(c));
+    }
+    kids
+}
+
+/// The full-screen menu lies over the whole player; what stands under it stays in its place.
+fn full_menus(c: &Ctx<'_>) -> Vec<Node> {
+    let p = c.p;
+    let mut kids = Vec::new();
+    if let Some((pm, page)) = sheet_page(c) {
+        kids.push(desktop_player_sheet(c, pm, page));
+        kids.extend(p.menu_c.boxed().map(|b| season_box(c, &b)));
+    } else if menu_up(c) {
+        kids.extend(channel_sheet(c));
+    }
+    kids.extend(p.menu_c.overlay(c.cx, c.env));
+    kids.extend(small_hint(c));
+    kids
+}
+
 fn view(p: &Params, env: &Env, cx: &Cx, g: &Glyphs, surface: &dyn VideoSurface) -> Node {
     let m = metrics(env);
     let tv = m.form == Form::Tv;
@@ -5330,6 +5403,14 @@ fn view(p: &Params, env: &Env, cx: &Cx, g: &Glyphs, surface: &dyn VideoSurface) 
         if broke_off(p) {
             // The last picture stays; no control stands between it and the page.
             kids.extend(failure_view(&c));
+            return Node::zstack(Alignment::TOP_LEADING, kids).frame(
+                Some(w),
+                Some(h),
+                Alignment::TOP_LEADING,
+            );
+        }
+        if did_not_start(p) {
+            kids.extend(start_failed_layers(&c));
             return Node::zstack(Alignment::TOP_LEADING, kids).frame(
                 Some(w),
                 Some(h),
@@ -5450,33 +5531,12 @@ fn view(p: &Params, env: &Env, cx: &Cx, g: &Glyphs, surface: &dyn VideoSurface) 
         kids.push(j);
     }
     kids.extend(hold_label(&c));
-    if let Some(layer) = p.c.layer {
-        // The Tracks and Settings layers of the desktop are the menu box (below); only the subtitle search keeps its panel.
-        let boxed = p.pm.is_some() && !(layer == PlayerLayer::Tracks && p.search.is_some());
-        // The Folgen box (the capsule's Folgen key) is the episodes layer of the desktop: it draws nothing of its own.
-        if !boxed && layer != PlayerLayer::Episodes {
-            kids.push(layer_panel(&c, layer));
-        }
-    }
-    if !sheet_up {
-        if let Some((pm, page)) = p.pm.as_ref().filter(|_| p.search.is_none()) {
-            kids.push(pm_overlay(&c, pm, page));
-        }
-        kids.extend(channel_box(&c));
-    }
+    kids.extend(layer_boxes(&c));
     kids.extend(typing_pill(&c));
     kids.extend(player_next_card::card(&c).map(|n| step_back(&c, n)));
     kids.extend(group_event(&c));
     kids.extend(group_error(&c));
-    // The full-screen menu lies over the whole player; what stands under it stays in its place.
-    if let Some((pm, page)) = sheet_page(&c) {
-        kids.push(desktop_player_sheet(&c, pm, page));
-        kids.extend(p.menu_c.boxed().map(|b| season_box(&c, &b)));
-    } else if sheet_up {
-        kids.extend(channel_sheet(&c));
-    }
-    kids.extend(p.menu_c.overlay(cx, env));
-    kids.extend(small_hint(&c));
+    kids.extend(full_menus(&c));
     if let Some(f) = failure_view(&c) {
         kids.push(f);
     }
@@ -7709,6 +7769,10 @@ impl PlayerScreen {
             p.channel_built = self.channel_view(&p.channel_tops);
         }
         p.live_failure = self.live_failure().cloned();
+        if self.desk() && did_not_start(&p) {
+            // The bar over the page of a failed start does not go away by itself.
+            p.c.visible = true;
+        }
         self.ui.set_parts(p);
     }
 

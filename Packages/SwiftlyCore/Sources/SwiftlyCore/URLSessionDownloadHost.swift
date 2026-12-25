@@ -1,4 +1,5 @@
 import Foundation
+import enum JellyfinKit.AddressAccess
 
 /// Where the downloads live on this device. **Exactly the places the Swift download manager used**
 /// (`Application Support/Downloads`, the list file `liste.json`, `<file>.untertitel`, image names), so
@@ -117,12 +118,29 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
     private let lock = NSLock()
     /// Item id to its running (or adopted) transfers.
     private var tasks: [String: [URLSessionDownloadTask]] = [:]
+    /// Transfers whose way is still being asked for (``DownloadWay``).
+    private var asking: [Asking] = []
+    private struct Asking { let parts: Parts; let resume: Data?; let run: Task<Void, Never> }
     private weak var model: DownloadsModel?
     private var wake: (@Sendable () -> Void)?
     private var progressHandler: (@Sendable (String, Int64, Int64) -> Void)?
+    /// Tests only: another session than the app's, another folder, and who hears the intents.
+    private let ownConfiguration: URLSessionConfiguration?
+    private let folder: @Sendable () -> URL
+    private let heard: (@Sendable (DownloadsIntent) -> Void)?
 
-    public init(hooks: DownloadHostHooks) {
+    public convenience init(hooks: DownloadHostHooks) {
+        self.init(hooks: hooks, configuration: nil, folder: DownloadFiles.folder, heard: nil)
+    }
+
+    init(
+        hooks: DownloadHostHooks, configuration: URLSessionConfiguration?, folder: @escaping @Sendable () -> URL,
+        heard: (@Sendable (DownloadsIntent) -> Void)?
+    ) {
         self.hooks = hooks
+        ownConfiguration = configuration
+        self.folder = folder
+        self.heard = heard
         super.init()
     }
 
@@ -140,7 +158,8 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
     /// Called by the system when the session has delivered everything for a background wake-up.
     public func onWake(_ handler: @escaping @Sendable () -> Void) { lock.withLock { wake = handler } }
 
-    private lazy var session: URLSession = {
+    lazy var session: URLSession = {
+        if let ownConfiguration { return URLSession(configuration: ownConfiguration, delegate: self, delegateQueue: nil) }
         let configuration = URLSessionConfiguration.background(withIdentifier: DownloadFiles.sessionId)
         // Both on purpose: `isDiscretionary` would let the system defer the download to a good moment
         // (night, on power); whoever taps download wants it now. And `waitsForConnectivity` makes a
@@ -157,6 +176,7 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
     public func start() { _ = session }
 
     private func emit(_ intent: DownloadsIntent) {
+        heard?(intent)
         let target = lock.withLock { model }
         Task { @MainActor in try? target?.send(intent) }
     }
@@ -166,8 +186,11 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
 
     private static let separator = "\u{1F}"
 
-    static func description(id: String, generation: Int64, file: String) -> String {
-        [id, String(generation), file].joined(separator: separator)
+    /// Last piece of a task that loads from another server than its title's.
+    private static let elsewhereMark = "elsewhere"
+
+    static func description(id: String, generation: Int64, file: String, elsewhere: Bool = false) -> String {
+        ([id, String(generation), file] + (elsewhere ? [elsewhereMark] : [])).joined(separator: separator)
     }
 
     struct Parts: Equatable {
@@ -175,10 +198,18 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
         /// `0` for a task from a version without generations.
         let generation: Int64
         let file: String
+        /// The own server had sent this transfer to another one.
+        var elsewhere = false
     }
 
     static func parts(_ text: String?) -> Parts? {
-        let pieces = (text ?? "").components(separatedBy: separator)
+        var pieces = (text ?? "").components(separatedBy: separator)
+        if pieces.count > 3, pieces.last == elsewhereMark {
+            pieces.removeLast()
+            var parts = parts(pieces.joined(separator: separator))
+            parts?.elsewhere = true
+            return parts
+        }
         switch pieces.count {
         case 2 where !pieces[0].isEmpty:
             return Parts(id: pieces[0], generation: 0, file: pieces[1])
@@ -196,9 +227,10 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
     // `transferRejected` fails the title at once; `transferFailed` without resume data is temporary and the core
     // waits and tries again (about eight minutes). The same split as the desktop transport.
 
-    /// A non-success status: a busy server (408, 429, 5xx) is temporary, any other status is a refusal.
+    /// A non-success status: a busy server (408, 429, 5xx) is temporary, any other status is a refusal. From another server
+    /// it says nothing about the title: its address may have run out, and the next try asks the own server for a new one.
     static func statusIntent(_ parts: Parts, status: Int, reason: String) -> DownloadsIntent {
-        if status == 408 || status == 429 || (500...599).contains(status) {
+        if status == 408 || status == 429 || (500...599).contains(status) || parts.elsewhere {
             return .transferFailed(id: parts.id, generation: parts.generation, file: parts.file, reason: reason, resume: nil)
         }
         return .transferRejected(id: parts.id, generation: parts.generation, file: parts.file, reason: reason)
@@ -218,6 +250,13 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
         return .transferFailed(id: parts.id, generation: parts.generation, file: parts.file, reason: reason, resume: resume)
     }
 
+    /// The question before a transfer got no answer that shows its way. The server saying no to the title itself is a refusal as
+    /// ever; anything else (a 405, a busy server) is temporary: the core asks again later.
+    static func unclearIntent(_ parts: Parts, status: Int, reason: String, resume: Data?) -> DownloadsIntent {
+        if [401, 403, 404, 410].contains(status) { return statusIntent(parts, status: status, reason: reason) }
+        return .transferFailed(id: parts.id, generation: parts.generation, file: parts.file, reason: reason, resume: resume)
+    }
+
     // MARK: DownloadHost
 
     public func startTransfer(id: String, generation: Int64, file: String, address: String, resume: Data?) {
@@ -226,18 +265,109 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
             emit(Self.errorIntent(parts, error: URLError(.badURL) as NSError, reason: hooks.failureText(.http(status: 0)), resume: nil))
             return
         }
-        let task: URLSessionDownloadTask
-        if let resume {
+        var request = URLRequest(url: url)
+        hooks.prepare(&request)
+        let parts = Parts(id: id, generation: generation, file: file)
+        guard DownloadWay.carriesAccess(request) else {
             // Resume data carries the headers of the first request.
-            task = session.downloadTask(withResumeData: resume)
-        } else {
-            var request = URLRequest(url: url)
-            hooks.prepare(&request)
-            task = session.downloadTask(with: request)
+            let task = resume.map { session.downloadTask(withResumeData: $0) } ?? session.downloadTask(with: request)
+            task.taskDescription = Self.description(id: id, generation: generation, file: file)
+            lock.withLock { tasks[id, default: []].append(task) }
+            task.resume()
+            return
         }
-        task.taskDescription = Self.description(id: id, generation: generation, file: file)
-        lock.withLock { tasks[id, default: []].append(task) }
-        task.resume()
+        // A background session follows a redirect without asking. So the way is asked for first, and each server gets the request
+        // made for it. The same with resume data: the core sends the own server's address along. Not asked again is a transfer the system still has (`resumeTransfer`, a
+        // restart of the app): it goes on inside the session.
+        ask(request, parts, resume: resume)
+    }
+
+    private func ask(_ request: URLRequest, _ parts: Parts, resume: Data?) {
+        let awake = Self.stayAwake()
+        // Held until the run is listed: it must find itself there when it is done.
+        lock.withLock {
+            let run = Task { [weak self] in
+                defer { awake.signal() }
+                let way = await DownloadWay.find(request)
+                guard let self, !Task.isCancelled else { return }
+                switch way {
+                case .own:
+                    self.answered(parts, own: request.url) { self.task(for: request, asked: request, resume: resume) }
+                case .elsewhere(let address):
+                    self.answered(parts, own: request.url) { self.task(for: URLRequest(url: address), asked: request, resume: resume) }
+                case .unclear(let status):
+                    guard self.done(parts) else { return }
+                    self.emit(Self.unclearIntent(
+                        parts, status: status, reason: self.hooks.failureText(.http(status: status)), resume: resume))
+                case .failed(let error):
+                    guard self.done(parts) else { return }
+                    self.emit(Self.errorIntent(
+                        parts, error: error as NSError, reason: self.hooks.failureText(.error(error)), resume: resume))
+                }
+            }
+            asking.append(Asking(parts: parts, resume: resume, run: run))
+        }
+    }
+
+    /// The next title of the list often starts while the system has woken the app for a moment: without this the app would be
+    /// frozen before the question is answered, and the title would wait until the app is opened. Ends with a signal.
+    private static func stayAwake() -> DispatchSemaphore {
+        let over = DispatchSemaphore(value: 0)
+        #if !os(macOS)
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "Download") { expired in
+            // Called a second time when the time is up: that ends the wait of the first call.
+            if expired { over.signal() } else { over.wait() }
+        }
+        #endif
+        return over
+    }
+
+    /// Starts what `make` gives, unless the core has stopped the transfer meanwhile.
+    private func answered(_ parts: Parts, own: URL?, make: () -> URLSessionDownloadTask) {
+        let task = make()
+        // Asked of the task: resume data may lead elsewhere although the own server answers itself by now.
+        let elsewhere = if let own, let goal = task.currentRequest?.url { !RedirectGuard.sameServer(own, goal) } else { false }
+        task.taskDescription = Self.description(id: parts.id, generation: parts.generation, file: parts.file, elsewhere: elsewhere)
+        let goes = lock.withLock { () -> Bool in
+            guard let i = asking.firstIndex(where: { $0.parts == parts }) else { return false }
+            asking.remove(at: i)
+            // In one step with the removal: a stop finds the transfer in one of the two lists.
+            tasks[parts.id, default: []].append(task)
+            return true
+        }
+        if goes {
+            task.resume()
+        } else {
+            task.taskDescription = nil
+            task.cancel()
+        }
+    }
+
+    private func done(_ parts: Parts) -> Bool {
+        lock.withLock {
+            guard let i = asking.firstIndex(where: { $0.parts == parts }) else { return false }
+            asking.remove(at: i)
+            return true
+        }
+    }
+
+    /// Goes on from `resume` if its requests are the ones this server would get now; else from the start.
+    /// `asked` is the request to the own server.
+    private func task(for request: URLRequest, asked: URLRequest, resume: Data?) -> URLSessionDownloadTask {
+        guard let resume else { return session.downloadTask(with: request) }
+        let task = session.downloadTask(withResumeData: resume)
+        let clean = [task.originalRequest, task.currentRequest].allSatisfy { old in
+            guard let old else { return true }
+            guard let from = asked.url, let to = old.url else { return false }
+            let own = RedirectGuard.sameServer(from, to)
+            if !own, AddressAccess.without(to, sentBy: asked) != to { return false }
+            // Another server's address may have a token of its own: there only the headers count.
+            guard own ? DownloadWay.carriesAccess(old) : DownloadWay.headersCarryAccess(old) else { return true }
+            return own && request.url == from
+        }
+        if clean { return task }
+        task.cancel()
+        return session.downloadTask(with: request)
     }
 
     public func cancelTransfer(id: String, taskGeneration: Int64?, newGeneration: Int64, wantResumeData: Bool) {
@@ -249,6 +379,16 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
             }
             tasks[id] = all.filter { task in !hit.contains { $0 === task } }
             return hit
+        }
+        let asked = lock.withLock { () -> [Asking] in
+            let hit = asking.filter { $0.parts.id == id && (taskGeneration == nil || $0.parts.generation == taskGeneration) }
+            asking.removeAll { one in hit.contains { $0.parts == one.parts } }
+            return hit
+        }
+        for one in asked {
+            one.run.cancel()
+            // Not begun yet: what was there of the title goes back as it came.
+            if wantResumeData, let data = one.resume { emit(.resumeData(id: id, generation: newGeneration, data: data)) }
         }
         for task in matching {
             if wantResumeData {
@@ -283,9 +423,12 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
         var out: [RunningTransferInfo] = []
         for case let task as URLSessionDownloadTask in found.value
         where task.state == .running || task.state == .suspended {
+            // The core reads the line itself and knows only the three pieces.
+            let known = Self.parts(task.taskDescription)
+            let line = known.flatMap { $0.elsewhere ? Self.description(id: $0.id, generation: $0.generation, file: $0.file) : nil }
             out.append(
                 RunningTransferInfo(
-                    description: task.taskDescription, suspended: task.state == .suspended,
+                    description: line ?? task.taskDescription, suspended: task.state == .suspended,
                     bytesReceived: task.countOfBytesReceived))
             // Adopt it: the core may cancel or resume it later by id.
             if let parts = Self.parts(task.taskDescription) {
@@ -324,9 +467,13 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
             guard let address = (try? await settledPicture(address: url)).flatMap({ URL(string: $0) }) else { return }
             var request = URLRequest(url: address)
             hooks.prepare(&request)
-            guard let (data, _) = try? await URLSession.shared.data(for: request), data.count > 0 else { return }
+            guard let data = await Self.picture(request), data.count > 0 else { return }
             try? data.write(to: target, options: .atomic)
         }
+    }
+
+    static func picture(_ request: URLRequest) async -> Data? {
+        try? await URLSession.shared.data(for: request, delegate: RedirectGuard()).0
     }
 
     /// The core asks on sign-in which files lie in the folder; it sorts them and deletes nothing itself.
@@ -390,7 +537,7 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
             return
         }
         // **The file must be moved here, not later.** The system deletes it as soon as this returns.
-        let target = DownloadFiles.folder().appendingPathComponent(parts.file)
+        let target = folder().appendingPathComponent(parts.file)
         try? FileManager.default.removeItem(at: target)
         let worked = (try? FileManager.default.moveItem(at: location, to: target)) != nil
         let size = (try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? Int64) ?? nil
@@ -413,6 +560,93 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
     public func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         let handler = lock.withLock { wake }
         handler?()
+    }
+}
+
+/// Where a download goes, asked with a small request before the background session gets it. Stops at the first step to
+/// another server and gives its address.
+///
+/// Judged is the question, not the transfer: `willPerformHTTPRedirection` is called for default and ephemeral
+/// sessions only; "tasks in background sessions automatically follow redirects" (Apple's documentation of that method).
+enum DownloadWay {
+    /// The own server has the file itself, or leads to itself.
+    case own
+    /// It leads to this address on another server.
+    case elsewhere(URL)
+    /// The own server led nowhere and did not give the file either, but this status.
+    case unclear(status: Int)
+    case failed(any Error)
+
+    /// Whether `request` carries a sign-in or own headers, in its headers or in the address.
+    static func carriesAccess(_ request: URLRequest) -> Bool { headersCarryAccess(request) || AddressAccess.isIn(request.url) }
+
+    /// Whether the headers of `request` hold more than what every request says.
+    static func headersCarryAccess(_ request: URLRequest) -> Bool {
+        let plain = ["accept", "accept-encoding", "accept-language", "content-type", "if-range", "range", "user-agent"]
+        return (request.allHTTPHeaderFields ?? [:]).keys.contains { !plain.contains($0.lowercased()) }
+    }
+
+    /// A server that cannot be reached is asked again until it answers or the run is cancelled: the background session would
+    /// wait for it, too.
+    static func find(_ request: URLRequest) async -> DownloadWay {
+        var question = request
+        question.cachePolicy = .reloadIgnoringLocalCacheData
+        question.timeoutInterval = 30
+        // A converted file starts being made with its first GET, so it is asked for with a HEAD. Not every server knows that one:
+        // without a success the GET decides after all.
+        let converted = URLComponents(string: request.url?.absoluteString ?? "")?.queryItems?
+            .contains { $0.name.lowercased() == "static" && $0.value?.lowercased() == "false" } ?? false
+        if converted {
+            question.httpMethod = "HEAD"
+        } else {
+            question.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        }
+        var pause = 1
+        while true {
+            do {
+                let (goal, status) = try await ask(question)
+                if let goal { return .elsewhere(goal) }
+                if (200...299).contains(status) { return .own }
+                guard question.httpMethod == "HEAD" else { return .unclear(status: status) }
+                question.httpMethod = "GET"
+                question.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+            } catch {
+                let away: [URLError.Code] = [
+                    .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .networkConnectionLost, .notConnectedToInternet, .timedOut,
+                ]
+                guard !Task.isCancelled, let code = (error as? URLError)?.code, away.contains(code) else { return .failed(error) }
+                try? await Task.sleep(for: .seconds(pause))
+                if Task.isCancelled { return .failed(error) }
+                pause = min(pause * 2, 60)
+            }
+        }
+    }
+
+    /// Sends `question` and stops at the first step to another server: its address, or the status of the own one.
+    static func ask(_ question: URLRequest) async throws -> (goal: URL?, status: Int) {
+        let watch = Watch()
+        // Only the head of the answer: a server that ignores the range would send the whole file.
+        let (bytes, response) = try await URLSession.shared.bytes(for: question, delegate: watch)
+        bytes.task.cancel()
+        return (watch.goal, (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+
+    private final class Watch: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var found: URL?
+        var goal: URL? { lock.withLock { found } }
+
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest
+        ) async -> URLRequest? {
+            guard let from = response.url, let to = request.url, !RedirectGuard.sameServer(from, to) else {
+                return RedirectGuard.next(request, after: response, of: task)
+            }
+            let clean = AddressAccess.without(to, sentBy: task.originalRequest)
+            lock.withLock { found = clean }
+            return nil
+        }
     }
 }
 

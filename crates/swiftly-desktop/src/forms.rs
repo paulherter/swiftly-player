@@ -1002,6 +1002,21 @@ pub fn card_view_mac(rows: Vec<Node>) -> Node {
     )
 }
 
+/// The fill of the chosen row in a [`card_view_mac`]: the whole row, with the card's own corner at every end, at the top of the
+/// card, inside it and at its bottom alike (Mac pictures `gleich/mac/v31`, `v34`, `v35`, `v37`). `first`: the card cuts one
+/// point off this row.
+///
+/// The smooth corner reaches further along the edge than half a row, and a shape as low as a row would be drawn with a
+/// shorter one. So the upper corners come from a taller surface and the lower ones from a taller cut around it.
+pub fn chosen_row_fill(first: bool) -> Node {
+    const MORE: f32 = mac::CARD_RADIUS;
+    let top = if first { 1.0 } else { 0.0 };
+    Node::rect(color(color::SURFACE_SELECTED), mac::CARD_RADIUS)
+        .padding(ins(MORE, 0.0, -MORE, 0.0))
+        .clipped_rounded(mac::CARD_RADIUS)
+        .padding(ins(top - MORE, 0.0, 0.0, 0.0))
+}
+
 /// The Mac group card around children that bring their own lines (`SwiftlySettingGroup` with `SwiftlySheetLine`s between
 /// its rows, as the Startseite page builds it): surface.group, corner 12, the children cut to the corners, no automatic
 /// hairlines.

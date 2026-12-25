@@ -5,7 +5,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use swiftly_images::decode::{border_for, decode, downscale};
 use swiftly_images::fixture::{self, FixtureImages};
 use swiftly_images::loader::{DECODE_AT_ONCE, FETCH_AT_ONCE};
-use swiftly_images::{Device, ImageLoader, Limits, LoadError, MemoryPlate, Priority, Slot};
+use swiftly_images::{
+    Device, DiskCache, ImageLoader, Limits, LoadError, MemoryPlate, Priority, Slot,
+};
+use swiftly_jellyfin::{OwnHeader, OwnHeaders};
 use swiftly_net::{ErrorKind, HttpRequest, HttpResponse, HttpTransport};
 use url::Url;
 
@@ -441,4 +444,119 @@ fn an_attempt_from_before_the_return_that_fails_after_it_runs_again() {
         l.request(&url("b"), 400, Priority::Visible),
         Slot::Ready(_)
     ));
+}
+
+/// The fixture server; every request is kept as it was sent. With `refuses` it answers 403.
+#[derive(Default)]
+struct Guarded {
+    seen: Mutex<Vec<HttpRequest>>,
+    refuses: bool,
+}
+impl HttpTransport for Guarded {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        self.seen.lock().unwrap().push(request.clone());
+        let mut answer = FixtureImages.send(request).await?;
+        if self.refuses {
+            answer.status = 403;
+        }
+        Ok(answer)
+    }
+}
+
+/// Registers one own header for a media server, and takes it away again (the table is shared by the whole process, so every
+/// test has a server of its own).
+struct OwnServer(Url);
+impl OwnServer {
+    fn new(base: &str) -> Self {
+        let base = Url::parse(base).unwrap();
+        OwnHeaders::set_down(&[OwnHeader::new("X-Gate", "made-up-value")], &base);
+        Self(base)
+    }
+}
+impl Drop for OwnServer {
+    fn drop(&mut self) {
+        OwnHeaders::set_down(&[], &self.0);
+    }
+}
+
+/// What the header was on the request for each of `addresses`.
+fn gate_headers(addresses: &[&str]) -> Vec<Option<String>> {
+    let net = Arc::new(Guarded::default());
+    let l = ImageLoader::new(Arc::clone(&net), None, Device::Mac);
+    for address in addresses {
+        l.request(&Url::parse(address).unwrap(), 400, Priority::Visible);
+        l.settle();
+    }
+    let seen = net.seen.lock().unwrap();
+    assert_eq!(seen.len(), addresses.len());
+    seen.iter()
+        .map(|r| r.header("X-Gate").map(str::to_owned))
+        .collect()
+}
+
+/// A server behind an access guard gets the account's own headers with every picture.
+#[test]
+fn a_picture_carries_the_own_headers_of_its_server() {
+    let _own = OwnServer::new("https://jf.pictures.test");
+    let sent = gate_headers(&[
+        "https://jf.pictures.test/Items/a/Images/Primary?tag=t",
+        "https://jf.pictures.test:443/Items/b/Images/Primary",
+    ]);
+    assert_eq!(sent, vec![Some("made-up-value".to_owned()); 2]);
+}
+
+/// The own headers are access data: no other origin gets them, whatever picture it serves.
+#[test]
+fn a_picture_of_another_origin_never_carries_the_own_headers() {
+    let _own = OwnServer::new("https://jf.origins.test");
+    let sent = gate_headers(&[
+        "https://image.tmdb.org/t/p/w342/a.jpg",
+        "https://metadata-static.plex.tv/a/people/b.jpg",
+        "https://plex.tv/users/a/avatar",
+        "https://seerr.origins.test/imageproxy/tmdb/t/p/w342/a.jpg",
+        "https://other.test/Items/a/Images/Primary?tag=t",
+        "http://jf.origins.test/Items/a/Images/Primary?tag=t",
+        "https://jf.origins.test:8920/Items/a/Images/Primary?tag=t",
+        "https://jf.origins.test.other.test/Items/a/Images/Primary?tag=t",
+        "https://other.test/?u=https://jf.origins.test/Items/a/Images/Primary",
+    ]);
+    assert_eq!(sent, vec![None; 9]);
+}
+
+/// The names in the caches, the reason of a failure and the printed request say nothing of the own headers.
+#[test]
+fn the_own_headers_are_in_no_cache_name_and_no_message() {
+    let base = "https://jf.names.test";
+    let u = Url::parse(&format!("{base}/Items/a/Images/Primary?tag=t")).unwrap();
+    let names = |l: &ImageLoader<Guarded>| {
+        l.request(&u, 400, Priority::Visible);
+        l.settle();
+        l.poll()
+    };
+    let run = |refuses: bool| {
+        let net = Arc::new(Guarded {
+            refuses,
+            ..Guarded::default()
+        });
+        let disk = Arc::new(MemoryPlate::new(1 << 24));
+        let plate = Arc::clone(&disk) as Arc<dyn DiskCache>;
+        let l = ImageLoader::new(Arc::clone(&net), Some(plate), Device::Mac);
+        let keys = names(&l);
+        let slot = format!("{:?}", l.known(&u));
+        let printed = format!("{:?}", net.seen.lock().unwrap());
+        // The disk name is the one of the bare address: a loader without the headers finds the picture there.
+        let stored = disk
+            .read(&swiftly_images::slab::name(&u).unwrap())
+            .is_some();
+        (keys, slot, stored, printed)
+    };
+    let plain = (run(false), run(true));
+    let _own = OwnServer::new(base);
+    let own = (run(false), run(true));
+    assert_eq!(own.0.0, plain.0.0);
+    assert!(own.0.2 && plain.0.2 && !own.1.2);
+    assert_eq!(own.1.1, plain.1.1);
+    for said in [&own.0.3, &own.1.3, &own.1.1] {
+        assert!(!said.contains("made-up-value"));
+    }
 }

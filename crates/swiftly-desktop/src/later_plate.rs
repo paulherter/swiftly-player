@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use swiftly_images::DiskCache;
+use swiftly_images::{DiskCache, Url};
 
 /// Bytes that may wait for the disk. What comes on top is not kept: a missing file is fetched again.
 const WAITING_LIMIT: usize = 64 * 1024 * 1024;
@@ -22,7 +22,15 @@ pub(crate) fn later(plate: Arc<dyn DiskCache>) -> Arc<dyn DiskCache> {
 struct LaterPlate {
     plate: Arc<dyn DiskCache>,
     waiting: Arc<Mutex<Waiting>>,
-    names: Sender<String>,
+    names: Sender<Later>,
+}
+
+/// What the writing thread does next.
+enum Later {
+    /// The bytes that wait under this name.
+    Write(String),
+    /// The note where this picture came from.
+    Note(String, Url),
 }
 
 fn lock(waiting: &Mutex<Waiting>) -> MutexGuard<'_, Waiting> {
@@ -32,11 +40,18 @@ fn lock(waiting: &Mutex<Waiting>) -> MutexGuard<'_, Waiting> {
 impl LaterPlate {
     /// Starts the writing thread. It writes what waits and ends once the cache is gone.
     fn new(plate: Arc<dyn DiskCache>) -> LaterPlate {
-        let (names, taken) = channel::<String>();
+        let (names, taken) = channel::<Later>();
         let waiting = Arc::new(Mutex::new(Waiting::new()));
         let (to, from) = (Arc::clone(&plate), Arc::clone(&waiting));
         std::thread::spawn(move || {
-            for name in taken {
+            for next in taken {
+                let name = match next {
+                    Later::Write(name) => name,
+                    Later::Note(name, url) => {
+                        to.note(&name, &url);
+                        continue;
+                    }
+                };
                 let Some(data) = lock(&from).get(&name).cloned() else {
                     continue;
                 };
@@ -63,7 +78,7 @@ impl LaterPlate {
         }
         waiting.insert(name.to_owned(), Arc::new(data.to_vec()));
         drop(waiting);
-        let _ = self.names.send(name.to_owned());
+        let _ = self.names.send(Later::Write(name.to_owned()));
     }
 }
 
@@ -81,6 +96,10 @@ impl DiskCache for LaterPlate {
 
     fn clean_up(&self) -> usize {
         self.plate.clean_up()
+    }
+
+    fn note(&self, name: &str, url: &Url) {
+        let _ = self.names.send(Later::Note(name.to_owned(), url.clone()));
     }
 }
 

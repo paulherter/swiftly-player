@@ -1,7 +1,7 @@
 import Testing
 @testable import JellyfinKit
 
-/// F-442: a list taken over in place goes on by itself, and never without end.
+/// A list taken over in place goes on by itself, and never without end.
 @Suite("Das Ende einer Liste")
 struct ListEndTests {
     /// A page of a library: its tiles ask only when they appear for the first time, as in a `LazyVGrid`.

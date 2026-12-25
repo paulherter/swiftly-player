@@ -10,13 +10,15 @@ let package = Package(
         .library(name: "SwiftlyCore", targets: ["SwiftlyCore"])
     ],
     dependencies: [
-        // Tests only: the old Swift rules run next to the core on the same fixtures.
+        // `AddressAccess`, the one rule for the sign-in in an address. In the tests also the old Swift rules, which run next
+        // to the core on the same fixtures.
         .package(path: "../JellyfinKit")
     ],
     targets: [
         .binaryTarget(name: "SwiftlyCoreFFI", path: "SwiftlyCoreFFI.xcframework"),
         .target(
-            name: "SwiftlyCore", dependencies: ["SwiftlyCoreFFI"],
+            name: "SwiftlyCore",
+            dependencies: ["SwiftlyCoreFFI", .product(name: "JellyfinKit", package: "JellyfinKit")],
             // Security: the Keychain store. HTTP is URLSession (no TLS stack in the core).
             linkerSettings: [.linkedFramework("Security"), .linkedFramework("CoreFoundation")]),
         .testTarget(

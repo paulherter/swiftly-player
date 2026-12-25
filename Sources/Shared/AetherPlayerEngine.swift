@@ -44,6 +44,8 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     private weak var host: VLCPlayerView?
     private let url: URL
     private let headers: [String: String]
+    /// The way asked for while the engine is made, for the first opening; every later one asks anew.
+    private var firstWay: Task<StreamWay, Never>?
     private let runtime: Double
     /// A built download (one audio track picked) has no duration in its header: the second try declares the stored runtime.
     private var declaresRuntime = false
@@ -148,14 +150,15 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
 
     /// - Throws: if the engine cannot be created (the host shows the start error then).
     init(host: VLCPlayerView, request: EngineRequest, url: URL, audioIndex: Int?,
-         subtitleIndex: Int) throws {
+         subtitleIndex: Int, live: Bool = false) throws {
         self.host = host
         self.request = request
         self.url = url
         self.audioIndex = audioIndex
         self.subtitleIndex = subtitleIndex
         runtime = request.source.runtimeSeconds ?? 0
-        headers = Dictionary(OwnHeaders.of(url).map { ($0.name, $0.value) }, uniquingKeysWith: { _, last in last })
+        headers = Self.ownHeaders(url)
+        firstWay = Self.way(url, headers, converted: request.transcoded, live: live)
         engine = try AetherEngine()
         // The engine's own lines (open, probe, route, errors) go into the app log: without them a
         // load that hangs shows nothing.
@@ -380,6 +383,14 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         open(start: 0)
     }
 
+    private static func ownHeaders(_ url: URL) -> [String: String] {
+        Dictionary(OwnHeaders.of(url).map { ($0.name, $0.value) }, uniquingKeysWith: { _, last in last })
+    }
+
+    private static func way(_ url: URL, _ headers: [String: String], converted: Bool, live: Bool) -> Task<StreamWay, Never> {
+        Task.detached(priority: .userInitiated) { await StreamWay.find(url, headers: headers, converted: converted, live: live) }
+    }
+
     private func open(start: Double) {
         opening += 1
         let mine = opening, reported = attempt
@@ -406,10 +417,15 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         #endif
         watchStart(mine)
         loadTask?.cancel()
+        let asked = firstWay ?? Self.way(url, headers, converted: request.transcoded, live: liveProfile != nil)
+        firstWay = nil
         loadTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            let began = Date()
+            let way = await asked.value
+            guard let self, !Task.isCancelled, !self.stopped, self.opening == mine else { return }
+            if !self.url.isFileURL { AppLog.writeOut("[Aether] Weg \(way.elsewhere ? "anderer Server" : "eigener Server") · gewartet \(Int(Date().timeIntervalSince(began) * 1000)) ms") }
             var options = LoadOptions()
-            options.httpHeaders = self.headers
+            options.httpHeaders = way.headers
             options.applySwiftlyAudioPolicy()
             if let live = self.liveProfile {
                 options.isLive = true
@@ -449,6 +465,8 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
                 let stream = (self.request.source.mediaStreams ?? []).first { $0.index == file.index }
                 return ExternalSubtitleTrack(url: file.address, name: stream?.displayTitle,
                                              language: stream?.language, isForced: stream?.isForced ?? false,
+                                             // The files stay with the own server also when the film does not.
+                                             httpHeaders: way.elsewhere ? Self.ownHeaders(file.address) : nil,
                                              formatHint: file.address.pathExtension.isEmpty ? "srt" : nil)
             }
             // A file declared at load on a server transcode (HLS) becomes a WebVTT rendition of the server's stream, which
@@ -477,7 +495,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             options.displayCriteriaOwner = FrameTick.allowedInSwiftly ? .engine : .host
             #endif
             do {
-                _ = try await self.engine.load(url: self.url, startPosition: start > 0.5 ? start : nil,
+                _ = try await self.engine.load(url: way.address, startPosition: start > 0.5 ? start : nil,
                                                options: options,
                                                audioSourceStreamIndex: firstAudio.map(Int32.init))
                 guard !Task.isCancelled, !self.stopped, self.opening == mine else { return }

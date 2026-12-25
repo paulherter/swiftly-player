@@ -8,7 +8,7 @@ import de.paulherter.swiftly.rustcore.host.AndroidSecretStore
 import de.paulherter.swiftly.rustcore.seerrIsAccountName
 
 /**
- * Once per device: the Seerr passwords earlier versions kept under names of nobody signed in here go. The core decides which
+ * Once per device: the Seerr passwords stored under names of nobody signed in here go. The core decides which
  * (`Core.clearStraySeerrPasswords`), and keeps everything while the names or the accounts cannot be read. `true` when the
  * device is done. Reads and writes the disk: not on the main thread. Nothing here is logged.
  */

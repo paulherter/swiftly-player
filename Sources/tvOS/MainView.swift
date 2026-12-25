@@ -46,6 +46,8 @@ extension EnvironmentValues {
 
 struct MainView: View {
     let model: AppModel
+    /// The sign-in this page belongs to (`AppModel.entry`).
+    let entry: Int
 
     @State private var section: Region = .start
     @State private var visited: Set<Region> = [.start]
@@ -476,6 +478,8 @@ struct MainView: View {
         }
         #endif
         .onDisappear {
+            // After a sign-out this comes only once the next account's page stands: what runs then is that one's.
+            guard entry == model.entry else { return }
             Task { await model.remoteControlEnd() }
             gemeinsam.finish()
         }

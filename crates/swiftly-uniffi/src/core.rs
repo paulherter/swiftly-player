@@ -569,7 +569,7 @@ impl Core {
             .remove(swiftly_seerr::move_refused_slot(&server, &user));
     }
 
-    /// Clears, once per device, the Seerr passwords earlier versions kept under names of nobody signed in here, for the host
+    /// Clears, once per device, the Seerr passwords stored under names of nobody signed in here, for the host
     /// that keeps its accounts as one text (Android); `true` when the device is done.
     pub fn clear_stray_seerr_passwords(
         &self,

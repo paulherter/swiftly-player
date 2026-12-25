@@ -32,7 +32,8 @@ const UNSAFE_ALLOWED: &[&str] = &[
     // (`PowerCreateRequest`, `PowerSetRequest`) and the time zone conversion of the Live TV guide (`SystemTimeToTzSpecificLocalTime`, `localtime_r`).
     "crates/swiftly-desktop/src/keep_awake.rs",
     "crates/swiftly-desktop/src/live_tv.rs",
-    // The Wayland window icon over winit's own connection: two pointer handles, each commented.
+    // The Wayland window icon and the window's surface for the KDE shadow, over winit's own connection: two pointer handles
+    // (the display; the toplevel or the surface), each commented.
     "crates/swiftly-desktop/src/toplevel_icon.rs",
     // The Windows GPU video path: the Vulkan device's raw handles (wgpu hal) and the exported memory images, each block
     // commented where it is used, plus the display-language query (`GetUserPreferredUILanguages`, two calls).
@@ -40,6 +41,15 @@ const UNSAFE_ALLOWED: &[&str] = &[
     "crates/swiftly-desktop/src/device_language.rs",
     // The Windows credential store: DPAPI `CryptProtectData` / `CryptUnprotectData` for the secret file (each block commented).
     "crates/swiftly-desktop/src/store.rs",
+    // Windows, "Animation effects": one query (`SystemParametersInfoW`) and the window procedure in front of winit's, which does
+    // not pass `WM_SETTINGCHANGE` on (each block commented).
+    "crates/swiftly-desktop/src/system_motion.rs",
+    // `no_proxy` for libmpv, written into the environment before the first thread starts: `set_var`, on Windows `_wputenv_s`
+    // (each block commented).
+    "crates/swiftly-desktop/src/local_address.rs",
+    // Tests only: the attribute that puts one function into the initialiser table of a test executable, so every test has a
+    // folder of its own before the first one runs. No unsafe block.
+    "crates/swiftly-test-support/src/lib.rs",
     // The libmpv OpenGL engine on Windows (WGL context, GL entry points loaded at run time) and its two probe tools.
     "crates/swiftly-player-surface/src/mpv_gl_win.rs",
     "crates/swiftly-player-surface/examples/wgl_probe.rs",

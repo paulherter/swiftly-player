@@ -76,7 +76,7 @@ pub fn run<S: KeyValueStore + ?Sized>(p: &Places<'_, S>) -> Vec<Part> {
         }
         let taken = match part {
             Part::Look => json(&p.old_home.join("support.json")).map(|t| look(p.settings, &t)),
-            Part::Choices => json(&p.old_home.join("wahlen.json")).map(|t| choices(p, &t)),
+            Part::Choices => old_choices(p).map(|t| choices(p, &t)),
             Part::Downloads => downloads(p.config, p.accounts),
         };
         match taken {
@@ -101,6 +101,23 @@ pub fn run<S: KeyValueStore + ?Sized>(p: &Places<'_, S>) -> Vec<Part> {
         );
     }
     now
+}
+
+/// The old settings. The old app wrote them with the first change: signed in there and no such file, everything was as it came.
+fn old_choices<S: KeyValueStore + ?Sized>(p: &Places<'_, S>) -> Option<serde_json::Value> {
+    let file = p.old_home.join("wahlen.json");
+    // The sign-ins are in the other folder.
+    let signed_in = || {
+        [
+            "konten.json",
+            "konten.emby.json",
+            "konten.plex.json",
+            "sitzung.json",
+        ]
+        .iter()
+        .any(|name| p.config.join(name).is_file())
+    };
+    json(&file).or_else(|| (!file.exists() && signed_in()).then(|| serde_json::json!({})))
 }
 
 /// Sets `key` unless it has a value.
@@ -203,6 +220,15 @@ fn choices<S: KeyValueStore + ?Sized>(
             .flatten()
     };
 
+    // Off in the old app until switched on, on in this one: what applied there goes on. Only right from the old app: every
+    // start of this one, since its first version, notes that the switch is settled, and from then on what applies here
+    // counts. The note comes last, so that a start that could not write it is made up for.
+    let note = keys::UT_AUTO_NACHGEZOGEN.name;
+    if store.get(note).is_none() && store.get(keys::UT_SPRACHE.name).is_none() {
+        let on = flag("untertitelAutomatisch").unwrap_or(false);
+        put(store, keys::UT_AUTO.name, Value::Bool(on))?;
+        store.set(note, Value::Bool(true))?;
+    }
     for (name, key, default) in SWITCHES {
         if let Some(on) = flag(name).filter(|on| *on != default) {
             put(store, key, Value::Bool(on))?;
@@ -371,6 +397,9 @@ impl<S: KeyValueStore + ?Sized> KeyValueStore for Borrowed<'_, S> {
     }
     fn keys(&self) -> Vec<String> {
         self.0.keys()
+    }
+    fn is_unreadable(&self, key: &str) -> bool {
+        self.0.is_unreadable(key)
     }
 }
 
@@ -581,6 +610,8 @@ mod tests {
                 "pufferstufe",
                 "startBibliotheken|https://a.example",
                 "titelAlsLogo",
+                "utAuto",
+                "utAutoNachgezogen",
                 "zurueckSek",
             ]
         );
@@ -589,6 +620,46 @@ mod tests {
         assert_eq!(store.get_int("zurueckSek"), Some(15));
         let raw = store.get_data("startBibliotheken|https://a.example");
         assert_eq!(StartLibraries::read(raw.as_deref()).len(), 1);
+    }
+
+    /// Settings that cannot write the note about the subtitles.
+    struct NoNote(MemoryStore);
+
+    impl KeyValueStore for NoNote {
+        fn get(&self, key: &str) -> Option<Value> {
+            self.0.get(key)
+        }
+        fn set(&self, key: &str, value: Value) -> Result<(), StoreError> {
+            if key == keys::UT_AUTO_NACHGEZOGEN.name {
+                return Err(StoreError::Io(std::io::Error::other("full")));
+            }
+            self.0.set(key, value)
+        }
+        fn remove(&self, key: &str) -> Result<(), StoreError> {
+            self.0.remove(key)
+        }
+        fn keys(&self) -> Vec<String> {
+            self.0.keys()
+        }
+    }
+
+    #[test]
+    fn subtitles_stay_off_when_the_first_start_could_not_finish() {
+        let dir = TestDir::new("swiftly-old-subtitles");
+        std::fs::write(dir.join("wahlen.json"), r#"{"untertitelSprache":"ger"}"#).unwrap();
+        let lists = MemoryKeyValue::default();
+        // The rest of that start notes it itself, or cannot either.
+        for noted in [true, false] {
+            let half = NoNote(MemoryStore::new());
+            assert!(go(&dir, &half, &lists).is_empty());
+            let settings = Settings::new(half.0);
+            if noted {
+                settings.migrate_subtitle_auto().unwrap();
+            }
+            assert_eq!(go(&dir, settings.store(), &lists), [Part::Choices]);
+            assert!(!settings.migrate_subtitle_auto().unwrap(), "{noted}");
+            assert_eq!(settings.get(&keys::UT_SPRACHE), "ger");
+        }
     }
 
     #[test]

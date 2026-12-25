@@ -1,5 +1,5 @@
 //! Downloads of the real app: files in the Swiftly data directory (`downloads/`), `liste.json` next to them, HTTP
-//! transfer with `Range` resume through reqwest on the network runtime. [`Files`] is the `DownloadTransport` and the
+//! transfer with `Range` resume through the app's transport ([`Net`]) on the network runtime. [`Files`] is the `DownloadTransport` and the
 //! `DownloadServices` of one `DownloadsVm`; the state machine stays in `swiftly-downloads`.
 
 use crate::downloads_screen::Dyn;
@@ -8,6 +8,7 @@ use crate::load_sheets::Look;
 use crate::load_sheets::Pictures;
 use crate::net_watch::{Pump, SystemWatcher};
 use crate::store::config_dir;
+use futures_util::StreamExt as _;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -18,7 +19,11 @@ use swiftly_downloads::{
     Intent, Report, RunningTransfer, TaskParts, TransferEvent, encode_list, load_list,
     merge_for_write,
 };
-use swiftly_jellyfin::DownloadConversion;
+use swiftly_jellyfin::{DownloadConversion, OwnHeaders};
+use swiftly_net::{
+    ErrorKind, HttpRequest, HttpStream, HttpTransport, Method, ReqwestTransport, TlsOptions,
+    TransportConfig, Url, url_error,
+};
 use swiftly_playback::media_server::MediaServer;
 use swiftly_vm::{AccountRef, DownloadServices, DownloadsIntent, DownloadsVm, ServerClient};
 
@@ -99,8 +104,138 @@ enum CoverAnswer {
     Failed,
 }
 
+/// Requests of the downloads: the app's transport with the certificates and the proxy of the settings. The user's own headers
+/// go to the own server, and the transport keeps them there at a redirect.
+struct Net(Result<ReqwestTransport, ErrorKind>);
+
+impl Net {
+    /// The whole time one file may take. A large film on a slow line needs hours; silence is judged by [`STALL`].
+    const WHOLE_FILE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+    fn new(tls: &TlsOptions) -> Net {
+        let config = TransportConfig {
+            connect_timeout: Duration::from_secs(15),
+            cookies: false,
+            ..TransportConfig::default()
+        };
+        Net(ReqwestTransport::with_tls(config, tls))
+    }
+
+    /// The answer to a request for `address`; the body is still to come.
+    async fn get(&self, address: &str) -> Result<HttpStream, ErrorKind> {
+        self.get_from(address, 0, None).await
+    }
+
+    /// The same from the byte `from` on, while the file is still the one `version` names ([`Mark`]).
+    async fn get_from(
+        &self,
+        address: &str,
+        from: u64,
+        version: Option<&str>,
+    ) -> Result<HttpStream, ErrorKind> {
+        let net = self.0.as_ref().map_err(Clone::clone)?;
+        let url = Url::parse(address).map_err(|_| ErrorKind::InvalidServerUrl)?;
+        let mut request = HttpRequest::new(Method::Get, url);
+        OwnHeaders::apply(&mut request);
+        if from > 0 {
+            request.set_header("Range", &format!("bytes={from}-"));
+            if let Some(version) = version {
+                request.set_header("If-Range", version);
+            }
+        }
+        request.timeout = Some(Self::WHOLE_FILE);
+        net.send_stream(request).await
+    }
+}
+
+/// Which file a `.part` is the beginning of; kept next to it (`<part>.json`, a name the search for forgotten files skips).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Mark {
+    /// What `If-Range` takes: the strong `ETag`, else `Last-Modified`.
+    version: Option<String>,
+    /// The length of the whole file, 0 if the server did not say.
+    length: i64,
+}
+
+impl Mark {
+    fn of(answer: &HttpStream, length: i64) -> Mark {
+        let strong = answer.header("ETag").filter(|t| t.starts_with('"'));
+        Mark {
+            version: strong
+                .or_else(|| answer.header("Last-Modified"))
+                .map(str::to_owned),
+            length,
+        }
+    }
+
+    fn path(part: &Path) -> PathBuf {
+        let mut name = part.as_os_str().to_owned();
+        name.push(".json");
+        PathBuf::from(name)
+    }
+
+    fn read(part: &Path) -> Option<Mark> {
+        serde_json::from_slice(&std::fs::read(Self::path(part)).ok()?).ok()
+    }
+
+    /// Without a mark that can be relied on there is none.
+    fn write(&self, part: &Path) {
+        let path = Self::path(part);
+        let written = serde_json::to_vec(self)
+            .is_ok_and(|bytes| swiftly_atomic::write(&path, &bytes).is_ok());
+        if !written {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// The length of the whole file (0: unknown) when `answer`, a 206, goes on at the byte `have` of this file; `None` when it
+    /// is another piece or another file.
+    fn goes_on(&self, answer: &HttpStream, have: i64) -> Option<i64> {
+        let length = match answer.header("Content-Range") {
+            Some(range) => {
+                let (piece, whole) = range.trim().strip_prefix("bytes ")?.split_once('/')?;
+                let start = piece.split_once('-')?.0.trim().parse::<i64>().ok()?;
+                if start != have {
+                    return None;
+                }
+                match whole.trim() {
+                    "*" => 0,
+                    whole => whole.parse().ok()?,
+                }
+            }
+            // Not said (it should be): the piece must then have the length that is missing.
+            None => content_length(answer).map_or(0, |rest| have + rest),
+        };
+        if self.length > 0 && length > 0 && self.length != length {
+            return None;
+        }
+        // A server that does not know `If-Range` sends the piece anyway, but names its file.
+        if let Some(version) = &self.version {
+            let kind = if version.starts_with('"') {
+                "ETag"
+            } else {
+                "Last-Modified"
+            };
+            if answer.header(kind).is_some_and(|now| now != version) {
+                return None;
+            }
+        }
+        Some(length)
+    }
+}
+
+fn content_length(answer: &HttpStream) -> Option<i64> {
+    answer.header("Content-Length")?.trim().parse().ok()
+}
+
+/// Removes a `.part` file and its [`Mark`].
+fn remove_part(part: &Path) {
+    let _ = std::fs::remove_file(part);
+    let _ = std::fs::remove_file(Mark::path(part));
+}
+
 /// Fetches one cover into `dir`.
-async fn fetch_cover(http: &reqwest::Client, dir: &Path, name: &str, url: &str) -> CoverAnswer {
+async fn fetch_cover(http: &Net, dir: &Path, name: &str, url: &str) -> CoverAnswer {
     struct Coming;
     impl Drop for Coming {
         fn drop(&mut self) {
@@ -118,16 +253,19 @@ async fn fetch_cover(http: &reqwest::Client, dir: &Path, name: &str, url: &str) 
         return CoverAnswer::Failed;
     };
     let answer = tokio::time::timeout(COVER_TIMEOUT, async {
-        let r = http.get(url).send().await?;
-        let status = r.status();
-        Ok::<_, reqwest::Error>((status, r.bytes().await?))
+        let mut r = http.get(url.as_str()).await?;
+        let mut bytes = Vec::new();
+        while let Some(piece) = r.body.next().await {
+            bytes.extend_from_slice(&piece?);
+        }
+        Ok::<_, ErrorKind>((r.status, bytes))
     });
     match answer.await {
-        Ok(Ok((status, bytes))) if status.is_success() => {
+        Ok(Ok((200..=299, bytes))) => {
             save_cover(dir, name, &bytes);
             CoverAnswer::Saved
         }
-        Ok(Ok((status, _))) if status.is_client_error() => CoverAnswer::Without,
+        Ok(Ok((400..=499, _))) => CoverAnswer::Without,
         _ => CoverAnswer::Failed,
     }
 }
@@ -136,19 +274,19 @@ async fn fetch_cover(http: &reqwest::Client, dir: &Path, name: &str, url: &str) 
 const STALL: Duration = Duration::from_secs(60);
 
 /// Fetches one small file whole. A server that says nothing for [`STALL`] counts as silent, so a lookup always ends.
-async fn fetch_whole(http: &reqwest::Client, address: &str) -> Result<Vec<u8>, LookupFailed> {
-    let mut answer = match tokio::time::timeout(STALL, http.get(address).send()).await {
+async fn fetch_whole(http: &Net, address: &str) -> Result<Vec<u8>, LookupFailed> {
+    let mut answer = match tokio::time::timeout(STALL, http.get(address)).await {
         Ok(Ok(answer)) => answer,
         _ => return Err(LookupFailed::Silent),
     };
-    if !answer.status().is_success() {
+    if !(200..=299).contains(&answer.status) {
         return Err(LookupFailed::Refused);
     }
     let mut body = Vec::new();
     loop {
-        match tokio::time::timeout(STALL, answer.chunk()).await {
-            Ok(Ok(Some(piece))) => body.extend_from_slice(&piece),
-            Ok(Ok(None)) => return Ok(body),
+        match tokio::time::timeout(STALL, answer.body.next()).await {
+            Ok(Some(Ok(piece))) => body.extend_from_slice(&piece),
+            Ok(None) => return Ok(body),
             _ => return Err(LookupFailed::Silent),
         }
     }
@@ -207,7 +345,7 @@ struct Inner {
     dir: PathBuf,
     account: String,
     rt: tokio::runtime::Handle,
-    http: reqwest::Client,
+    http: Net,
     resolver: Resolver,
     subtitles: Option<SubtitleLister>,
     /// The view model this engine serves; taken away by [`Inner::close`] (it holds `Files`, which holds `Inner`).
@@ -483,10 +621,25 @@ impl Inner {
             }),
             // A retired engine never deletes: the file belongs to the engine that took over.
             None if !self.closed.load(Ordering::SeqCst) => {
-                let _ = std::fs::remove_file(part);
+                remove_part(part);
             }
             None => {}
         }
+    }
+
+    /// What is known about the file a `.part` belongs to. An older version kept no [`Mark`]: then the size in the list counts,
+    /// unless it is the estimate for a file the server builds.
+    fn mark_of(&self, part: &Path, id: &str) -> Mark {
+        Mark::read(part).unwrap_or_else(|| {
+            let item = self.vm().and_then(|vm| vm.item(id));
+            let whole = item.filter(|i| {
+                matches!(i.quality, None | Some(DownloadQuality::Original)) && i.bytes > 0
+            });
+            Mark {
+                version: None,
+                length: whole.map_or(0, |i| i.bytes),
+            }
+        })
     }
 
     /// One transfer: a `.part` file that grows, moved into place when complete.
@@ -509,22 +662,30 @@ impl Inner {
             return self.stopped(&parts, &ctl, &part, i64::try_from(have).unwrap_or(0));
         }
         let mut have = std::fs::metadata(&part).map_or(0, |m| m.len());
+        let mark = self.mark_of(&part, &parts.id);
         let mut retried = false;
+        // The length of the whole file when the answer goes on where the `.part` ends.
+        let mut goes_on = None;
         let mut resp = loop {
-            let mut req = self.http.get(&address);
-            if have > 0 {
-                req = req.header("Range", format!("bytes={have}-"));
-            }
-            let r = match tokio::time::timeout(STALL, req.send()).await {
+            let ask = self.http.get_from(&address, have, mark.version.as_deref());
+            let r = match tokio::time::timeout(STALL, ask).await {
                 Ok(Ok(r)) => r,
-                Ok(Err(e)) => return self.failed(&parts, transfer_reason(e)),
+                Ok(Err(e)) => return self.failed(&parts, crate::live::say(&e)),
                 Err(_) => return self.failed(&parts, swiftly_l10n::tr("Zeitüberschreitung.")),
             };
-            match r.status().as_u16() {
+            match r.status {
+                206 if have > 0 => {
+                    goes_on = mark.goes_on(&r, i64::try_from(have).unwrap_or(0));
+                    if goes_on.is_some() {
+                        break r;
+                    }
+                    // A piece of another file: the whole one, from the start.
+                    have = 0;
+                }
                 200 | 206 => break r,
                 416 if have > 0 && !retried => {
                     // The partial file does not fit the server's file: start over.
-                    let _ = std::fs::remove_file(&part);
+                    remove_part(&part);
                     (have, retried) = (0, true);
                 }
                 code => {
@@ -541,13 +702,11 @@ impl Inner {
                 }
             }
         };
-        let append = resp.status().as_u16() == 206 && have > 0;
+        let append = goes_on.is_some();
         if !append {
             have = 0;
         }
-        let total = resp.content_length().map_or(0, |l| {
-            i64::try_from(l).unwrap_or(0) + i64::try_from(have).unwrap_or(0)
-        });
+        let total = goes_on.unwrap_or_else(|| content_length(&resp).unwrap_or(0));
         let file = if append {
             std::fs::OpenOptions::new().append(true).open(&part)
         } else {
@@ -559,6 +718,10 @@ impl Inner {
                 swiftly_l10n::tr("Die Datei liess sich nicht ablegen."),
             );
         };
+        // Only now: an emptied `.part` next to the mark before is never gone on with.
+        if !append || mark.version.is_none() {
+            Mark::of(&resp, total).write(&part);
+        }
         let mut loaded = i64::try_from(have).unwrap_or(0);
         let (mut last, mut quiet_since) = (Instant::now() - Duration::from_secs(1), Instant::now());
         loop {
@@ -566,14 +729,14 @@ impl Inner {
                 drop(file);
                 return self.stopped(&parts, &ctl, &part, loaded);
             }
-            match tokio::time::timeout(Duration::from_millis(250), resp.chunk()).await {
+            match tokio::time::timeout(Duration::from_millis(250), resp.body.next()).await {
                 Err(_) => {
                     if quiet_since.elapsed() > STALL {
                         return self.failed(&parts, swiftly_l10n::tr("Zeitüberschreitung."));
                     }
                 }
-                Ok(Err(e)) => return self.failed(&parts, transfer_reason(e)),
-                Ok(Ok(Some(chunk))) => {
+                Ok(Some(Err(e))) => return self.failed(&parts, crate::live::say(&e)),
+                Ok(Some(Ok(chunk))) => {
                     quiet_since = Instant::now();
                     if std::io::Write::write_all(&mut file, &chunk).is_err() {
                         return self.rejected(
@@ -592,12 +755,24 @@ impl Inner {
                         });
                     }
                 }
-                Ok(Ok(None)) => break,
+                Ok(None) => break,
             }
         }
         let _ = std::io::Write::flush(&mut file);
         drop(file);
+        if loaded < total {
+            // The server sent less than the rest: the next try goes on from here.
+            return self.failed(
+                &parts,
+                crate::live::say(&ErrorKind::Network {
+                    code: url_error::NETWORK_CONNECTION_LOST,
+                }),
+            );
+        }
         let worked = std::fs::rename(&part, &done).is_ok();
+        if worked {
+            let _ = std::fs::remove_file(Mark::path(&part));
+        }
         let real_size = std::fs::metadata(&done)
             .ok()
             .and_then(|m| i64::try_from(m.len()).ok());
@@ -724,8 +899,9 @@ impl DownloadServices for Files {
                         let _ = std::fs::remove_dir_all(&path);
                     }
                     FileKind::Media | FileKind::Image => {
-                        let _ = std::fs::remove_file(&path);
-                        let _ = std::fs::remove_file(me.part_path(name));
+                        // The name may be that of a forgotten `.part` itself.
+                        remove_part(&path);
+                        remove_part(&me.part_path(name));
                     }
                 }
             }
@@ -776,16 +952,31 @@ pub fn build_with(
     resolver: Resolver,
     subtitles: Option<SubtitleLister>,
 ) -> DownloadsVm<Dyn> {
+    build_over(
+        dir,
+        account,
+        rt,
+        resolver,
+        subtitles,
+        &TlsOptions::default(),
+    )
+}
+
+/// [`build_with`] over the certificates and the proxy of the settings.
+pub fn build_over(
+    dir: PathBuf,
+    account: &str,
+    rt: tokio::runtime::Handle,
+    resolver: Resolver,
+    subtitles: Option<SubtitleLister>,
+    tls: &TlsOptions,
+) -> DownloadsVm<Dyn> {
     trace(|| format!("engine built for {account}"));
-    let http = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .build()
-        .unwrap_or_default();
     let inner = Arc::new(Inner {
         dir: dir.clone(),
         account: account.to_owned(),
         rt,
-        http,
+        http: Net::new(tls),
         resolver,
         subtitles,
         vm: Mutex::new(None),
@@ -1022,12 +1213,13 @@ pub fn shared(core: &Core, account: &AccountRef) -> DownloadsVm<Dyn> {
         close_engine(&downloads_dir(), &old);
     }
     let resolver = resolver_for(core, account);
-    let vm = build_with(
+    let vm = build_over(
         downloads_dir(),
         &key,
         core.handle(),
         resolver,
         core.subtitle_lister(account),
+        &crate::live::tls_options(&core.settings),
     );
     // The stored "Nur über WLAN" and "Nächste Folge laden" go to the engine (`AppModel.init` does this on the Mac).
     crate::settings_run::push_download_settings(&vm, &*core.settings);
@@ -1220,12 +1412,9 @@ fn catch_up_covers(core: &Core, account: &AccountRef, vm: &DownloadsVm<Dyn>) {
     if lacking.is_empty() {
         return;
     }
+    let tls = crate::live::tls_options(&core.settings);
     core.spawn(async move {
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(60))
-            .build()
-            .unwrap_or_default();
+        let http = Net::new(&tls);
         let mut lost = false;
         for (name, url) in lacking {
             // One without an answer: the server is away, the others would only wait for it too.
@@ -1248,12 +1437,6 @@ fn trace(line: impl FnOnce() -> String) {
     if *ON.get_or_init(|| std::env::var_os("SWIFTLY_DL_TRACE").is_some()) {
         eprintln!("dl-trace {:.3} {}", now(), line());
     }
-}
-
-/// The sentence for a failed transfer, in the app's words (the library's own text is English: "error decoding response
-/// body"): the same mapping every other call goes through.
-fn transfer_reason(e: reqwest::Error) -> String {
-    crate::live::say(&swiftly_net::map_reqwest_error(e))
 }
 
 /// The stored download list. A damaged `liste.json` is moved aside to `liste.json.broken-<time>` (and logged once)
@@ -1763,6 +1946,16 @@ pub struct FilmRead {
 }
 
 impl FilmRead {
+    /// A read whose answer the test sends itself.
+    #[cfg(test)]
+    pub(crate) fn scripted() -> (
+        std::sync::mpsc::Sender<Option<crate::load_sheets::LoadRequest>>,
+        FilmRead,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (tx, FilmRead { rx })
+    }
+
     /// Polls: `Ok(Some)` the request, `Ok(None)` not yet, `Err` the read failed (dropped).
     ///
     /// # Errors
@@ -1846,7 +2039,10 @@ mod tests {
             .block_on(reqwest::Client::new().get("http://127.0.0.1:1/x").send())
             .unwrap_err();
         let english = e.to_string();
-        let said = transfer_reason(e);
+        let failure = rt
+            .block_on(Net::new(&TlsOptions::default()).get("http://127.0.0.1:1/x"))
+            .unwrap_err();
+        let said = crate::live::say(&failure);
         assert!(!said.is_empty() && said != english, "{said:?}");
         assert!(!said.contains("error sending request"), "{said:?}");
         assert!(

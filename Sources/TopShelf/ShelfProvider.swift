@@ -16,7 +16,7 @@ final class ShelfProvider: TVTopShelfContentProvider {
     /// completion handler does not have that boundary - and it is not needed
     /// here: reading one small file takes no time.
     override func loadTopShelfContent(completionHandler: @escaping (TVTopShelfContent?) -> Void) {
-        guard let preview = Shelf.read(), !preview.categories.isEmpty else {
+        guard let preview = Shelf.shared.read(), !preview.categories.isEmpty else {
             completionHandler(nil)
             return
         }
@@ -26,7 +26,7 @@ final class ShelfProvider: TVTopShelfContentProvider {
                 let piece = TVTopShelfSectionedItem(identifier: entryRecord.id)
                 piece.title = entryRecord.title
                 piece.imageShape = category.landscape ? .hdtv : .poster
-                if let image = entryRecord.image {
+                if let image = Shelf.shared.picture(entryRecord) {
                     piece.setImageURL(image, for: .screenScale1x)
                     piece.setImageURL(image, for: .screenScale2x)
                 }

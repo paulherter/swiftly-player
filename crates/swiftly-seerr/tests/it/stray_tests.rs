@@ -1,4 +1,4 @@
-//! Clearing the Seerr passwords of earlier versions that belong to no signed-in account. The vault is a replica.
+//! Clearing the Seerr passwords that belong to no signed-in account. The vault is a replica.
 
 use std::cell::{Cell, RefCell};
 

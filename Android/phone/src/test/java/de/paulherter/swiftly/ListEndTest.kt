@@ -6,7 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** F-442: after a switch took a list over in place, its end showed placeholders for good, because nothing had scrolled. */
+/** After a switch took a list over in place, its end showed placeholders for good, because nothing had scrolled. */
 class ListEndTest {
     private val end = ListEnd()
     private fun ids(count: Int, of: String = "a") = List(count) { "$of$it" }

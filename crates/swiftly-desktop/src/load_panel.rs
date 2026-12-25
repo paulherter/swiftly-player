@@ -1009,7 +1009,7 @@ pub(crate) fn ask_box(cx: &Cx, env: &Env, menu: &swiftly_ui::popover::BoxedMenu<
 pub(crate) fn ask_box_in_profile(
     cx: &Cx,
     env: &Env,
-    (x, y): (f32, f32),
+    at: Option<(f32, f32)>,
     question: &str,
     (yes, label): (&str, &str),
     no: &str,
@@ -1017,7 +1017,9 @@ pub(crate) fn ask_box_in_profile(
     use swiftly_ui::popover::{BoxedMenu, MenuEntry, MenuItem};
     let menu = BoxedMenu {
         title: question,
-        at: swiftly_layout::Point::new(x, y),
+        at: at.map_or(swiftly_layout::Point::new(0.0, 0.0), |(x, y)| {
+            swiftly_layout::Point::new(x, y)
+        }),
         entries: &[MenuEntry::Item(MenuItem::new(yes, label).destructive())],
         highlighted: None,
     };
@@ -1026,7 +1028,7 @@ pub(crate) fn ask_box_in_profile(
         env,
         &menu,
         &Hosted {
-            at: Some((x, y)),
+            at,
             titled: true,
             zoom: 1.0,
             close: Action::from(no),

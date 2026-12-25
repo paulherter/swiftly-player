@@ -385,21 +385,19 @@ fn live_hidden(w: &crate::live::Wiring) -> Vec<String> {
     }
 }
 
-/// The stored combined row order of this server (`startReihenfolge|<server>`, empty = the old order).
+/// The row order of this server as the settings page reads it (`home_rows::stored_order`; empty = the basic order).
 fn live_order(w: &crate::live::Wiring) -> Vec<String> {
-    use swiftly_settings::{KeyValueStore, Value, key::server_key};
-    let suffix = w.core.active_entry().map_or_else(
+    let server = w.core.active_entry().map_or_else(
         || w.account.base_url.clone(),
         |e| e.server_part().to_owned(),
     );
-    match w
-        .core
-        .settings
-        .get(&server_key("startReihenfolge", &suffix))
-    {
-        Some(Value::StrList(l)) => l,
-        _ => Vec::new(),
-    }
+    let settings =
+        swiftly_settings::Settings::new(crate::settings_screen::Mem::shared(std::sync::Arc::<
+            swiftly_settings::JsonFileStore,
+        >::clone(
+            &w.core.settings
+        )));
+    swiftly_vm::home_rows::stored_order(&settings, &server)
 }
 
 /// The libraries switched off for this server and profile (`bibliothekenAus`, synced from the other devices). The core's

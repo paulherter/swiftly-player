@@ -20,7 +20,10 @@ pub use bundles::{
     POINTER_KEY, ServerBundles, SignInHint, SignInRow, StartState, bundle_storage_key,
 };
 pub use curve::AccountSwitchCurve;
-pub use flow::{AddOutcome, RevokedOutcome, add_account, sign_out_revoked};
+pub use flow::{
+    AddOutcome, CameFrom, RevokedOutcome, add_account, is_last_of_server, server_is_unused,
+    settle_session, sign_out_revoked,
+};
 pub use session::{Session, SessionEvent, SignInMethod};
 pub use store::{
     MemorySecretStore, SecretRead, SecretStore, load_bundles, refresh_bundles, save_bundles,

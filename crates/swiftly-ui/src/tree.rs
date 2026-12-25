@@ -53,6 +53,8 @@ pub(crate) struct NodeState {
     pub sel_t: Animated,
     /// 0 to 1: how far the node counts as chosen for the [`Tones`] inside it (`Node::chosen`).
     pub on_t: Animated,
+    /// The change of `on_t` that starts with the next frame (`Node::chosen_from_next_frame`).
+    pub on_late: Option<(f64, Motion)>,
     /// 1 while the node is held: the pressed tone of the [`Tones`] inside it.
     pub held_t: Animated,
     /// Reduce Motion is on: a press and the pointer change colours, never the size.
@@ -89,6 +91,7 @@ impl NodeState {
             press_surface: Animated::new(0.0),
             sel_t: Animated::new(0.0),
             on_t: Animated::new(0.0),
+            on_late: None,
             held_t: Animated::new(0.0),
             reduce: false,
             press_style: PressStyle::Button,
@@ -138,6 +141,7 @@ impl NodeState {
             || self.sel_t.is_active()
             || self.glide.is_active()
             || self.on_t.is_active()
+            || self.on_late.is_some()
             || self.held_t.is_active()
             || self.scroll.as_ref().is_some_and(|s| s.needs_frames())
     }
@@ -372,7 +376,12 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
     st.reduce = rec.reduce;
     if let Some((on, m)) = chosen {
         let to = if on { 1.0 } else { 0.0 };
-        st.on_t.set_target(to, rec.now, m.resolved(rec.reduce));
+        let m = m.resolved(rec.reduce);
+        if n.interact.chosen_late {
+            st.on_late = (st.on_t.value() != to).then_some((to, m));
+        } else {
+            st.on_t.set_target(to, rec.now, m);
+        }
     }
     st.press_style = n.interact.press;
     st.disabled = n.interact.disabled;
@@ -1048,6 +1057,41 @@ fn focus_shadow(style: swiftly_render::ShadowStyle, k: f32, radius: f32) -> Pain
     Paint::Shadow { style, radius }
 }
 
+/// The cells of [`Paint::Cells`] in the node's frame `r`.
+fn paint_cells(
+    cells: impl Iterator<Item = ([f32; 4], swiftly_render::LinearGradient)>,
+    r: Rect,
+    xf: Xf,
+    pc: &mut PaintCx,
+) {
+    // Two cells that meet inside a device pixel cover it by a part each and the ground shows through as a dark line
+    // (F-79). So a cell reaches one pixel under the next one, which is drawn over it, and lies on nothing but that one: its
+    // own start colour below it would show through on the shared pixel, darker or brighter than the row. The edges are not rounded to
+    // the grid instead: the window moves a finished page by its strip's height, which is no whole number of pixels.
+    let px = 1.0 / (pc.list.scale() * xf.s.max(0.01));
+    for ([x, y, w, h], gradient) in cells {
+        let opaque = gradient.start.a >= 1.0 && gradient.end.a >= 1.0;
+        let under = |end: f32, all: f32| {
+            if opaque && end < all - 0.01 { px } else { 0.0 }
+        };
+        let (wide, high) = (w + under(x + w, r.w), h + under(y + h, r.h));
+        let cell = xf.rect(Rect::new(r.x + x, r.y + y, wide, high));
+        let seen = pc.list.clip().intersection(cell);
+        if seen.w > 0.0 && seen.h > 0.0 {
+            let (kx, ky) = (w / wide, h / high);
+            let gradient = swiftly_render::LinearGradient {
+                from: [gradient.from[0] * kx, gradient.from[1] * ky],
+                to: [gradient.to[0] * kx, gradient.to[1] * ky],
+                ..gradient
+            };
+            if !opaque {
+                pc.list.fill(cell, gradient.start, 0.0);
+            }
+            pc.list.fill(cell, gradient, 0.0);
+        }
+    }
+}
+
 fn paint_one(p: &Paint, r: Rect, screen: swiftly_render::Rect, xf: Xf, pc: &mut PaintCx, fk: f32) {
     match p {
         Paint::FocusFill { color, radius } => {
@@ -1094,33 +1138,22 @@ fn paint_one(p: &Paint, r: Rect, screen: swiftly_render::Rect, xf: Xf, pc: &mut 
             paint_one(&plain, r, screen, xf, pc, fk);
         }
         Paint::Fill { color, radius } => pc.list.fill(screen, *color, radius * xf.s),
-        Paint::Cells(cells) => {
-            // Two cells that meet inside a device pixel cover it by a part each and the ground shows through as a dark line
-            // (F-79). So a cell reaches one pixel under the next one, which is drawn over it, and lies on nothing but that one: its
-            // own start colour below it would show through on the shared pixel, darker or brighter than the row. The edges are not rounded to
-            // the grid instead: the window moves a finished page by its strip's height, which is no whole number of pixels.
-            let px = 1.0 / (pc.list.scale() * xf.s.max(0.01));
-            for ([x, y, w, h], gradient) in cells.iter() {
-                let opaque = gradient.start.a >= 1.0 && gradient.end.a >= 1.0;
-                let under = |end: f32, all: f32| {
-                    if opaque && end < all - 0.01 { px } else { 0.0 }
+        Paint::Cells(cells) => paint_cells(cells.iter().copied(), r, xf, pc),
+        Paint::CellsTo(from, to) => {
+            let on = pc.on;
+            let mix = |a: Color, b: Color| {
+                let m = |a: f32, b: f32| a + (b - a) * on;
+                Color::new(m(a.r, b.r), m(a.g, b.g), m(a.b, b.b), m(a.a, b.a))
+            };
+            let mixed = from.iter().zip(to.iter()).map(|((_, a), (at, b))| {
+                let gradient = swiftly_render::LinearGradient {
+                    start: mix(a.start, b.start),
+                    end: mix(a.end, b.end),
+                    ..*b
                 };
-                let (wide, high) = (w + under(x + w, r.w), h + under(y + h, r.h));
-                let cell = xf.rect(Rect::new(r.x + x, r.y + y, wide, high));
-                let seen = pc.list.clip().intersection(cell);
-                if seen.w > 0.0 && seen.h > 0.0 {
-                    let (kx, ky) = (w / wide, h / high);
-                    let gradient = swiftly_render::LinearGradient {
-                        from: [gradient.from[0] * kx, gradient.from[1] * ky],
-                        to: [gradient.to[0] * kx, gradient.to[1] * ky],
-                        ..*gradient
-                    };
-                    if !opaque {
-                        pc.list.fill(cell, gradient.start, 0.0);
-                    }
-                    pc.list.fill(cell, gradient, 0.0);
-                }
-            }
+                (*at, gradient)
+            });
+            paint_cells(mixed, r, xf, pc);
         }
         Paint::Linear { gradient, radius } => pc.list.fill(screen, *gradient, radius * xf.s),
         Paint::Stops {

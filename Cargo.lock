@@ -4525,6 +4525,7 @@ dependencies = [
  "serde",
  "serde_json",
  "swiftly-jellyfin",
+ "swiftly-net",
  "swiftly-plex",
  "workspace-hack",
 ]
@@ -4646,6 +4647,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-plasma",
  "wgpu",
  "windows-sys 0.61.2",
  "winit",

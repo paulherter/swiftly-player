@@ -3849,7 +3849,7 @@ mod tests {
         s
     }
 
-    /// F-442: grey tiles stayed at the end of the shelf after "Leere Serien ausblenden" was turned off and on.
+    /// Grey tiles stayed at the end of the shelf after "Leere Serien ausblenden" was turned off and on.
     #[test]
     fn a_collection_read_again_in_place_asks_for_its_end_again() {
         use crate::library_screen::tests::{HOLLOW, asks_for_the_end_after_every_reload, list_of};

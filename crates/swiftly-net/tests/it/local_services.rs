@@ -17,6 +17,9 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned};
 pub struct Service {
     /// The port it got.
     pub port: u16,
+    /// The certificate of an https service (PEM); empty for http.
+    #[allow(dead_code)] // not every crate that shares this file reads it
+    pub certificate: String,
     seen: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -44,7 +47,9 @@ impl Service {
                 PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
             )
             .expect("server config");
-        Self::start(Some(Arc::new(config)), answer)
+        let mut service = Self::start(Some(Arc::new(config)), answer);
+        service.certificate = cert.pem();
+        service
     }
 
     fn start(
@@ -76,6 +81,7 @@ impl Service {
         });
         Self {
             port,
+            certificate: String::new(),
             seen,
             stop,
             thread: Some(thread),

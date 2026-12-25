@@ -82,6 +82,9 @@ impl KeyValueStore for Mem {
     fn keys(&self) -> Vec<String> {
         self.0.keys()
     }
+    fn is_unreadable(&self, key: &str) -> bool {
+        self.0.is_unreadable(key)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -221,7 +224,7 @@ struct Parts {
     choice: Option<String>,
     ask: Option<swiftly_vm::settings_tree::ConfirmKind>,
     /// Where the click was that opened the question.
-    ask_at: (f32, f32),
+    ask_at: Option<(f32, f32)>,
     user: String,
     server: String,
     /// Every signed-in account: name, server line, active (empty: only the current one is known).
@@ -2203,8 +2206,8 @@ fn profile_left(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
             title,
             value.map_or(Trail::Chevron, Trail::ValueChevron),
         );
-        // The row of the page in the right column is filled whole, cut by the card's corners: `surface.selected` (`ProfileLink`), 38 on the sheet
-        // without the pointer, 62 with it (Catalyst build 61, set-erweitert and set-allgemein).
+        // The row of the page in the right column is filled whole, round at both ends (`forms::chosen_row_fill`): `surface.selected`
+        // (`ProfileLink`), 38 on the sheet without the pointer, 62 with it (Catalyst build 61, set-erweitert and set-allgemein).
         let at = p.page.of_row();
         let shown = match key {
             "trow:startseite" => at == Page::Presentation,
@@ -2216,10 +2219,9 @@ fn profile_left(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
             _ => false,
         };
         if shown {
-            n.background(
-                Node::rect(color(color::SURFACE_SELECTED), 0.0),
-                Alignment::CENTER,
-            )
+            // The first row of its card.
+            let first = matches!(key, "trow:startseite" | "go:downloads");
+            n.background(forms::chosen_row_fill(first), Alignment::CENTER)
         } else {
             n
         }
@@ -2611,7 +2613,7 @@ fn confirm_dialog(cx: &Cx, p: &Parts, env: &Env, icons: &Icons) -> Node {
         cx,
         icons,
         env,
-        Some(p.ask_at),
+        p.ask_at,
         &title,
         None,
         &[
@@ -2638,7 +2640,7 @@ fn sign_out_dialog(cx: &Cx, p: &Parts, env: &Env, icons: &Icons) -> Node {
         cx,
         icons,
         env,
-        Some(p.ask_at),
+        p.ask_at,
         &swiftly_l10n::t_args("Von %@ abmelden?", &[p.user.as_str().into()]),
         Some(swiftly_l10n::tr(
             "Du kannst dich jederzeit wieder anmelden.",
@@ -2659,7 +2661,7 @@ fn reset_dialog(cx: &Cx, p: &Parts, env: &Env, icons: &Icons) -> Node {
         cx,
         icons,
         env,
-        Some(p.ask_at),
+        p.ask_at,
         swiftly_l10n::tr("Startseite zurücksetzen?"),
         Some(swiftly_l10n::tr(
             "Reihenfolge und eigene Reihen gehen auf den Anfang zurück.",
@@ -3540,13 +3542,13 @@ pub struct SettingsScreen {
     /// The way of the manual Seerr sign-in somebody chose; a Plex account starts with its own.
     seerr_way: Option<swiftly_seerr::SignInMethod>,
     /// Where the pointer last was in the window, and where it was when a menu box was opened (the box hangs under it:
-    /// `SwiftlyPointerSpot`).
-    pointer: (f32, f32),
-    choice_at: (f32, f32),
+    /// `SwiftlyPointerSpot`). Nothing before the first press: the box then stands in the middle.
+    pointer: Option<(f32, f32)>,
+    choice_at: Option<(f32, f32)>,
     /// The open list the keyboard was led into: its row, the prefix of its entries' keys and how many there are.
     led_into: Option<(String, &'static str, usize)>,
     /// The same for the open question, taken when it opens.
-    ask_at: (f32, f32),
+    ask_at: Option<(f32, f32)>,
     asked: bool,
     /// The support page: where it stands, the key as typed, and a fixed clock for tests.
     key_stage: KeyStage,
@@ -4459,6 +4461,10 @@ impl SettingsScreen {
         context.ui_scale_offered = Form::of(env.idiom) == Form::Desktop;
         // A real account plays through libmpv, which starts titles with the saved buffer level (the demo plays nothing).
         context.buffer_level_honoured = live && Form::of(env.idiom) == Form::Desktop;
+        // The value of the "Eigene Header" row.
+        context.own_headers = own_base
+            .as_ref()
+            .map_or(0, |b| OwnHeaders::registered(b).len());
         let seen_check = check.state();
         context.server_name = seen_check.name.clone();
         context.server_version = seen_check.version.clone();
@@ -4496,7 +4502,7 @@ impl SettingsScreen {
             alone: false,
             choice: None,
             ask: None,
-            ask_at: (0.0, 0.0),
+            ask_at: None,
             user: who.0.clone(),
             server: who.1.clone(),
             accounts: Vec::new(),
@@ -4527,8 +4533,9 @@ impl SettingsScreen {
                 undo: false,
                 adjustable: true,
                 choice: None,
-                at: (0.0, 0.0),
-                ask: None,
+                at: None,
+                ask: false,
+                ask_at: None,
             },
             admin: crate::server_admin_pages::AdminView {
                 part: crate::server_admin_link::AdminLink::part(&crate::server_admin_link::NoAdmin),
@@ -4646,10 +4653,10 @@ impl SettingsScreen {
             conn: SeerrConn::default(),
             fields: Default::default(),
             seerr_way: None,
-            pointer: (0.0, 0.0),
-            choice_at: (0.0, 0.0),
+            pointer: None,
+            choice_at: None,
             led_into: None,
-            ask_at: (0.0, 0.0),
+            ask_at: None,
             asked: false,
             key_stage: KeyStage::Entering { refused: false },
             key_text: String::new(),
@@ -5206,8 +5213,12 @@ impl SettingsScreen {
         let rows = clean(&self.own.rows);
         if let Some(base) = &self.own_base {
             let list: Vec<OwnHeader> = rows.iter().map(|(n, v)| OwnHeader::new(n, v)).collect();
-            OwnHeaders::set_down(&list, base);
+            crate::own_headers_kept::keep(&self.store, &list, base);
         }
+        self.context.own_headers = rows.len();
+        let _ = self
+            .vm
+            .send(SettingsIntent::Context(Box::new(self.context.clone())));
         self.own.saved = rows;
     }
 
@@ -5416,8 +5427,8 @@ impl SettingsScreen {
                 adjustable: !self.plex,
                 choice: self.choice.clone().filter(|c| c.starts_with("sub.")),
                 at: self.choice_at,
-                ask: (self.ask == Some(swiftly_vm::settings_tree::ConfirmKind::ResetSubtitleLook))
-                    .then_some(self.ask_at),
+                ask: self.ask == Some(swiftly_vm::settings_tree::ConfirmKind::ResetSubtitleLook),
+                ask_at: self.ask_at,
             },
             seerr: SeerrView {
                 conn: self.conn.clone(),
@@ -5823,7 +5834,7 @@ impl SettingsScreen {
         let asking = matches!(&part.state, ServerAdminState::Ready { page } if !matches!(page.ask, ServerAdminAsk::Nothing));
         if self.page == Page::ServerAdmin && !asking {
             // The next question opens under this click.
-            self.admin.at = Some(self.pointer);
+            self.admin.at = self.pointer;
         }
         let link = &self.admin.link;
         if is("admin:scan") {
@@ -6196,7 +6207,7 @@ impl SettingsScreen {
 
     /// A right click on a text that can be marked: its mark, or the word there, with "Kopieren" at the pointer.
     pub fn secondary_click(&mut self, x: f32, y: f32, _now: f64) -> bool {
-        self.pointer = (x, y);
+        self.pointer = Some((x, y));
         if self.text_menu.is_open() {
             self.text_menu.close();
             self.sync();
@@ -6820,7 +6831,7 @@ impl forms::Embeds for SettingsScreen {
         true
     }
     fn embed_down(&mut self, x: f32, y: f32, now: f64) -> bool {
-        self.pointer = (x, y);
+        self.pointer = Some((x, y));
         if self.log_down(x, y, now) {
             return true;
         }
@@ -6848,7 +6859,7 @@ impl forms::Embeds for SettingsScreen {
         true
     }
     fn embed_move(&mut self, x: f32, y: f32, now: f64) -> bool {
-        self.pointer = (x, y);
+        self.pointer = Some((x, y));
         if self.log_drag(x, y) {
             return true;
         }
@@ -6967,6 +6978,117 @@ mod tests {
     fn tap(s: &mut SettingsScreen, key: &str) {
         s.tapped(&Action::from(key));
         let _ = s.frame(100.0);
+    }
+
+    /// The settings page of the account at `base`, over `store`.
+    fn headers_screen(
+        store: &Arc<swiftly_settings::JsonFileStore>,
+        base: &swiftly_net::Url,
+    ) -> SettingsScreen {
+        SettingsScreen::build(
+            desktop(),
+            Cx::deterministic(),
+            true,
+            Mem::shared(Arc::<swiftly_settings::JsonFileStore>::clone(store)),
+            SettingsContext::default(),
+            (String::new(), String::new()),
+            (0, "0 MB".to_owned()),
+            true,
+            true,
+            Some(base.clone()),
+            Box::new(ScriptedCheck::unknown()),
+        )
+    }
+
+    fn headers_store(name: &str) -> (std::path::PathBuf, Arc<swiftly_settings::JsonFileStore>) {
+        let dir = std::env::temp_dir().join(format!("swiftly-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the folder");
+        let store = swiftly_settings::JsonFileStore::open(dir.join("settings.json"));
+        (dir, Arc::new(store.expect("the store")))
+    }
+
+    /// Headers saved under "Eigene Header" are in the settings file for the next start, a removed one is out of it, and
+    /// the other servers keep theirs.
+    #[test]
+    fn own_headers_saved_in_the_settings_outlast_a_restart() {
+        let (dir, store) = headers_store("f479");
+        let base = swiftly_net::Url::parse("https://f479.test/").expect("an address");
+        let other = swiftly_net::Url::parse("https://f479-other.test/").expect("an address");
+        OwnHeaders::set_down(&[OwnHeader::new("X-Other", "secret")], &other);
+        // What the next start reads.
+        let on_disk = || {
+            let next = swiftly_settings::JsonFileStore::open(dir.join("settings.json"));
+            match next.expect("the file").get("net.ownHeaders") {
+                Some(Value::Str(s)) => s,
+                _ => String::new(),
+            }
+        };
+        let mut s = headers_screen(&store, &base);
+        s.own.rows = vec![("X-Door".to_owned(), "open".to_owned())];
+        s.save_own_headers();
+        let kept = on_disk();
+        assert!(kept.contains("X-Door"), "saved for the next start");
+        assert!(kept.contains("X-Other"), "the other server keeps its own");
+        // One changed and one added, then only one of them removed, then the last one.
+        let mut s = headers_screen(&store, &base);
+        s.own.rows[0].1 = "shut".to_owned();
+        s.own.rows.push(("X-Gate".to_owned(), "wide".to_owned()));
+        s.save_own_headers();
+        let kept = on_disk();
+        assert!(!kept.contains("open") && kept.contains("shut"), "changed");
+        assert!(kept.contains("X-Gate"), "added");
+        let mut s = headers_screen(&store, &base);
+        s.own.rows.remove(1);
+        s.save_own_headers();
+        let kept = on_disk();
+        assert!(!kept.contains("X-Gate"), "the removed one");
+        assert!(kept.contains("X-Door"), "the one that stays");
+        let mut s = headers_screen(&store, &base);
+        s.own.rows.clear();
+        s.save_own_headers();
+        let kept = on_disk();
+        assert!(!kept.contains("X-Door"), "removed for the next start");
+        assert!(!kept.contains("https://f479.test"), "no empty entry");
+        assert!(kept.contains("X-Other"), "the other server keeps its own");
+        OwnHeaders::set_down(&[], &other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The "Eigene Header" row says how many there are, after saving and when the page opens anew.
+    #[test]
+    fn the_own_headers_row_counts_them() {
+        // The table is one for the whole process: names of its own, the test above looks for its own at the same time.
+        let (dir, store) = headers_store("f480");
+        let base = swiftly_net::Url::parse("https://f480.test/").expect("an address");
+        let value = |s: &SettingsScreen| {
+            let input = swiftly_vm::settings_tree::TreeInput::default();
+            let page = s.vm.tree_page(PageId::Advanced, input).expect("the page");
+            let mut rows = page.sections.iter().flat_map(|x| x.rows.iter());
+            rows.find_map(|r| match &r.control {
+                swiftly_vm::settings_tree::RowControl::Link { page, value, .. }
+                    if *page == PageId::Headers =>
+                {
+                    value.clone()
+                }
+                _ => None,
+            })
+            .expect("the row's value")
+        };
+        let none = value(&headers_screen(&store, &base));
+        let mut s = headers_screen(&store, &base);
+        s.own.rows = vec![("X-First".to_owned(), "a".to_owned())];
+        s.save_own_headers();
+        assert_eq!(value(&s), "1", "after saving");
+        assert_eq!(value(&headers_screen(&store, &base)), "1", "opened anew");
+        s.own.rows.push(("X-Second".to_owned(), "b".to_owned()));
+        s.save_own_headers();
+        assert_eq!(value(&s), "2", "two of them");
+        assert_eq!(value(&headers_screen(&store, &base)), "2", "opened anew");
+        s.own.rows.clear();
+        s.save_own_headers();
+        assert_eq!(value(&s), none, "after removing");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A scripted server page: records what the screen sends and answers like the core (an administrator's page, the
@@ -7416,7 +7538,7 @@ mod tests {
     fn a_question_opens_under_the_click_and_a_click_beside_it_cancels() {
         let (mut s, sent) = admin_screen(true);
         tap(&mut s, "go:management");
-        s.pointer = (700.0, 200.0);
+        s.pointer = Some((700.0, 200.0));
         tap(&mut s, "admin:restart");
         let [x, y, w, _] = s.frame_of("admin:ask.ok").expect("the answer");
         assert_eq!((x, w), (700.0, 320.0), "the box starts at the click");
@@ -7427,10 +7549,55 @@ mod tests {
             sent.lock().unwrap().last().map(String::as_str),
             Some("Cancel")
         );
-        s.pointer = (1270.0, 790.0);
+        s.pointer = Some((1270.0, 790.0));
         tap(&mut s, "admin:restart");
         let [x, y, w, h] = s.frame_of("admin:ask.cancel").expect("the way out");
         assert!(x + w <= 1268.5 && y + h <= 790.0, "{x} {y} {w} {h}");
+    }
+
+    /// "Wiedergabe": a click on "Qualität" folds its list out under the row, a choice closes it. The picture
+    /// `settings_desktop_choice` names a row of another page and shows no open list.
+    #[test]
+    fn a_click_on_a_value_row_shows_its_open_list() {
+        let mut s = SettingsScreen::new(desktop(), Cx::deterministic(), true);
+        s.open_page("playback");
+        let _ = s.frame(100.0);
+        assert!(s.frame_of("pick.c.0").is_none(), "closed at first");
+        click_at_once(&mut s, "trow:quality", 200.0);
+        let _ = s.frame(2000.0);
+        let row = s.frame_of("trow:quality").expect("the row");
+        let first = s.frame_of("pick.c.0").expect("the first entry");
+        let second = s.frame_of("pick.c.1").expect("the second entry");
+        assert!(first[1] >= row[1] + row[3] - 1.0, "{first:?} under {row:?}");
+        assert!(second[1] > first[1] && first[3] > 0.0);
+        let next = s.frame_of("trow:tonSprache").expect("the next row");
+        assert!(next[1] > second[1], "the rows below make room");
+        click_at_once(&mut s, "pick.c.0", 2100.0);
+        let _ = s.frame(4000.0);
+        assert!(s.choice.is_none(), "a choice closes it");
+    }
+
+    /// A question the keyboard opened before any press has no spot to hang under: it stands in the middle, as on the Mac
+    /// (`MenuAtPointer.place`). After a press it hangs there.
+    #[test]
+    fn a_question_without_a_press_stands_in_the_middle() {
+        let (mut s, _vm) = with_engine();
+        tap(&mut s, "trow:downloadsAn"); // on
+        tap(&mut s, "trow:downloadsAn");
+        assert!(s.vm.status().confirm.is_some(), "it asks first");
+        let [x, y, w, h] = s.frame_of("pick.k.0").expect("the answer");
+        assert!((x + w / 2.0 - 640.0).abs() < 1.0, "{x} {w}");
+        assert!(y > 200.0 && y + h < 600.0, "{y} {h}");
+        tap(&mut s, "pick.k.2");
+        let _ = s.frame(2000.0);
+        assert!(s.vm.status().confirm.is_none(), "closed");
+
+        let [rx, ry, rw, rh] = s.frame_of("trow:downloadsAn").expect("the row");
+        click_at_once(&mut s, "trow:downloadsAn", 2100.0);
+        let _ = s.frame(2200.0);
+        let [x, y, _, _] = s.frame_of("pick.k.0").expect("the answer");
+        assert!((x - (rx + rw / 2.0)).abs() < 1.0, "at the click: {x}");
+        assert!(y > ry + rh / 2.0, "and under it: {y}");
     }
 
     /// The vertical gap between the bottom of row `a` and the top of row `b` (rows at the edge of two groups).

@@ -2,6 +2,7 @@
 //! (`Werkzeuge/check-test-mods.py` fails on a file that is not listed here).
 
 mod key;
+mod protected;
 mod pv_settings_corruption;
 mod settings;
 mod sync;

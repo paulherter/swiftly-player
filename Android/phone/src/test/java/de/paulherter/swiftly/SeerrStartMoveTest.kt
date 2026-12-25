@@ -16,6 +16,7 @@ import de.paulherter.swiftly.rustcore.host.GcmSealer
 import de.paulherter.swiftly.rustcore.host.StringPrefs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -31,6 +32,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.spec.SecretKeySpec
 
 /**
@@ -51,6 +55,10 @@ import javax.crypto.spec.SecretKeySpec
  *   `perl -pi -e 's/if \(now == read\) return answer/return answer/' <file>`
  * - the page's move told to the sync, `thePageMovesTheSessionLikeTheStart` fails:
  *   `perl -pi -e 's/if \(!now\.moved\) return false/if (true) return false/' <file>`
+ * - the sync's session is stored without a decision, `aSessionTheSyncBringsMovesBeforeTheFirstRequest` fails:
+ *   `perl -pi -e 's/if \(!move\.needed\(access\)\) return keep\(\)/return keep()/' <file>`
+ * - only the first move is waited for, `whoWaitsForTheStartsMoveWaitsForTheSyncsToo` fails:
+ *   `perl -pi -e 's/if \(gate === decided\) return/return/' <file>`
  */
 class SeerrStartMoveTest {
     private val old = """{"adresse":"$HTTP","keks":"connect.sid=alt"}"""
@@ -232,6 +240,88 @@ class SeerrStartMoveTest {
         assertEquals("nothing went to the old address", emptyList<String>(), net.overHttp())
     }
 
+    /** The first sign-in: nothing is stored at the start, then the settings sync brings a session on http. */
+    @Test fun aSessionTheSyncBringsMovesBeforeTheFirstRequest() = runBlocking {
+        for (password in listOf("made-up", null)) {
+            val held = CompletableDeferred<Unit>()
+            val net = Net(held = held, signIn = if (password == null) 401 else 200)
+            val state = State(password).apply { session = null }
+            val core = core(net)
+            val gate = SeerrStartGate()
+            assertFalse("the start has nothing to move", move(net, state, core).needed())
+            gate.adopt(scope, move(net, state, core), old) { state.session = old; state.time = "2000" }
+            // What the page does as soon as the session is there.
+            val first = scope.async { gate.await(); state.session?.let { ask(core, it) } }
+            withTimeout(20_000) { while (net.seen.isEmpty()) delay(10) }
+            delay(300)
+            val early = first.isCompleted
+            held.complete(Unit)
+            withTimeout(20_000) { first.await() }
+            // Counted first, so a red run says how much went out open and not only that nobody waited.
+            assertEquals("http with access", 0, net.openAccess(if (password == null) "sync, no password" else "sync, password"))
+            assertEquals("nothing went to the old address", emptyList<String>(), net.overHttp())
+            assertFalse("the request waits for the move", early)
+            assertEquals(if (password == null) null else HTTPS, state.session?.let { JSONObject(it).getString("adresse") })
+            assertEquals("the sync is not told", "-2000", state.time)
+        }
+    }
+
+    @Test fun aSessionTheSyncBringsWithoutNeedOfAMoveIsThereAtOnce() = runBlocking {
+        val changes = listOf<(State) -> Unit>(
+            { it.config = found.replace("found", "typed") }, { it.server = "http://media.example.de" }, { it.mode = SeerrMode.MANUAL }, { it.config = null },
+        )
+        for (change in changes) {
+            val net = Net()
+            val state = State().apply { session = null }.also(change)
+            val gate = SeerrStartGate()
+            gate.adopt(scope, move(net, state), old) { state.session = old; state.time = "2000" }
+            withTimeout(2_000) { gate.await() }
+            assertFalse(gate.used)
+            assertEquals(old, state.session)
+            assertEquals("2000", state.time)
+            assertEquals(emptyList<String>(), net.seen.toList())
+        }
+        // A disconnect the sync brings.
+        val state = State()
+        val gate = SeerrStartGate()
+        gate.adopt(scope, move(Net(), state), "") { state.session = null }
+        withTimeout(2_000) { gate.await() }
+        assertEquals(null, state.session)
+    }
+
+    /**
+     * The core holds requests back itself once a move runs in it, so only the time before that shows whether the gate does:
+     * here the sync's move reaches the core late.
+     */
+    @Test fun whoWaitsForTheStartsMoveWaitsForTheSyncsToo() = runBlocking {
+        val start = CompletableDeferred<Unit>()
+        val reaches = CountDownLatch(1)
+        val net = Net()
+        val state = State().apply { session = null }
+        val core = core(net)
+        val gate = SeerrStartGate()
+        gate.begin(scope) { start.await() }
+        val first = scope.async(start = CoroutineStart.UNDISPATCHED) { gate.await(); ask(core, state) }
+        gate.adopt(scope, SeerrHttpsMove(state) { reaches.await(20, TimeUnit.SECONDS); core }, old) { state.session = old }
+        start.complete(Unit)
+        delay(500)
+        val early = first.isCompleted
+        reaches.countDown()
+        withTimeout(20_000) { first.await() }
+        assertEquals("http with access", 0, net.openAccess("start, then sync"))
+        assertFalse("the start's move ended, the sync's has not", early)
+        assertEquals(emptyList<String>(), net.overHttp())
+        assertEquals(HTTPS, JSONObject(state.session!!).getString("adresse"))
+    }
+
+    /** When storing fails the gate opens all the same. */
+    @Test fun theGateOpensWhenTheSyncsSessionCannotBeStored() = runBlocking {
+        val state = State().apply { session = null }
+        val gate = SeerrStartGate()
+        assertTrue(runCatching { gate.adopt(scope, move(Net(), state), old) { error("vault") } }.isFailure)
+        withTimeout(10_000) { gate.await() }
+    }
+
     @Test fun theGateIsOpenWithoutAMoveAndOpensWhenItFailsOrThePageGoes() = runBlocking {
         withTimeout(2_000) { SeerrStartGate().await() }
 
@@ -278,11 +368,14 @@ class SeerrStartMoveTest {
             override fun forget() { forgotten = true }
         }
         @Volatile var forgotten = false
+        /** The session's change time, as the app keeps it for the settings sync. */
+        @Volatile var time: String? = null
         override fun take(session: String, config: String) {
             this.config = config
             this.session = session
+            time = ownDoing(time)
         }
-        override fun drop() { session = null }
+        override fun drop() { session = null; time = ownDoing(time) }
     }
 
     private class Prefs : StringPrefs {
@@ -293,21 +386,31 @@ class SeerrStartMoveTest {
     }
 
     /** Seerr next to the media server: always on http, on https as told; [held] keeps the search on https waiting. */
-    private class Net(
+    internal class Net(
         private val onHttps: Boolean = true,
         /** The status of the sign-in; `null`: no answer. */
         private val signIn: Int? = 200,
         /** Whether it knows the old session on https; the one it gives out itself always. */
         private val takesOld: Boolean = false,
         private val held: CompletableDeferred<Unit>? = null,
+        /** The media server's display preferences; `null`: no answer. */
+        private val prefs: suspend (NetRequest) -> String? = { null },
     ) : HttpClient {
         val seen = CopyOnWriteArrayList<String>()
         fun signIns() = seen.filter { it.contains("/auth/jellyfin") }
         fun overHttp() = seen.filter { !it.startsWith("https://") }
+        private val open = AtomicInteger()
+
+        /** Requests over http that carried the session, a key or a password; printed for the test report, without any of them. */
+        fun openAccess(case: String) = open.get().also { println("[$case] http with access: $it of ${seen.size} requests") }
 
         override suspend fun send(request: NetRequest): NetResponse {
             val url = request.url
+            if (url.contains("/DisplayPreferences/"))
+                return NetResponse(200.toUShort(), emptyList(), (prefs(request) ?: throw HttpFailure.Network(-1001)).toByteArray(), url)
             seen += url
+            if (!url.startsWith("https://") && (url.contains("/auth/jellyfin") ||
+                    request.headers.any { h -> listOf("Cookie", "Authorization", "X-Api-Key").any { it.equals(h.name, true) } })) open.incrementAndGet()
             fun answer(status: Int, body: String, headers: List<NetHeader> = emptyList()) =
                 NetResponse(status.toUShort(), headers, body.toByteArray(), url)
             if (url.endsWith("/status")) held?.await()
@@ -333,7 +436,7 @@ class SeerrStartMoveTest {
         assertEquals(null, ownDoing("0"))
     }
 
-    private companion object {
+    internal companion object {
         const val HTTP = "http://media.example.de:5055"
         const val HTTPS = "https://media.example.de:5055"
     }

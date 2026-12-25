@@ -89,3 +89,39 @@ fn the_loader_turns_around_the_centre_of_its_ring() {
     }
     assert!(seen >= 3, "the loading screen was seen in {seen} frames");
 }
+
+/// Accent pixels of a ring that lie on the circle around (`cx`, `cy`), and those beside it, 60 points around it.
+fn ring_around(img: &RgbaImage, cx: f32, cy: f32) -> (usize, usize) {
+    let (mut on, mut off) = (0, 0);
+    for y in (cy as usize - 60)..(cy as usize + 60) {
+        for x in (cx as usize - 60)..(cx as usize + 60) {
+            let p = img.pixel(x, y);
+            if p[1] > 120 && p[2] > 120 && p[0] < 140 {
+                let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                if (14.6..=19.4).contains(&d) {
+                    on += 1;
+                } else {
+                    off += 1;
+                }
+            }
+        }
+    }
+    (on, off)
+}
+
+/// Under a caption strip of 30 points the page's middle is 15 too low: the loader stands in the middle of the whole window.
+#[test]
+fn the_loader_stands_in_the_middle_of_the_window_with_its_caption_strip() {
+    let mut env = Env::new(Size::new(1280.0, 770.0), 1.0, Idiom::Desktop);
+    env.strip = 30.0;
+    let mut s = PlayerScreen::new(env, Cx::deterministic(), PlayerScenario::Playing, 0.0);
+    let (list, _) = s.frame(40.0);
+    assert!(!s.vm().transport().picture_shown, "it still loads");
+    let img = s.render_software(&list);
+    // 800 with the strip: the middle is at 400, 370 under the strip.
+    let (on, off) = ring_around(&img, 640.0, 370.0);
+    assert!(
+        on > 60 && off == 0,
+        "{on} pixels on the ring, {off} beside it"
+    );
+}

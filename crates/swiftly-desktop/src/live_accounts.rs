@@ -453,6 +453,19 @@ impl Core {
             .and_then(|b| b.account(key))
             .map(|a| a.session.clone());
         let before = load_bundles(&*self.secrets);
+        let leaving = all
+            .bundle(e.kind)
+            .and_then(|b| b.account(key))
+            .map(|a| crate::sign_out::Leaving::of(a, &e.suffix));
+        let traces = crate::sign_out::Traces::of(self);
+        if e.active {
+            // Its Seerr session is in its server's slot from here on.
+            self.seerr_suffix_renew();
+            let _ = self.seerr_stored();
+        }
+        if let Some(leaving) = &leaving {
+            traces.begin(leaving);
+        }
         let password = self.seerr_password(&e.server, &e.name);
         // The stored account password for Seerr goes with the account.
         self.seerr_password_forget(&e.server, &e.name);
@@ -463,20 +476,37 @@ impl Core {
                 self.secrets
                     .set(&Self::seerr_password_slot(&e.server, &e.name), &password);
             }
+            if let Some(leaving) = &leaving {
+                traces.end(leaving);
+            }
             return false;
         }
         // Its download engine stops.
         crate::live_downloads::retire_shared(None);
-        if let Some(session) = session
-            && e.kind != ServerKind::Plex
-            && let Ok(client) = self.client(&session.server_url, e.kind)
-        {
-            client.set_session(Some(session));
-            self.spawn(async move {
+        if let Some(leaving) = &leaving {
+            traces.clear_account(&all, leaving);
+        }
+        let _ = self
+            .settings
+            .remove(&Self::seerr_move_slot(&e.server, &e.name));
+        let client = session
+            .filter(|_| e.kind != ServerKind::Plex)
+            .and_then(|session| {
+                let client = self.client(&session.server_url, e.kind).ok()?;
+                client.set_session(Some(session));
+                Some(client)
+            });
+        let headers_seen = crate::own_headers_kept::changes();
+        self.spawn(async move {
+            if let Some(client) = client {
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(5), client.sign_off())
                     .await;
-            });
-        }
+            }
+            if let Some(leaving) = leaving {
+                let _ = tokio::task::spawn_blocking(move || traces.finish(&leaving, headers_seen))
+                    .await;
+            }
+        });
         true
     }
 }

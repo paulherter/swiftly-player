@@ -52,7 +52,7 @@ public final class LogRing: @unchecked Sendable {
 ///
 /// ``Foundation/URL/withoutSecret`` only works where an address exists as a
 /// `URL`. But VLC and the system write addresses into their own messages as
-/// text, where the token used to appear in plain text. The same names as there,
+/// text; the token is taken out there too. The same names as there,
 /// plus the `Authorization` header and credentials in the address
 /// (`http://name:passwort@…`).
 public enum LogRedaction {

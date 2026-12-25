@@ -1,4 +1,4 @@
-/// **Who asks for the next page when no tile does** (F-442). A tile of the last three rows asks as it appears, once. A list that is
+/// **Who asks for the next page when no tile does.** A tile of the last three rows asks as it appears, once. A list that is
 /// taken over in place keeps its tiles on screen: none appears again, nobody asked, and the row of placeholders stood for good.
 /// So the list remembers which tiles appeared last, and after such a takeover asks by itself.
 public struct ListEnd: Equatable, Sendable {

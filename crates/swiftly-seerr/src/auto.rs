@@ -18,8 +18,11 @@ use crate::models::SeerrAccess;
 /// Hosts put this name on their secure store (Keychain, Keystore-backed storage, the desktop vault).
 #[must_use]
 pub fn password_slot(server: &str, user: &str) -> String {
-    ["seerr", server, &user.trim().to_lowercase(), "passwort"].join("|")
+    ["seerr", server, &user.trim().to_lowercase(), PASSWORD].join("|")
 }
+
+/// Last part of the name [`password_slot`] gives. It is stored on every device and never shown.
+pub(crate) const PASSWORD: &str = "passwort";
 
 /// The secure-store slot of one account's Seerr session (address and cookie). One per server AND user: a profile never
 /// sees the session of another profile of the same server. Hosts that keep the session themselves (Keychain, Keystore)
@@ -35,7 +38,7 @@ pub fn session_time_slot(server: &str, user: &str) -> String {
     format!("seerrSyncZeit|{server}|{}", user.trim().to_lowercase())
 }
 
-/// The slot an earlier version used (per server, one password for every profile). Hosts delete it.
+/// The slot of a whole server (one password for every profile). Not used, hosts delete it.
 #[must_use]
 pub fn legacy_password_slot(server: &str) -> String {
     ["seerr", server, "passwort"].join("|")

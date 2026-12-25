@@ -198,6 +198,25 @@ pub fn window_corner_px(scale: f32, fullscreen: bool, maximized: bool) -> f32 {
     }
 }
 
+/// Whether the window is asked for with an alpha channel, so that its corners can be cut: only where the app draws its own
+/// caption (`own_strip`; a window with a system caption gets the system's corners) and only on Wayland, where every
+/// compositor blends. On X11 a window without a compositor would show black corners, so it stays square there.
+pub fn window_wants_alpha(own_strip: bool, wayland: bool) -> bool {
+    cfg!(target_os = "linux") && own_strip && wayland
+}
+
+/// The corner radius of one frame in device pixels: [`window_corner_px`] when the surface carries alpha (`alpha`), else a
+/// square window, because the cut corners of an opaque surface would be black.
+/// Known limit: a window tiled to a screen edge keeps its round corners (Breeze makes them square). winit 0.30.13 gets the
+/// `tiled_*` states of `xdg_toplevel` and does not pass them on.
+pub fn frame_corner_px(alpha: bool, scale: f32, fullscreen: bool, maximized: bool) -> f32 {
+    if alpha {
+        window_corner_px(scale, fullscreen, maximized)
+    } else {
+        0.0
+    }
+}
+
 /// Whether a `Resized` event needs no frame of its own: the window is already at the size and scale of the last frame
 /// (an earlier event of the same drag was drawn for it). A scale change always draws.
 pub fn resize_is_stale(
@@ -590,6 +609,44 @@ mod tests {
             assert_eq!((one, one_and_a_half, two), (0.0, 0.0, 0.0));
         }
         assert!((WINDOW_CORNER_PT - 5.4).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn only_a_window_with_its_own_caption_on_wayland_asks_for_alpha() {
+        assert_eq!(window_wants_alpha(true, true), cfg!(target_os = "linux"));
+        assert!(!window_wants_alpha(true, false), "X11 stays square");
+        assert!(!window_wants_alpha(false, true), "a system caption");
+    }
+
+    #[test]
+    fn a_surface_without_alpha_keeps_square_corners() {
+        assert_eq!(frame_corner_px(false, 1.5, false, false), 0.0);
+        assert_eq!(
+            frame_corner_px(true, 1.5, false, false),
+            window_corner_px(1.5, false, false)
+        );
+        assert_eq!(frame_corner_px(true, 1.5, true, false), 0.0);
+        assert_eq!(frame_corner_px(true, 1.5, false, true), 0.0);
+    }
+
+    /// The rules above were once left without a caller and the window was square with every test green: the window, the
+    /// surface and the renderer must each be told.
+    #[test]
+    fn the_window_the_surface_and_the_renderer_are_told_about_the_corners() {
+        let app = include_str!("app.rs");
+        for call in [
+            ".with_transparent(alpha)",
+            "wgpu::CompositeAlphaMode::PreMultiplied",
+            "crate::window_rules::frame_corner_px(",
+            "self.renderer.set_window_corner(",
+        ] {
+            assert!(app.contains(call), "app.rs no longer has `{call}`");
+        }
+    }
+
+    #[test]
+    fn a_window_with_its_own_caption_asks_for_a_shadow() {
+        assert!(include_str!("app.rs").contains("crate::window_shadow::apply(&window)"));
     }
 
     const PLAYER: Ctx = Ctx {

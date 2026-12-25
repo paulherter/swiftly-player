@@ -1,16 +1,15 @@
-//! Clears, once per device, the Seerr passwords earlier versions kept under names of nobody signed in here.
+//! Clears, once per device, the Seerr passwords stored under names of nobody signed in here.
 //!
-//! Until F-171 a password typed in the Seerr form was kept under the typed name. Under another name than the account's
-//! nothing ever read it, and neither "disconnect" nor the sign-out removed it. The host lists the names of its secure store
+//! A Seerr password belongs to an account and is kept under the account's name. The host lists the names of its secure store
 //! and removes one; which of them go is decided here, the same on every platform.
 //!
 //! When in doubt everything stays: names or accounts that cannot be read right now, or no account at all, end the round
 //! without a removal, and the next start tries again. Nothing here logs or returns a name.
 
+use crate::auto::PASSWORD;
+
 /// First part of every name Seerr keeps something under.
 const PREFIX: &str = "seerr|";
-/// Last part of a password's name ([`password_slot`](crate::password_slot)). Sessions end otherwise and are never touched.
-const SUFFIX: &str = "|passwort";
 
 /// Where the host remembers that this device is done. Belongs to the device: never synced.
 pub const STRAY_PASSWORDS_CLEARED: &str = "seerrStrayPasswordsCleared";
@@ -72,10 +71,12 @@ pub fn clear_stray_passwords(
     all_gone
 }
 
+/// The names of sessions end otherwise and are never touched.
 fn is_stray(name: &str, own: &[PasswordOwner]) -> bool {
     let Some(rest) = name
         .strip_prefix(PREFIX)
-        .and_then(|n| n.strip_suffix(SUFFIX))
+        .and_then(|n| n.strip_suffix(PASSWORD))
+        .and_then(|n| n.strip_suffix('|'))
     else {
         return false;
     };

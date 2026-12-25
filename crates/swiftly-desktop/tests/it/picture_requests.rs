@@ -5,11 +5,18 @@
 //! device pixels of the slot shows as a soft picture: the GPU stretches it.
 
 use std::cell::RefCell;
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use swiftly_desktop::hub::{Backend, HubSlot, HubSlotExt, ImageHub, RemoteSlot};
+use swiftly_desktop::net::{AppTransport, SavedPictures};
 use swiftly_images::{Device, ImageLoader, Priority, Slot, Url};
-use swiftly_net::{ErrorKind, HttpRequest, HttpResponse, HttpTransport};
+use swiftly_jellyfin::{OwnHeader, OwnHeaders};
+use swiftly_net::{
+    ErrorKind, HttpRequest, HttpResponse, HttpTransport, ReqwestTransport, TlsOptions,
+    TransportConfig,
+};
 use swiftly_ui::Cx;
 use swiftly_vm::{ImageKind, ImageRef};
 
@@ -288,4 +295,204 @@ fn a_4k_window_of_posters_is_placed_in_full() {
         "every visible poster gets room ({} placed)",
         hub.placed()
     );
+}
+
+/// A server on 127.0.0.1 that writes down the head of every request and answers with `answer`.
+#[allow(clippy::expect_used)] // a test helper outside a #[test] function
+fn listening(answer: Vec<u8>) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for socket in listener.incoming() {
+            let Ok(mut socket) = socket else { return };
+            let mut head = Vec::new();
+            let mut part = [0_u8; 4096];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                match socket.read(&mut part) {
+                    Ok(n) if n > 0 => head.extend_from_slice(&part[..n]),
+                    _ => break,
+                }
+            }
+            let head = String::from_utf8_lossy(&head).to_lowercase();
+            log.lock().expect("log").push(head);
+            let _ = socket.write_all(&answer);
+        }
+    });
+    (port, seen)
+}
+
+/// Over the real network code: the own server gets the account's own headers with a picture, the other origin it
+/// redirects to does not.
+#[test]
+fn a_redirected_picture_leaves_the_own_headers_behind() {
+    let picture = swiftly_images::fixture::png("a", 32, 48);
+    let mut answer = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        picture.len()
+    )
+    .into_bytes();
+    answer.extend(picture);
+    let (target, at_target) = listening(answer);
+    let (own, at_own) = listening(
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{target}/moved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes(),
+    );
+    let base = Url::parse(&format!("http://127.0.0.1:{own}")).expect("address");
+    OwnHeaders::set_down(&[OwnHeader::new("X-Gate", "made-up-value")], &base);
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let net = AppTransport::Real(
+        ReqwestTransport::new().expect("transport"),
+        runtime.handle().clone(),
+    );
+    let loader = ImageLoader::new(Arc::new(net), None, Device::Mac);
+    let url = base.join("/Items/a/Images/Primary?tag=t").expect("address");
+    loader.request(&url, 400, Priority::Visible);
+    loader.settle();
+    loader.poll();
+    OwnHeaders::set_down(&[], &base);
+
+    assert!(matches!(loader.known(&url), Slot::Ready(_)));
+    let (at_own, at_target) = (at_own.lock().expect("log"), at_target.lock().expect("log"));
+    assert_eq!((at_own.len(), at_target.len()), (1, 1));
+    assert!(at_target[0].starts_with("get /moved"));
+    assert!(!at_target[0].contains("x-gate") && !at_target[0].contains("made-up-value"));
+    assert!(
+        at_own[0].contains("x-gate: made-up-value"),
+        "the own server"
+    );
+}
+
+/// What a server that moved to https got: whether over TLS, and the head of the request.
+type Asked = Arc<Mutex<Vec<(bool, String)>>>;
+
+/// Answers one connection for as long as it is open: over TLS with the picture, in plain with the way to `https`.
+#[allow(clippy::expect_used)] // a test helper outside a #[test] function
+fn answers(mut socket: TcpStream, tls: Arc<rustls::ServerConfig>, https: u16, asked: &Asked) {
+    fn talk(
+        stream: &mut (impl std::io::Read + std::io::Write),
+        secure: bool,
+        https: u16,
+        asked: &Asked,
+    ) {
+        loop {
+            let mut head = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut byte) {
+                    Ok(1) => head.push(byte[0]),
+                    _ => return,
+                }
+            }
+            let head = String::from_utf8_lossy(&head).to_lowercase();
+            let path = head.split(' ').nth(1).unwrap_or("/").to_owned();
+            asked.lock().expect("log").push((secure, head));
+            let (first, body) = if secure {
+                let body = swiftly_images::fixture::png("a", 32, 48);
+                ("200 OK\r\nContent-Type: image/png".to_owned(), body)
+            } else {
+                let to = format!("https://127.0.0.1:{https}{path}");
+                (format!("302 Found\r\nLocation: {to}"), Vec::new())
+            };
+            // The connection stays open, so a client could take it for the next request.
+            let mut answer =
+                format!("HTTP/1.1 {first}\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+            answer.extend(body);
+            if stream.write_all(&answer).is_err() || stream.flush().is_err() {
+                return;
+            }
+        }
+    }
+    let mut first = [0_u8; 1];
+    if socket.peek(&mut first).is_ok_and(|n| n == 1) && first[0] == 0x16 {
+        let session = rustls::ServerConnection::new(tls).expect("session");
+        talk(
+            &mut rustls::StreamOwned::new(session, socket),
+            true,
+            https,
+            asked,
+        );
+    } else {
+        talk(&mut socket, false, https, asked);
+    }
+}
+
+/// The account keeps the http address of a server that sends everything on to https, on the same port or on another one: the
+/// pictures come, also the next one while the plain connection is still open, and the own headers go along.
+#[test]
+fn pictures_come_from_a_server_that_moved_to_https() {
+    let key = rcgen::KeyPair::generate().expect("key");
+    let certificate = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()])
+        .expect("names")
+        .self_signed(&key)
+        .expect("certificate");
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![certificate.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )
+        .expect("server config");
+    let config = Arc::new(config);
+    let trusted = TlsOptions {
+        extra_roots: vec![certificate.pem().into_bytes()],
+        ..TlsOptions::default()
+    };
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    for one_port in [true, false] {
+        let asked = Asked::default();
+        let open = |https: Option<u16>| {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().expect("address").port();
+            let (config, asked) = (Arc::clone(&config), Arc::clone(&asked));
+            std::thread::spawn(move || {
+                for socket in listener.incoming().flatten() {
+                    let (config, asked) = (Arc::clone(&config), Arc::clone(&asked));
+                    std::thread::spawn(move || {
+                        answers(socket, config, https.unwrap_or(port), &asked);
+                    });
+                }
+            });
+            port
+        };
+        let https = (!one_port).then(|| open(None));
+        let kept = open(https);
+        let base = Url::parse(&format!("http://127.0.0.1:{kept}")).expect("address");
+        OwnHeaders::set_down(&[OwnHeader::new("X-Gate", "made-up-value")], &base);
+        let net = AppTransport::Real(
+            ReqwestTransport::with_tls(TransportConfig::default(), &trusted).expect("transport"),
+            runtime.handle().clone(),
+        );
+        let pictures = SavedPictures {
+            net: Arc::new(net),
+            dir: std::env::temp_dir(),
+        };
+        let loader = ImageLoader::new(Arc::new(pictures), None, Device::Mac);
+        for id in ["a", "b"] {
+            let path = format!("/items/{id}/images/primary?tag=t");
+            let url = base.join(&path).expect("address");
+            loader.request(&url, 400, Priority::Visible);
+            loader.settle();
+            loader.poll();
+            assert!(
+                matches!(loader.known(&url), Slot::Ready(_)),
+                "{id}, one port: {one_port}"
+            );
+        }
+        OwnHeaders::set_down(&[], &base);
+        let asked = asked.lock().expect("log");
+        let ways: Vec<bool> = asked.iter().map(|(secure, _)| *secure).collect();
+        assert_eq!(ways, [false, true, false, true], "one port: {one_port}");
+        assert!(
+            asked
+                .iter()
+                .all(|(_, head)| head.contains("x-gate: made-up-value"))
+        );
+    }
 }

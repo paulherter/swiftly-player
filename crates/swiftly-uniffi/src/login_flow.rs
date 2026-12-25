@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use swiftly_jellyfin::{LoginCode, QuickConnectDeadline, ServerKind, Session};
 use swiftly_l10n::{Locale, Translator};
 use swiftly_model::code_wait::PollAnswer;
-use swiftly_net::{CertificateReason, ErrorKind};
+use swiftly_net::{CertificateReason, ErrorKind, ServerMove};
 use swiftly_vm::ServerProbe;
 use swiftly_vm::login_flow::{
     CheckedServer, Effect, Entry, Event, LoginFlow, PLEX_WAIT_SECONDS, PasswordProblem, PinInput,
@@ -352,6 +352,33 @@ pub struct LoginFlowState {
     pub can_sign_in: bool,
     /// The kind chosen on the welcome page, or the one that is expected.
     pub kind: Option<ServerKind>,
+    /// Only on `Checking`: the server answered under another name. The page asks whether to go there, before any name or
+    /// password (`AnswerMove`); until then the flow waits.
+    pub moved: Option<ServerMoveInfo>,
+}
+
+/// The address a server answers under now, when it is another one than the address that was asked.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ServerMoveInfo {
+    /// The address that was asked.
+    pub from: String,
+    /// The address that answered.
+    pub to: String,
+    /// Another name: ask the user first. `false`: the same name, the new address is simply used from now on.
+    pub ask: bool,
+    /// The user's own headers of the old address may be set down for the new one, too. `false`: they stay behind.
+    pub own_headers: bool,
+}
+
+impl From<ServerMove> for ServerMoveInfo {
+    fn from(m: ServerMove) -> Self {
+        Self {
+            from: m.from,
+            to: m.to,
+            ask: m.ask,
+            own_headers: m.own,
+        }
+    }
 }
 
 /// What the user did, and what the effects came back with.
@@ -493,6 +520,21 @@ pub enum LoginFlowIntent {
     /// The seconds of `WatchPlexWait` are over; its ticket. Send it always, an old ticket does nothing.
     PlexOverdue {
         ticket: u32,
+    },
+    /// Instead of `CheckedOk` when the check says the server has moved (`ServerCheck.moved`, `moved` in the Android JSON).
+    /// `to`: the new address. The same name goes on by itself; for another one `LoginFlowState.moved` is set and waits for
+    /// `AnswerMove` when the page draws that question (`set_move_question`); else the check ends on `Unreachable`.
+    CheckedMoved {
+        mark: u64,
+        kind: ServerKind,
+        name: String,
+        version: Option<String>,
+        to: String,
+    },
+    /// The answer to `LoginFlowState.moved`. `true`: the new address is checked (a new `CheckAddress` effect). `false`: back
+    /// to the address entry.
+    AnswerMove {
+        take: bool,
     },
 }
 
@@ -745,6 +787,22 @@ fn event_of(intent: LoginFlowIntent) -> Event {
             mark,
             result: Err(error.into()),
         },
+        I::CheckedMoved {
+            mark,
+            kind,
+            name,
+            version,
+            to,
+        } => Event::CheckedMoved {
+            mark,
+            server: CheckedServer {
+                kind,
+                name,
+                version,
+            },
+            to,
+        },
+        I::AnswerMove { take } => Event::AnswerMove(take),
         I::FoundShown => Event::FoundShown,
         I::Cancel => Event::Cancel,
         I::SwitchKind => Event::SwitchKind,
@@ -995,6 +1053,15 @@ impl LoginFlowModel {
         state_of(&g.flow, &g.translator)
     }
 
+    /// A page that draws the question of `LoginFlowState.moved` and answers it with `AnswerMove` switches it on once. Off at
+    /// first: a server that answers under another name (`CheckedMoved`) then ends the check on `Unreachable`, with a title
+    /// and a line; nothing goes to the new address, and "Andere Adresse" leads back to the typed one.
+    pub fn set_move_question(&self, on: bool) -> LoginFlowState {
+        let mut g = self.lock();
+        g.flow.set_move_question(on);
+        state_of(&g.flow, &g.translator)
+    }
+
     /// What the host must run now; empties the list.
     pub fn take_effects(&self) -> Vec<LoginFlowEffect> {
         std::mem::take(&mut self.lock().effects)
@@ -1062,6 +1129,7 @@ fn state_of(flow: &LoginFlow, tr: &Translator) -> LoginFlowState {
         can_connect: false,
         can_sign_in: false,
         kind: None,
+        moved: flow.moved().cloned().map(Into::into),
     };
     match flow.step() {
         Step::Welcome { found, kind } => {
@@ -1272,6 +1340,37 @@ mod tests {
             assert_eq!(s.step, LoginFlowStep::Address);
             let text = s.headers_intro.expect("intro on the address page");
             assert!(text.starts_with(start), "{tag}: {text}");
+        }
+    }
+
+    #[test]
+    fn the_move_question_switch_reaches_the_flow() {
+        for asks in [false, true] {
+            let m = LoginFlowModel::new(LoginFlowEntry::FirstRun, "de".into());
+            m.set_move_question(asks);
+            m.send(LoginFlowIntent::PickKind {
+                kind: ServerKind::Jellyfin,
+            });
+            m.send(LoginFlowIntent::EditAddress {
+                text: "http://box.test:8096".into(),
+            });
+            m.send(LoginFlowIntent::Connect);
+            let s = m.send(LoginFlowIntent::CheckedMoved {
+                mark: 1,
+                kind: ServerKind::Jellyfin,
+                name: "Home".into(),
+                version: None,
+                to: "https://tv.other.test".into(),
+            });
+            assert_eq!(s.moved.is_some(), asks);
+            if asks {
+                assert_eq!(s.step, LoginFlowStep::Checking);
+            } else {
+                assert_eq!(s.step, LoginFlowStep::Unreachable);
+                assert!(!s.title.is_empty() && s.line.is_some());
+                let back = m.send(LoginFlowIntent::OtherAddress);
+                assert_eq!(back.address, "http://box.test:8096");
+            }
         }
     }
 

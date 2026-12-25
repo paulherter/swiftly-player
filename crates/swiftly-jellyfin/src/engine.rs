@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use swiftly_model::PublicSystemInfo;
-use swiftly_net::{ErrorKind, HttpTransport};
+use swiftly_net::{ErrorKind, HttpTransport, ServerMove};
 
 use crate::client::{JellyfinClient, Query};
 use crate::session::ServerKind;
@@ -99,9 +99,13 @@ impl<T: HttpTransport> JellyfinClient<T> {
     /// `GET swiftly/v1/system` with the short probe timeout. `Ok` for any 200 JSON answer;
     /// check [`EngineSystem::is_engine`].
     pub async fn engine_system(&self) -> Result<EngineSystem, ErrorKind> {
+        self.engine_system_moved().await.map(|(system, _)| system)
+    }
+
+    async fn engine_system_moved(&self) -> Result<(EngineSystem, Option<ServerMove>), ErrorKind> {
         let mut req = self.get("swiftly/v1/system", &Query::new())?;
         req.timeout = Some(ENGINE_PROBE_DEADLINE);
-        self.send(req).await
+        self.send_moved(req).await
     }
 
     /// The address check: the Engine question first (3 s), then the old classifier.
@@ -109,11 +113,20 @@ impl<T: HttpTransport> JellyfinClient<T> {
     /// # Errors
     /// The error of the old check when the Engine did not answer and the public info failed too.
     pub async fn detect(&self) -> Result<Detected, ErrorKind> {
-        if let Ok(system) = self.engine_system().await
+        self.detect_moved().await.map(|(found, _)| found)
+    }
+
+    /// Like [`Self::detect`], with the address the server has moved to (`None`: it answers where it was asked).
+    ///
+    /// # Errors
+    /// As [`Self::detect`].
+    pub async fn detect_moved(&self) -> Result<(Detected, Option<ServerMove>), ErrorKind> {
+        if let Ok((system, moved)) = self.engine_system_moved().await
             && system.is_engine()
         {
-            return Ok(Detected::Engine(system));
+            return Ok((Detected::Engine(system), moved));
         }
-        self.check_reachability().await.map(Detected::Classic)
+        let (info, moved) = self.check_reachability_moved().await?;
+        Ok((Detected::Classic(info), moved))
     }
 }

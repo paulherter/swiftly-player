@@ -6,6 +6,8 @@ swiftly_test_support::own_test_profile!(swiftly_desktop::store::set_config_dir_o
 
 #[allow(dead_code, unused_imports)]
 mod common;
+#[path = "../../../swiftly-net/tests/it/local_services.rs"]
+mod local_services;
 
 mod a11y_screens;
 mod account_switch_live;
@@ -33,6 +35,8 @@ mod detail_enter_frames;
 mod detail_frames;
 mod detail_parity;
 mod double_click;
+mod download_headers;
+mod download_resume;
 mod downloads_golden;
 mod drawn_language;
 mod f52_two_refused_servers;
@@ -88,12 +92,14 @@ mod offer_row;
 mod own_profile;
 mod page_stack_layers;
 mod page_transition_budget;
+mod page_width;
 mod pages_flow;
 mod parity_frames;
 mod parity_g2;
 mod parity_g2d;
 mod person_tap;
 mod picture_requests;
+mod play_button_states;
 mod player_a11y;
 mod player_chapter_list;
 mod player_d_fixes;
@@ -152,12 +158,16 @@ mod shared_hub;
 mod sidebar_footer_click;
 mod sidebar_tooltip_live;
 mod sign_off_server;
+mod sign_out_traces;
 mod signin_g1b;
 mod signin_real_path;
 mod skip_fill_wiring;
 mod slow_click;
 mod smoke;
 mod start_refresh_live;
+mod start_row_order;
+mod stream_relay;
+mod stream_way;
 mod subtitle_in_the_picture;
 mod subtitle_look_page;
 mod subtitles_desktop;

@@ -3,10 +3,11 @@
 //! On Apple the app-group `UserDefaults` implements the trait, so `@AppStorage` views and
 //! the core share the same values. Everywhere else the [`JsonFileStore`] is used.
 
+use crate::protect::{Guard, MARK, ProtectedPlace};
 use crate::value::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// A store failure.
 #[derive(Debug)]
@@ -56,6 +57,11 @@ pub trait KeyValueStore: Send + Sync {
     fn remove(&self, key: &str) -> Result<(), StoreError>;
     /// Every key that is set, sorted.
     fn keys(&self) -> Vec<String>;
+    /// Whether there may be a value under `key` that the store cannot read now (a vault that fails). [`get`](Self::get) then
+    /// says `None`, which must not be taken for "nothing stored": do not move, replace or sync it away.
+    fn is_unreadable(&self, _key: &str) -> bool {
+        false
+    }
 
     /// Whether a key is set.
     fn contains(&self, key: &str) -> bool {
@@ -278,6 +284,8 @@ pub struct JsonFileStore {
     state: Mutex<FileState>,
     /// Writes the file after the state's lock is let go (see [`swiftly_atomic::LatestWriter`]).
     writer: swiftly_atomic::LatestWriter,
+    /// Where the values that do not belong in the file are kept, once [`JsonFileStore::protect`] named the place.
+    guard: OnceLock<Guard>,
 }
 
 impl JsonFileStore {
@@ -285,6 +293,7 @@ impl JsonFileStore {
     /// is an error and stays untouched.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref().to_path_buf();
+        let _ = swiftly_atomic::make_private(&path);
         let mut state = FileState::default();
         match std::fs::read(&path) {
             Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => {}
@@ -315,6 +324,7 @@ impl JsonFileStore {
             path,
             state: Mutex::new(state),
             writer: swiftly_atomic::LatestWriter::new(),
+            guard: OnceLock::new(),
         })
     }
 
@@ -336,6 +346,7 @@ impl JsonFileStore {
                     path: path.to_path_buf(),
                     state: Mutex::new(FileState::default()),
                     writer: swiftly_atomic::LatestWriter::new(),
+                    guard: OnceLock::new(),
                 };
                 Ok((store, Some(Recovered { reason, kept })))
             }
@@ -379,17 +390,47 @@ impl JsonFileStore {
     /// while, and a reader of the store must not wait for it.
     fn write_out(&self, (ticket, text): (u64, String)) -> Result<(), StoreError> {
         self.writer
-            .write(ticket, &self.path, text.as_bytes(), false)?;
+            .write(ticket, &self.path, text.as_bytes(), true)?;
         Ok(())
     }
-}
 
-impl KeyValueStore for JsonFileStore {
-    fn get(&self, key: &str) -> Option<Value> {
+    /// From now on the values of the keys `covers` names live in `place`. What stands in the file goes there first;
+    /// a value the place does not take stays in the file and counts, and the next call tries again.
+    /// Returns how many stayed. Only the first call names the place.
+    pub fn protect(&self, place: Arc<dyn ProtectedPlace>, covers: fn(&str) -> bool) -> usize {
+        let guard = self.guard.get_or_init(|| Guard::new(place, covers));
+        let open: Vec<String> = lock(&self.state)
+            .values
+            .iter()
+            .filter(|(key, value)| (guard.covers)(key) && !is_mark(value))
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut stayed = 0;
+        for key in open {
+            let _turn = guard.turn();
+            let Some(value) = self.in_file(&key).filter(|v| !is_mark(v)) else {
+                continue;
+            };
+            let Ok(text) = value_to_json(&value).map(|json| json.to_string()) else {
+                continue;
+            };
+            if !guard.set(&key, value, &text) || self.set_in_file(&key, mark()).is_err() {
+                stayed += 1;
+            }
+        }
+        stayed
+    }
+
+    fn guard_of(&self, key: &str) -> Option<&Guard> {
+        self.guard.get().filter(|g| (g.covers)(key))
+    }
+
+    /// What the file holds under `key`, [`MARK`] included.
+    fn in_file(&self, key: &str) -> Option<Value> {
         lock(&self.state).values.get(key).cloned()
     }
-    fn set(&self, key: &str, value: Value) -> Result<(), StoreError> {
-        value_to_json(&value)?;
+
+    fn set_in_file(&self, key: &str, value: Value) -> Result<(), StoreError> {
         let rendered = {
             let mut state = lock(&self.state);
             // A value the store already holds (and the file already shows) needs no write: the start of the app sets a
@@ -406,7 +447,8 @@ impl KeyValueStore for JsonFileStore {
         };
         self.write_out(rendered)
     }
-    fn remove(&self, key: &str) -> Result<(), StoreError> {
+
+    fn remove_in_file(&self, key: &str) -> Result<(), StoreError> {
         let rendered = {
             let mut state = lock(&self.state);
             let had = state.values.remove(key).is_some() | state.foreign.remove(key).is_some();
@@ -417,7 +459,77 @@ impl KeyValueStore for JsonFileStore {
         };
         self.write_out(rendered)
     }
+
+    fn set_protected(
+        &self,
+        guard: &Guard,
+        key: &str,
+        value: Value,
+        text: &str,
+    ) -> Result<(), StoreError> {
+        let _turn = guard.turn();
+        let before = self.in_file(key);
+        if before.as_ref().is_some_and(is_mark) && guard.keeps(key, &value) {
+            return Ok(());
+        }
+        // The mark first: a value nobody finds could not be removed either.
+        let marked = match &before {
+            Some(_) => Ok(()),
+            None => self.set_in_file(key, mark()),
+        };
+        if guard.set(key, value.clone(), text) {
+            return marked.and_then(|()| self.set_in_file(key, mark()));
+        }
+        if before.as_ref().is_some_and(|v| !is_mark(v)) {
+            // As before the move: the file keeps it until the place works.
+            return self.set_in_file(key, value);
+        }
+        Err(StoreError::Io(std::io::Error::other(
+            "the protected place did not take the value",
+        )))
+    }
+}
+
+fn mark() -> Value {
+    Value::Str(MARK.to_owned())
+}
+
+fn is_mark(value: &Value) -> bool {
+    matches!(value, Value::Str(s) if s == MARK)
+}
+
+impl KeyValueStore for JsonFileStore {
+    fn get(&self, key: &str) -> Option<Value> {
+        let value = self.in_file(key)?;
+        match self.guard_of(key) {
+            Some(guard) if is_mark(&value) => guard.read(key).ok().flatten(),
+            _ => Some(value),
+        }
+    }
+    fn set(&self, key: &str, value: Value) -> Result<(), StoreError> {
+        let json = value_to_json(&value)?;
+        match self.guard_of(key) {
+            Some(guard) => self.set_protected(guard, key, value, &json.to_string()),
+            None => self.set_in_file(key, value),
+        }
+    }
+    fn remove(&self, key: &str) -> Result<(), StoreError> {
+        if let Some(guard) = self.guard_of(key)
+            && self.in_file(key).is_some()
+        {
+            let _turn = guard.turn();
+            // The mark last: a start in between still knows that there is something to remove.
+            guard.remove(key);
+            return self.remove_in_file(key);
+        }
+        self.remove_in_file(key)
+    }
     fn keys(&self) -> Vec<String> {
         lock(&self.state).values.keys().cloned().collect()
+    }
+    fn is_unreadable(&self, key: &str) -> bool {
+        self.guard_of(key).is_some_and(|guard| {
+            self.in_file(key).is_some_and(|v| is_mark(&v)) && guard.read(key).is_err()
+        })
     }
 }

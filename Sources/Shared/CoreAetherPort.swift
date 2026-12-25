@@ -105,7 +105,7 @@ final class CoreAetherPort: PlayerEnginePort {
             do {
                 let made = try AetherPlayerEngine(
                     host: host, request: request, url: url, audioIndex: audio,
-                    subtitleIndex: Int(load.subtitleServerIndex))
+                    subtitleIndex: Int(load.subtitleServerIndex), live: load.live != nil)
                 made.events = { [weak self] event in self?.deliver(event) }
                 made.soundKept = { [weak self] playing, listed in self?.soundKept?(playing, listed) }
                 made.subtitleDelay = subtitleDelay

@@ -249,7 +249,7 @@ fun TvSearch(app: SwiftlyApplication, open: (Destination) -> Unit) {
         TvGlow(app, scrolled = { scroll.value / density.density }, image = st.hit.firstOrNull()?.poster ?: tvStartGlowImage(app))
         Row(Modifier.fillMaxSize().padding(start = TvTheme.edgePage), horizontalArrangement = Arrangement.spacedBy(SearchLayout.historyLeft + SearchLayout.resultsShift - TvTheme.edgePage - SearchLayout.keyboardWidth - TvTheme.railsPadding)) {
             // Design: keyboard card 80..540 pt, hits and history from 620 pt.
-            TvSearchKeyboard(st.term, { st.term = it }, focus, speaking,
+            TvSearchKeyboard(st.term, { edit -> st.term = edit(st.term) }, focus, speaking,
                 // Down from the bottom row (nothing lies below it) lands on the hits, as the way "down to the results".
                 below = { landing },
                 speak = if (canSpeak) ({

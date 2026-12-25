@@ -63,6 +63,8 @@ final class AppCore {
                 },
                 // Pictures that failed while the server was away come back, also on a page that has all its titles.
                 returned: { Task { @MainActor in ServerReturn.shared.happened() } }))
+        // The core knows the own headers too: a request it is led on with to the own server's new address keeps them.
+        OwnHeaders.follow { SwiftlyCore.legacyOwnHeadersLoad(panel: String(decoding: $0, as: UTF8.self)) }
         // What the core takes from the saved settings (the core's own switches: empty series, delete lock) counts from the
         // first list on: the settings page is not needed for a saved value to apply after a relaunch.
         applyStoredSettings(store: UserDefaultsSettingsStore())

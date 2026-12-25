@@ -7,11 +7,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use serde_json::{Value, json};
-use swiftly_accounts::Account;
+use swiftly_accounts::{Account, CameFrom, identity_of_address, settle_session};
 use swiftly_jellyfin::{
-    LoginCode, OwnHeaders, QuickConnectDeadline, ServerKind, Session, WaitEvent, discovery,
+    LoginCode, OwnHeader, OwnHeaders, QuickConnectDeadline, ServerKind, Session, WaitEvent,
+    discovery,
 };
-use swiftly_net::ErrorKind;
+use swiftly_net::{ErrorKind, ServerMove};
 use swiftly_vm::ServerClient;
 
 use crate::accounts::{AccountsModel, TokioClock};
@@ -30,6 +31,8 @@ struct Held {
     /// The stored session (`Kern.sessionSet`), for the calls that need a token.
     session: Option<Account>,
     onboarding: Option<Target>,
+    /// What the last address check asked, when the own server answered it from another address.
+    came: Option<CameFrom>,
     quick: Option<LoginCode>,
     rest: i64,
     /// The open wait: its code and the flag that ends it.
@@ -60,6 +63,13 @@ impl AccountsModel {
 fn no_server() -> CoreError {
     CoreError::Failed {
         message: "not connected".to_owned(),
+    }
+}
+
+/// `"moved":{"from","to","ask","ownHeaders"}` (as `ServerMoveInfo`) on the answer of a check whose server answered from another address.
+fn note_move(answer: &mut Value, moved: Option<&ServerMove>) {
+    if let Some(m) = moved {
+        answer["moved"] = json!({ "from": m.from, "to": m.to, "ask": m.ask, "ownHeaders": m.own });
     }
 }
 
@@ -119,6 +129,7 @@ impl LegacyLogin {
         let own: Vec<swiftly_jellyfin::OwnHeader> =
             serde_json::from_str(&headers).unwrap_or_default();
         let mark = self.mark.fetch_add(1, Ordering::SeqCst) + 1;
+        self.held(|h| h.came = None);
         let mut last: Option<CoreError> = None;
         for (index, candidate) in candidates.iter().cloned().enumerate() {
             let url = swiftly_net::Url::parse(&candidate).ok();
@@ -129,22 +140,30 @@ impl LegacyLogin {
             }
             let answer = match self.accounts.raw_client(&candidate, ServerKind::Jellyfin) {
                 // An Engine answers the old public info as "Jellyfin Server 10.x"; its own answer gives its name and version.
-                Ok(c) => c.detect().await.map(|d| {
-                    self.accounts.note_engine(
-                        &candidate,
-                        matches!(d, swiftly_jellyfin::Detected::Engine(_)),
-                    );
-                    d.public_info()
+                Ok(c) => c.detect_moved().await.map(|(d, moved)| {
+                    let engine = matches!(d, swiftly_jellyfin::Detected::Engine(_));
+                    self.accounts.note_engine(&candidate, engine);
+                    if let Some(m) = &moved {
+                        self.accounts.note_engine(&m.to, engine);
+                    }
+                    (d.public_info(), moved)
                 }),
                 Err(e) => Err(e),
             };
             match answer {
-                Ok(info) => {
+                Ok((info, moved)) => {
                     if self.mark.load(Ordering::SeqCst) != mark {
                         return Err(CoreError::Closed);
                     }
+                    self.note_came(&candidate, moved.as_ref(), &cleaned);
+                    let address = OwnHeaders::settled(
+                        &candidate,
+                        moved.as_ref(),
+                        !cleaned.is_empty(),
+                        before,
+                    );
                     let target = Target {
-                        url: candidate.clone(),
+                        url: address.clone(),
                         kind: ServerKind::Jellyfin,
                     };
                     self.held(|h| {
@@ -159,7 +178,9 @@ impl LegacyLogin {
                         .and_then(|u| u.host_str())
                         .unwrap_or_default()
                         .to_owned();
-                    return Ok(json!({ "name": info.server_name.unwrap_or(host), "version": info.version.unwrap_or_default(), "adresse": candidate }).to_string());
+                    let mut o = json!({ "name": info.server_name.unwrap_or(host), "version": info.version.unwrap_or_default(), "adresse": address });
+                    note_move(&mut o, moved.as_ref());
+                    return Ok(o.to_string());
                 }
                 Err(e) => {
                     if let (Some(u), Some(b), false) = (url.as_ref(), before, cleaned.is_empty()) {
@@ -216,6 +237,19 @@ impl LegacyLogin {
         .to_string()
     }
 
+    fn note_came(&self, asked: &str, moved: Option<&ServerMove>, typed: &[OwnHeader]) {
+        let came = moved.filter(|m| m.own).map(|_| CameFrom {
+            asked: asked.to_owned(),
+            typed: typed.to_vec(),
+        });
+        self.held(|h| h.came = came);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn accounts_for_test(&self) -> &AccountsModel {
+        &self.accounts
+    }
+
     fn session_text(s: &Session) -> Result<String, CoreError> {
         serde_json::to_string(s).map_err(|e| CoreError::Failed {
             message: e.to_string(),
@@ -230,6 +264,38 @@ impl LegacyLogin {
     /// checks the typed address again; after `false` it shows `fehler`.
     pub fn insecure_answer(&self, address: String, allow: bool) {
         self.accounts.remember_insecure(&address, allow);
+    }
+
+    /// The session of a sign-in as it is recorded, for `legacy_bundle_record`, [`Self::session_set`] and `forget_sign_in` alike:
+    /// when the last address check led from a known address of the own server to a new one, it has the known address
+    /// (`swiftly_accounts::settle_session`), else it is `session` unchanged. `refused`: the address of the row "sign in again" it was
+    /// opened from. `bundle`: the accounts the host keeps. Headers typed for the check are registered under that
+    /// address as well: the host stores the table (`legacy_own_headers_store`) after this call.
+    pub fn session_settled(
+        &self,
+        session: String,
+        refused: Option<String>,
+        bundle: String,
+    ) -> String {
+        let (Some(came), Ok(fresh)) = (
+            self.held(|h| h.came.clone()),
+            serde_json::from_str::<Session>(&session),
+        ) else {
+            return session;
+        };
+        let asked = identity_of_address(&came.asked);
+        let rows = self.accounts.sign_in_rows(Vec::new()).into_iter();
+        let entry = refused
+            .into_iter()
+            .chain(rows.filter(|r| r.kind == fresh.kind).map(|r| r.server_url))
+            .find(|address| identity_of_address(address) == asked);
+        let at = fresh.server_url.clone();
+        let all = crate::legacy_bundle::read(&bundle);
+        let settled = settle_session(&all, fresh, Some(&came), entry.as_deref());
+        if settled.server_url == at {
+            return session;
+        }
+        Self::session_text(&settled).unwrap_or(session)
     }
 
     /// `Kern.sessionSet`: the connected server is the one of this session.
@@ -360,7 +426,8 @@ impl LegacyLogin {
         }
     }
 
-    /// `Kern.onboardingConnect`: checks a server without touching the session. `{"name","version","adresse"}`.
+    /// `Kern.onboardingConnect`: checks a server without touching the session. `{"name","version","adresse","moved"?}`: `adresse`
+    /// is the address to go on with, `moved` there when the server answered from another one ([`note_move`]).
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn onboarding_connect(
         &self,
@@ -423,7 +490,7 @@ impl LegacyLogin {
         }
     }
 
-    /// `Kern.embyCheck`: `{"result","name","version","adresse","konten":[{"id","name","image"?}],"found"?,"message"?}`; an Emby found is the server being added.
+    /// `Kern.embyCheck`: `{"result","name","version","adresse","konten":[{"id","name","image"?}],"found"?,"message"?,"moved"?}`; an Emby found is the server being added.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn emby_check(&self, address: String, headers: String) -> String {
         let out = |v: Value| v.to_string();
@@ -435,6 +502,7 @@ impl LegacyLogin {
         let own: Vec<swiftly_jellyfin::OwnHeader> =
             serde_json::from_str(&headers).unwrap_or_default();
         let mark = self.mark.fetch_add(1, Ordering::SeqCst) + 1;
+        self.held(|h| h.came = None);
         let mut last: Option<ErrorKind> = None;
         for (index, candidate) in candidates.iter().cloned().enumerate() {
             let url = swiftly_net::Url::parse(&candidate).ok();
@@ -445,10 +513,10 @@ impl LegacyLogin {
             }
             let client = self.accounts.raw_client(&candidate, ServerKind::Emby);
             let answer = match &client {
-                Ok(c) => c.check_reachability().await,
+                Ok(c) => c.check_reachability_moved().await,
                 Err(e) => Err(e.clone()),
             };
-            let info = match answer {
+            let (info, moved) = match answer {
                 Ok(i) => i,
                 Err(e) => {
                     if let (Some(u), Some(b), false) = (url.as_ref(), before, cleaned.is_empty()) {
@@ -480,11 +548,20 @@ impl LegacyLogin {
                 let mut o = blank("notEmby");
                 o["adresse"] = Value::String(candidate);
                 o["found"] = Value::String("Jellyfin".into());
+                note_move(&mut o, moved.as_ref());
                 return out(o);
             }
+            self.note_came(&candidate, moved.as_ref(), &cleaned);
+            let address =
+                OwnHeaders::settled(&candidate, moved.as_ref(), !cleaned.is_empty(), before);
+            let client = if address == candidate {
+                client
+            } else {
+                self.accounts.raw_client(&address, ServerKind::Emby)
+            };
             self.held(|h| {
                 h.onboarding = Some(Target {
-                    url: candidate.clone(),
+                    url: address.clone(),
                     kind: ServerKind::Emby,
                 })
             });
@@ -505,10 +582,12 @@ impl LegacyLogin {
                 .and_then(|u| u.host_str())
                 .unwrap_or_default()
                 .to_owned();
-            return out(json!({
+            let mut o = json!({
                 "result": "ok", "name": info.server_name.unwrap_or(host), "version": info.version.unwrap_or_else(|| "?".into()),
-                "adresse": candidate, "konten": users,
-            }));
+                "adresse": address, "konten": users,
+            });
+            note_move(&mut o, moved.as_ref());
+            return out(o);
         }
         if let Some(e @ ErrorKind::Transport(swiftly_net::TransportReason::LoginPage)) = &last {
             let message = match self.accounts.failed_text(e) {

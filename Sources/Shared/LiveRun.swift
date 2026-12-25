@@ -20,8 +20,8 @@ import AppKit
 ///                                `connect.sid=fixture`, no password; kept in memory, never in the Keychain
 ///   -SwiftlyFixturePlexToken <t> the Plex account's plex.tv token (default `fixture`); `plex-ok` signs in to the fixture's Seerr
 ///   -SwiftlyFixturePlexRemote    the Plex account was remembered from outside the home network (with a http address: F-04)
-///   -SwiftlyFixtureSeerrAddress <url> the Seerr session is an old one at this address, as an earlier version's search stored it
-///                                (F-03: http, while `-SwiftlyFixture` is https; with `-SwiftlyFixtureSeerr` and `-SwiftlySeerrPassword`)
+///   -SwiftlyFixtureSeerrAddress <url> the Seerr session is one at this address, stored before the start
+///                                (http, while `-SwiftlyFixture` is https; with `-SwiftlyFixtureSeerr` and `-SwiftlySeerrPassword`)
 ///   -SwiftlySeerrReset           forget the stored Seerr session, password and per-server address of the fixture's server
 ///   -SwiftlyFixtureSeerrRole admin   the fixture's Seerr user becomes an administrator (`POST /__seerr/role?admin`)
 ///                                before the first Seerr call; default `user`
@@ -202,7 +202,7 @@ enum LiveRun {
         return SeerrAccess(address: address, cookie: "connect.sid=fixture")
     }
 
-    /// `-SwiftlyFixtureSeerrAddress`: where an earlier version's search left the session.
+    /// `-SwiftlyFixtureSeerrAddress`: the address of the stored session.
     static var seerrLeftover: String? { value("-SwiftlyFixtureSeerrAddress") }
 
     /// Sets the role of the fixture's Seerr user (`-SwiftlyFixtureSeerrRole admin|user`, default `user`) and waits for

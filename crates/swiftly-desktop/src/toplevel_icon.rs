@@ -5,6 +5,9 @@
 //!
 //! The icon is set on the window's `xdg_toplevel` over a second event queue of winit's own connection (the display
 //! pointer and the toplevel pointer come from winit's public handles); winit's queue never sees these objects.
+//!
+//! The window's KDE shadow ([`crate::window_shadow`]) goes the same way: [`winit_connection`] and [`winit_object`] hand it
+//! the connection and the window's `wl_surface`, so both pointer handles of winit are taken here and nowhere else.
 #![allow(unsafe_code)]
 
 use std::io::Write;
@@ -16,12 +19,15 @@ use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::protocol::wl_shm::{self, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
+use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
 use wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1;
 use wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_v1::XdgToplevelIconV1;
 use winit::platform::wayland::WindowExtWayland;
-use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+use winit::raw_window_handle::{
+    HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+};
 use winit::window::Window;
 
 /// A square picture: straight-alpha RGBA texels, `side` x `side`.
@@ -99,7 +105,7 @@ pub fn argb8888(rgba: &[u8]) -> Vec<u8> {
 }
 
 /// An unnamed file for the pixels: created in the runtime directory and unlinked at once.
-fn scratch_file() -> Option<std::fs::File> {
+pub(crate) fn scratch_file() -> Option<std::fs::File> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
     for n in 0..16 {
         let path = dir.join(format!("swiftly-icon-{}-{n}", std::process::id()));
@@ -116,17 +122,50 @@ fn scratch_file() -> Option<std::fs::File> {
     None
 }
 
-/// Sets `pictures` as the icon of `window` when it is a Wayland window and the compositor offers the protocol;
-/// `None` otherwise (X11, Windows, no protocol, any failure): the desktop file then decides, as before.
-pub fn apply(window: &Window, pictures: &[Picture]) -> Option<Held> {
-    let toplevel = window.xdg_toplevel()?;
+/// A second connection object on the Wayland connection winit opened for `window`; `None` on X11.
+///
+/// It is for objects that live as long as the app (`Held` here and in [`crate::window_shadow`]): it must not be used
+/// after winit's event loop has ended.
+pub(crate) fn winit_connection(window: &Window) -> Option<Connection> {
     let RawDisplayHandle::Wayland(display) = window.display_handle().ok()?.as_raw() else {
         return None;
     };
     // SAFETY: winit's display pointer is the live `wl_display` of this process; it outlives the connection made here
     // because the window (and with it winit's event loop) is held by the app for as long as `Held` is.
     let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
-    let conn = Connection::from_backend(backend);
+    Some(Connection::from_backend(backend))
+}
+
+/// The two objects of a winit window that other protocols attach to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowObject {
+    /// Its `xdg_toplevel`.
+    Toplevel,
+    /// Its `wl_surface`.
+    Surface,
+}
+
+/// The id of one of winit's own objects of `window`; `None` on X11.
+pub(crate) fn winit_object(window: &Window, which: WindowObject) -> Option<ObjectId> {
+    let (interface, pointer) = match which {
+        WindowObject::Toplevel => (XdgToplevel::interface(), window.xdg_toplevel()?),
+        WindowObject::Surface => {
+            let RawWindowHandle::Wayland(handle) = window.window_handle().ok()?.as_raw() else {
+                return None;
+            };
+            (WlSurface::interface(), handle.surface)
+        }
+    };
+    // SAFETY: both pointers come from winit's handles of this window just now, so they are live proxies, and they stay so
+    // for as long as the app holds the window. `from_ptr` itself refuses a proxy of another interface.
+    unsafe { ObjectId::from_ptr(interface, pointer.as_ptr().cast()).ok() }
+}
+
+/// Sets `pictures` as the icon of `window` when it is a Wayland window and the compositor offers the protocol;
+/// `None` otherwise (X11, Windows, no protocol, any failure): the desktop file then decides, as before.
+pub fn apply(window: &Window, pictures: &[Picture]) -> Option<Held> {
+    let toplevel = winit_object(window, WindowObject::Toplevel)?;
+    let conn = winit_connection(window)?;
     let (globals, mut queue) = registry_queue_init::<State>(&conn).ok()?;
     let qh = queue.handle();
     let manager: XdgToplevelIconManagerV1 = globals.bind(&qh, 1..=1, ()).ok()?;
@@ -164,11 +203,7 @@ pub fn apply(window: &Window, pictures: &[Picture]) -> Option<Held> {
         buffers.push(buffer);
         offset += i32::try_from(b.len()).ok()?;
     }
-    // SAFETY: the pointer is winit's live `xdg_toplevel` of this window (`WindowExtWayland::xdg_toplevel`), the
-    // interface is the one it was created with.
-    let id =
-        unsafe { ObjectId::from_ptr(XdgToplevel::interface(), toplevel.as_ptr().cast()).ok()? };
-    let toplevel = XdgToplevel::from_id(&conn, id).ok()?;
+    let toplevel = XdgToplevel::from_id(&conn, toplevel).ok()?;
     manager.set_icon(&toplevel, Some(&icon));
     conn.flush().ok()?;
     // One round trip so the requests are known to have arrived (and a protocol error shows up here, not later).

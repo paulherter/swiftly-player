@@ -497,6 +497,9 @@ impl<P: PartialEq + Clone> Ui<P> {
             st.press_surface.advance(now);
             st.sel_t.advance(now);
             st.glide.advance(now);
+            if let Some((to, motion)) = st.on_late.take() {
+                st.on_t.set_target(to, now, motion);
+            }
             st.on_t.advance(now);
             st.held_t.advance(now);
             if st.scroll.is_some() {

@@ -775,17 +775,23 @@ struct HomeView: View {
     /// Eight entries per category: the Top Shelf shows no more at a glance, and the file
     /// stays small.
     private func shelfWrite() {
+        // Where each picture is on the server, under a number that stands in the entry until its file is there: the list itself
+        // never holds an address.
+        var addresses: [String: URL] = [:]
         func entries(_ items: [Item], landscape: Bool, rail: RailsId) -> [ShelfEntry] {
             let railLooks = looks(rail)
             return items.prefix(8).map { item in
-                ShelfEntry(
+                let image = railLooks?[item.id]?.image
+                    ?? (landscape ? (model.landscapeImageURL(for: item, width: 900)
+                              ?? model.imageURL(for: item, maxHeight: 600, portrait: true))
+                           : model.imageURL(for: item, maxHeight: 600, portrait: true))
+                let number = image.map { ImagePlate.fileName(ImageKey.of($0)) }
+                if let number { addresses[number] = image }
+                return ShelfEntry(
                     id: item.id,
                     title: item.seriesName ?? item.name,
                     subline: item.episodeCode,
-                    image: railLooks?[item.id]?.image
-                        ?? (landscape ? (model.landscapeImageURL(for: item, width: 900)
-                                  ?? model.imageURL(for: item, maxHeight: 600, portrait: true))
-                               : model.imageURL(for: item, maxHeight: 600, portrait: true)),
+                    picture: number,
                     progress: item.watchedShare)
             }
         }
@@ -820,30 +826,19 @@ struct HomeView: View {
         // One after another, never two at once: each round waits for the previous one;
         // otherwise two fast loads wrote the same file.
         let previous = shelfTask
+        // Loading pictures takes a while; a round that is still at it makes way for the newer list.
+        previous?.cancel()
+        let turn = Shelf.shared.now
+        let from = addresses
         shelfTask = Task.detached(priority: .utility) {
             await previous?.value
-            // The system fetches these pictures itself: it needs the real addresses. Nobody proved to be the server: the shelf
-            // keeps what it shows.
-            guard let ready = try? await preview.settled() else { return }
-            Shelf.write(ready)
-            AppLog.writeOut("[Regal] \(numbers.count) Rubriken, \(numbers) Eintraege · \(Shelf.finding())")
-        }
-    }
-}
-
-private extension ShelfPreview {
-    func settled() async throws -> ShelfPreview {
-        var done: [ShelfCategory] = []
-        for category in categories {
-            var entries: [ShelfEntry] = []
-            for e in category.entries {
-                var image = e.image
-                if let held = image { image = try await HeldPicture.real(held) }
-                entries.append(.init(id: e.id, title: e.title, subline: e.subline, image: image, progress: e.progress))
+            guard !Task.isCancelled else { return }
+            await Shelf.shared.fill(preview, turn: turn, name: \.picture) { entry in
+                guard let address = entry.picture.flatMap({ from[$0] }) else { return nil }
+                return await ImageStore.bytes(of: address)
             }
-            done.append(.init(title: category.title, landscape: category.landscape, entries: entries))
+            AppLog.writeOut("[Regal] \(numbers.count) Rubriken, \(numbers) Eintraege · \(Shelf.shared.finding())")
         }
-        return ShelfPreview(categories: done)
     }
 }
 

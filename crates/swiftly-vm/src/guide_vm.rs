@@ -186,6 +186,13 @@ pub enum Neighbour {
     Edge,
 }
 
+/// A row of the grid with what the texts of its cells are made of.
+struct ReadRow {
+    row: GuideRow,
+    name: String,
+    programs: Vec<Program>,
+}
+
 /// What a cell says when it is selected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CellDetail {
@@ -711,39 +718,57 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
     }
 
     /// The cell `row`/`cell` as text: title, episode, time left or start, genre. `None` for a gap
-    /// or a cell that does not exist.
+    /// or a cell that does not exist. For the cells of many rows see [`Self::detailed_rows`].
     #[must_use]
     pub fn cell_detail(&self, row: u32, cell: u32) -> Option<CellDetail> {
-        let row_index = row;
-        let row = self.rows(row, 1).into_iter().next()?;
-        let c = row.cells.get(cell as usize)?;
-        let id = match &c.kind {
+        let row = self.read_rows(row, 1).into_iter().next()?;
+        let c = row.row.cells.get(cell as usize)?;
+        let tr = Translator::new(self.inner.host.locale.clone());
+        self.detail_of(&tr, self.inner.now(), &row, c)
+    }
+
+    /// [`Self::rows`] with the texts of every cell ([`Self::cell_detail`]), in one read: the order of the whole channel
+    /// list and the programs are fetched once, not once per cell. A page that draws forty rows of a list of 500 asks this.
+    #[must_use]
+    pub fn detailed_rows(
+        &self,
+        start: u32,
+        count: u32,
+    ) -> Vec<(GuideRow, Vec<Option<CellDetail>>)> {
+        let tr = Translator::new(self.inner.host.locale.clone());
+        let now = self.inner.now();
+        self.read_rows(start, count)
+            .into_iter()
+            .map(|r| {
+                let cells = r.row.cells.iter();
+                let details = cells.map(|c| self.detail_of(&tr, now, &r, c)).collect();
+                (r.row, details)
+            })
+            .collect()
+    }
+
+    fn detail_of(
+        &self,
+        tr: &Translator,
+        now: UtcMs,
+        row: &ReadRow,
+        c: &swiftly_livetv::GuideCell,
+    ) -> Option<CellDetail> {
+        let program = match &c.kind {
             CellKind::Gap => return None,
-            CellKind::Program(id) => Some(id.clone()),
+            CellKind::Program(id) => row
+                .programs
+                .iter()
+                .find(|p| p.id == *id && p.start < c.end && p.end > c.start),
             CellKind::Block(_) => None,
         };
-        let program = id.and_then(|id| {
-            let live = self.inner.live();
-            let from_cache = self.inner.cache.programs(
-                &self.inner.scope,
-                std::slice::from_ref(&row.channel),
-                c.start,
-                c.end,
-            );
-            from_cache
-                .into_iter()
-                .chain(live.unstored.get(&row.channel).cloned().unwrap_or_default())
-                .find(|p| p.id == id)
-        });
-        let now = self.inner.now();
-        let tr = Translator::new(self.inner.host.locale.clone());
         let clock = |t: UtcMs| local_clock(&self.inner.host, t);
         let airing = c.start <= now && now < c.end;
         let left = (c.end - now + MINUTE_MS - 1) / MINUTE_MS;
-        let remaining_inline = airing.then(|| crate::live_texts::remaining_words(&tr, left, false));
+        let remaining_inline = airing.then(|| crate::live_texts::remaining_words(tr, left, false));
         let time_range = format!("{}\u{2013}{}", clock(c.start), clock(c.end));
         let time_text = if airing {
-            crate::live_texts::remaining_words(&tr, left, true)
+            crate::live_texts::remaining_words(tr, left, true)
         } else if c.start > now {
             tr.t_args("ab %@", &[Arg::Str(clock(c.start))])
         } else {
@@ -752,32 +777,23 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
                 &[Arg::Str(clock(c.start)), Arg::Str(clock(c.end))],
             )
         };
-        let genre = program.as_ref().and_then(|p| p.genres.first().cloned());
+        let genre = program.and_then(|p| p.genres.first().cloned());
         let meta_text =
-            crate::live_texts::detail_meta_text(&tr, genre.as_deref(), c.start, c.end, now);
-        let name = self
-            .inner
-            .row_channels(&self.inner.live())
-            .get(row_index as usize)
-            .map(|ch| ch.name.clone())
-            .unwrap_or_default();
+            crate::live_texts::detail_meta_text(tr, genre.as_deref(), c.start, c.end, now);
         Some(CellDetail {
-            channel: row.channel,
-            title: program
-                .as_ref()
-                .map_or_else(|| c.title.clone(), |p| p.title.clone()),
-            episode_title: program.as_ref().and_then(|p| p.episode_title.clone()),
+            channel: row.row.channel.clone(),
+            title: program.map_or_else(|| c.title.clone(), |p| p.title.clone()),
+            episode_title: program.and_then(|p| p.episode_title.clone()),
             time_text,
             time_range,
             remaining_inline,
             genre,
             overview: program
-                .as_ref()
                 .and_then(|p| p.overview.clone())
                 .filter(|o| !o.trim().is_empty()),
             airing,
             meta_text,
-            tune_label: crate::live_texts::tune_label(&tr, &name),
+            tune_label: crate::live_texts::tune_label(tr, &row.name),
         })
     }
 
@@ -903,6 +919,11 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
     /// slot of the row has been fetched (`loaded`, else it is a skeleton).
     #[must_use]
     pub fn rows(&self, start: u32, count: u32) -> Vec<GuideRow> {
+        let rows = self.read_rows(start, count).into_iter();
+        rows.map(|r| r.row).collect()
+    }
+
+    fn read_rows(&self, start: u32, count: u32) -> Vec<ReadRow> {
         let (channels, window, min, unstored) = {
             let live = self.inner.live();
             (
@@ -941,11 +962,15 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
                 {
                     programs.clone_from(extra);
                 }
-                GuideRow {
-                    channel: c.id.clone(),
-                    index: u32::try_from(from + i).unwrap_or(u32::MAX),
-                    cells: geometry::cells(&programs, &window, min),
-                    loaded: held.is_some() || unloaded.get(&c.id) == Some(&false),
+                ReadRow {
+                    row: GuideRow {
+                        channel: c.id.clone(),
+                        index: u32::try_from(from + i).unwrap_or(u32::MAX),
+                        cells: geometry::cells(&programs, &window, min),
+                        loaded: held.is_some() || unloaded.get(&c.id) == Some(&false),
+                    },
+                    name: c.name.clone(),
+                    programs,
                 }
             })
             .collect()

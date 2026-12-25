@@ -8,7 +8,8 @@ use futures_executor::block_on;
 use swiftly_engine_client::v1::play::PlanRequest;
 use swiftly_engine_client::v1::{HealthStatus, Id, ItemKind, LibraryKind, UserDataPatch};
 use swiftly_engine_client::{ApiCode, EngineClient, EngineConfig, EngineError, ItemsQuery};
-use swiftly_net::{Method, MockTransport};
+use swiftly_jellyfin::{OwnHeader, OwnHeaders};
+use swiftly_net::{Method, MockTransport, Url};
 
 fn fixture(name: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -55,6 +56,33 @@ fn system_decodes_without_a_token() {
         "http://engine.test:8098/base/swiftly/v1/system"
     );
     assert!(r.header("Authorization").is_none());
+}
+
+#[test]
+fn own_headers_go_with_the_request() {
+    let base = "http://gated-engine.test:8098/base";
+    let gate = "made-up, with,commas";
+    OwnHeaders::set_down(
+        &[OwnHeader::new("X-Gate", gate)],
+        &Url::parse(base).unwrap(),
+    );
+    for (address, expected) in [(base, Some(gate)), ("http://engine.test:8098/base", None)] {
+        let mock = MockTransport::new().route("/system", 200, &fixture("system"));
+        let c = EngineClient::new(
+            mock,
+            address,
+            EngineConfig {
+                device_id: "dev-1".into(),
+                device_name: "Test Phone".into(),
+                client: "Swiftly Player".into(),
+                client_version: "1.1.2".into(),
+            },
+        )
+        .unwrap();
+        block_on(c.system()).unwrap();
+        let r = c.transport().last_request().unwrap();
+        assert_eq!(r.header("X-Gate"), expected, "{address}");
+    }
 }
 
 #[test]

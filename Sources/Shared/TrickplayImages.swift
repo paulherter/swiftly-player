@@ -21,6 +21,12 @@ final class TrickplayImages {
 
     @ObservationIgnored private var shelf = TrickplayShelf()
     @ObservationIgnored private var onTheGo: Set<Int> = []
+    /// The sheets as they came, so one that had to go from the shelf is not fetched again. Small next to the decoded ones.
+    @ObservationIgnored private let fetched = {
+        let cache = NSCache<NSNumber, NSData>()
+        cache.totalCostLimit = 24 * 1024 * 1024
+        return cache
+    }()
     /// Counts arriving sheets so the view redraws.
     private(set) var state = 0
 
@@ -31,6 +37,7 @@ final class TrickplayImages {
         source = plan.mediaSourceID
         detail = nil
         shelf = TrickplayShelf()
+        fetched.removeAllObjects()
         onTheGo = []
         let found = await model.trickplay(for: item.id, source: plan.mediaSourceID)
         // If the next title came in the meantime, this no longer belongs here.
@@ -65,14 +72,17 @@ final class TrickplayImages {
         onTheGo.insert(number)
         let source = source
         Task {
-            let data = await model.trickplaySheet(title, source: source,
-                                                   width: detail.width, sheet: number)
+            let kept = fetched.object(forKey: NSNumber(value: number)).map { $0 as Data }
+            let data = if let kept { kept } else {
+                await model.trickplaySheet(title, source: source, width: detail.width, sheet: number)
+            }
             let image = await Task.detached(priority: .userInitiated) {
                 Self.decrypt(data)
             }.value?.image
             guard self.title == title else { return }
             onTheGo.remove(number)
             guard let image else { return }
+            if kept == nil, let data { fetched.setObject(data as NSData, forKey: NSNumber(value: number), cost: data.count) }
             shelf.put(image, as: number)
             state += 1
         }

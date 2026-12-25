@@ -163,6 +163,8 @@ pub struct Interact {
     pub selected: bool,
     /// Whether the node is the chosen one for the tones inside it, and the motion of a change (`Node::chosen`).
     pub chosen: Option<(bool, crate::anim::Motion)>,
+    /// The change of `chosen` runs from the next frame on, not from the last one (`Node::chosen_from_next_frame`).
+    pub chosen_late: bool,
 }
 
 impl Interact {
