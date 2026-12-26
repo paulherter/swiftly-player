@@ -5,15 +5,13 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-25 07:19 UTC
+Last reviewed: 2026-12-24 22:51 UTC
 
 ## In progress: 1.2.0 on every device
 
 1.2.0 Beta 10 is on TestFlight for iPhone, iPad, Mac and Apple TV and brings fixes only.
 
-1.2.0 Beta 11 for Windows and Linux is on GitHub. It is the first 1.2.0 beta for the PC and brings the new design.
-
-The finished new design for Android and Android TV is not out yet; it comes with the next 1.2.0 beta for each of them.
+The finished new design for Windows, Linux, Android and Android TV is not out yet; it comes with the next 1.2.0 beta for each of them. On Windows and Linux, sign-in and several pages are rebuilt and in their last checks.
 
 The remaining 1.2.0 work is fixes only. New features come after 1.2.0.
 
@@ -46,8 +44,8 @@ Status is one of `planned`, `in progress` or `done`. `in progress` is part of 1.
 | SP-087 | 1 | Mac | The redesigned Mac app is in TestFlight (1.2.0 Beta 10, build 63). A last check of playback, full screen, scrolling and the update from 1.1.1 follows before the release. (requested by the team) | in progress |
 | SP-088 | 1 | Apple TV | The redesigned Apple TV app is in TestFlight (1.2.0 Beta 10). A last check of the remote, playback and Live TV follows before the release. (requested by the team) | in progress |
 | SP-089 | 1 | Android | The 1.2.0 beta for Android phones and tablets is being finished: the new design is in; sign-in to Emby, playback after a long pause and missing pictures are being fixed. (requested by the team) | in progress |
-| SP-091 | 1 | Windows | The redesigned Windows app is out as a beta on GitHub (1.2.0 Beta 11). So far it was tested only in a virtual machine, so reports from real PCs help most before the release. (requested by the team) | in progress |
-| SP-092 | 1 | Linux | The redesigned Linux app is out as a beta on GitHub (1.2.0 Beta 11). It shares its pages with Windows. Reports from different distributions and desktops help before the release. (requested by the team) | in progress |
+| SP-091 | 1 | Windows | The first Windows 1.2.0 beta is not out yet. Sign-in, Downloads, person pages, the season download sheet and several Live TV states are being rebuilt to match the current Mac app. New packages follow after that. (requested by the team) | in progress |
+| SP-092 | 1 | Linux | The first Linux 1.2.0 beta is not out yet. It shares its pages with Windows: sign-in, Downloads, person pages, the season download sheet and several Live TV states are being rebuilt to match the current Mac app. New packages follow after that. (requested by the team) | in progress |
 | SP-078 | 1 | Settings | The welcome and sign-in pages have a new look on iPhone, iPad, Mac and Apple TV (1.2.0 Beta 9). On Android some sign-in pages still follow; Windows and Linux are being rebuilt. (requested by the team) | in progress |
 | SP-143 | 1 | Mac | On the Mac, the profile picture in the top bar is as large as the Movies, Series and Search bar, the page gradient has no visible edges from the background picture, and the Watchlist opened from the sidebar has its cover colour at the top and no back button. (requested by the team) | in progress |
 | SP-144 | 1 | Mac | On the Mac, the remote player opens from the bottom and closes downward as on iPhone and iPad (1.2.0 Beta 9). The menu behind "Add season" is still being checked. (requested by the team) | in progress |
@@ -114,7 +112,7 @@ Status is one of `planned`, `in progress` or `done`. `in progress` is part of 1.
 | SP-199 | 3 | Reliability | After an update the app keeps you signed in. This is checked by installing the update over a signed-in app on each platform. (reported by the team during beta testing) | in progress |
 | SP-105 | 3 | Playback | Downloaded titles show their length and can be seeked. In the 1.2.0 beta on iPhone and iPad; Android follows with its next beta. (requested by `@malte9799`) | in progress |
 | SP-108 | 3 | Android TV | Opening the Seerr search no longer crashes when a title appears twice in the results. It comes with the next Android TV 1.2.0 beta. (requested by `@dzsayow`, `justtdan`) | in progress |
-| SP-100 | 3 | Windows | When adding a server on Windows, the Header value field can be clicked and typed into. It is in 1.2.0 Beta 11. (requested by `@taagada`) | in progress |
+| SP-100 | 3 | Windows | When adding a server on Windows, the Header value field can be clicked and typed into. It comes with the first Windows 1.2.0 beta. (requested by `@taagada`) | in progress |
 | SP-064 | 3 | Subtitles | SRT subtitles stay in sync after seeking on Android TV with Direct Play. Lines no longer go missing after a seek; whether the drift is gone still needs a check on a device. (requested by `@Stavros75`, `rocoooking`) | in progress |
 | SP-207 | 3 | Apple | The bar for another device should show on iPhone whenever an Apple TV is playing. It works for us; we need the log of the Apple TV from the reported setup. (reported by `2i60p`) | planned |
 | SP-208 | 3 | Desktop | Opening a title works again when the app is set to Russian on Windows and Linux. The fix comes with the first 1.2.0 beta. (requested by the team) | in progress |
@@ -146,7 +144,7 @@ Status is one of `planned`, `in progress` or `done`. `in progress` is part of 1.
 | SP-096 | 3 | Apple TV | The sound starts together with the picture when the TV switches its frame rate, with no sound behind the loading circle. (requested by `@whereareiam`) | done |
 | SP-101 | 3 | Apple TV | Posters show in Similar Movies and in collection rows on detail pages. (requested by `@andrey-lysikov`) | done |
 | SP-098 | 3 | Windows | The screen and the system stay awake during playback on Windows. (requested by `@MukaanDE`) | done |
-| SP-031 | 3 | Windows | Fullscreen on Windows covers the whole screen without taskbar, and the thin light border is gone. It is in 1.2.0 Beta 11. (requested by `@sml345`) | done |
+| SP-031 | 3 | Windows | Fullscreen on Windows covers the whole screen without taskbar, and the thin light border is gone. It comes with the first Windows 1.2.0 beta. (requested by `@sml345`) | done |
 | SP-065 | 3 | Library | Opening a movie collection lists its movies, also when movies are grouped into collections. Windows gets it with its first 1.2.0 beta. (requested by `@sml345`, `speedy7437`) | done |
 | SP-067 | 3 | Mac | Home, Library, Genre, Search and Watchlist on the Mac show the right entries when a server lists the same title twice. (requested by the team) | done |
 | SP-068 | 3 | Home | Home on Apple TV and Mac uses the same loader as the other platforms, so Next Up and the rows match everywhere. (requested by the team) | done |

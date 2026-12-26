@@ -750,6 +750,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             timeout: None,
             keep_method: false,
             no_redirects: false,
+            no_stored_cookies: false,
         };
         match self.transport.send(request).await {
             Ok(answer) => self.run.row(format!(

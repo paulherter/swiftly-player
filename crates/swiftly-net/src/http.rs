@@ -54,6 +54,10 @@ pub struct HttpRequest {
     /// Follow no redirect at all: any 3xx is the result. For a request whose content is meant for one service only
     /// (a proof of purchase).
     pub no_redirects: bool,
+    /// Neither send nor keep a cookie of the transport's own store. What the own server sets on the way of this request goes
+    /// along on that way and stands in the answer ([`follow`](crate::follow)). For a sign-in: the session belongs to the
+    /// person who signs in, and the app keeps it itself.
+    pub no_stored_cookies: bool,
 }
 
 /// `Debug` never shows the body, secret headers (`Authorization`, cookies, tokens) or secret query values.
@@ -85,6 +89,7 @@ impl HttpRequest {
             timeout: None,
             keep_method: false,
             no_redirects: false,
+            no_stored_cookies: false,
         }
     }
 

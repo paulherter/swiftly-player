@@ -13,4 +13,5 @@ mod redirect_own_server;
 mod redirect_time;
 mod redirect_to_plain_http;
 mod security_loopback;
+mod sign_in_cookies;
 mod test_hook_release_guard;

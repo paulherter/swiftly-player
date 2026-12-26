@@ -239,6 +239,9 @@ impl HopAnswer for Opened {
             .get(reqwest::header::LOCATION)
             .and_then(|v| v.to_str().ok())
     }
+    fn fields(&mut self) -> Option<&mut Vec<(String, String)>> {
+        Some(&mut self.headers)
+    }
 }
 
 /// An answer of the own server, or the address of another one, which is not asked.
@@ -307,7 +310,8 @@ impl ReqwestTransport {
             |url| self.certificate_counts(url),
             |request, elsewhere| {
                 way.push(cookies::server(&request.url));
-                self.open_once(request, (!elsewhere).then(|| way.clone()))
+                let stored = !elsewhere && !request.no_stored_cookies;
+                self.open_once(request, stored.then(|| way.clone()))
             },
         )
         .await

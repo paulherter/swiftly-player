@@ -61,6 +61,10 @@ pub struct NetRequest {
     /// The way has led over another server: the host adds none of the user's own headers, whatever the address.
     #[uniffi(default = false)]
     pub no_own_headers: bool,
+    /// The host neither sends nor keeps cookies of a store of its own (`URLSession`'s shared one). `Set-Cookie` stays in the
+    /// answer.
+    #[uniffi(default = false)]
+    pub no_stored_cookies: bool,
 }
 
 /// The complete answer. `url` is the address that answered.
@@ -162,6 +166,7 @@ impl ForeignTransport {
             keep_method: request.keep_method,
             no_redirects: request.no_redirects,
             no_own_headers: elsewhere,
+            no_stored_cookies: request.no_stored_cookies,
         };
         let answer = self.0.send(net).await.map_err(map_failure)?;
         Ok(HttpResponse {
@@ -385,6 +390,22 @@ mod tests {
         };
         assert_eq!(answer.map(|a| a.status), Err(timed_out));
         assert!(*host.0.lock().unwrap() <= 3);
+    }
+
+    /// The host hears it for every address of the way, and only when the request says so.
+    #[test]
+    fn the_host_hears_that_its_cookies_stay_out() {
+        for wish in [true, false] {
+            let host = Arc::new(Leads("https://own.test/in", Mutex::default()));
+            let mut r = HttpRequest::new(Method::Post, Url::parse("http://own.test/in").unwrap());
+            r.no_stored_cookies = wish;
+            r.body = Some(b"made-up".to_vec());
+            let transport = ForeignTransport(Arc::<Leads>::clone(&host));
+            futures_executor::block_on(transport.send(r)).unwrap();
+            let seen = host.1.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            assert!(seen.iter().all(|r| r.no_stored_cookies == wish));
+        }
     }
 
     #[test]

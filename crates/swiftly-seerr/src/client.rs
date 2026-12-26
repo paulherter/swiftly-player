@@ -12,7 +12,7 @@ use crate::mapping::Seerr;
 use crate::models::{SeerrAccess, SeerrDetail, SeerrHit};
 
 /// Where the platform keeps cookies it received on its own (the shared `URLSession` store on
-/// Apple). Only used as the fallback of the sign-in and to forget them on sign-out; every other
+/// Apple). Only used to forget them on sign-out: a sign-in takes its session from its own answer, every other
 /// call sends the cookie of [`SeerrAccess`] explicitly.
 pub trait CookieJar: Send + Sync {
     /// The session cookie (`name=value`, name contains `sid`, value not empty) for this address.
@@ -306,8 +306,8 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
     }
 
     /// `POST auth/jellyfin` with the media server's account. No old cookie goes along
-    /// (express-session would then keep the old session and send no `Set-Cookie`). The cookie comes
-    /// from `Set-Cookie`, else from the jar.
+    /// ([`HttpRequest::no_stored_cookies`]), and the session is only ever the one of this answer, which names what the own
+    /// server set on the way as well. The jar is not asked.
     pub async fn sign_in(
         transport: &T,
         jar: &J,
@@ -330,7 +330,7 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
     /// [`SignInCause::classify`](crate::setup::SignInCause::classify) turns into a cause.
     pub async fn sign_in_with(
         transport: &T,
-        jar: &J,
+        _jar: &J,
         address: &str,
         kind: &SignInKind,
         headers: &[OwnHeader],
@@ -340,6 +340,7 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
         req.set_header("Content-Type", "application/json");
         // `signInSession`: a 301/302 on the way (http -> https) must not turn the POST into a GET.
         req.keep_method = true;
+        req.no_stored_cookies = true;
         req.body =
             Some(serde_json::to_vec(&kind.body()).map_err(|e| ErrorKind::Decoding(e.to_string()))?);
         let answer = transport.send(req).await?;
@@ -367,11 +368,6 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
         } else {
             Seerr::cookie_from_header(&set_cookie.join(", "))
         }
-        .or_else(|| {
-            Url::parse(address)
-                .ok()
-                .and_then(|u| jar.session_cookie(&u))
-        })
         .ok_or_else(|| transport_error(NO_SESSION))?;
         Ok(SeerrAccess::new(address, &cookie, headers))
     }

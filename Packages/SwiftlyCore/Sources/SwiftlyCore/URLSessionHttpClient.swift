@@ -95,6 +95,12 @@ public final class URLSessionHttpClient: HttpClient {
             urlRequest = plain
             urlRequest.httpShouldHandleCookies = false
         }
+        // A sign-in, or a request with a session of its own: the shared jar neither adds to it nor keeps what comes back.
+        // `Set-Cookie` stays readable in the answer.
+        if request.noStoredCookies
+            || request.headers.contains(where: { $0.name.caseInsensitiveCompare("Cookie") == .orderedSame }) {
+            urlRequest.httpShouldHandleCookies = false
+        }
         if let ms = request.timeoutMs {
             // The per-request timeout also ends the wait for connectivity.
             urlRequest.timeoutInterval = Double(ms) / 1000

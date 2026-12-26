@@ -102,6 +102,7 @@ pub fn update_request(version: String) -> NetRequest {
         keep_method: false,
         no_redirects: false,
         no_own_headers: false,
+        no_stored_cookies: false,
     }
 }
 

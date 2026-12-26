@@ -349,35 +349,33 @@ fn cookie_comes_also_out_of_the_jar() {
     assert!(c.address().contains("seerr"));
 }
 
+/// What a store holds after a sign-in without a session is an earlier one, perhaps another person's.
 #[test]
-fn sign_in_falls_back_to_the_jar() {
+fn a_sign_in_takes_no_session_out_of_the_jar() {
     let t = MockTransport::new().route("auth/jellyfin", 200, "{}");
     let jar = Jar(Mutex::new(Some("connect.sid=s%3Ajar".into())));
-    let a = block_on(SeerrClient::sign_in(
+    let none = ErrorKind::Transport(TransportReason::Other(
+        "Seerr hat keine Sitzung mitgegeben.".into(),
+    ));
+    let with_jar = block_on(SeerrClient::sign_in(
         &t,
         &jar,
         "https://s.test",
         "u",
         "p",
         &[],
-    ))
-    .unwrap();
-    assert_eq!(a.cookie, "connect.sid=s%3Ajar");
-    let e = block_on(SeerrClient::sign_in(
+    ));
+    assert_eq!(with_jar.unwrap_err(), none);
+    assert!(t.last_request().unwrap().no_stored_cookies);
+    let without = block_on(SeerrClient::sign_in(
         &t,
         &NoCookies,
         "https://s.test",
         "u",
         "p",
         &[],
-    ))
-    .unwrap_err();
-    assert_eq!(
-        e,
-        ErrorKind::Transport(TransportReason::Other(
-            "Seerr hat keine Sitzung mitgegeben.".into()
-        ))
-    );
+    ));
+    assert_eq!(without.unwrap_err(), none);
 }
 
 // ---- headers in front of Seerr ----
