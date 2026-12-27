@@ -366,6 +366,7 @@ impl PlexMapper {
         };
         MediaSource {
             id: Some(file.source_id.clone()),
+            etag: None,
             name,
             container: part.container.clone().or_else(|| media.container.clone()),
             size: part.size,

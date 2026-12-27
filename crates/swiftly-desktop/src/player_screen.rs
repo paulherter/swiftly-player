@@ -619,7 +619,6 @@ struct Params {
     xray_available: bool,
     xray_open: bool,
     xray_fraction: f32,
-    xray_credit_sources: (bool, bool),
     xray_preparing: bool,
     xray_refreshing: bool,
     xray_has_scene: bool,
@@ -1453,7 +1452,7 @@ fn bar_pills(c: &Ctx<'_>, ok: bool) -> Node {
 /// The pill row's distance from the window's bottom edge (`rowBottom` + `bottom`, measured: the pills end 32 over it).
 const BAR_ROW_BOTTOM: f32 = 32.0;
 const XRAY_GAP: f32 = 10.0;
-const XRAY_CARD_RADIUS: f32 = 16.0;
+const XRAY_CARD_RADIUS: f32 = crate::home::mac::RADIUS_LANDSCAPE;
 const XRAY_CARD_WIDTH: f32 = 286.0;
 const XRAY_SECONDS: f64 = 0.24;
 
@@ -1467,6 +1466,15 @@ fn xray_dimensions(env: &Env) -> (f32, f32, f32, f32) {
 fn xray_lift(env: &Env, fraction: f32) -> f32 {
     if Form::of(env.idiom) != Form::Desktop { return 0.0; }
     fraction * (xray_dimensions(env).0 + XRAY_GAP)
+}
+
+/// Rest the full countdown panel above the *hit area* of the raised seek row. As the tray
+/// closes, smoothly return to the regular corner. Keep the card reachable in short windows.
+fn xray_countdown_bottom(env: &Env, fraction: f32) -> f32 {
+    let normal = player_card::BOTTOM;
+    let raised = env.size.h - bar_hit(env).0 + xray_lift(env, 1.0) + 12.0;
+    let ceiling = (env.size.h - player_card::HEIGHT - 4.0).max(normal);
+    normal + fraction.clamp(0.0, 1.0) * (raised.min(ceiling).max(normal) - normal)
 }
 
 /// One clock drives the drawn controls, the tray reveal and the manual hit tests.
@@ -2166,10 +2174,10 @@ fn xray_tray(c: &Ctx<'_>) -> Node {
     let heading_text = if c.p.xray_scan_confirm.is_some() {
         swiftly_l10n::tr("Scan in voller Qualität")
     } else if c.p.xray_full_mode {
-        swiftly_l10n::tr("Gesamte Besetzung (nicht zwingend im Bild)")
+        swiftly_l10n::tr("Gesamte Besetzung")
     } else { swiftly_l10n::tr("Schauspieler") };
     let mut heading = vec![
-        label(c, heading_text, if c.p.xray_full_mode && inner < 400.0 { 11.5 } else { c.m.meta },
+        label(c, heading_text, c.m.meta,
             600, color::TEXT_PRIMARY).key("xray-heading"),
     ];
     if c.p.xray_scan_confirm.is_none() && c.p.xray_has_scene && c.p.xray_has_full {
@@ -2180,62 +2188,43 @@ fn xray_tray(c: &Ctx<'_>) -> Node {
             (swiftly_l10n::tr("Gesamte Besetzung"), "xray-mode-full")
         };
         let control = label(c, word, if inner < 400.0 { 11.0 } else { c.m.time }, 500, color::TEXT_PRIMARY)
-            .padding(ins(2.0, 8.0, 2.0, 8.0))
-            .background(list_glass(22.0, 9.0), Alignment::CENTER);
+            .padding(ins(0.0, 14.0, 0.0, 16.0))
+            .frame(None, Some(c.m.pill_h), Alignment::CENTER)
+            .background(button_glass(c.m.pill_h), Alignment::CENTER);
         heading.push(act(c, control, !c.p.c.scrubbing, key, key));
     }
-    let primary = Node::hstack(Align::Center, Some(8.0), heading);
-    let credit = match c.p.xray_credit_sources {
-        (true,true) => swiftly_l10n::tr("Gastrollen: TVmaze und TMDB"),
-        (true,false) => swiftly_l10n::tr("Gastrollen: TVmaze"),
-        (false,true) => swiftly_l10n::tr("Gastrollen: TMDB"),
-        _ => "",
-    };
-    use swiftly_playback::xray::FullScanOutcome;
-    let mut note = if c.p.xray_scan_confirm.is_some() {
-        format!("{} · {}", c.p.title, c.p.meta)
-    } else if c.p.xray_full_mode {
-        if credit.is_empty() { swiftly_l10n::tr("Titelbesetzung").to_owned() } else { credit.to_owned() }
-    } else if c.p.xray_refreshing {
-        if credit.is_empty() { swiftly_l10n::tr("Schauspieler werden aktualisiert").to_owned() }
-        else { format!("{} · {}", swiftly_l10n::tr("Schauspieler werden aktualisiert"), credit) }
-    } else if c.p.xray_preparing {
-        if credit.is_empty() { swiftly_l10n::tr("Diese Szene").to_owned() } else { credit.to_owned() }
-    } else if !credit.is_empty() { credit.to_owned() }
-    else { swiftly_l10n::tr("Diese Szene").to_owned() };
-    if c.p.xray_scan_confirm.is_none() && !c.p.xray_full_mode {
-        if let Some(preview) = c.p.xray_quality_preview {
-            note = format!("{} · {}", note, if preview { swiftly_l10n::tr("Vorschauanalyse") }
-                else { swiftly_l10n::tr("Analyse in voller Qualität") });
-        }
-    }
-    if c.p.xray_scan_busy {
-        note = swiftly_l10n::tr("Scan wird angefordert").to_owned();
-    } else if c.p.xray_scan_confirm.is_none() && let Some(outcome) = c.p.xray_scan_feedback {
-        if c.p.xray_quality_preview != Some(false) {
-            note = swiftly_l10n::tr(match outcome {
-                FullScanOutcome::Accepted => "Scan angefordert; Analyse noch nicht abgeschlossen.",
-                FullScanOutcome::Busy => "Ein anderer Scan läuft.",
-                FullScanOutcome::Refused => "Der Server hat den Scan abgelehnt.",
-                FullScanOutcome::Unavailable => "Scan nicht verfügbar.",
-                FullScanOutcome::Uncertain => "Scanstatus unbekannt; keine automatische Wiederholung.",
-                FullScanOutcome::NotConfirmed => "Scan nicht bestätigt.",
-            }).to_owned();
-        }
-    }
-    let mut note_row=vec![
-        label(c, &note, if inner < 400.0 { 11.0 } else { c.m.time }, 400, color::TEXT_SECONDARY)
-            .key("xray-credit"),
-    ];
     if c.p.xray_scan_available && c.p.xray_scan_confirm.is_none() {
-        note_row.push(Node::rest());
         let word = if inner < 400.0 { swiftly_l10n::tr("Vollscan") } else { swiftly_l10n::tr("Scan in voller Qualität") };
         let button = label(c, word, if inner < 400.0 { 11.0 } else { c.m.time }, 500, color::TEXT_PRIMARY)
-            .padding(ins(2.0, 8.0, 2.0, 8.0))
-            .background(list_glass(22.0, 9.0), Alignment::CENTER);
-        note_row.push(act(c, button, !c.p.c.scrubbing, "xray-scan", "xray-scan"));
+            .padding(ins(0.0, 14.0, 0.0, 16.0))
+            .frame(None, Some(c.m.pill_h), Alignment::CENTER)
+            .background(button_glass(c.m.pill_h), Alignment::CENTER);
+        heading.push(act(c, button, !c.p.c.scrubbing, "xray-scan", "xray-scan"));
     }
-    let header = Node::vstack(Align::Start, Some(1.0), vec![primary, Node::hstack(Align::Center, Some(6.0), note_row)]);
+    let primary = Node::hstack(Align::Center, Some(8.0), heading);
+    use swiftly_playback::xray::FullScanOutcome;
+    // Keep attribution and quality metadata on the timeline; ordinary playback has
+    // only a heading and actor cards. Show secondary text solely for an invoked scan.
+    let note = if c.p.xray_scan_confirm.is_some() {
+        Some(format!("{} · {}", c.p.title, c.p.meta))
+    } else if c.p.xray_scan_busy {
+        Some(swiftly_l10n::tr("Scan wird angefordert").to_owned())
+    } else if c.p.xray_quality_preview != Some(false) {
+        c.p.xray_scan_feedback.map(|outcome| swiftly_l10n::tr(match outcome {
+            FullScanOutcome::Accepted => "Scan angefordert; Analyse noch nicht abgeschlossen.",
+            FullScanOutcome::Busy => "Ein anderer Scan läuft.",
+            FullScanOutcome::Refused => "Der Server hat den Scan abgelehnt.",
+            FullScanOutcome::Unavailable => "Scan nicht verfügbar.",
+            FullScanOutcome::Uncertain => "Scanstatus unbekannt; keine automatische Wiederholung.",
+            FullScanOutcome::NotConfirmed => "Scan nicht bestätigt.",
+        }).to_owned())
+    } else { None };
+    let mut header_parts = vec![primary];
+    if let Some(note) = note {
+        header_parts.push(label(c, &note, if inner < 400.0 { 11.0 } else { c.m.time }, 400, color::TEXT_SECONDARY)
+            .key("xray-scan-note"));
+    }
+    let header = Node::vstack(Align::Start, Some(1.0), header_parts);
     let cast = if let Some(limits) = c.p.xray_scan_confirm {
         // The server enforces these limits; rounding up to MiB/min is conservative for the user.
         let budget = swiftly_l10n::t_args("Diese Fassung: max. %@ MiB · %@ Min.",
@@ -2290,7 +2279,9 @@ fn xray_tray(c: &Ctx<'_>) -> Node {
             Node::hstack(Align::Center, Some(portrait_gap), vec![portrait, Node::vstack(Align::Start, Some(4.0), vec![name, role])])
                 .padding(ins(0.0, inset, 0.0, inset))
                 .frame(Some(card_w), Some(card_h), Alignment::LEADING)
-                .background(list_glass(card_h, XRAY_CARD_RADIUS), Alignment::CENTER)
+                .background(swiftly_ui::components::video_glass_surface(
+                    &swiftly_design::look_generated::glass::KNOPF,
+                    card_h, XRAY_CARD_RADIUS), Alignment::CENTER)
                 .clipped_rounded(XRAY_CARD_RADIUS)
                 .key(format!("xray-card:{i}").as_str())
         }).collect();
@@ -6154,7 +6145,7 @@ type MeasuredChannels = (
 );
 
 type ScenePortraitSource = Arc<dyn Fn(ScenePortraitKey) -> player_card::StillSource + Send + Sync>;
-type SceneCastSource = Arc<dyn Fn(String, Option<String>) -> SceneCastWait + Send + Sync>;
+type SceneCastSource = Arc<dyn Fn(String, Option<String>, Option<swiftly_playback::xray::OfferRecoveryHints>) -> SceneCastWait + Send + Sync>;
 type SceneScanSource = Arc<dyn Fn(swiftly_playback::xray::FullScanOffer) -> SceneScanWait + Send + Sync>;
 
 /// One explicitly authorized request; dropping the view abandons its response, never retries or stops the server job.
@@ -6171,6 +6162,7 @@ pub(crate) enum SceneCastMessage {
     Timeline(swiftly_playback::xray::SceneCastUpdate),
     TitleCredits(Vec<swiftly_playback::xray::ScenePerson>),
     ScanOffer(Option<swiftly_playback::xray::FullScanOffer>),
+    Supported(bool),
 }
 
 /// Dropping the current source's request aborts its network task and any retry sleep.
@@ -6197,6 +6189,8 @@ pub struct PlayerScreen {
     scene_cast: Option<swiftly_playback::xray::SceneCast>,
     xray_title_credits: Vec<swiftly_playback::xray::ScenePerson>,
     xray_full_people: Vec<swiftly_playback::xray::ScenePerson>,
+    xray_supported: bool,
+    xray_recovery_hints: Option<swiftly_playback::xray::OfferRecoveryHints>,
     xray_preparing: bool,
     xray_refreshing: bool,
     xray_full_mode: bool,
@@ -6441,7 +6435,6 @@ fn parts(
         xray_available: false,
         xray_open: false,
         xray_fraction: 0.0,
-        xray_credit_sources: (false,false),
         xray_preparing: false,
         xray_refreshing: false,
         xray_has_scene: false,
@@ -6739,6 +6732,8 @@ impl PlayerScreen {
             scene_cast: None,
             xray_title_credits: Vec::new(),
             xray_full_people: Vec::new(),
+            xray_supported: false,
+            xray_recovery_hints: None,
             xray_preparing: false,
             xray_refreshing: false,
             xray_full_mode: false,
@@ -7592,6 +7587,10 @@ impl PlayerScreen {
         self.late = late;
     }
 
+    pub(crate) fn set_scene_recovery_hints(&mut self, hints: Option<swiftly_playback::xray::OfferRecoveryHints>) {
+        self.xray_recovery_hints = hints;
+    }
+
     /// Start a fresh query for the currently playing file, never for another cut.
     pub(crate) fn set_scene_source(&mut self, source: SceneCastSource) {
         self.xray_source = Some(source);
@@ -7606,6 +7605,7 @@ impl PlayerScreen {
         self.xray_scan_requested = false;
         self.xray_scan_feedback = None;
         self.xray_title_credits.clear();
+        self.xray_supported = false;
         self.xray_full_mode = false;
         self.xray_preparing = false;
         self.xray_refreshing = false;
@@ -7618,7 +7618,7 @@ impl PlayerScreen {
         if spec.downloaded || spec.playback.live() || self.xray_wait.is_some() { return; }
         if let Some(source) = &self.xray_source {
             self.xray_last_probe = self.cur_s;
-            self.xray_wait = Some(source(spec.item_id.clone(), spec.plan.media_source_id.clone()));
+            self.xray_wait = Some(source(spec.item_id.clone(), spec.plan.media_source_id.clone(), self.xray_recovery_hints.clone()));
         }
     }
 
@@ -7633,6 +7633,7 @@ impl PlayerScreen {
     fn apply_scene_cast(&mut self, message: SceneCastMessage) {
         use swiftly_playback::xray::SceneCastUpdate;
         match message {
+            SceneCastMessage::Supported(supported) => self.xray_supported = supported,
             SceneCastMessage::Timeline(SceneCastUpdate::Preparing) => {
                 self.xray_preparing = self.scene_cast.is_none();
             }
@@ -7785,7 +7786,9 @@ impl PlayerScreen {
                 // A file that does not open falls back to the stream of this title, not of the one before.
                 self.item_id = spec.item_id.clone();
                 self.downloaded = spec.downloaded;
+                self.xray_recovery_hints = None;
                 if let Some(x) = sw.extra {
+                    self.xray_recovery_hints = x.offer_recovery;
                     self.set_title_facts(x.next_code, x.account_next, x.convert_allowed);
                     self.set_tech_facts(x.tech);
                     self.set_season_id(x.season_id);
@@ -8140,7 +8143,7 @@ impl PlayerScreen {
         let reduce = self.env.reduce_motion;
         let playing = self.is_playing();
         p.xray_has_ready = self.scene_cast.is_some();
-        p.xray_has_scene = p.xray_has_ready || self.xray_preparing;
+        p.xray_has_scene = p.xray_has_ready || self.xray_preparing || self.xray_supported;
         p.xray_has_full = !self.xray_full_people.is_empty();
         p.xray_preparing = self.xray_preparing;
         p.xray_refreshing = self.xray_refreshing;
@@ -8167,17 +8170,6 @@ impl PlayerScreen {
             let spec = self.vm.spec();
             let source_id = spec.plan.media_source_id.as_deref();
             let timeline = self.scene_cast.as_ref();
-            let mut credits = (false,false);
-            let mut add_credit = |source: &str| {
-                credits.0 |= source.eq_ignore_ascii_case("TVmaze");
-                credits.1 |= source.eq_ignore_ascii_case("TMDB");
-            };
-            if let Some(timeline) = timeline {
-                if let Some(source) = timeline.credit_source.as_deref() { add_credit(source); }
-                if let Some(sources) = &timeline.credit_sources {
-                    for source in sources { add_credit(source); }
-                }
-            }
             let people: Vec<_> = if p.xray_full_mode {
                 self.xray_full_people.iter().collect()
             } else {
@@ -8195,7 +8187,6 @@ impl PlayerScreen {
             let last = ((offset + viewport) / span).ceil() as usize + 1;
             p.scene_cast = people.into_iter().enumerate().map(|(i, person)| {
                 let key = ScenePortraitKey::for_person(person, source_id);
-                if let Some(source) = person.credit_source.as_deref() { add_credit(source); }
                 let portrait = (first..=last).contains(&i).then_some(key).flatten().and_then(|key| {
                     if !self.xray_portraits.contains_key(&key) && self.xray_portraits.len() < 160 {
                         let source = self.xray_portrait_source.as_ref()?(key.clone());
@@ -8205,7 +8196,6 @@ impl PlayerScreen {
                 });
                 (person.name.clone(), person.role.clone().filter(|role| !role.is_empty()), portrait)
             }).collect();
-            p.xray_credit_sources = credits;
         }
         // The skip button's fill moves with the render clock, not with the core's few reports a second.
         if let OfferView::Button { countdown, .. } = &mut p.offer.view {
@@ -9371,7 +9361,7 @@ impl PlayerScreen {
             self.env.size.w,
             self.env.size.h,
             metrics(&self.env).edge,
-            player_card::BOTTOM,
+            xray_countdown_bottom(&self.env, self.xray_reveal.value),
             &look,
         );
         look.shown && player_card::inside(r, x, y)
@@ -9640,10 +9630,11 @@ impl PlayerScreen {
             self.xray_open = !self.xray_open;
             if !self.xray_open { self.xray_scan_confirm = None; }
             if self.xray_open {
-                self.send(PlayerIntent::WakeControls, now);
+                // Raising the tray must not act as a dismissal of a running next-episode card.
+                self.send(PlayerIntent::WakeControlsBeside, now);
                 // A later reopening may discover a manually queued revision without
                 // continuously checking a completed timeline or an unsupported 404.
-                if self.scene_cast.is_some() && self.cur_s - self.xray_last_probe >= 120.0 {
+                if (self.scene_cast.is_some() || self.xray_supported) && self.cur_s - self.xray_last_probe >= 120.0 {
                     self.probe_current_scene();
                 }
             }
@@ -9658,7 +9649,7 @@ impl PlayerScreen {
         } else if is("xray-mode-full") {
             if !self.xray_full_people.is_empty() { self.xray_full_mode = true; }
         } else if is("xray-mode-scene") {
-            if self.scene_cast.is_some() || self.xray_preparing { self.xray_full_mode = false; }
+            if self.scene_cast.is_some() || self.xray_preparing || self.xray_supported { self.xray_full_mode = false; }
         } else if is("xray-tray") {
             // A tap on glass is not a tap on the video beneath it.
         } else if is("tracks") {
@@ -11820,6 +11811,80 @@ mod live_channel_tests {
     }
 
     #[test]
+    fn xray_skip_credits_rises_with_controls_and_clears_full_cast() {
+        for (width, height, reduce) in [(1280.0, 800.0, false), (360.0, 400.0, true)] {
+            let mut env = Env::new(Size::new(width, height), 1.0, swiftly_ui::Idiom::Desktop);
+            env.reduce_motion = reduce;
+            let mut p = xray_fixture(env);
+            // A credits section with a post-credits scene produces the real Skip Credits pill.
+            p.set_marks(vec![], vec![Segment::new(Art::Credits, 2400.0, 2460.0)]);
+            p.jump_clock(2420.0, 1020.0);
+            let _ = p.frame(1290.0);
+            let base = p.frame_of("offer").expect("Skip Credits");
+            let slider = p.frame_of("slider").unwrap();
+            let credits = serde_json::from_str(r#"[{"Name":"Actor One","Role":"Character One"},{"Name":"Actor Two","Role":"Character Two"}]"#).unwrap();
+            p.apply_scene_cast(SceneCastMessage::TitleCredits(credits));
+            p.action(Action::from("xray"), 1300.0);
+            let _ = p.frame(1420.0);
+            let mid = p.frame_of("offer").unwrap();
+            let mid_slider = p.frame_of("slider").unwrap();
+            assert!(((base[1]-mid[1]) - (slider[1]-mid_slider[1])).abs() < 1.0);
+            p.action(Action::from("xray-mode-full"), 1420.0);
+            let (list, _) = p.frame(1610.0);
+            let offer = p.frame_of("offer").unwrap();
+            let tray = p.frame_of("xray-tray").unwrap();
+            let toggle = p.frame_of("xray-mode-scene").expect("This scene pill");
+            let control = p.frame_of("xray").unwrap();
+            assert!((base[1] - offer[1] - xray_lift(&env, 1.0)).abs() < 1.0);
+            assert!(offer[1] + offer[3] <= tray[1], "Skip Credits must not cover the actor cards");
+            assert!((toggle[3] - control[3]).abs() < 1.0);
+            assert_eq!(XRAY_CARD_RADIUS, crate::home::mac::RADIUS_LANDSCAPE);
+            assert!(p.frame_of("xray-scan-note").is_none() && p.frame_of("xray-credit").is_none());
+            assert!(p.frame_of("xray-full-cards").is_some() && p.frame_of("xray-card:0").is_some());
+            if !reduce && let Some(path) = std::env::var_os("SWIFTLY_XRAY_FULL_CAST_TEST_PNG") {
+                p.render_software(&list).write_png(std::path::Path::new(&path)).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn xray_next_countdown_and_its_pointer_target_rise_together() {
+      for (w, h) in [(1280.0, 800.0), (360.0, 400.0)] {
+        let mut env = Env::new(Size::new(w, h), 1.0, swiftly_ui::Idiom::Desktop);
+        env.reduce_motion = true;
+        let mut p = xray_fixture(env);
+        // Incidental pointer activity leaves the real VM countdown running; a deliberate
+        // opening of normal controls dismisses it by design.
+        p.send(PlayerIntent::ToggleControls, 1001.0);
+        p.send(PlayerIntent::WakeControlsBeside, 1002.0);
+        p.vm.set_next(Some(swiftly_vm::NextEpisode { id:"e2".into(), title:"Next episode".into() }));
+        p.jump_clock(DURATION - 4.0, 1010.0);
+        let _ = p.frame(1100.0);
+        assert!(matches!(p.vm.offer().view, OfferView::Card { .. }), "expected a running countdown");
+        let base = p.frame_of("card-end").expect("countdown actions");
+        p.action(Action::from("xray"), 1101.0);
+        let (list, _) = p.frame(1300.0);
+        let raised = p.frame_of("card-end").expect("countdown still shown");
+        let x = raised[0] + raised[2] / 2.0;
+        assert!((base[1] - raised[1] - (xray_countdown_bottom(&env, 1.0) - player_card::BOTTOM)).abs() < 1.0);
+        let panel = p.frame_of("card-panel").expect("complete countdown panel");
+        let slider = p.frame_of("slider").expect("timeline");
+        let mode = p.frame_of("xray-mode-full").expect("Full cast toggle");
+        let panel_bottom = panel[1] + panel[3];
+        assert!(panel[1] >= 0.0 && panel_bottom + 8.0 <= slider[1],
+            "countdown must fit above the timeline: {panel:?} {slider:?} on {w}x{h}");
+        assert!(panel_bottom + 8.0 <= mode[1], "countdown must clear the toggle too");
+        assert!(p.card_hit(x, raised[1] + raised[3] / 2.0), "new countdown hit target");
+        assert!(!p.card_hit(x, base[1] + base[3] / 2.0), "old blank position must not intercept");
+        assert!(raised[1] + raised[3] <= p.frame_of("xray-tray").unwrap()[1]);
+        let key = if w > 400.0 { "SWIFTLY_XRAY_COUNTDOWN_TEST_PNG" } else { "SWIFTLY_XRAY_NARROW_COUNTDOWN_TEST_PNG" };
+        if let Some(path) = std::env::var_os(key) {
+            p.render_software(&list).write_png(std::path::Path::new(&path)).unwrap();
+        }
+      }
+    }
+
+    #[test]
     fn xray_available_for_movie_and_series_but_not_without_timeline() {
         let env = Env::new(Size::new(1280.0, 800.0), 1.0, swiftly_ui::Idiom::Desktop);
         let mut p = xray_fixture(env);
@@ -11833,6 +11898,28 @@ mod live_channel_tests {
         let _ = p.frame(1200.0);
         assert!(p.frame_of("xray").is_none());
         assert!(p.frame_of("xray-tray").is_none());
+    }
+
+    #[test]
+    fn xray_supported_missing_offer_keeps_tab_and_unavailable_scene() {
+        use swiftly_playback::xray::SceneCastUpdate;
+        let mut env = Env::new(Size::new(1280.0, 800.0), 1.0, swiftly_ui::Idiom::Desktop);
+        env.reduce_motion = true;
+        let mut p = xray_fixture(env);
+        p.set_scene_cast(None);
+        p.apply_scene_cast(SceneCastMessage::Supported(true));
+        p.apply_scene_cast(SceneCastMessage::Timeline(SceneCastUpdate::Unavailable));
+        let _ = p.frame(1100.0);
+        assert!(p.frame_of("xray").is_some());
+        p.action(Action::from("xray"), 1100.0);
+        let _ = p.frame(1100.0);
+        assert!(p.frame_of("xray-empty").is_some());
+        assert!(p.frame_of("xray-preparing").is_none());
+        assert!(p.frame_of("xray-card:0").is_none());
+        assert!(p.frame_of("xray-credit").is_none());
+        p.apply_scene_cast(SceneCastMessage::Supported(false));
+        let _ = p.frame(1200.0);
+        assert!(p.frame_of("xray").is_none());
     }
 
     #[test]
@@ -11995,7 +12082,7 @@ mod live_channel_tests {
         let first_source = p.vm.spec().plan.media_source_id.clone();
         let next_source = Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned());
         let wanted = next_source.clone();
-        p.set_scene_source(Arc::new(move |_, source| {
+        p.set_scene_source(Arc::new(move |_, source, _| {
             let result = source == wanted;
             let (tx, updates) = tokio::sync::mpsc::unbounded_channel();
             let task = handle.spawn(async move {

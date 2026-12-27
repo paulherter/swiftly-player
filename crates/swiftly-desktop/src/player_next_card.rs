@@ -151,7 +151,8 @@ pub(super) fn card(c: &Ctx<'_>) -> Option<Node> {
     }
     let (title, share, secs, code) = data;
     let (w, h) = (c.env.size.w, c.env.size.h);
-    let r = player_card::card_rect(w, h, c.m.edge, player_card::BOTTOM, &look);
+    let r = player_card::card_rect(w, h, c.m.edge,
+        xray_countdown_bottom(c.env, c.p.xray_fraction), &look);
     let on = matches!(c.p.offer.view, OfferView::Card { .. }) && !look.turning && !menu_up(c);
     let name = if code == title {
         title.clone()
@@ -174,7 +175,7 @@ pub(super) fn card(c: &Ctx<'_>) -> Option<Node> {
     let place = |n: Node, r: swiftly_layout::Rect| {
         fill_frame(n.padding(ins(r.y, r.x, 0.0, 0.0)), Alignment::TOP_LEADING)
     };
-    let glass = glass_card(c, r.w, &name, *share, *secs, on).opacity(look.details, Motion::Instant);
+    let glass = glass_card(c, r.w, &name, *share, *secs, on).key("card-panel").opacity(look.details, Motion::Instant);
     let group = Node::zstack(
         Alignment::TOP_LEADING,
         vec![place(glass, r), place(still, at)],
@@ -188,7 +189,8 @@ pub(super) fn card(c: &Ctx<'_>) -> Option<Node> {
     )
     .opacity(look.opacity, Motion::Instant)
     .key("card");
-    // The gradient only fades; it does not travel with the card (`EpisodesScrim`).
+    // Keep the normal countdown vignette, but fade it out while X-Ray's own player scrim
+    // is present; the countdown does not darken the cast cards or the controls beneath it.
     let scrim = Node::flexible()
         .paint(Paint::Radial {
             center: [0.88, 0.92],
@@ -198,6 +200,6 @@ pub(super) fn card(c: &Ctx<'_>) -> Option<Node> {
                 (0.7, Color::new(0.0, 0.0, 0.0, 0.0)),
             ],
         })
-        .opacity(look.details, Motion::Instant);
+        .opacity(look.details * (1.0 - c.p.xray_fraction), Motion::Instant);
     Some(Node::zstack(Alignment::TOP_LEADING, vec![scrim, group]))
 }

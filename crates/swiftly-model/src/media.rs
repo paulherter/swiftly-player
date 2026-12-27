@@ -67,6 +67,9 @@ pub struct MediaSource {
     /// Source id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// Server-provided fingerprint for this exact selected file (not the item ETag).
+    #[serde(rename = "ETag", alias = "Etag", default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
     /// Version name ("1080p").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,

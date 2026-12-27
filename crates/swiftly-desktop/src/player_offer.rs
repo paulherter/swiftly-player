@@ -89,7 +89,7 @@ pub(super) fn pill(c: &Ctx<'_>) -> Node {
         c.env.size.w,
         BAR_ROW_BOTTOM,
         m.bottom + m.bar_h + m.over_bar,
-    );
+    ) + xray_lift(c.env, p.xray_fraction);
     let motion = swiftly_ui::feel::of(if up { Id::SlotIn } else { Id::SlotOut });
     let rise = if up || c.env.reduce_motion {
         0.0

@@ -150,6 +150,8 @@ async fn read_late(client: Arc<Client>, item: swiftly_model::Item, source: Optio
 /// Facts about the title and the account that only the screen needs.
 #[derive(Debug, Clone, Default)]
 pub struct ReadyExtra {
+    /// Original selected release proof for a compatibility server's metadata-only X-Ray recovery.
+    pub offer_recovery: Option<swiftly_playback::xray::OfferRecoveryHints>,
     /// The next episode's code ("S1 · F4"), for the next card (`episode.episodeCode`).
     pub next_code: Option<String>,
     /// The Jellyfin account's own "play the next episode by itself" (`EnableNextEpisodeAutoPlay`).
@@ -694,6 +696,8 @@ async fn prepare_title(
         let _ = tx.send(rest.await);
     });
     let extra = ReadyExtra {
+        offer_recovery: swiftly_playback::xray::OfferRecoveryHints::from_selected(
+            &req.item_id, plan.media_source_id.as_deref(), plan.source.as_ref()),
         next_code: None,
         account_next: None,
         convert_allowed: None,
@@ -926,6 +930,7 @@ async fn prepare_plex(
         account: key,
         memory,
         extra: ReadyExtra {
+            offer_recovery: None,
             next_code: r
                 .next
                 .as_ref()
@@ -1416,6 +1421,7 @@ impl Core {
         let extra = p.extra.clone();
         let mut screen =
             PlayerScreen::live(env, cx, now, p.spec, p.head, engine, feed, reporter, |_| {});
+        screen.set_scene_recovery_hints(extra.offer_recovery);
         screen.set_title_facts(extra.next_code, extra.account_next, extra.convert_allowed);
         screen.vm().set_original_language(extra.original_language);
         screen.set_season_id(extra.season_id);
@@ -1470,8 +1476,8 @@ impl Core {
                     }),
                 }
             }));
-            screen.set_scene_source(Arc::new(move |item, source| {
-                use swiftly_playback::xray::{SceneCast, SceneCastStatus, ScenePerson, XrayInfo, FullScanOffer, poll_updates};
+            screen.set_scene_source(Arc::new(move |item, source, hints| {
+                use swiftly_playback::xray::{SceneCast, SceneCastStatus, ScenePerson, XrayInfo, FullScanOffer, poll_updates_known};
                 use crate::player_screen::{SceneCastMessage, SceneCastWait};
                 let client = Arc::clone(&client);
                 let info_slot = Arc::clone(&info_slot);
@@ -1483,14 +1489,24 @@ impl Core {
                             tokio::time::timeout(std::time::Duration::from_secs(3), XrayInfo::fetch(&client))
                                 .await.unwrap_or_default()
                         }).await;
+                        let _ = tx.send(SceneCastMessage::Supported(info.timeline_supported()));
                         let _ = tx.send(SceneCastMessage::ScanOffer(FullScanOffer::new(info, source.as_deref())));
-                        poll_updates(
-                        480,
-                        || async {
-                            tokio::time::timeout(
-                                std::time::Duration::from_secs(5),
-                                SceneCast::probe_with_status(&client, &item, source.as_deref(), info.custom_status()),
-                            ).await.unwrap_or(SceneCastStatus::Retryable)
+                        let hints = hints.filter(|_| info.offer_recovery());
+                        let mut first_probe = true;
+                        poll_updates_known(
+                        480, if info.timeline_supported() { 3 } else { 0 },
+                        || {
+                            let recovery = hints.as_ref();
+                            let permit_reoffer = std::mem::take(&mut first_probe);
+                            let client = &client;
+                            let item = &item;
+                            let source = &source;
+                            async move {
+                                tokio::time::timeout(
+                                    std::time::Duration::from_secs(5),
+                                    SceneCast::probe_negotiated(client, item, source.as_deref(), info.custom_status(), recovery, permit_reoffer),
+                                ).await.unwrap_or(SceneCastStatus::Retryable)
+                            }
                         },
                         || tokio::time::sleep(std::time::Duration::from_secs(30)),
                         |update| { let _ = tx.send(SceneCastMessage::Timeline(update)); },

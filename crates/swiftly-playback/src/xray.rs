@@ -62,6 +62,8 @@ pub enum SceneCastStatus {
     Pending,
     /// A transient network/server failure. Retry only after a confirmed Pending.
     Retryable,
+    /// The exact endpoint returned 404; only a known compatibility server may retry it.
+    NotFound,
     /// The endpoint or exact release is not available.
     Missing,
 }
@@ -91,6 +93,8 @@ struct InfoWire {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 struct InfoCapabilities {
+    timeline: bool,
+    offer_recovery: bool,
     full_analysis: bool,
     max_bytes: Option<u64>,
     max_seconds: Option<u64>,
@@ -101,6 +105,8 @@ struct InfoCapabilities {
 pub struct XrayInfo {
     /// This specific adapter accepts the custom pending-status query.
     custom_status: bool,
+    timeline: bool,
+    offer_recovery: bool,
     /// The opt-in full scan is shown only with explicitly advertised, bounded limits.
     full_scan: Option<FullScanLimits>,
 }
@@ -108,6 +114,8 @@ pub struct XrayInfo {
 impl XrayInfo {
     /// Send the explicit custom query only for the identified compatibility adapter.
     pub fn custom_status(&self) -> bool { self.custom_status }
+    pub fn timeline_supported(&self) -> bool { self.custom_status && self.timeline }
+    pub fn offer_recovery(&self) -> bool { self.timeline_supported() && self.offer_recovery }
 
     /// Stock clients can still read ordinary timeline responses even if Info is unavailable.
     pub async fn fetch<T: HttpTransport>(client: &JellyfinClient<T>) -> Self {
@@ -121,7 +129,8 @@ impl XrayInfo {
             .filter(|(bytes,seconds)| wire.capabilities.full_analysis && *bytes >= MIN_SCAN_BYTES
                 && (1..=MAX_SCAN_SECONDS).contains(seconds))
             .map(|(bytes,seconds)| FullScanLimits { max_bytes: bytes.min(MAX_SCAN_BYTES), max_seconds: seconds });
-        Self { custom_status: true, full_scan: limits }
+        Self { custom_status: true, timeline: wire.capabilities.timeline,
+            offer_recovery: wire.capabilities.offer_recovery, full_scan: limits }
     }
 }
 
@@ -131,6 +140,27 @@ fn exact_id(id: &str) -> Option<String> {
     if !valid_form { return None; }
     let id: String = id.chars().filter(|&c| c != '-').collect();
     (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_ascii_lowercase())
+}
+
+/// Original selected release proof. Never derive an ETag by querying a different source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferRecoveryHints {
+    item: String,
+    source: String,
+    etag: String,
+    duration_ticks: String,
+}
+impl OfferRecoveryHints {
+    pub fn from_selected(item: &str, selected: Option<&str>, source: Option<&swiftly_model::MediaSource>) -> Option<Self> {
+        let source = source?;
+        let selected = exact_id(selected?)?;
+        if exact_id(source.id.as_deref()?)? != selected { return None; }
+        let etag = source.etag.as_deref()?;
+        if etag.len() != 32 || !etag.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+        let duration = source.run_time_ticks.filter(|ticks| *ticks > 0)?;
+        Some(Self { item: exact_id(item)?, source: selected, etag: etag.to_ascii_lowercase(),
+            duration_ticks: duration.to_string() })
+    }
 }
 
 /// A scan offer is bound to one exact selected media source, not merely the title ID.
@@ -210,9 +240,23 @@ pub enum SceneCastUpdate {
 /// revision, and an unrecognized/no-plugin 404 never starts polling.
 pub async fn poll_updates<P, Probe, W, Wait, Deliver>(
     attempts: usize,
-    mut probe: P,
-    mut wait: W,
-    mut deliver: Deliver,
+    probe: P,
+    wait: W,
+    deliver: Deliver,
+) where
+    P: FnMut() -> Probe,
+    Probe: std::future::Future<Output = SceneCastStatus>,
+    W: FnMut() -> Wait,
+    Wait: std::future::Future<Output = ()>,
+    Deliver: FnMut(SceneCastUpdate),
+{
+    poll_updates_known(attempts, 0, probe, wait, deliver).await
+}
+
+/// A finite number of 404 retries is allowed only after authenticated Info explicitly
+/// identified the compatibility server, since an adapter restart can lose its offer.
+pub async fn poll_updates_known<P, Probe, W, Wait, Deliver>(
+    attempts: usize, mut missing_retries: usize, mut probe: P, mut wait: W, mut deliver: Deliver,
 ) where
     P: FnMut() -> Probe,
     Probe: std::future::Future<Output = SceneCastStatus>,
@@ -249,6 +293,11 @@ pub async fn poll_updates<P, Probe, W, Wait, Deliver>(
                 confirmed_pending = true;
             }
             SceneCastStatus::Retryable if confirmed_pending => {}
+            SceneCastStatus::NotFound if missing_retries > 0 => {
+                missing_retries -= 1;
+                // A 404 does not mean the server accepted a job. Show unavailable, not preparing.
+                if !had_ready { confirmed_pending = false; deliver(SceneCastUpdate::Unavailable); }
+            }
             _ => break,
         }
         if attempt + 1 < attempts {
@@ -347,15 +396,38 @@ impl SceneCast {
         source_id: Option<&str>,
         custom_status: bool,
     ) -> SceneCastStatus {
+        Self::probe_negotiated(client, item_id, source_id, custom_status, None, false).await
+    }
+
+    /// The optional hints are exact original release metadata, sent once only on a
+    /// server whose authenticated Info explicitly offers metadata-only recovery.
+    pub async fn probe_negotiated<T: HttpTransport>(
+        client: &JellyfinClient<T>, item_id: &str, source_id: Option<&str>,
+        custom_status: bool, hints: Option<&OfferRecoveryHints>, permit_reoffer: bool,
+    ) -> SceneCastStatus {
         if client.server_kind() != ServerKind::Jellyfin {
             return SceneCastStatus::Missing;
         }
         let Some(id) = exact_id(source_id.unwrap_or(item_id)) else {
             return SceneCastStatus::Missing;
         };
-        let query: &[(&str,&str)] = if custom_status { &[("homeserverXrayStatus","1")] } else { &[] };
-        match client.get_response_with_query(&format!("XRay/Items/{id}"), query).await {
+        let mut query = Vec::new();
+        if custom_status {
+            query.push(("homeserverXrayStatus","1"));
+            if let Some(hints) = hints {
+                // A retained proof from a different source/title must never degrade to a source-only request.
+                if hints.source != id || exact_id(item_id).as_deref() != Some(hints.item.as_str()) {
+                    return SceneCastStatus::Missing;
+                }
+                if !permit_reoffer { query.push(("homeserverXrayNoReoffer","1")); }
+                query.extend([("homeserverXrayItem", hints.item.as_str()),
+                    ("homeserverXrayRelease", hints.etag.as_str()),
+                    ("homeserverXrayDurationTicks", hints.duration_ticks.as_str())]);
+            }
+        }
+        match client.get_response_with_query(&format!("XRay/Items/{id}"), &query).await {
             Ok(response) if response.status == 202 => SceneCastStatus::Pending,
+            Ok(response) if response.status == 404 => SceneCastStatus::NotFound,
             Ok(response) if response.status == 200 && response.body.len() <= 2 * 1024 * 1024 => {
                 serde_json::from_slice(&response.body)
                     .map(SceneCastStatus::Ready)
@@ -427,7 +499,7 @@ mod tests {
         use swiftly_net::{MockTransport,Method};
         let source="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         let path="/XRay/Analyze/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let info=XrayInfo{custom_status:true,full_scan:Some(FullScanLimits{max_bytes:1073741824,max_seconds:3600})};
+        let info=XrayInfo{custom_status:true, timeline:true, offer_recovery:false, full_scan:Some(FullScanLimits{max_bytes:1073741824,max_seconds:3600})};
         let offer=FullScanOffer::new(info,Some(source)).unwrap();
         let client=JellyfinClient::new(MockTransport::new().route_method(Method::Post,path,202,
             r#"{"State":"Queued","MaxBytes":1073741824,"BytesUsed":0,"SourceBytes":100}"#),
@@ -461,6 +533,60 @@ mod tests {
             "https://tv.example.de",ClientConfig::new("device","Test","1")).unwrap();
         assert!(futures_executor::block_on(SceneCast::fetch(&client,source,Some(source))).is_some());
         assert!(client.transport().last_request().unwrap().url.query().is_none());
+    }
+
+    #[test]
+    fn known_missing_offer_retries_are_bounded_without_claiming_pending() {
+        use super::{poll_updates_known, SceneCastStatus, SceneCastUpdate};
+        let mut probes=0;
+        let mut events=Vec::new();
+        futures_executor::block_on(poll_updates_known(480,3,||
+            { probes+=1; std::future::ready(SceneCastStatus::NotFound) },
+            || std::future::ready(()), |event| events.push(event)));
+        assert_eq!(probes,4);
+        assert!(events.iter().all(|event| matches!(event,SceneCastUpdate::Unavailable)));
+        let mut probes=0;
+        futures_executor::block_on(poll_updates_known(480,0,||
+            { probes+=1; std::future::ready(SceneCastStatus::NotFound) },
+            || std::future::ready(()), |_| {}));
+        assert_eq!(probes,1);
+    }
+
+    #[test]
+    fn exact_offer_recovery_hints_never_use_another_cut_or_stock_query() {
+        use super::{OfferRecoveryHints, SceneCastStatus, XrayInfo};
+        use swiftly_jellyfin::{ClientConfig,JellyfinClient};
+        use swiftly_net::MockTransport;
+        let item="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";let source="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let model: swiftly_model::MediaSource = serde_json::from_value(serde_json::json!({
+            "Id":source,"ETag":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","RunTimeTicks":123
+        })).unwrap();
+        assert!(OfferRecoveryHints::from_selected(item,Some(item),Some(&model)).is_none());
+        assert!(OfferRecoveryHints::from_selected(item,Some(source),None).is_none());
+        let hints=OfferRecoveryHints::from_selected(item,Some(source),Some(&model)).unwrap();
+        let client=JellyfinClient::new(MockTransport::new().route("/XRay/Info",200,
+            r#"{"Implementation":"Homeserver X-Ray preview compatibility","Capabilities":{"Timeline":true,"OfferRecovery":true}}"#)
+            .route("/XRay/Items/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",404,""),
+            "https://tv.example.de",ClientConfig::new("device","Test","1")).unwrap();
+        let info=futures_executor::block_on(XrayInfo::fetch(&client));
+        assert!(info.timeline_supported() && info.offer_recovery());
+        assert!(matches!(futures_executor::block_on(SceneCast::probe_negotiated(&client,item,Some(source),true,Some(&hints),true)),SceneCastStatus::NotFound));
+        let req=client.transport().last_request().unwrap();
+        let params: std::collections::HashMap<_,_>=req.url.query_pairs().into_owned().collect();
+        assert_eq!(params.get("homeserverXrayItem").map(String::as_str),Some(item));
+        assert_eq!(params.get("homeserverXrayRelease").map(String::as_str),Some("cccccccccccccccccccccccccccccccc"));
+        assert_eq!(params.get("homeserverXrayDurationTicks").map(String::as_str),Some("123"));
+        let _=futures_executor::block_on(SceneCast::probe_negotiated(&client,item,Some(source),false,Some(&hints),false));
+        assert!(client.transport().last_request().unwrap().url.query().is_none());
+        let count=client.transport().requests().len();
+        assert!(matches!(futures_executor::block_on(SceneCast::probe_negotiated(&client,source,Some(source),true,Some(&hints),true)),SceneCastStatus::Missing));
+        assert_eq!(client.transport().requests().len(),count,"mismatched proof must not issue an unconstrained lookup");
+        let _=futures_executor::block_on(SceneCast::probe_negotiated(&client,item,Some(source),true,Some(&hints),false));
+        let next=client.transport().last_request().unwrap();
+        let exact: std::collections::HashMap<_,_>=next.url.query_pairs().into_owned().collect();
+        assert_eq!(exact.get("homeserverXrayNoReoffer").map(String::as_str),Some("1"));
+        assert_eq!(exact.get("homeserverXrayRelease"),params.get("homeserverXrayRelease"));
+        assert_eq!(exact.get("homeserverXrayDurationTicks"),params.get("homeserverXrayDurationTicks"));
     }
 
     #[test]

@@ -25015,19 +25015,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Keine Schauspieler in dieser Szene sicher erkannt."
+            "value" : "Noch keine Treffer."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No actors confidently matched in this scene."
+            "value" : "No matches yet."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "В этой сцене актёры не распознаны с достаточной уверенностью."
+            "value" : "Пока нет совпадений."
           }
         }
       }
