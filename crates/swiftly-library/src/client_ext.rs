@@ -716,24 +716,40 @@ impl<T: HttpTransport> HomePageSource for JellyfinClient<T> {
         .map(|r| r.items)
     }
     /// The most recently added movies and series of the library; for a collection, its members
-    /// (`HomePageLoader.swift:32-38`).
+    /// (`HomePageLoader.swift:32-38`). The collections library holds only box sets, so its row
+    /// lists those, all of them.
     async fn latest_title(
         &self,
         library: &str,
         collection: bool,
         show_item: i64,
     ) -> Option<Vec<Item>> {
-        self.items(&ItemsQuery {
-            parent_id: Some(library.into()),
-            limit: show_item,
-            sort_by: "DateCreated".into(),
-            sort_order: "Descending".into(),
-            recursive: !collection,
-            include_item_types: vec!["Movie".into(), "Series".into(), "Video".into()], // l10n:keep (Jellyfin/Plex protocol value)
-            ..ItemsQuery::default()
-        })
-        .await
-        .ok()
-        .map(|r| r.items)
+        let newest = self
+            .items(&ItemsQuery {
+                parent_id: Some(library.into()),
+                limit: show_item,
+                sort_by: "DateCreated".into(),
+                sort_order: "Descending".into(),
+                recursive: !collection,
+                include_item_types: vec!["Movie".into(), "Series".into(), "Video".into()], // l10n:keep (Jellyfin/Plex protocol value)
+                ..ItemsQuery::default()
+            })
+            .await
+            .ok()
+            .map(|r| r.items)?;
+        if collection || !newest.is_empty() {
+            return Some(newest);
+        }
+        let box_sets = self
+            .items(&ItemsQuery {
+                parent_id: Some(library.into()),
+                limit: 200,
+                sort_by: "SortName".into(),
+                sort_order: "Ascending".into(),
+                include_item_types: vec!["BoxSet".into()], // l10n:keep (Jellyfin protocol value)
+                ..ItemsQuery::default()
+            })
+            .await;
+        Some(box_sets.map_or(newest, |r| r.items))
     }
 }
