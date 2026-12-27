@@ -9,6 +9,9 @@ use swiftly_net::HttpTransport;
 pub struct SceneCast {
     people: Vec<ScenePerson>,
     scenes: Vec<Scene>,
+    /// Attribution for optional guest credits supplied by the server.
+    #[serde(default)]
+    pub credit_source: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -22,6 +25,12 @@ pub struct ScenePerson {
     /// Character name when available.
     #[serde(default)]
     pub role: Option<String>,
+    /// Optional release-bound portrait identifier for actors without a Jellyfin item.
+    #[serde(default)]
+    pub portrait: Option<String>,
+    /// Optional per-person credit attribution (in addition to timeline attribution).
+    #[serde(default)]
+    pub credit_source: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -226,6 +235,20 @@ mod tests {
         )).is_none());
         assert_eq!(probes.get(), 3);
         assert_eq!(waits.get(), 2);
+    }
+
+    #[test]
+    fn accepts_optional_release_bound_guest_portraits_and_credits() {
+        let cast: SceneCast = serde_json::from_str(r#"{
+            "CreditSource":"TVmaze",
+            "People":[{"Id":null,"Name":"Guest","Role":"Character",
+                "Portrait":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}],
+            "Scenes":[{"Start":0,"End":10,"People":[0]}]
+        }"#).unwrap();
+        let person = cast.current_people(1.0).next().unwrap();
+        assert!(person.id.is_none());
+        assert_eq!(person.portrait.as_deref(), Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+        assert_eq!(cast.credit_source.as_deref(), Some("TVmaze"));
     }
 
     #[test]

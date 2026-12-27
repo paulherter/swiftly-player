@@ -618,6 +618,8 @@ struct Params {
     scene_cast: Vec<(String, Option<String>, Option<swiftly_ui::ImageId>)>,
     xray_available: bool,
     xray_open: bool,
+    xray_fraction: f32,
+    xray_guest_credits: bool,
     preview_img: Option<swiftly_ui::ImageId>,
     chapter_images: Vec<(usize, swiftly_ui::ImageId)>,
     /// The title's blurred picture under the start veil's ring, and its opacity (desktop).
@@ -1427,13 +1429,52 @@ fn bar_pills(c: &Ctx<'_>, ok: bool) -> Node {
         row
     };
     fill_frame(
-        row.padding(ins(0.0, c.m.edge, BAR_ROW_BOTTOM, 0.0)),
+        row.padding(ins(0.0, c.m.edge, BAR_ROW_BOTTOM + xray_lift(c.env, c.p.xray_fraction), 0.0)),
         Alignment::BOTTOM_LEADING,
     )
 }
 
 /// The pill row's distance from the window's bottom edge (`rowBottom` + `bottom`, measured: the pills end 32 over it).
 const BAR_ROW_BOTTOM: f32 = 32.0;
+const XRAY_GAP: f32 = 10.0;
+const XRAY_RADIUS: f32 = 18.0;
+const XRAY_SECONDS: f64 = 0.24;
+
+/// A stable tray height, even in a scene without a confidently matched actor.
+fn xray_dimensions(env: &Env) -> (f32, f32, f32, f32) {
+    if env.size.h < 320.0 { (78.0, 7.0, 34.0, 23.0) }
+    else if env.size.h < 430.0 { (96.0, 9.0, 48.0, 34.0) }
+    else { (118.0, 12.0, 64.0, 48.0) }
+}
+
+fn xray_lift(env: &Env, fraction: f32) -> f32 {
+    if Form::of(env.idiom) != Form::Desktop { return 0.0; }
+    fraction * (xray_dimensions(env).0 + XRAY_GAP)
+}
+
+/// One clock drives the drawn controls, the tray reveal and the manual hit tests.
+#[derive(Default)]
+struct XrayReveal { from: f32, to: f32, value: f32, at: f64 }
+
+impl XrayReveal {
+    fn sample(&self, now: f64) -> f32 {
+        let t = ((now - self.at) / XRAY_SECONDS).clamp(0.0, 1.0) as f32;
+        self.from + (self.to - self.from) * (t * t * (3.0 - 2.0 * t))
+    }
+    fn update(&mut self, open: bool, now: f64, reduced: bool) -> f32 {
+        let wanted = if open { 1.0 } else { 0.0 };
+        self.value = self.sample(now);
+        if wanted != self.to {
+            self.from = self.value;
+            self.to = wanted;
+            self.at = now;
+        }
+        if reduced { self.from = wanted; self.value = wanted; }
+        else { self.value = self.sample(now); }
+        self.value
+    }
+    fn moving(&self) -> bool { (self.to - self.value).abs() > 0.0001 }
+}
 
 /// The hand-over circle is in the desktop header.
 fn hands_over(c: &Ctx<'_>) -> bool {
@@ -2078,47 +2119,99 @@ fn preview(c: &Ctx<'_>, bar_w: f32, share: f32, at: f64) -> Node {
         .key("preview")
 }
 
-/// The bottom of the controls: the time row, and on the desktop the row of glass pills under it (`BarRow`).
+/// A release portrait uses two validated identifiers, never an arbitrary URL.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ScenePortraitKey {
+    Native(String),
+    Release { source: String, token: String },
+}
+
+impl ScenePortraitKey {
+    fn for_person(person: &swiftly_playback::xray::ScenePerson, source: Option<&str>) -> Option<Self> {
+        let valid = |id: &str| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+        let source = source.map(|id| id.chars().filter(|&c| c != '-').collect::<String>());
+        if let Some(source) = source.filter(|id| valid(id))
+            && let Some(token) = person.portrait.as_ref().filter(|token| valid(token))
+        {
+            return Some(Self::Release { source: source.to_ascii_lowercase(), token: token.to_ascii_lowercase() });
+        }
+        person.id.as_ref().filter(|id| valid(id)).map(|id| Self::Native(id.clone()))
+    }
+}
+
+/// The glass panel sits at the bottom, below the lifted playback controls.
+/// Its viewport grows with the same fraction as the lift and keeps stable height while seeking.
+fn xray_tray(c: &Ctx<'_>) -> Node {
+    let (height, pad, card_h, portrait_h) = xray_dimensions(c.env);
+    let width = (c.env.size.w - 2.0 * c.m.edge).max(1.0);
+    let inner = (width - 2.0 * pad).max(1.0);
+    let card_w = inner.min(244.0);
+    let mut heading = vec![
+        label(c, swiftly_l10n::tr("Schauspieler"), c.m.meta, 600, color::TEXT_PRIMARY).key("xray-heading"),
+    ];
+    if c.p.xray_guest_credits {
+        heading.push(Node::rest());
+        heading.push(label(c, swiftly_l10n::tr("Gastrollen: TVmaze"), if inner < 260.0 { 11.0 } else { c.m.time },
+            400, color::TEXT_SECONDARY).key("xray-credit"));
+    }
+    let header = Node::hstack(Align::Center, Some(8.0), heading);
+    let cast = if c.p.scene_cast.is_empty() {
+        label(c, swiftly_l10n::tr("Keine Schauspieler in dieser Szene sicher erkannt."), c.m.time, 400, color::TEXT_SECONDARY)
+            .frame(Some(inner), Some(card_h), Alignment::LEADING)
+            .key("xray-empty")
+    } else {
+        let cards = c.p.scene_cast.iter().enumerate().map(|(i, (name, role, portrait))| {
+            let inset = if card_h < 42.0 { 4.0 } else { 8.0 };
+            let image_w = portrait_h.min((card_w / 3.0).max(1.0));
+            let text_w = (card_w - image_w - 10.0 - inset * 2.0).max(1.0);
+            let initials: String = name.split_whitespace().filter_map(|word| word.chars().next()).take(2).collect();
+            let portrait = portrait.map_or_else(
+                || label(c, &initials, c.m.time, 600, color::TEXT_SECONDARY)
+                    .frame(Some(image_w), Some(portrait_h), Alignment::CENTER)
+                    .background(Node::rect(rgba(color::SURFACE_BASE, 0.65), 10.0), Alignment::CENTER),
+                |image| Node::image(image, image_w, portrait_h, 10.0),
+            ).key(format!("xray-portrait:{i}").as_str());
+            let name = label(c, name, c.m.meta, 600, color::TEXT_PRIMARY)
+                .frame(Some(text_w), None, Alignment::LEADING).key(format!("xray-name:{i}").as_str());
+            let role = label(c, role.as_deref().unwrap_or_else(|| swiftly_l10n::tr("Unbekannt")), c.m.time, 400, color::TEXT_SECONDARY)
+                .frame(Some(text_w), None, Alignment::LEADING).key(format!("xray-role:{i}").as_str());
+            Node::hstack(Align::Center, Some(10.0), vec![portrait, Node::vstack(Align::Start, Some(2.0), vec![name, role])])
+                .padding(ins(0.0, inset, 0.0, inset))
+                .frame(Some(card_w), Some(card_h), Alignment::LEADING)
+                .background(list_glass(card_h, 12.0), Alignment::CENTER)
+                .clipped_rounded(12.0)
+                .key(format!("xray-card:{i}").as_str())
+        }).collect();
+        Node::scroll(Axis::Horizontal, None, Node::hstack(Align::Center, Some(8.0), cards))
+            .key("xray-cards")
+            .frame(Some(inner), Some(card_h), Alignment::LEADING)
+    };
+    let content = Node::vstack(Align::Start, Some(5.0), vec![header, cast])
+        .padding(ins(pad, pad, pad, pad))
+        .frame(Some(width), Some(height), Alignment::TOP_LEADING)
+        .background(list_glass(height, XRAY_RADIUS), Alignment::CENTER)
+        .clipped_rounded(XRAY_RADIUS);
+    let tray = content.frame(Some(width), Some(height * c.p.xray_fraction), Alignment::BOTTOM_LEADING)
+        .clipped_rounded(XRAY_RADIUS)
+        .opacity(c.p.xray_fraction, Motion::Instant)
+        .key("xray-tray")
+        .on_tap(Action::from("xray-tray"));
+    fill_frame(tray.padding(ins(0.0, c.m.edge, BAR_ROW_BOTTOM, c.m.edge)), Alignment::BOTTOM_LEADING)
+}
+
+/// The time row, glass tabs and optional Actors tray below them.
 fn footer(c: &Ctx<'_>) -> Node {
     let row = footer_times(c);
-    if c.m.form != Form::Desktop {
-        return row;
-    }
+    if c.m.form != Form::Desktop { return row; }
     let ok = c.p.c.visible
         && (c.p.c.layer.is_none() || c.p.pm.is_some())
         && !c.p.c.scrubbing
         && !menu_up(c);
     let mut children = vec![row, bar_pills(c, ok)];
-    if c.p.xray_open && ok && c.p.pm.is_none() && !c.p.scene_cast.is_empty() {
-        let cast = c.p.scene_cast.iter().map(|(name, role, portrait)| {
-            let mut text = vec![label(c, name, c.m.meta, 600, color::TEXT_PRIMARY)];
-            if let Some(role) = role {
-                text.push(label(c, role, c.m.time, 400, color::TEXT_SECONDARY));
-            }
-            let portrait = portrait.map_or_else(
-                || Node::rect(color(color::SURFACE_BASE), 18.0).frame(
-                    Some(36.0), Some(36.0), Alignment::CENTER,
-                ),
-                |image| Node::image(image, 36.0, 36.0, 18.0),
-            );
-            Node::hstack(
-                Align::Center, Some(dtok::SPACE_XS),
-                vec![portrait, Node::vstack(Align::Start, None, text)],
-            )
-        }).collect();
-        let panel = Node::vstack(Align::Start, Some(dtok::SPACE_XS), cast)
-            .padding(ins(10.0, 14.0, 10.0, 14.0))
-            .background(
-                Node::rect(rgba(color::SURFACE_BASE, 0.92), dtok::RADIUS_SMALL),
-                Alignment::CENTER,
-            )
-            .padding(ins(0.0, c.m.edge, BAR_ROW_BOTTOM + c.m.pill_h + 50.0, c.m.edge));
-        children.push(fill_frame(panel, Alignment::BOTTOM_LEADING));
+    if c.p.xray_fraction > 0.0 && c.p.c.visible && c.p.pm.is_none() && !menu_up(c) {
+        children.push(xray_tray(c));
     }
-    fill_frame(
-        Node::zstack(Alignment::TOP_LEADING, children),
-        Alignment::TOP_LEADING,
-    )
+    fill_frame(Node::zstack(Alignment::TOP_LEADING, children), Alignment::TOP_LEADING)
 }
 
 /// A time of the row (`SwiftlyPlayerTimeRow`): Onest 13 semibold, tracking 0.11 (`captionStrong`), tabular, full text colour.
@@ -2245,7 +2338,7 @@ fn footer_times(c: &Ctx<'_>) -> Node {
         )),
     );
     let row = Node::hstack(Align::Center, Some(m.bar_gap), vec![left, sl, right])
-        .padding(ins(0.0, m.edge, m.bottom, m.edge));
+        .padding(ins(0.0, m.edge, m.bottom + xray_lift(c.env, c.p.xray_fraction), m.edge));
     fill_frame(row, Alignment::BOTTOM)
 }
 
@@ -2271,7 +2364,7 @@ fn scrim(c: &Ctx<'_>) -> Node {
             .frame(Some(w), Some(bh), Alignment::CENTER)
     };
     let top_h = if c.tv { 260.0 } else { 200.0 };
-    let bot_h = if c.tv { 340.0 } else { 260.0 };
+    let bot_h = (if c.tv { 340.0 } else { 260.0 }) + xray_lift(c.env, c.p.xray_fraction);
     let tv = c.tv;
     // Catalyst `PlayerScrim`: the flat veil (black 45 %), a top band of 200 (55 %, held to 45 % of it, then out) and a bottom
     // band of 260 (clear, 42 % at 55 % of it, 62 % at the edge). The tv and the other forms keep their one-ramp bands.
@@ -2452,7 +2545,7 @@ fn pill(c: &Ctx<'_>) -> Node {
         n
     };
     fill_frame(
-        n.padding(ins(0.0, m.edge, m.bottom + m.bar_h + m.over_bar, m.edge)),
+        n.padding(ins(0.0, m.edge, m.bottom + m.bar_h + m.over_bar + xray_lift(c.env, c.p.xray_fraction), m.edge)),
         Alignment::BOTTOM_TRAILING,
     )
 }
@@ -2467,7 +2560,11 @@ const SUBTITLE_SPACING: f32 = 10.0;
 fn subtitle_margin(base: f32, env: &Env, controls_visible: bool) -> f32 {
     // Catalyst build 61 measures from the top of the bar itself (the buttons row), not from the slider's touch area above it:
     // at 1280 x 800 the box ends 128 pt over the bottom (`bar_h` + `bottom` + the 10 of spacing).
-    let top = controls_visible.then(|| f64::from(bar_hit(env).0 + metrics(env).slider_top));
+    subtitle_margin_lifted(base, env, controls_visible, 0.0)
+}
+
+fn subtitle_margin_lifted(base: f32, env: &Env, controls_visible: bool, tray_lift: f32) -> f32 {
+    let top = controls_visible.then(|| f64::from(bar_hit(env).0 + metrics(env).slider_top - tray_lift));
     swiftly_rules::subtitle_lift::subtitle_bottom_margin(
         f64::from(base),
         f64::from(env.size.h),
@@ -2506,7 +2603,9 @@ fn subtitle_desktop(c: &Ctx<'_>, s: &str) -> Node {
     // (`controlsSpring`). Under Reduce Motion it jumps.
     let own = bar + margin_px + raise * high;
     let margin = subtitle_margin(own, c.env, false);
-    let lift = subtitle_margin(own, c.env, c.p.c.visible) - margin;
+    let shelf = subtitle_margin(own, c.env, c.p.c.visible);
+    let lift = shelf - margin;
+    let tray_lift = subtitle_margin_lifted(own, c.env, c.p.c.visible, xray_lift(c.env, c.p.xray_fraction)) - shelf;
     let lift_motion = if c.env.reduce_motion {
         Motion::Instant
     } else if c.p.c.visible || c.p.c.layer.is_some() {
@@ -2585,6 +2684,8 @@ fn subtitle_desktop(c: &Ctx<'_>, s: &str) -> Node {
         Alignment::BOTTOM,
     )
     .offset(0.0, -lift, lift_motion)
+    .frame(None, None, Alignment::BOTTOM)
+    .offset(0.0, -tray_lift, Motion::Instant)
     .key("subtitle")
 }
 
@@ -3465,13 +3566,15 @@ fn desk_anchor(c: &Ctx<'_>, from: crate::player_menu_box::Half) -> swiftly_layou
     names.push((Half::Tracks, width(swiftly_l10n::tr("Untertitel & Ton"))));
     names.push((Half::Settings, width(swiftly_l10n::tr("Einstellungen"))));
     let mut x = m.edge;
+    if c.p.xray_available { x += width("X-Ray") + CAP_GAP; }
+    let y = h - BAR_ROW_BOTTOM - m.pill_h - xray_lift(c.env, c.p.xray_fraction);
     for (half, pw) in names {
         if half == from {
-            return swiftly_layout::Rect::new(x, h - BAR_ROW_BOTTOM - m.pill_h, pw, m.pill_h);
+            return swiftly_layout::Rect::new(x, y, pw, m.pill_h);
         }
         x += pw + CAP_GAP;
     }
-    swiftly_layout::Rect::new(m.edge, h - BAR_ROW_BOTTOM - m.pill_h, 0.0, m.pill_h)
+    swiftly_layout::Rect::new(m.edge, y, 0.0, m.pill_h)
 }
 
 fn pm_text(c: &Ctx<'_>, s: &str, w: u16, tone: swiftly_design::Colour) -> Node {
@@ -5938,7 +6041,7 @@ type MeasuredChannels = (
     std::sync::Arc<Vec<f32>>,
 );
 
-type ScenePortraitSource = Arc<dyn Fn(String) -> player_card::StillSource + Send + Sync>;
+type ScenePortraitSource = Arc<dyn Fn(ScenePortraitKey) -> player_card::StillSource + Send + Sync>;
 type SceneCastSource = Arc<dyn Fn(String, Option<String>) -> SceneCastWait + Send + Sync>;
 
 /// Dropping the current source's request aborts its network task and any retry sleep.
@@ -5954,9 +6057,10 @@ pub struct PlayerScreen {
     xray_source: Option<SceneCastSource>,
     xray_wait: Option<SceneCastWait>,
     xray_portrait_source: Option<ScenePortraitSource>,
-    xray_portraits: std::collections::HashMap<String, player_card::CardStill>,
+    xray_portraits: std::collections::HashMap<ScenePortraitKey, player_card::CardStill>,
     scene_cast: Option<swiftly_playback::xray::SceneCast>,
     xray_open: bool,
+    xray_reveal: XrayReveal,
     ui: Ui<Params>,
     vm: Arc<PlayerVm<DynEngine, DynReporter>>,
     engine: Arc<SimEngine>,
@@ -6194,6 +6298,8 @@ fn parts(
         scene_cast: Vec::new(),
         xray_available: false,
         xray_open: false,
+        xray_fraction: 0.0,
+        xray_guest_credits: false,
         preview_img: None,
         chapter_images: Vec::new(),
         backdrop: None,
@@ -6473,6 +6579,7 @@ impl PlayerScreen {
             xray_portraits: std::collections::HashMap::new(),
             scene_cast: None,
             xray_open: false,
+            xray_reveal: XrayReveal::default(),
             ui,
             vm: Arc::new(vm),
             engine,
@@ -7431,6 +7538,7 @@ impl PlayerScreen {
                 self.set_marks(sw.chapters, sw.sections);
                 self.scene_cast = sw.scene_cast;
                 self.xray_open = false;
+                self.xray_reveal = XrayReveal::default();
                 self.start_scene_cast();
                 match sw.trickplay {
                     Some((tp, fetch)) => self.set_trickplay(Some(tp), fetch),
@@ -7552,6 +7660,11 @@ impl PlayerScreen {
         }
         if s - self.last_full >= 0.5 {
             self.last_full = s;
+            // An open Actors tray is itself active user interaction. Renew the
+            // controls' idle timer without holding the end-of-title / next episode.
+            if self.xray_open && self.vm.controls().layer.is_none() && !self.vm.controls().scrubbing {
+                self.vm.send(PlayerIntent::WakeControlsBeside, s);
+            }
             self.vm.tick(s);
         } else if s - self.last_full >= 0.25 && s - self.last_half >= 0.25 {
             self.vm.display_tick(s);
@@ -7748,26 +7861,32 @@ impl PlayerScreen {
         let reduce = self.env.reduce_motion;
         let playing = self.is_playing();
         p.xray_available = self.scene_cast.is_some() && p.t.live.is_none();
+        if !p.xray_available || p.c.layer.is_some() || p.pm.is_some() || self.channels_open {
+            self.xray_open = false;
+        }
         p.xray_open = self.xray_open;
-        if p.xray_open
-            && p.xray_available
-            && p.c.visible
-            && p.t.picture_shown
+        p.xray_fraction = self.xray_reveal.update(p.xray_open && p.c.visible && p.t.picture_shown, self.cur_s, reduce);
+        if (p.xray_open || p.xray_fraction > 0.0) && p.xray_available && p.t.picture_shown
             && let Some(timeline) = &self.scene_cast
         {
-            p.scene_cast = timeline.current_people(p.t.position).take(4).map(|person| {
-                let portrait = person.id.as_ref().and_then(|id| {
-                    if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                        return None;
+            let spec = self.vm.spec();
+            let source_id = spec.plan.media_source_id.as_deref();
+            let mut guests = false;
+            p.scene_cast = timeline.current_people(p.t.position).take(24).map(|person| {
+                let key = ScenePortraitKey::for_person(person, source_id);
+                guests |= matches!(&key, Some(ScenePortraitKey::Release { .. }))
+                    && person.credit_source.as_deref().or(timeline.credit_source.as_deref())
+                        .is_some_and(|source| source.eq_ignore_ascii_case("TVmaze"));
+                let portrait = key.and_then(|key| {
+                    if !self.xray_portraits.contains_key(&key) && self.xray_portraits.len() < 64 {
+                        let source = self.xray_portrait_source.as_ref()?(key.clone());
+                        self.xray_portraits.insert(key.clone(), player_card::CardStill::new(source).fitted(96, 96));
                     }
-                    if !self.xray_portraits.contains_key(id) && self.xray_portraits.len() < 40 {
-                        let source = self.xray_portrait_source.as_ref()?(id.clone());
-                        self.xray_portraits.insert(id.clone(), player_card::CardStill::new(source).fitted(72, 72));
-                    }
-                    self.xray_portraits.get_mut(id)?.poll(&self.cx, self.cur_s, reduce).map(|(image, _)| image)
+                    self.xray_portraits.get_mut(&key)?.poll(&self.cx, self.cur_s, reduce).map(|(image, _)| image)
                 });
                 (person.name.clone(), person.role.clone().filter(|role| !role.is_empty()), portrait)
             }).collect();
+            p.xray_guest_credits = guests;
         }
         // The skip button's fill moves with the render clock, not with the core's few reports a second.
         if let OfferView::Button { countdown, .. } = &mut p.offer.view {
@@ -8221,6 +8340,7 @@ impl PlayerScreen {
         if self.late.is_some() {
             return Some("title-rest");
         }
+        if self.xray_reveal.moving() { return Some("xray-tray"); }
         if self.xray_open && self.vm.controls().visible
             && self.xray_portraits.values().any(|image| image.moving(self.cur_s))
         {
@@ -8363,6 +8483,7 @@ impl PlayerScreen {
         self.vol_hover = c.visible && x >= x0 && x <= x1 && y >= y0 && y <= y1;
         let (bx, bw) = bar_span(&self.env, self.time_w);
         let (top, h) = bar_hit(&self.env);
+        let top = top - xray_lift(&self.env, self.xray_reveal.value);
         self.hover_pos =
             (c.visible && c.layer.is_none() && x >= bx && x <= bx + bw && y >= top && y <= top + h)
                 .then(|| self.pos_at(x));
@@ -8396,6 +8517,7 @@ impl PlayerScreen {
             && !c.scrubbing
             && self.pm.is_none()
             && !self.channels_open
+            && !self.xray_open
             && self.is_playing()
         {
             self.send(PlayerIntent::ToggleControls, now);
@@ -8423,7 +8545,7 @@ impl PlayerScreen {
     /// A list or a panel lies over the picture: a layer of the core, or one only the player knows of (the channel list, the
     /// drop-downs of seasons, episodes and devices).
     fn list_open(&self) -> bool {
-        self.vm.controls().layer.is_some() || self.channels_cover() || self.menu_c.is_open()
+        self.vm.controls().layer.is_some() || self.channels_cover() || self.menu_c.is_open() || self.xray_open
     }
 
     /// Linux (the old Linux app did this): the wheel anywhere over the picture sets the volume while no list or panel is
@@ -8663,6 +8785,7 @@ impl PlayerScreen {
     fn on_bar(&self, x: f32, y: f32) -> bool {
         let (bx, bw) = bar_span(&self.env, self.time_w);
         let (top, h) = bar_hit(&self.env);
+        let top = top - xray_lift(&self.env, self.xray_reveal.value);
         self.vm.controls().visible
             && self.vm.controls().layer.is_none()
             // A channel draws no bar on the desktop.
@@ -9194,10 +9317,13 @@ impl PlayerScreen {
         {
             self.pm_press(n, now);
         } else if is("xray") {
+            if self.pm.is_some() { self.send(PlayerIntent::Layer(None), now); }
             self.xray_open = !self.xray_open;
-            if self.pm.is_some() {
-                self.send(PlayerIntent::Layer(None), now);
+            if self.xray_open {
+                self.send(PlayerIntent::WakeControls, now);
             }
+        } else if is("xray-tray") {
+            // A tap on glass is not a tap on the video beneath it.
         } else if is("tracks") {
             self.xray_open = false;
             self.pm_toggle(crate::player_menu_box::Half::Tracks, now);
@@ -9736,6 +9862,7 @@ impl PlayerScreen {
 
     /// A capsule button: opens its menu, closes it when it is the open one, switches in place from another one.
     fn pm_toggle(&mut self, from: crate::player_menu_box::Half, now: f64) {
+        self.xray_open = false;
         use crate::player_menu_box::{Half, Pm};
         if self.pm.as_ref().is_some_and(|p| p.from == from) {
             self.send(PlayerIntent::Layer(None), now);
@@ -10137,6 +10264,12 @@ impl PlayerScreen {
         }
         if self.menu_c.is_open() {
             self.menu_c.close();
+            self.sync();
+            return;
+        }
+        if self.xray_open {
+            self.xray_open = false;
+            self.send(PlayerIntent::WakeControls, now);
             self.sync();
             return;
         }
@@ -11260,6 +11393,124 @@ mod live_channel_tests {
         let _ = p.frame(2016.0);
         assert!(p.is_closed());
         assert!(p.taken_to().is_none(), "no exit card for a channel");
+    }
+
+    fn xray_fixture(env: Env) -> PlayerScreen {
+        let mut p = PlayerScreen::new(env, Cx::deterministic(), PlayerScenario::Playing, 0.0);
+        p.set_scene_cast(Some(serde_json::from_str(r#"{
+            "People":[{"Name":"Actor One","Role":"Character One"},{"Name":"Actor Two","Role":"Character Two"},
+                {"Name":"Actor Three","Role":"Character Three"}],
+            "Scenes":[{"Start":0,"End":11000,"People":[0,1,2]}]
+        }"#).unwrap()));
+        for i in 0..=60 { let _ = p.frame(i as f64 * 1000.0 / 60.0); }
+        p.send(PlayerIntent::WakeControls, 1000.0);
+        let _ = p.frame(1000.0);
+        assert!(p.vm.controls().visible && p.vm.transport().picture_shown);
+        p
+    }
+
+    #[test]
+    fn xray_tray_lifts_controls_and_hit_target_together_then_closes() {
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, swiftly_ui::Idiom::Desktop);
+        let mut p = xray_fixture(env);
+        let base_bar = p.frame_of("slider").expect("slider");
+        let base_pill = p.frame_of("xray").expect("X-Ray pill");
+        p.action(Action::from("xray"), 1000.0);
+        assert!(p.xray_open, "X-Ray button toggled");
+        let _ = p.frame(1120.0);
+        let mid_bar = p.frame_of("slider").unwrap();
+        assert!(mid_bar[1] < base_bar[1] && mid_bar[1] > base_bar[1] - 128.0,
+            "base {:?}, mid {:?}, open {}, reveal {}, visible {}", base_bar, mid_bar, p.xray_open,
+            p.xray_reveal.value, p.vm.controls().visible);
+        let _ = p.frame(1300.0);
+        let bar = p.frame_of("slider").unwrap();
+        let pill = p.frame_of("xray").unwrap();
+        let tray = p.frame_of("xray-tray").expect("Actors tray");
+        assert!((base_bar[1] - bar[1] - 128.0).abs() < 1.0);
+        assert!((base_pill[1] - pill[1] - 128.0).abs() < 1.0);
+        assert!(bar[1] + bar[3] <= pill[1] + 1.0);
+        assert!(pill[1] + pill[3] + 8.0 <= tray[1]);
+        assert!(p.on_bar(bar[0] + bar[2]/2.0, bar[1] + bar[3]/2.0));
+        assert!(!p.on_bar(base_bar[0] + base_bar[2]/2.0, base_bar[1] + base_bar[3]/2.0));
+        let image = p.frame_of("xray-portrait:0").unwrap();
+        let name = p.frame_of("xray-name:0").unwrap();
+        let role = p.frame_of("xray-role:0").unwrap();
+        assert!(image[0] + image[2] <= name[0] && role[1] > name[1]);
+        // Optional deterministic smoke artifact; the test otherwise writes no files.
+        if let Some(path) = std::env::var_os("SWIFTLY_XRAY_TEST_PNG") {
+            let (list, _) = p.frame(1300.0);
+            p.render_software(&list).write_png(std::path::Path::new(&path)).unwrap();
+        }
+
+        // A scene without reliable matches keeps the tray at exactly the same height.
+        p.set_scene_cast(Some(serde_json::from_str(r#"{"People":[],"Scenes":[]}"#).unwrap()));
+        let _ = p.frame(1400.0);
+        assert!(p.frame_of("xray-empty").is_some());
+        assert_eq!(p.frame_of("xray-tray").unwrap(), tray);
+        assert_eq!(p.frame_of("slider").unwrap(), bar);
+        // The tray should survive the normal four-second controls idle timeout.
+        for i in 15..=70 { let _ = p.frame(i as f64 * 100.0); }
+        assert!(p.vm.controls().visible && p.frame_of("xray-tray").is_some());
+        p.back(7000.0);
+        let _ = p.frame(7300.0);
+        assert!((p.frame_of("slider").unwrap()[1] - base_bar[1]).abs() < 1.0);
+        assert!(p.frame_of("xray-tray").is_none());
+    }
+
+    #[test]
+    fn xray_tray_respects_reduced_motion_and_narrow_scroll() {
+        let mut env = Env::new(Size::new(360.0, 400.0), 1.0, swiftly_ui::Idiom::Desktop);
+        env.reduce_motion = true;
+        let mut p = xray_fixture(env);
+        let baseline = p.frame_of("slider").unwrap();
+        p.action(Action::from("xray"), 1000.0);
+        let _ = p.frame(1000.0);
+        let tray = p.frame_of("xray-tray").expect("instant reduced-motion tray");
+        assert!(tray[0] >= 0.0 && tray[0] + tray[2] <= 360.0);
+        assert!((baseline[1] - p.frame_of("slider").unwrap()[1] - 106.0).abs() < 1.0);
+        let (_, max_scroll, viewport) = p.ui.scroll_of("xray-cards").expect("horizontal cast scroll");
+        assert!(max_scroll > 0.0 && viewport <= tray[2] as f64);
+        p.back(1000.0);
+        let _ = p.frame(1000.0);
+        assert!(p.frame_of("xray-tray").is_none());
+        assert!((p.frame_of("slider").unwrap()[1] - baseline[1]).abs() < 1.0);
+    }
+
+    #[test]
+    fn xray_available_for_movie_and_series_but_not_without_timeline() {
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, swiftly_ui::Idiom::Desktop);
+        let mut p = xray_fixture(env);
+        assert!(p.frame_of("xray").is_some());
+        // A movie with neither episodes nor chapter navigation keeps X-Ray.
+        p.has_episodes = false;
+        p.set_marks(Vec::new(), Vec::new());
+        let _ = p.frame(1100.0);
+        assert!(p.frame_of("xray").is_some());
+        p.set_scene_cast(None);
+        let _ = p.frame(1200.0);
+        assert!(p.frame_of("xray").is_none());
+        assert!(p.frame_of("xray-tray").is_none());
+    }
+
+    #[test]
+    fn xray_portraits_are_native_or_exact_release_only() {
+        let mut guest: swiftly_playback::xray::ScenePerson = serde_json::from_str(
+            r#"{"Name":"Guest","Portrait":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"}"#).unwrap();
+        let source = Some("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        assert_eq!(ScenePortraitKey::for_person(&guest, source),
+            Some(ScenePortraitKey::Release { source:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                token:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into() }));
+        assert!(ScenePortraitKey::for_person(&guest, None).is_none());
+        assert!(ScenePortraitKey::for_person(&guest, Some("https://bad.example")).is_none());
+        guest.portrait = Some("../arbitrary".into());
+        assert!(ScenePortraitKey::for_person(&guest, source).is_none());
+        guest.id = Some("cccccccccccccccccccccccccccccccc".into());
+        assert_eq!(ScenePortraitKey::for_person(&guest, source),
+            Some(ScenePortraitKey::Native("cccccccccccccccccccccccccccccccc".into())));
+        // A known Jellyfin guest may have an unavailable native portrait; a valid
+        // release-specific TVmaze fallback takes precedence in that case.
+        guest.portrait = Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into());
+        assert!(matches!(ScenePortraitKey::for_person(&guest, source), Some(ScenePortraitKey::Release { .. })));
     }
 
     #[test]

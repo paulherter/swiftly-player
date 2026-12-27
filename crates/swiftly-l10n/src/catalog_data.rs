@@ -909,6 +909,7 @@ static ENTRIES: &[Entry] = &[
     Entry { key: "Für immer", origin: Origin::App, langs: &[("de", Text::Simple("Für immer")), ("en", Text::Simple("Lifetime")), ("ru", Text::Simple("Навсегда"))] },
     Entry { key: "Ganze Serie", origin: Origin::App, langs: &[("de", Text::Simple("Ganze Serie")), ("en", Text::Simple("Whole series")), ("ru", Text::Simple("Весь сериал"))] },
     Entry { key: "Ganzes Bild", origin: Origin::App, langs: &[("de", Text::Simple("Ganzes Bild")), ("en", Text::Simple("Fit screen")), ("ru", Text::Simple("По размеру"))] },
+    Entry { key: "Gastrollen: TVmaze", origin: Origin::App, langs: &[("de", Text::Simple("Gastrollen: TVmaze")), ("en", Text::Simple("Guest credits: TVmaze")), ("ru", Text::Simple("Гостевые роли: TVmaze"))] },
     Entry { key: "Gattung", origin: Origin::App, langs: &[("de", Text::Simple("Gattung")), ("en", Text::Simple("Kind")), ("ru", Text::Simple("Категория"))] },
     Entry { key: "Gattung, %@", origin: Origin::App, langs: &[("de", Text::Simple("Gattung, %@")), ("en", Text::Simple("Kind, %@")), ("ru", Text::Simple("Категория, %@"))] },
     Entry { key: "Geboren %@", origin: Origin::App, langs: &[("de", Text::Simple("Geboren %@")), ("en", Text::Simple("Born %@")), ("ru", Text::Simple("Дата рождения: %@"))] },
@@ -1120,6 +1121,7 @@ static ENTRIES: &[Entry] = &[
     Entry { key: "Keine Meldungen", origin: Origin::App, langs: &[("de", Text::Simple("Keine Meldungen")), ("en", Text::Simple("No reports")), ("ru", Text::Simple("Сообщений нет"))] },
     Entry { key: "Keine Probleme", origin: Origin::App, langs: &[("de", Text::Simple("Keine Probleme")), ("en", Text::Simple("No issues")), ("ru", Text::Simple("Проблем нет"))] },
     Entry { key: "Keine Programmdaten", origin: Origin::App, langs: &[("de", Text::Simple("Keine Programmdaten")), ("en", Text::Simple("No guide data")), ("ru", Text::Simple("Нет программы передач"))] },
+    Entry { key: "Keine Schauspieler in dieser Szene sicher erkannt.", origin: Origin::App, langs: &[("de", Text::Simple("Keine Schauspieler in dieser Szene sicher erkannt.")), ("en", Text::Simple("No actors confidently matched in this scene.")), ("ru", Text::Simple("В этой сцене актёры не распознаны с достаточной уверенностью."))] },
     Entry { key: "Keine Sender", origin: Origin::App, langs: &[("de", Text::Simple("Keine Sender")), ("en", Text::Simple("No channels")), ("ru", Text::Simple("Нет каналов"))] },
     Entry { key: "Keine Sender gefunden", origin: Origin::App, langs: &[("de", Text::Simple("Keine Sender gefunden")), ("en", Text::Simple("No channels found")), ("ru", Text::Simple("Каналы не найдены"))] },
     Entry { key: "Keine Treffer für „%@“", origin: Origin::App, langs: &[("de", Text::Simple("Keine Treffer für „%@“")), ("en", Text::Simple("No results for “%@”")), ("ru", Text::Simple("По запросу «%@» ничего не найдено"))] },
@@ -1537,6 +1539,7 @@ static ENTRIES: &[Entry] = &[
     Entry { key: "Schaltfläche", origin: Origin::App, langs: &[("de", Text::Simple("Schaltfläche")), ("en", Text::Simple("Button")), ("ru", Text::Simple("Кнопка"))] },
     Entry { key: "Schatten", origin: Origin::App, langs: &[("de", Text::Simple("Schatten")), ("en", Text::Simple("Shadow")), ("ru", Text::Simple("Тень"))] },
     Entry { key: "Schau's dir an", origin: Origin::App, langs: &[("de", Text::Simple("Schau's dir an")), ("en", Text::Simple("Take a look")), ("ru", Text::Simple("Посмотреть"))] },
+    Entry { key: "Schauspieler", origin: Origin::App, langs: &[("de", Text::Simple("Schauspieler")), ("en", Text::Simple("Actors")), ("ru", Text::Simple("Актёры"))] },
     Entry { key: "Schaust du noch?", origin: Origin::App, langs: &[("de", Text::Simple("Schaust du noch?")), ("en", Text::Simple("Still watching?")), ("ru", Text::Simple("Вы ещё смотрите?"))] },
     Entry { key: "Schickt 5.1 und 7.1 so raus, wie sie in der Datei stehen. Kommt kein Ton, schalt es wieder aus.", origin: Origin::App, langs: &[("de", Text::Simple("Schickt 5.1 und 7.1 so raus, wie sie in der Datei stehen. Kommt kein Ton, schalt es wieder aus.")), ("en", Text::Simple("Sends 5.1 and 7.1 out the way they are in the file. If you hear nothing, turn it off again.")), ("ru", Text::Simple("Выводит 5.1 и 7.1 так, как они записаны в файле. Если звука нет, выключите снова."))] },
     Entry { key: "Schieberegler", origin: Origin::App, langs: &[("de", Text::Simple("Schieberegler")), ("en", Text::Simple("Slider")), ("ru", Text::Simple("Ползунок"))] },
@@ -2219,9 +2222,9 @@ static INFO_PLIST: &[Entry] = &[
 ];
 
 static STATS: &[SourceStat] = &[
-    SourceStat { source: "Localizable.xcstrings", lang: "de", keys: 2074 },
-    SourceStat { source: "Localizable.xcstrings", lang: "en", keys: 2074 },
-    SourceStat { source: "Localizable.xcstrings", lang: "ru", keys: 2074 },
+    SourceStat { source: "Localizable.xcstrings", lang: "de", keys: 2077 },
+    SourceStat { source: "Localizable.xcstrings", lang: "en", keys: 2077 },
+    SourceStat { source: "Localizable.xcstrings", lang: "ru", keys: 2077 },
     SourceStat { source: "InfoPlist.xcstrings", lang: "de", keys: 3 },
     SourceStat { source: "InfoPlist.xcstrings", lang: "en", keys: 3 },
     SourceStat { source: "InfoPlist.xcstrings", lang: "ru", keys: 3 },

@@ -20441,6 +20441,29 @@
         }
       }
     },
+    "Gastrollen: TVmaze" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gastrollen: TVmaze"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guest credits: TVmaze"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Гостевые роли: TVmaze"
+          }
+        }
+      }
+    },
     "Gattung" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24775,6 +24798,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Нет программы передач"
+          }
+        }
+      }
+    },
+    "Keine Schauspieler in dieser Szene sicher erkannt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine Schauspieler in dieser Szene sicher erkannt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No actors confidently matched in this scene."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В этой сцене актёры не распознаны с достаточной уверенностью."
           }
         }
       }
@@ -34157,6 +34203,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Посмотреть"
+          }
+        }
+      }
+    },
+    "Schauspieler" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schauspieler"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actors"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Актёры"
           }
         }
       }

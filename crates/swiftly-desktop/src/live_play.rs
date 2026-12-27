@@ -1425,12 +1425,20 @@ impl Core {
         if let Server::Jellyfin(client) = &p.server {
             let portrait_client = Arc::clone(client);
             let runtime = self.runtime_handle();
-            screen.set_scene_portraits(Arc::new(move |id| {
+            screen.set_scene_portraits(Arc::new(move |key| {
+                use crate::player_screen::ScenePortraitKey;
                 let client = Arc::clone(&portrait_client);
                 let handle = runtime.clone();
-                Arc::new(move || {
-                    let url = client.image_url_by_id(&id, 120)?;
-                    handle.block_on(client.get_bytes(url))
+                Arc::new(move || match &key {
+                    ScenePortraitKey::Native(id) => {
+                        let url = client.image_url_by_id(id, 120)?;
+                        handle.block_on(client.get_bytes(url))
+                    }
+                    ScenePortraitKey::Release { source, token } => {
+                        let path = format!("XRay/Portraits/{source}/{token}");
+                        let response = handle.block_on(client.get_response(&path)).ok()?;
+                        (response.status == 200 && response.body.len() <= 512 * 1024).then_some(response.body)
+                    }
                 })
             }));
             screen.set_episode_source(Arc::new(CoreEpisodes {
