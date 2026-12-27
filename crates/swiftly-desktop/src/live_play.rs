@@ -1451,24 +1451,51 @@ impl Core {
         if let Server::Jellyfin(client) = &p.server {
             let client = Arc::clone(client);
             let runtime = self.runtime_handle();
+            let info_slot = {
+                let key = (client.base_url().as_str().to_owned(), p.account.clone());
+                let mut cache = self.xray_info.lock().unwrap_or_else(PoisonError::into_inner);
+                Arc::clone(cache.entry(key).or_default())
+            };
+            let scan_client = Arc::clone(&client);
+            let scan_runtime = runtime.clone();
+            screen.set_scene_scan_source(Arc::new(move |offer| {
+                let client = Arc::clone(&scan_client);
+                let task_offer = offer.clone();
+                crate::player_screen::SceneScanWait {
+                    offer,
+                    task: scan_runtime.spawn(async move {
+                        tokio::time::timeout(std::time::Duration::from_secs(12),
+                            task_offer.submit(&client, true)).await
+                            .unwrap_or(swiftly_playback::xray::FullScanOutcome::Uncertain)
+                    }),
+                }
+            }));
             screen.set_scene_source(Arc::new(move |item, source| {
-                use swiftly_playback::xray::{SceneCast, SceneCastStatus, ScenePerson, poll_updates};
+                use swiftly_playback::xray::{SceneCast, SceneCastStatus, ScenePerson, XrayInfo, FullScanOffer, poll_updates};
                 use crate::player_screen::{SceneCastMessage, SceneCastWait};
                 let client = Arc::clone(&client);
+                let info_slot = Arc::clone(&info_slot);
                 let (tx, updates) = tokio::sync::mpsc::unbounded_channel();
                 let task = runtime.spawn(async move {
                     if client.server_kind() != swiftly_jellyfin::ServerKind::Jellyfin { return; }
-                    let timeline = poll_updates(
+                    let timeline = async {
+                        let info = *info_slot.get_or_init(|| async {
+                            tokio::time::timeout(std::time::Duration::from_secs(3), XrayInfo::fetch(&client))
+                                .await.unwrap_or_default()
+                        }).await;
+                        let _ = tx.send(SceneCastMessage::ScanOffer(FullScanOffer::new(info, source.as_deref())));
+                        poll_updates(
                         480,
                         || async {
                             tokio::time::timeout(
                                 std::time::Duration::from_secs(5),
-                                SceneCast::probe(&client, &item, source.as_deref()),
+                                SceneCast::probe_with_status(&client, &item, source.as_deref(), info.custom_status()),
                             ).await.unwrap_or(SceneCastStatus::Retryable)
                         },
                         || tokio::time::sleep(std::time::Duration::from_secs(30)),
                         |update| { let _ = tx.send(SceneCastMessage::Timeline(update)); },
-                    );
+                        ).await;
+                    };
                     let credits = async {
                         // This is general exact-title metadata, not evidence of a scene match.
                         let id: String = item.chars().filter(|&c| c != '-').collect();

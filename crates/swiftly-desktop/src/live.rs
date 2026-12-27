@@ -77,6 +77,9 @@ pub struct Core {
     pub seerr_start: Arc<crate::seerr_start::SeerrStart>,
     /// Where the player's addresses lead.
     pub(crate) ways: Arc<crate::stream_way::Ways>,
+    /// X-Ray Info per server and account for this app run; no credentials are used as cache keys.
+    pub(crate) xray_info: Mutex<std::collections::HashMap<(String,String),
+        Arc<tokio::sync::OnceCell<swiftly_playback::xray::XrayInfo>>>>,
     /// The one receiver of a support from another device.
     #[cfg(feature = "share")]
     pub(crate) support: swiftly_licence::receive::OneReceiver<swiftly_vm::Shared<AppTransport>>,
@@ -334,6 +337,7 @@ impl Core {
         let core = Core {
             revoked,
             seerr_start: Arc::default(),
+            xray_info: Mutex::default(),
             ways: Arc::new(crate::stream_way::Ways::new(
                 Arc::clone(&net),
                 rt.handle().clone(),

@@ -7192,6 +7192,29 @@
         }
       }
     },
+    "Analyse in voller Qualität" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Analyse in voller Qualität"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Full-quality analysis"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Анализ в полном качестве"
+          }
+        }
+      }
+    },
     "Anbinden" : {
       "localizations" : {
         "de" : {
@@ -14125,6 +14148,29 @@
         }
       }
     },
+    "Der Server hat den Scan abgelehnt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Server hat den Scan abgelehnt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server refused the scan."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер отклонил сканирование."
+          }
+        }
+      }
+    },
     "Der Server hat die Anfrage abgelehnt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15797,6 +15843,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Эти настройки остаются на этом устройстве."
+          }
+        }
+      }
+    },
+    "Diese Fassung: max. %@ MiB · %@ Min." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Fassung: max. %@ MiB · %@ Min."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This release: max %@ MiB · %@ min"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Эта версия: макс. %@ МиБ · %@ мин"
           }
         }
       }
@@ -17615,6 +17684,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Часть уже есть в «%@»."
+          }
+        }
+      }
+    },
+    "Ein anderer Scan läuft." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein anderer Scan läuft."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Another scan is running."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выполняется другое сканирование."
           }
         }
       }
@@ -30688,6 +30780,29 @@
         }
       }
     },
+    "Noch keine Szenenchronik verfügbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noch keine Szenenchronik verfügbar."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No scene timeline available yet."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Хронология сцен пока недоступна."
+          }
+        }
+      }
+    },
     "Noch mal" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34138,6 +34253,144 @@
         }
       }
     },
+    "Scan angefordert; Analyse noch nicht abgeschlossen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan angefordert; Analyse noch nicht abgeschlossen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan requested; analysis is not complete yet."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сканирование запрошено; анализ ещё не завершён."
+          }
+        }
+      }
+    },
+    "Scan in voller Qualität" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan in voller Qualität"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Full-quality scan"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сканирование в полном качестве"
+          }
+        }
+      }
+    },
+    "Scan nicht bestätigt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan nicht bestätigt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan not confirmed."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сканирование не подтверждено."
+          }
+        }
+      }
+    },
+    "Scan nicht verfügbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan nicht verfügbar."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan unavailable."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сканирование недоступно."
+          }
+        }
+      }
+    },
+    "Scan starten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan starten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start scan"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Начать сканирование"
+          }
+        }
+      }
+    },
+    "Scan wird angefordert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan wird angefordert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Requesting scan"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запрос сканирования"
+          }
+        }
+      }
+    },
     "Scann den Code mit dem Handy, dann landest du direkt beim Bewerten im App Store." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34226,6 +34479,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Отсканируйте QR-код телефоном. Или введите код на ноутбуке на %@."
+          }
+        }
+      }
+    },
+    "Scanstatus unbekannt; keine automatische Wiederholung." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scanstatus unbekannt; keine automatische Wiederholung."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan status unknown; not retried automatically."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Статус неизвестен; автоматического повтора нет."
           }
         }
       }
@@ -41720,6 +41996,29 @@
         }
       }
     },
+    "Vollscan" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vollscan"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Full scan"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Полное сканирование"
+          }
+        }
+      }
+    },
     "Vom Server löschen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -42084,6 +42383,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Завершить предпросмотр"
+          }
+        }
+      }
+    },
+    "Vorschauanalyse" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vorschauanalyse"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preview analysis"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Предварительный анализ"
           }
         }
       }

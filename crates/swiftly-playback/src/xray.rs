@@ -21,6 +21,9 @@ pub struct SceneCast {
     /// A server may keep serving the previous valid timeline while refreshing it.
     #[serde(default)]
     refresh_pending: bool,
+    /// Optional server-declared analysis quality. Unknown for stock responses without this extension.
+    #[serde(default)]
+    preview: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -61,6 +64,132 @@ pub enum SceneCastStatus {
     Retryable,
     /// The endpoint or exact release is not available.
     Missing,
+}
+
+/// The adapter's explicit marker is not a stock-plugin feature inference.
+const HOMESERVER_IMPL: &str = "Homeserver X-Ray preview compatibility";
+const MAX_SCAN_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const MIN_SCAN_BYTES: u64 = 1024 * 1024;
+const MAX_SCAN_SECONDS: u64 = 4 * 3600;
+
+/// A bounded offer from the trusted Homeserver capability document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FullScanLimits {
+    /// Maximum relay payload bytes, not an estimate of the file size.
+    pub max_bytes: u64,
+    /// Maximum server scan duration in seconds.
+    pub max_seconds: u64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+struct InfoWire {
+    implementation: Option<String>,
+    capabilities: InfoCapabilities,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+struct InfoCapabilities {
+    full_analysis: bool,
+    max_bytes: Option<u64>,
+    max_seconds: Option<u64>,
+}
+
+/// Cached once per server/account for this app run. No scan features are inferred from version numbers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct XrayInfo {
+    /// This specific adapter accepts the custom pending-status query.
+    custom_status: bool,
+    /// The opt-in full scan is shown only with explicitly advertised, bounded limits.
+    full_scan: Option<FullScanLimits>,
+}
+
+impl XrayInfo {
+    /// Send the explicit custom query only for the identified compatibility adapter.
+    pub fn custom_status(&self) -> bool { self.custom_status }
+
+    /// Stock clients can still read ordinary timeline responses even if Info is unavailable.
+    pub async fn fetch<T: HttpTransport>(client: &JellyfinClient<T>) -> Self {
+        if client.server_kind() != ServerKind::Jellyfin { return Self::default(); }
+        let Ok(response) = client.get_response_with_query("XRay/Info", &[("homeserverXrayStatus","1")]).await
+            else { return Self::default() };
+        if response.status != 200 || response.body.len() > 32 * 1024 { return Self::default(); }
+        let Ok(wire) = serde_json::from_slice::<InfoWire>(&response.body) else { return Self::default() };
+        if wire.implementation.as_deref() != Some(HOMESERVER_IMPL) { return Self::default(); }
+        let limits = wire.capabilities.max_bytes.zip(wire.capabilities.max_seconds)
+            .filter(|(bytes,seconds)| wire.capabilities.full_analysis && *bytes >= MIN_SCAN_BYTES
+                && (1..=MAX_SCAN_SECONDS).contains(seconds))
+            .map(|(bytes,seconds)| FullScanLimits { max_bytes: bytes.min(MAX_SCAN_BYTES), max_seconds: seconds });
+        Self { custom_status: true, full_scan: limits }
+    }
+}
+
+/// Normalize only a 32-hex ID or canonical hyphenated GUID. No path/URL is accepted.
+fn exact_id(id: &str) -> Option<String> {
+    let valid_form = id.len() == 32 || (id.len() == 36 && [8,13,18,23].iter().all(|&i| id.as_bytes()[i] == b'-'));
+    if !valid_form { return None; }
+    let id: String = id.chars().filter(|&c| c != '-').collect();
+    (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_ascii_lowercase())
+}
+
+/// A scan offer is bound to one exact selected media source, not merely the title ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FullScanOffer {
+    source: String,
+    limits: FullScanLimits,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FullScanOutcome {
+    NotConfirmed,
+    Accepted,
+    Busy,
+    Refused,
+    Unavailable,
+    Uncertain,
+}
+
+impl FullScanOffer {
+    pub fn new(info: XrayInfo, source: Option<&str>) -> Option<Self> {
+        if !info.custom_status { return None; }
+        let limits = info.full_scan?;
+        if !(MIN_SCAN_BYTES..=MAX_SCAN_BYTES).contains(&limits.max_bytes)
+            || !(1..=MAX_SCAN_SECONDS).contains(&limits.max_seconds) { return None; }
+        let source = exact_id(source?)?;
+        Some(Self { source, limits })
+    }
+
+    pub fn source(&self) -> &str { &self.source }
+    pub fn limits(&self) -> FullScanLimits { self.limits }
+
+    /// Defend against a stale confirmation after a title/source switch.
+    pub fn matches_source(&self, current: Option<&str>) -> bool {
+        current.and_then(exact_id).as_deref() == Some(self.source())
+    }
+
+    /// Never automatically retry a possibly accepted POST, and never pass URLs or credentials in its body.
+    pub async fn submit<T: HttpTransport>(&self, client: &JellyfinClient<T>, confirmed: bool) -> FullScanOutcome {
+        if !confirmed { return FullScanOutcome::NotConfirmed; }
+        if client.server_kind() != ServerKind::Jellyfin { return FullScanOutcome::Unavailable; }
+        let path = format!("XRay/Analyze/{}", self.source);
+        let body = serde_json::json!({"Confirm":true,"MaxBytes":self.limits.max_bytes});
+        match client.post_json_response(&path, &body).await {
+            Ok(response) if response.status == 202 && response.body.len() <= 32 * 1024 => {
+                #[derive(Deserialize)] #[serde(rename_all="PascalCase")]
+                struct Receipt { state: String, max_bytes: u64 }
+                match serde_json::from_slice::<Receipt>(&response.body) {
+                    Ok(receipt) if matches!(receipt.state.as_str(), "Preparing" | "Queued" | "Running")
+                        && (MIN_SCAN_BYTES..=self.limits.max_bytes).contains(&receipt.max_bytes) => FullScanOutcome::Accepted,
+                    _ => FullScanOutcome::Uncertain,
+                }
+            }
+            Ok(response) if response.status == 409 => FullScanOutcome::Busy,
+            Ok(response) if matches!(response.status, 400 | 401 | 403) => FullScanOutcome::Refused,
+            Ok(response) if matches!(response.status, 404 | 503) => FullScanOutcome::Unavailable,
+            _ => FullScanOutcome::Uncertain,
+        }
+    }
 }
 
 /// A single playback session's incremental timeline status.
@@ -186,6 +315,9 @@ impl SceneCast {
         self.refresh_pending && self.revision().is_some()
     }
 
+    /// None means the server did not declare analysis quality; do not label it Full.
+    pub fn preview(&self) -> Option<bool> { self.preview }
+
     /// Read only the selected file's timeline. A missing analysis or plugin is normal.
     pub async fn fetch<T: HttpTransport>(
         client: &JellyfinClient<T>,
@@ -204,18 +336,25 @@ impl SceneCast {
         item_id: &str,
         source_id: Option<&str>,
     ) -> SceneCastStatus {
+        Self::probe_with_status(client, item_id, source_id, false).await
+    }
+
+    /// The custom status query is sent only after the trusted adapter's Info confirms support.
+    /// Stock or older servers retain plain GET and their existing 200 schema.
+    pub async fn probe_with_status<T: HttpTransport>(
+        client: &JellyfinClient<T>,
+        item_id: &str,
+        source_id: Option<&str>,
+        custom_status: bool,
+    ) -> SceneCastStatus {
         if client.server_kind() != ServerKind::Jellyfin {
             return SceneCastStatus::Missing;
         }
-        let id: String = source_id
-            .unwrap_or(item_id)
-            .chars()
-            .filter(|&c| c != '-')
-            .collect();
-        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let Some(id) = exact_id(source_id.unwrap_or(item_id)) else {
             return SceneCastStatus::Missing;
-        }
-        match client.get_response(&format!("XRay/Items/{id}")).await {
+        };
+        let query: &[(&str,&str)] = if custom_status { &[("homeserverXrayStatus","1")] } else { &[] };
+        match client.get_response_with_query(&format!("XRay/Items/{id}"), query).await {
             Ok(response) if response.status == 202 => SceneCastStatus::Pending,
             Ok(response) if response.status == 200 && response.body.len() <= 2 * 1024 * 1024 => {
                 serde_json::from_slice(&response.body)
@@ -250,6 +389,79 @@ impl SceneCast {
 #[cfg(test)]
 mod tests {
     use super::SceneCast;
+
+    #[test]
+    fn info_requires_trusted_marker_enabled_feature_and_bounded_budget() {
+        use super::{FullScanOffer, XrayInfo, MAX_SCAN_BYTES};
+        use swiftly_jellyfin::{ClientConfig,JellyfinClient};
+        use swiftly_net::MockTransport;
+        let fetch = |body: &str| {
+            let client=JellyfinClient::new(MockTransport::new().route("/XRay/Info",200,body),
+                "https://tv.example.de",ClientConfig::new("device","Test","1")).unwrap();
+            let info=futures_executor::block_on(XrayInfo::fetch(&client));
+            assert_eq!(client.transport().last_request().unwrap().url.query(),Some("homeserverXrayStatus=1"));
+            info
+        };
+        let stock=fetch(r#"{"Version":"1.0.0","Capabilities":{"FullAnalysis":true,"MaxBytes":123456789,"MaxSeconds":3600}}"#);
+        assert_eq!(stock,XrayInfo::default());
+        let disabled=fetch(r#"{"Implementation":"Homeserver X-Ray preview compatibility","Capabilities":{"FullAnalysis":false}}"#);
+        assert!(disabled.custom_status && disabled.full_scan.is_none());
+        let incomplete=fetch(r#"{"Implementation":"Homeserver X-Ray preview compatibility","Capabilities":{"FullAnalysis":true,"MaxBytes":8589934592}}"#);
+        assert!(incomplete.full_scan.is_none());
+        let oversize=fetch(r#"{"Implementation":"Homeserver X-Ray preview compatibility","Capabilities":{"FullAnalysis":true,"MaxBytes":99999999999,"MaxSeconds":3600}}"#);
+        let valid=FullScanOffer::new(oversize,Some("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")).unwrap();
+        assert_eq!(valid.limits().max_bytes,MAX_SCAN_BYTES);
+        assert_eq!(valid.limits().max_seconds,3600);
+        assert_eq!(valid.source(),"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert!(valid.matches_source(Some("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")));
+        assert!(!valid.matches_source(Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")));
+        assert!(FullScanOffer::new(oversize,None).is_none());
+        assert!(FullScanOffer::new(oversize,Some("https://not-a-source")).is_none());
+        assert!(FullScanOffer::new(oversize,Some("aaaa-aaaaaaaa-aaaa-aaaa-aaaaaaaaaaaa")).is_none());
+    }
+
+    #[test]
+    fn full_scan_posts_only_after_confirmation_to_exact_source_and_cap() {
+        use super::{FullScanLimits,FullScanOffer,FullScanOutcome,XrayInfo};
+        use swiftly_jellyfin::{ClientConfig,JellyfinClient};
+        use swiftly_net::{MockTransport,Method};
+        let source="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let path="/XRay/Analyze/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let info=XrayInfo{custom_status:true,full_scan:Some(FullScanLimits{max_bytes:1073741824,max_seconds:3600})};
+        let offer=FullScanOffer::new(info,Some(source)).unwrap();
+        let client=JellyfinClient::new(MockTransport::new().route_method(Method::Post,path,202,
+            r#"{"State":"Queued","MaxBytes":1073741824,"BytesUsed":0,"SourceBytes":100}"#),
+            "https://tv.example.de",ClientConfig::new("device","Test","1")).unwrap();
+        assert_eq!(futures_executor::block_on(offer.submit(&client,false)),FullScanOutcome::NotConfirmed);
+        assert!(client.transport().requests().is_empty());
+        assert_eq!(futures_executor::block_on(offer.submit(&client,true)),FullScanOutcome::Accepted);
+        let requests=client.transport().requests();
+        assert_eq!(requests.len(),1);
+        assert_eq!(requests[0].method,Method::Post);
+        assert_eq!(requests[0].url.path(),path);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(requests[0].body.as_ref().unwrap()).unwrap(),
+            serde_json::json!({"Confirm":true,"MaxBytes":1073741824}));
+    }
+
+    #[test]
+    fn custom_pending_query_is_typed_and_stock_get_stays_plain() {
+        use super::SceneCastStatus;
+        use swiftly_jellyfin::{ClientConfig,JellyfinClient};
+        use swiftly_net::MockTransport;
+        let source="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let client=JellyfinClient::new(MockTransport::new().route(
+            "/XRay/Items/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",202,""),
+            "https://tv.example.de",ClientConfig::new("device","Test","1")).unwrap();
+        assert!(matches!(futures_executor::block_on(SceneCast::probe_with_status(&client,source,Some(source),true)),SceneCastStatus::Pending));
+        let req=client.transport().last_request().unwrap();
+        assert_eq!(req.url.query(),Some("homeserverXrayStatus=1"));
+
+        let client=JellyfinClient::new(MockTransport::new().route(
+            "/XRay/Items/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",200,r#"{"People":[],"Scenes":[]}"#),
+            "https://tv.example.de",ClientConfig::new("device","Test","1")).unwrap();
+        assert!(futures_executor::block_on(SceneCast::fetch(&client,source,Some(source))).is_some());
+        assert!(client.transport().last_request().unwrap().url.query().is_none());
+    }
 
     #[test]
     fn missing_selected_version_does_not_show_another_cuts_cast() {

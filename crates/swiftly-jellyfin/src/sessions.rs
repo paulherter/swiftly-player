@@ -383,7 +383,24 @@ impl<T: swiftly_net::HttpTransport> JellyfinClient<T> {
         &self,
         path: &str,
     ) -> Result<swiftly_net::HttpResponse, ErrorKind> {
-        self.execute(self.get(path, &Query::new())?).await
+        self.get_response_with_query(path, &[]).await
+    }
+
+    /// A signed-in GET with typed query pairs, retaining the actual response status.
+    pub async fn get_response_with_query(
+        &self, path: &str, query: &[(&str, &str)],
+    ) -> Result<swiftly_net::HttpResponse, ErrorKind> {
+        let mut q = Query::new();
+        for (key, value) in query { q.push(key, value); }
+        self.execute(self.get(path, &q)?).await
+    }
+
+    /// A signed-in POST with a typed JSON body, for callers that must distinguish status codes.
+    pub async fn post_json_response(
+        &self, path: &str, value: &impl serde::Serialize,
+    ) -> Result<swiftly_net::HttpResponse, ErrorKind> {
+        let body = Self::json_body(value)?;
+        self.execute(self.request(path, Method::Post, &Query::new(), Some(body))?).await
     }
 
     /// The body of a `GET` on a full address with the account's own headers; `None` on any
