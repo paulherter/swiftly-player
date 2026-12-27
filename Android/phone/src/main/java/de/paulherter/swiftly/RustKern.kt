@@ -579,6 +579,13 @@ class RustKern(private val app: SwiftlyApplication) {
         }
     }
 
+    /** The addresses of what the server wants shown before a title, in its order. */
+    suspend fun introAddresses(id: String, maxBitrate: Long): List<String> {
+        val account = session ?: return emptyList()
+        return core().introClips(account, language, id, false, maxBitrate)
+            .mapNotNull { (it.plan as? de.paulherter.swiftly.rustcore.PlanOnly.Ready)?.url }
+    }
+
     /** `Kern.playbackFromTheSlab`: a stored file plays before any server; the core builds the plan from the list entry. */
     fun playbackFromTheSlab(entries: String, path: String, image: String): String {
         val r = (rustOrNull()?.playback ?: plexPlaybackOrNull())?.let { Plays(it) } ?: noCore("playbackFromTheSlab")

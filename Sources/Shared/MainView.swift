@@ -689,7 +689,7 @@ struct MainView: View {
         }
         #endif
         .onDisappear { takeover.finish() }
-        .playerCover(item: $takeoverRequest) { wish in
+        .playerCover(item: $takeoverRequest, model: model) { wish in
             PlayerScreen(model: model, item: wish.item,
                          plan: wish.plan, startAt: wish.startAt, tracks: wish.tracks)
         }

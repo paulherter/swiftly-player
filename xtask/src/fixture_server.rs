@@ -5,6 +5,7 @@
 //! Rust app asks for.
 //!
 //! `SWIFTLY_FIXTURE_LONG_CLIP=1`: every title streams a 120 s clip (and reports 120 s) so a player menu can be used while it runs.
+//! `SWIFTLY_FIXTURE_INTROS=<item id>,..`: these titles are the server's intros before every title (`Items/{id}/Intros`); none without it.
 //! `SWIFTLY_FIXTURE_ALL_LIBRARIES=1`: adds libraries of books, photos, without a kind and of home videos (`fixture_libraries.rs`).
 //! `SWIFTLY_FIXTURE_SEERR_LEFTOVER=<http address>`: the synced settings hold an old Seerr session over plain http.
 //! A header whose name begins with `X-Test` shows in the log with its value (`own header X-Test: abc on GET /...`) and under
@@ -1645,6 +1646,10 @@ fn route_plain(method: &str, target: &str, body: &str) -> Reply {
         (_, p) if p.starts_with("/JellyTwiggy/Items/") && p.ends_with("/Watchers") => json(r#"[{"UserId":"u1","UserName":"demo","ImageTag":"ut1","PlayCount":2,"LastWatched":"2026-01-02T03:04:05.0000000Z","ProgressPercent":55.0},{"UserId":"u2","UserName":"Zoe","PlayCount":0,"WatchedCount":3,"TotalCount":10}]"#.into()),
         (_, p) if p.ends_with("/Similar") => json(list(&[movie(1), movie(2), movie(3)])),
         (_, p) if p.ends_with("/SpecialFeatures") => json(format!("[{}]", r#"{"Id":"x1","Name":"Making of","Type":"Video","RunTimeTicks":6000000000,"ImageTags":{"Primary":"px1"},"BackdropImageTags":["bx1"]}"#)),
+        (_, p) if p.ends_with("/Intros") => {
+            let ids = std::env::var("SWIFTLY_FIXTURE_INTROS").unwrap_or_default();
+            json(list(&ids.split(',').filter(|id| !id.is_empty()).map(|id| format!(r#"{{"Id":"{id}","Name":"Intro {id}","Type":"Video"}}"#)).collect::<Vec<_>>()))
+        }
         (_, p) if p.ends_with("/LocalTrailers") => json(format!("[{}]", r#"{"Id":"t1","Name":"Trailer","Type":"Trailer","RunTimeTicks":1800000000,"BackdropImageTags":["bt1"]}"#)),
         // Collections (BoxSets) and a video playlist, for the library section calls.
         (_, p) if p.ends_with("/Items") && param("IncludeItemTypes").is_some_and(|t| t == "BoxSet") => json(list(&[boxset(1), boxset(2)])),

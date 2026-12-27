@@ -56,6 +56,7 @@ pub mod home_data;
 pub(crate) mod home_notice;
 pub mod hub;
 pub mod ime;
+mod intro_run;
 #[cfg(all(feature = "window", windows))]
 mod keep_awake;
 #[cfg(all(

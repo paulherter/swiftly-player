@@ -63,6 +63,7 @@ mod offline_spec;
 pub use offline_spec::{offline_head, offline_next, offline_player_spec, offline_spec_json};
 mod cloud_sync;
 mod insecure;
+mod intros;
 mod legacy_section;
 mod library;
 mod library_list;
@@ -154,6 +155,10 @@ pub use host::{
     wall_secs,
 };
 pub use insecure::{choice_get, choice_put, insecure_host, insecure_key};
+pub use intros::{
+    INTRO_STILL_SECONDS, INTRO_WAIT_SECONDS, Intro, IntroPatience, asks_for_intros, intro_plans,
+    intros_of,
+};
 pub use language_names::{
     LabelWords, NameSource, host_calls, knows_code, language_name, set_name_source, table_knows,
     table_name,

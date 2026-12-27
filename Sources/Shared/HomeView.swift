@@ -336,7 +336,7 @@ struct HomeView: View {
         }
         #endif
         #if !os(tvOS) // the TV's player is opened by its own main view (`tvPlayForward`)
-        .playerCover(item: $play) { wish in
+        .playerCover(item: $play, model: model) { wish in
             PlayerScreen(model: model, item: wish.item,
                          plan: wish.plan, startAt: wish.startAt)
         }

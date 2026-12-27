@@ -155,8 +155,10 @@ class PlayerActivity : ComponentActivity() {
                     // the phone player: no picture-in-picture, remote instead of touch. Both share the
                     // mechanics in `PlayItem`.
                     key(w) {
-                        if (app.isTv) de.paulherter.swiftly.tv.TvPlayer(app, w) { finish() }
-                        else PlayerPage(app, w, smallWindow.value, ::imageImage) { leave() }
+                        IntroStage(app, w, smallWindow.value, { if (app.isTv) finish() else leave() }) {
+                            if (app.isTv) de.paulherter.swiftly.tv.TvPlayer(app, w) { finish() }
+                            else PlayerPage(app, w, smallWindow.value, ::imageImage) { leave() }
+                        }
                     }
                 } }
                 if (!smallWindow.value) if (app.isTv) de.paulherter.swiftly.tv.TvPanel(app, scrim = 0.72f) else SheetStatus(app)

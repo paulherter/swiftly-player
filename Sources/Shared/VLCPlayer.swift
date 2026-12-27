@@ -598,6 +598,8 @@ final class VLCPlayerView: BaseView {
     var positionSeconds: Double { avEngine?.position ?? 0 }
     var durationSeconds: Double { avEngine?.durationSeconds ?? trackSource?.runtimeSeconds ?? 0 }
     var isPlaying: Bool { avEngine?.isPlaying ?? false }
+    /// The file played to its end. Only without the core, which reports its own end.
+    var playedOut: Bool { (avEngine as? AetherPlayerEngine)?.ended ?? false }
     #if os(iOS) && DEBUG
     /// Live run only (`background` scenario with `-SwiftlyLiveBgDeadProducer`): see `AetherPlayerEngine.debugForceProducerTeardown`.
     #if os(iOS) && DEBUG

@@ -69,6 +69,12 @@ impl Prepared {
         }
     }
 
+    /// Takes the intros out, in their order.
+    pub fn take_intros(&mut self) -> Vec<PlayerSpec> {
+        let Prepared::Ready(r) = self;
+        std::mem::take(&mut r.intros)
+    }
+
     /// The title with everything around it, waited for (tests, tools; blocks, so never on the runtime or the window's thread).
     #[must_use]
     pub fn settled(self) -> Prepared {
@@ -99,6 +105,8 @@ pub struct Ready {
     extra: ReadyExtra,
     /// The rest of the title, read beside the start; `None`: everything is here.
     late: Option<tokio::sync::oneshot::Receiver<Late>>,
+    /// What the server wants shown before it ([`swiftly_vm::intros_of`]), ready for [`Core::open_intro`].
+    intros: Vec<PlayerSpec>,
 }
 
 /// What no start waits for (the Mac's player reads it once it is open): it changes neither the address nor the second nor the
@@ -357,6 +365,7 @@ impl Prepared {
             memory,
             extra: around.extra,
             late: None,
+            intros: Vec::new(),
         }))
     }
 }
@@ -593,6 +602,72 @@ async fn prepare(
     }
 }
 
+/// The intros of a title that starts at its beginning. A slow server means none: the film does not wait for them.
+async fn intro_specs(
+    client: &Client,
+    ready: &Ready,
+    store: &swiftly_settings::JsonFileStore,
+) -> Vec<PlayerSpec> {
+    if !swiftly_vm::asks_for_intros(ready.spec.start_at, ready.spec.downloaded, false) {
+        return Vec::new();
+    }
+    let ask = swiftly_vm::intros_of(
+        client,
+        &ready.spec.item_id,
+        flavour(),
+        swiftly_playback::dolby_vision::HostDecoders::default(),
+        Extras::default().max_bitrate,
+    );
+    let wait = std::time::Duration::from_secs_f64(swiftly_vm::INTRO_WAIT_SECONDS);
+    let found = tokio::time::timeout(wait, ask).await.unwrap_or_default();
+    found.into_iter().map(|i| intro_spec(i, store)).collect()
+}
+
+fn intro_spec(intro: swiftly_vm::Intro, store: &swiftly_settings::JsonFileStore) -> PlayerSpec {
+    let plan = intro.plan;
+    let source = plan.source.as_ref();
+    PlayerSpec {
+        item_id: intro.item_id.clone(),
+        title: intro.name,
+        plan: ReportPlan {
+            play_session_id: plan.play_session_id.clone(),
+            media_source_id: plan.media_source_id.clone(),
+            method: method(plan.method),
+        },
+        request: EngineRequest {
+            item_id: intro.item_id,
+            streams: source
+                .and_then(|s| s.media_streams.clone())
+                .unwrap_or_default(),
+            runtime: source
+                .and_then(|s| s.run_time_ticks)
+                .map_or(0.0, |t| t as f64 / 1e7),
+            subtitle_files: Vec::new(),
+            url: plan.url.clone(),
+            headers: Vec::new(),
+            software_decode: plan.software_decoder(),
+            buffer_level: buffer_level(store),
+            frame_rate_match: false,
+            external_track_id_base: 1000,
+        },
+        start_at: 0.0,
+        audio_index: source.and_then(|s| s.default_audio_stream_index),
+        subtitle_index: -1,
+        next: None,
+        series_id: None,
+        track_title: None,
+        downloaded: false,
+        playback: swiftly_vm::Playback::Vod,
+    }
+}
+
+/// An intro is no title whose progress the server keeps.
+struct NoReports;
+
+impl swiftly_vm::Reporter for NoReports {
+    fn report(&self, _message: swiftly_vm::ReportMessage) {}
+}
+
 /// Fetches the plan and the title side by side (`PlayRequest.start`) and builds the spec; everything else is read beside the
 /// start ([`Late`]). Runs on the network runtime.
 async fn prepare_title(
@@ -760,6 +835,7 @@ async fn prepare_title(
         memory,
         extra,
         late: Some(late),
+        intros: Vec::new(),
     })))
 }
 
@@ -931,6 +1007,7 @@ async fn prepare_plex(
             convert_allowed: defaults.as_ref().and_then(|g| g.convert_allowed),
         },
         late: None,
+        intros: Vec::new(),
     })))
 }
 
@@ -950,7 +1027,7 @@ impl Core {
                 let store = Arc::clone(&self.settings);
                 self.spawn(async move {
                     let server = Server::Jellyfin(Arc::clone(&client));
-                    let done = match crate::live_offline::prepare_file(
+                    let mut done = match crate::live_offline::prepare_file(
                         &server,
                         &store,
                         &key,
@@ -960,8 +1037,14 @@ impl Core {
                     .await
                     {
                         Some(file) => file,
-                        None => prepare(client, key, req, store, Extras::default()).await,
+                        None => {
+                            let (client, store) = (Arc::clone(&client), Arc::clone(&store));
+                            prepare(client, key, req, store, Extras::default()).await
+                        }
                     };
+                    if let Ok(Prepared::Ready(ready)) = &mut done {
+                        ready.intros = intro_specs(&client, ready, &store).await;
+                    }
                     if let Ok(Prepared::Ready(ready)) = &done {
                         ask_the_way(&ways, ready, false).await;
                     }
@@ -1355,6 +1438,60 @@ impl Core {
         })
     }
 
+    fn engines(
+        &self,
+        server: swiftly_jellyfin::ServerKind,
+        spec: &PlayerSpec,
+    ) -> Result<Engines, String> {
+        Ok(match FACTORY.get() {
+            Some(f) => relayed(f()?, self, server),
+            None => {
+                let (engine, feed) = relayed(engine()?, self, server);
+                ContainerIds::wrap(engine, feed, &spec.request.streams, &spec.request.url)
+            }
+        })
+    }
+
+    /// The player screen for an intro: the skip pill stands from start to end, nothing is reported, and nothing skips it by
+    /// itself.
+    pub fn open_intro(
+        &self,
+        env: Env,
+        cx: Cx,
+        now: f64,
+        account: &swiftly_vm::AccountRef,
+        spec: PlayerSpec,
+    ) -> Result<PlayerScreen, String> {
+        let server = self.server_for(account).map_err(|e| crate::live::say(&e))?;
+        let (engine, feed) = self.engines(kind_of(&server), &spec)?;
+        let length = spec.request.runtime;
+        let mut screen = PlayerScreen::live(
+            env,
+            cx,
+            now,
+            spec,
+            (String::new(), String::new()),
+            engine,
+            feed,
+            Arc::new(NoReports),
+            |_| {},
+        );
+        screen.set_marks(
+            Vec::new(),
+            vec![Segment::new(
+                swiftly_playback::sections::Art::IntroSegment,
+                0.0,
+                length,
+            )],
+        );
+        screen.set_store(Arc::clone(&self.settings), now);
+        screen.vm().set_prefs(swiftly_vm::PlayerPrefs {
+            auto_skip: false,
+            ..screen.prefs().clone()
+        });
+        Ok(screen)
+    }
+
     /// The player screen for a prepared title, over libmpv. `Err` names why the engine could not start.
     pub fn open_player(
         &self,
@@ -1367,13 +1504,7 @@ impl Core {
         let mut p = *p;
         let late = p.late.take().map(|late| self.late_parts(&p, late));
         let kind = kind_of(&p.server);
-        let (engine, feed) = match FACTORY.get() {
-            Some(f) => relayed(f()?, self, kind),
-            None => {
-                let (engine, feed) = relayed(engine()?, self, kind);
-                ContainerIds::wrap(engine, feed, &p.spec.request.streams, &p.spec.request.url)
-            }
-        };
+        let (engine, feed) = self.engines(kind, &p.spec)?;
         let pending = Arc::new(SettingsPending(Arc::clone(&self.settings)));
         let (spawner, clock) = (self.host().spawner, self.host().clock);
         let reporter: Arc<dyn swiftly_vm::Reporter> = match &p.server {

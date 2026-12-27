@@ -667,6 +667,16 @@ impl<T: HttpTransport> JellyfinClient<T> {
         Ok(list.0)
     }
 
+    /// `GET Items/{id}/Intros`: what the server's intro plugins want shown before the title.
+    pub async fn intros(&self, item_id: &str) -> Result<Vec<Item>, ErrorKind> {
+        let s = self.require_session()?;
+        let q = Query::new().add("userId", &s.user_id);
+        Ok(self
+            .send::<ItemsResponse>(self.get(&format!("Items/{item_id}/Intros"), &q)?)
+            .await?
+            .items)
+    }
+
     /// Full-text search over movies and series (:773). Raw: the Swift client merges to one hit
     /// per work and sorts by natural order afterwards.
     pub async fn search(&self, term: &str, limit: i64) -> Result<Vec<Item>, ErrorKind> {

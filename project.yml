@@ -288,6 +288,7 @@ targets:
       - path: Sources/Shared/CoreDownloadOrder.swift
       - path: Sources/Shared/LoginModel.swift
       - path: Sources/Shared/PlayRequest.swift
+      - path: Sources/Shared/IntroStage.swift
       - path: Sources/Shared/Colors.swift
       # The generated design tokens (layout set `tv`): Apple TV reads its values from here, not from literals.
       - path: Sources/Shared/Tokens.generated.swift
@@ -777,6 +778,7 @@ targets:
       - path: Sources/Shared/CoreDownloadOrder.swift
       - path: Sources/Shared/LoginModel.swift
       - path: Sources/Shared/PlayRequest.swift
+      - path: Sources/Shared/IntroStage.swift
       # The home page loads identically for all platforms, and has to, or they
       # drift apart: the Mac version had rebuilt it and lost
       # `naechsteFolge(ohne:)`, so started titles appeared twice on the page.

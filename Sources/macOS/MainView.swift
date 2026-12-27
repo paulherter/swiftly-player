@@ -405,7 +405,9 @@ struct MainView: View {
         // The player takes the whole window, sidebar included.
         .overlay {
             if let wish = controls.wish {
-                PlayerScreen(model: model, wish: wish) { controls.close() }
+                IntroStage(model: model, wish: wish, close: { controls.close() }) {
+                    PlayerScreen(model: model, wish: wish) { controls.close() }
+                }
                     // The overlay lies outside `.environment(controls)` above; without that the
                     // episode level crashed, since `EpisodesPane` reads the controller from the
                     // environment.

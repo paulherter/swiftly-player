@@ -32,6 +32,10 @@ enum PlanFromCore {
         } catch {
             return .failed(error)
         }
+        return outcome(answer, itemID: itemID, maxBitrate: maxBitrate)
+    }
+
+    static func outcome(_ answer: PlanOnly, itemID: String, maxBitrate: Int) -> Outcome {
         switch answer {
         case .ready(let url, let method, let mediaSourceId, let playSessionId, let sourceJson):
             guard let sourceJson, let source = try? JSONDecoder().decode(MediaSource.self, from: Data(sourceJson.utf8)),
