@@ -1452,12 +1452,13 @@ impl Core {
             let client = Arc::clone(client);
             let runtime = self.runtime_handle();
             screen.set_scene_source(Arc::new(move |item, source| {
-                use swiftly_playback::xray::{SceneCast, SceneCastStatus, poll_pending};
+                use swiftly_playback::xray::{SceneCast, SceneCastStatus, ScenePerson, poll_updates};
+                use crate::player_screen::{SceneCastMessage, SceneCastWait};
                 let client = Arc::clone(&client);
-                crate::player_screen::SceneCastWait(runtime.spawn(async move {
-                    // An ordinary 404 (server without the plugin or other release) never retries.
-                    // A 202 may take until the worker finishes; wait 30 seconds, at most four hours.
-                    poll_pending(
+                let (tx, updates) = tokio::sync::mpsc::unbounded_channel();
+                let task = runtime.spawn(async move {
+                    if client.server_kind() != swiftly_jellyfin::ServerKind::Jellyfin { return; }
+                    let timeline = poll_updates(
                         480,
                         || async {
                             tokio::time::timeout(
@@ -1466,8 +1467,25 @@ impl Core {
                             ).await.unwrap_or(SceneCastStatus::Retryable)
                         },
                         || tokio::time::sleep(std::time::Duration::from_secs(30)),
-                    ).await
-                }))
+                        |update| { let _ = tx.send(SceneCastMessage::Timeline(update)); },
+                    );
+                    let credits = async {
+                        // This is general exact-title metadata, not evidence of a scene match.
+                        let id: String = item.chars().filter(|&c| c != '-').collect();
+                        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) { return; }
+                        if let Ok(Ok(title)) = tokio::time::timeout(
+                            std::time::Duration::from_secs(5), client.item(&item),
+                        ).await {
+                            let returned: String = title.id.chars().filter(|&c| c != '-').collect();
+                            if !returned.eq_ignore_ascii_case(&id) { return; }
+                            let people = title.people.unwrap_or_default().into_iter()
+                                .filter_map(ScenePerson::from_title).take(128).collect();
+                            let _ = tx.send(SceneCastMessage::TitleCredits(people));
+                        }
+                    };
+                    futures_util::join!(timeline, credits);
+                });
+                SceneCastWait { task, updates }
             }));
         }
         screen.set_store(Arc::clone(&self.settings), now);

@@ -691,6 +691,7 @@ static ENTRIES: &[Entry] = &[
     Entry { key: "Diese Looks gehören dir.", origin: Origin::App, langs: &[("de", Text::Simple("Diese Looks gehören dir.")), ("en", Text::Simple("These looks are yours.")), ("ru", Text::Simple("Эти темы теперь ваши."))] },
     Entry { key: "Diese Meldung lässt sich gerade nicht lesen.", origin: Origin::App, langs: &[("de", Text::Simple("Diese Meldung lässt sich gerade nicht lesen.")), ("en", Text::Simple("This report can’t be read right now.")), ("ru", Text::Simple("Это сообщение сейчас не удаётся прочитать."))] },
     Entry { key: "Diese Seite gibt es hier nicht.", origin: Origin::App, langs: &[("de", Text::Simple("Diese Seite gibt es hier nicht.")), ("en", Text::Simple("This page does not exist here.")), ("ru", Text::Simple("Такой страницы здесь нет."))] },
+    Entry { key: "Diese Szene", origin: Origin::App, langs: &[("de", Text::Simple("Diese Szene")), ("en", Text::Simple("This scene")), ("ru", Text::Simple("Эта сцена"))] },
     Entry { key: "Diese Testversion wird nicht mehr aktualisiert. Lade Swiftly bitte aus dem App Store und lösche vorher diese Testversion. Bald öffnen wir ein neues TestFlight für alle, die wirklich Beta-Versionen testen wollen.", origin: Origin::App, langs: &[("de", Text::Simple("Diese Testversion wird nicht mehr aktualisiert. Lade Swiftly bitte aus dem App Store und lösche vorher diese Testversion. Bald öffnen wir ein neues TestFlight für alle, die wirklich Beta-Versionen testen wollen.")), ("en", Text::Simple("This test version no longer gets updates. Please download Swiftly from the App Store and delete this test version first. We will open a new TestFlight soon for everyone who really wants to test beta versions.")), ("ru", Text::Simple("Эта тестовая версия больше не обновляется. Удалите её и установите Swiftly из App Store. Скоро мы откроем новый TestFlight для тех, кто действительно хочет тестировать бета-версии."))] },
     Entry { key: "Dieser Bau hat keine Video-Engine (Feature mpv).", origin: Origin::App, langs: &[("de", Text::Simple("Dieser Bau hat keine Video-Engine (Feature mpv).")), ("en", Text::Simple("This build has no video engine (feature mpv).")), ("ru", Text::Simple("В этой сборке нет видеодвижка (функция mpv)."))] },
     #[cfg(feature = "supporter-key")]
@@ -909,7 +910,9 @@ static ENTRIES: &[Entry] = &[
     Entry { key: "Für immer", origin: Origin::App, langs: &[("de", Text::Simple("Für immer")), ("en", Text::Simple("Lifetime")), ("ru", Text::Simple("Навсегда"))] },
     Entry { key: "Ganze Serie", origin: Origin::App, langs: &[("de", Text::Simple("Ganze Serie")), ("en", Text::Simple("Whole series")), ("ru", Text::Simple("Весь сериал"))] },
     Entry { key: "Ganzes Bild", origin: Origin::App, langs: &[("de", Text::Simple("Ganzes Bild")), ("en", Text::Simple("Fit screen")), ("ru", Text::Simple("По размеру"))] },
+    Entry { key: "Gastrollen: TMDB", origin: Origin::App, langs: &[("de", Text::Simple("Gastrollen: TMDB")), ("en", Text::Simple("Guest credits: TMDB")), ("ru", Text::Simple("Гостевые роли: TMDB"))] },
     Entry { key: "Gastrollen: TVmaze", origin: Origin::App, langs: &[("de", Text::Simple("Gastrollen: TVmaze")), ("en", Text::Simple("Guest credits: TVmaze")), ("ru", Text::Simple("Гостевые роли: TVmaze"))] },
+    Entry { key: "Gastrollen: TVmaze und TMDB", origin: Origin::App, langs: &[("de", Text::Simple("Gastrollen: TVmaze und TMDB")), ("en", Text::Simple("Guest credits: TVmaze & TMDB")), ("ru", Text::Simple("Гостевые роли: TVmaze и TMDB"))] },
     Entry { key: "Gattung", origin: Origin::App, langs: &[("de", Text::Simple("Gattung")), ("en", Text::Simple("Kind")), ("ru", Text::Simple("Категория"))] },
     Entry { key: "Gattung, %@", origin: Origin::App, langs: &[("de", Text::Simple("Gattung, %@")), ("en", Text::Simple("Kind, %@")), ("ru", Text::Simple("Категория, %@"))] },
     Entry { key: "Geboren %@", origin: Origin::App, langs: &[("de", Text::Simple("Geboren %@")), ("en", Text::Simple("Born %@")), ("ru", Text::Simple("Дата рождения: %@"))] },
@@ -942,6 +945,8 @@ static ENTRIES: &[Entry] = &[
     Entry { key: "Gerät", origin: Origin::App, langs: &[("de", Text::Simple("Gerät")), ("en", Text::Simple("Device")), ("ru", Text::Simple("Устройство"))] },
     #[cfg(feature = "share")]
     Entry { key: "Gerät verbinden", origin: Origin::App, langs: &[("de", Text::Simple("Gerät verbinden")), ("en", Text::Simple("Connect a device")), ("ru", Text::Simple("Подключить устройство"))] },
+    Entry { key: "Gesamte Besetzung", origin: Origin::App, langs: &[("de", Text::Simple("Gesamte Besetzung")), ("en", Text::Simple("Full cast")), ("ru", Text::Simple("Все актёры"))] },
+    Entry { key: "Gesamte Besetzung (nicht zwingend im Bild)", origin: Origin::App, langs: &[("de", Text::Simple("Gesamte Besetzung (nicht zwingend im Bild)")), ("en", Text::Simple("Full cast (not necessarily on screen)")), ("ru", Text::Simple("Все актёры (не обязательно в кадре)"))] },
     Entry { key: "Geschenk", origin: Origin::App, langs: &[("de", Text::Simple("Geschenk")), ("en", Text::Simple("Gift")), ("ru", Text::Simple("Подарок"))] },
     Entry { key: "Geschenk, bleibt für immer in deiner Sammlung", origin: Origin::App, langs: &[("de", Text::Simple("Geschenk, bleibt für immer in deiner Sammlung")), ("en", Text::Simple("A gift, it stays in your collection for good")), ("ru", Text::Simple("Подарок, останется в вашей коллекции навсегда"))] },
     Entry { key: "Geschwindigkeit", origin: Origin::App, langs: &[("de", Text::Simple("Geschwindigkeit")), ("en", Text::Simple("Speed")), ("ru", Text::Simple("Скорость"))] },
@@ -1540,6 +1545,8 @@ static ENTRIES: &[Entry] = &[
     Entry { key: "Schatten", origin: Origin::App, langs: &[("de", Text::Simple("Schatten")), ("en", Text::Simple("Shadow")), ("ru", Text::Simple("Тень"))] },
     Entry { key: "Schau's dir an", origin: Origin::App, langs: &[("de", Text::Simple("Schau's dir an")), ("en", Text::Simple("Take a look")), ("ru", Text::Simple("Посмотреть"))] },
     Entry { key: "Schauspieler", origin: Origin::App, langs: &[("de", Text::Simple("Schauspieler")), ("en", Text::Simple("Actors")), ("ru", Text::Simple("Актёры"))] },
+    Entry { key: "Schauspieler werden aktualisiert", origin: Origin::App, langs: &[("de", Text::Simple("Schauspieler werden aktualisiert")), ("en", Text::Simple("Updating actors")), ("ru", Text::Simple("Обновление списка актёров"))] },
+    Entry { key: "Schauspieler werden vorbereitet", origin: Origin::App, langs: &[("de", Text::Simple("Schauspieler werden vorbereitet")), ("en", Text::Simple("Preparing actors")), ("ru", Text::Simple("Подготовка списка актёров"))] },
     Entry { key: "Schaust du noch?", origin: Origin::App, langs: &[("de", Text::Simple("Schaust du noch?")), ("en", Text::Simple("Still watching?")), ("ru", Text::Simple("Вы ещё смотрите?"))] },
     Entry { key: "Schickt 5.1 und 7.1 so raus, wie sie in der Datei stehen. Kommt kein Ton, schalt es wieder aus.", origin: Origin::App, langs: &[("de", Text::Simple("Schickt 5.1 und 7.1 so raus, wie sie in der Datei stehen. Kommt kein Ton, schalt es wieder aus.")), ("en", Text::Simple("Sends 5.1 and 7.1 out the way they are in the file. If you hear nothing, turn it off again.")), ("ru", Text::Simple("Выводит 5.1 и 7.1 так, как они записаны в файле. Если звука нет, выключите снова."))] },
     Entry { key: "Schieberegler", origin: Origin::App, langs: &[("de", Text::Simple("Schieberegler")), ("en", Text::Simple("Slider")), ("ru", Text::Simple("Ползунок"))] },
@@ -1769,6 +1776,7 @@ static ENTRIES: &[Entry] = &[
     Entry { key: "Titel, Serie oder Name", origin: Origin::App, langs: &[("de", Text::Simple("Titel, Serie oder Name")), ("en", Text::Simple("Title, show or name")), ("ru", Text::Simple("Название, сериал или имя"))] },
     Entry { key: "Titel, Serie oder Name. Ab zwei Zeichen wird gesucht.", origin: Origin::App, langs: &[("de", Text::Simple("Titel, Serie oder Name. Ab zwei Zeichen wird gesucht.")), ("en", Text::Simple("Title, show or name. Searching starts at two characters.")), ("ru", Text::Simple("Название, сериал или имя. Поиск начинается с двух символов."))] },
     Entry { key: "Titel, Serie, Person", origin: Origin::App, langs: &[("de", Text::Simple("Titel, Serie, Person")), ("en", Text::Simple("Title, series, person")), ("ru", Text::Simple("Название, сериал, человек"))] },
+    Entry { key: "Titelbesetzung", origin: Origin::App, langs: &[("de", Text::Simple("Titelbesetzung")), ("en", Text::Simple("Title credits")), ("ru", Text::Simple("Актёрский состав"))] },
     Entry { key: "Ton", origin: Origin::App, langs: &[("de", Text::Simple("Ton")), ("en", Text::Simple("Audio")), ("ru", Text::Simple("Звук"))] },
     Entry { key: "Ton an", origin: Origin::App, langs: &[("de", Text::Simple("Ton an")), ("en", Text::Simple("Unmute")), ("ru", Text::Simple("Включить звук"))] },
     Entry { key: "Ton aus", origin: Origin::App, langs: &[("de", Text::Simple("Ton aus")), ("en", Text::Simple("Mute")), ("ru", Text::Simple("Выключить звук"))] },
@@ -2222,9 +2230,9 @@ static INFO_PLIST: &[Entry] = &[
 ];
 
 static STATS: &[SourceStat] = &[
-    SourceStat { source: "Localizable.xcstrings", lang: "de", keys: 2077 },
-    SourceStat { source: "Localizable.xcstrings", lang: "en", keys: 2077 },
-    SourceStat { source: "Localizable.xcstrings", lang: "ru", keys: 2077 },
+    SourceStat { source: "Localizable.xcstrings", lang: "de", keys: 2085 },
+    SourceStat { source: "Localizable.xcstrings", lang: "en", keys: 2085 },
+    SourceStat { source: "Localizable.xcstrings", lang: "ru", keys: 2085 },
     SourceStat { source: "InfoPlist.xcstrings", lang: "de", keys: 3 },
     SourceStat { source: "InfoPlist.xcstrings", lang: "en", keys: 3 },
     SourceStat { source: "InfoPlist.xcstrings", lang: "ru", keys: 3 },

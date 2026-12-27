@@ -15893,6 +15893,29 @@
         }
       }
     },
+    "Diese Szene" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Szene"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This scene"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Эта сцена"
+          }
+        }
+      }
+    },
     "Diese Testversion wird nicht mehr aktualisiert. Lade Swiftly bitte aus dem App Store und lösche vorher diese Testversion. Bald öffnen wir ein neues TestFlight für alle, die wirklich Beta-Versionen testen wollen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20441,6 +20464,29 @@
         }
       }
     },
+    "Gastrollen: TMDB" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gastrollen: TMDB"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guest credits: TMDB"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Гостевые роли: TMDB"
+          }
+        }
+      }
+    },
     "Gastrollen: TVmaze" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20460,6 +20506,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Гостевые роли: TVmaze"
+          }
+        }
+      }
+    },
+    "Gastrollen: TVmaze und TMDB" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gastrollen: TVmaze und TMDB"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guest credits: TVmaze & TMDB"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Гостевые роли: TVmaze и TMDB"
           }
         }
       }
@@ -21102,6 +21171,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Устройство"
+          }
+        }
+      }
+    },
+    "Gesamte Besetzung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gesamte Besetzung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Full cast"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Все актёры"
+          }
+        }
+      }
+    },
+    "Gesamte Besetzung (nicht zwingend im Bild)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gesamte Besetzung (nicht zwingend im Bild)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Full cast (not necessarily on screen)"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Все актёры (не обязательно в кадре)"
           }
         }
       }
@@ -34230,6 +34345,52 @@
         }
       }
     },
+    "Schauspieler werden aktualisiert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schauspieler werden aktualisiert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Updating actors"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обновление списка актёров"
+          }
+        }
+      }
+    },
+    "Schauspieler werden vorbereitet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schauspieler werden vorbereitet"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preparing actors"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подготовка списка актёров"
+          }
+        }
+      }
+    },
     "Schaust du noch?" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39072,6 +39233,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Название, сериал, человек"
+          }
+        }
+      }
+    },
+    "Titelbesetzung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Titelbesetzung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Title credits"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Актёрский состав"
           }
         }
       }
