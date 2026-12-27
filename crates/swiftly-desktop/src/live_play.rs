@@ -1490,6 +1490,8 @@ impl Core {
                         let response = handle.block_on(client.get_response(&path)).ok()?;
                         (response.status == 200 && response.body.len() <= 512 * 1024).then_some(response.body)
                     }
+                    ScenePortraitKey::Observation { target, token } =>
+                        handle.block_on(target.preview_portrait(&client, token)),
                 })
             }));
             screen.set_episode_source(Arc::new(CoreEpisodes {
@@ -1521,6 +1523,30 @@ impl Core {
                     }),
                 }
             }));
+            let observation_client = Arc::clone(&client);
+            let observation_runtime = runtime.clone();
+            screen.set_scene_observation_source(Arc::new(move |target| {
+                let client = Arc::clone(&observation_client);
+                let request = target.clone();
+                crate::player_screen::SceneObservationWait {
+                    target,
+                    task: observation_runtime.spawn(async move {
+                        use swiftly_playback::xray::SceneObservationResult;
+                        // Retry only the same exact second after explicit 202, at a low rate and within a hard budget.
+                        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                            for attempt in 0..10 {
+                                match tokio::time::timeout(std::time::Duration::from_secs(5), request.probe(&client)).await {
+                                    Ok(SceneObservationResult::Ready(result)) => return Some(result),
+                                    Ok(SceneObservationResult::Pending) if attempt < 9 =>
+                                        tokio::time::sleep(std::time::Duration::from_secs(5)).await,
+                                    _ => return None,
+                                }
+                            }
+                            None
+                        }).await.unwrap_or(None)
+                    }),
+                }
+            }));
             screen.set_scene_source(Arc::new(move |item, source, hints, fetch_credits| {
                 use swiftly_playback::xray::{SceneCast, SceneCastStatus, ScenePerson, XrayInfo, FullScanOffer, poll_updates_known};
                 use crate::player_screen::{SceneCastMessage, SceneCastWait};
@@ -1535,6 +1561,7 @@ impl Core {
                                 .await.unwrap_or_default()
                         }).await;
                         let _ = tx.send(SceneCastMessage::Supported(info.timeline_supported()));
+                        let _ = tx.send(SceneCastMessage::SceneFirst(info));
                         let _ = tx.send(SceneCastMessage::ScanOffer(FullScanOffer::new(info, source.as_deref())));
                         let hints = hints.filter(|_| info.offer_recovery());
                         let mut first_probe = true;

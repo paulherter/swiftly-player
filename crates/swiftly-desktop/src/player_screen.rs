@@ -2150,6 +2150,7 @@ fn preview(c: &Ctx<'_>, bar_w: f32, share: f32, at: f64) -> Node {
 pub(crate) enum ScenePortraitKey {
     Native(String),
     Release { source: String, token: String },
+    Observation { target: swiftly_playback::xray::SceneObservationTarget, token: String },
 }
 
 impl ScenePortraitKey {
@@ -2162,6 +2163,13 @@ impl ScenePortraitKey {
             return Some(Self::Release { source: source.to_ascii_lowercase(), token: token.to_ascii_lowercase() });
         }
         person.id.as_ref().filter(|id| valid(id)).map(|id| Self::Native(id.clone()))
+    }
+
+    fn for_observation(person: &swiftly_playback::xray::ScenePerson, target: &swiftly_playback::xray::SceneObservationTarget) -> Option<Self> {
+        if let Some(token) = person.portrait.as_ref().filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Some(Self::Observation { target: target.clone(), token: token.to_ascii_lowercase() });
+        }
+        person.id.as_deref().and_then(xray_person_id).map(Self::Native)
     }
 }
 
@@ -6250,6 +6258,7 @@ pub(crate) enum SceneCastMessage {
     TitleCredits(Vec<swiftly_playback::xray::ScenePerson>),
     ScanOffer(Option<swiftly_playback::xray::FullScanOffer>),
     Supported(bool),
+    SceneFirst(swiftly_playback::xray::XrayInfo),
 }
 
 /// Dropping the current source's request aborts its network task and any retry sleep.
@@ -6261,10 +6270,26 @@ impl Drop for SceneCastWait {
     fn drop(&mut self) { self.task.abort(); }
 }
 
+type SceneObservationSource = Arc<dyn Fn(swiftly_playback::xray::SceneObservationTarget) -> SceneObservationWait + Send + Sync>;
+
+pub(crate) struct SceneObservationWait {
+    pub target: swiftly_playback::xray::SceneObservationTarget,
+    pub task: tokio::task::JoinHandle<Option<swiftly_playback::xray::SceneObservation>>,
+}
+
+impl Drop for SceneObservationWait {
+    fn drop(&mut self) { self.task.abort(); }
+}
+
 /// The player: view model, simulated engine, surface and the Ui over them.
 pub struct PlayerScreen {
     xray_source: Option<SceneCastSource>,
     xray_wait: Option<SceneCastWait>,
+    xray_scene_first_info: Option<swiftly_playback::xray::XrayInfo>,
+    xray_observation_source: Option<SceneObservationSource>,
+    xray_observation_wait: Option<SceneObservationWait>,
+    xray_observation: Option<swiftly_playback::xray::SceneObservation>,
+    xray_observation_attempted: bool,
     xray_scan_source: Option<SceneScanSource>,
     xray_scan_offer: Option<swiftly_playback::xray::FullScanOffer>,
     xray_scan_confirm: Option<swiftly_playback::xray::FullScanOffer>,
@@ -6816,6 +6841,11 @@ impl PlayerScreen {
         PlayerScreen {
             xray_source: None,
             xray_wait: None,
+            xray_scene_first_info: None,
+            xray_observation_source: None,
+            xray_observation_wait: None,
+            xray_observation: None,
+            xray_observation_attempted: false,
             xray_scan_source: None,
             xray_scan_offer: None,
             xray_scan_confirm: None,
@@ -7701,6 +7731,10 @@ impl PlayerScreen {
 
     fn start_scene_cast(&mut self, seed: Option<Vec<swiftly_playback::xray::ScenePerson>>) {
         self.xray_wait = None;
+        self.xray_scene_first_info = None;
+        self.xray_observation_wait = None;
+        self.xray_observation = None;
+        self.xray_observation_attempted = false;
         self.xray_scan_offer = None;
         self.xray_scan_confirm = None;
         self.xray_scan_wait = None;
@@ -7743,11 +7777,17 @@ impl PlayerScreen {
         use swiftly_playback::xray::SceneCastUpdate;
         match message {
             SceneCastMessage::Supported(supported) => self.xray_supported = supported,
+            SceneCastMessage::SceneFirst(info) => {
+                self.xray_scene_first_info = info.scene_first_preview().then_some(info);
+            }
             SceneCastMessage::Timeline(SceneCastUpdate::Preparing) => {
                 self.xray_preparing = self.scene_cast.is_none();
             }
             SceneCastMessage::Timeline(SceneCastUpdate::Ready {cast, refreshing}) => {
                 self.scene_cast = Some(cast);
+                // A genuine canonical timeline always wins, including its abstaining scene.
+                self.xray_observation_wait = None;
+                self.xray_observation = None;
                 self.xray_preparing = false;
                 self.xray_refreshing = refreshing;
                 self.rebuild_full_cast();
@@ -7756,6 +7796,8 @@ impl PlayerScreen {
                 self.xray_refreshing = refreshing;
             }
             SceneCastMessage::Timeline(SceneCastUpdate::Unavailable) => {
+                self.xray_observation_wait = None;
+                self.xray_observation = None;
                 self.xray_preparing = false;
                 self.xray_refreshing = false;
                 // An existing exact-release revision, if any, remains valid for this player.
@@ -7789,6 +7831,60 @@ impl PlayerScreen {
         if finished {
             self.xray_preparing = false;
             self.xray_refreshing = false;
+        }
+    }
+
+    pub(crate) fn set_scene_observation_source(&mut self, source: SceneObservationSource) {
+        self.xray_observation_source = Some(source);
+    }
+
+    /// Spend the one admitted hint only at a paused point the viewer actively examines.
+    /// Playback and scrubbing never start background requests for each passing second.
+    fn current_observation_target(&self) -> Option<swiftly_playback::xray::SceneObservationTarget> {
+        if !self.xray_open || !self.vm.controls().visible || self.xray_mode_choice == Some(true) {
+            return None;
+        }
+        self.paused_observation_context()
+    }
+
+    /// A completed exact observation remains useful across closing/reopening the tray at the same
+    /// paused frame. Its in-flight request still stops the moment the viewer leaves the tray.
+    fn paused_observation_context(&self) -> Option<swiftly_playback::xray::SceneObservationTarget> {
+        let spec = self.vm.spec();
+        let t = self.vm.transport();
+        let c = self.vm.controls();
+        if spec.downloaded || spec.playback.live() || c.scrubbing
+            || !t.picture_shown || t.phase != Phase::Paused || t.leap.is_some()
+            || self.scene_cast.is_some() || !self.xray_preparing {
+            return None;
+        }
+        swiftly_playback::xray::SceneObservationTarget::from_current(self.xray_scene_first_info?,
+            self.xray_recovery_hints.as_ref()?, &spec.item_id, spec.plan.media_source_id.as_deref(),
+            t.position)
+    }
+
+    fn poll_scene_observation(&mut self) {
+        use futures_util::FutureExt;
+        let current = self.current_observation_target();
+        let context = self.paused_observation_context();
+        if self.xray_observation.as_ref().is_some_and(|obs| Some(&obs.target) != context.as_ref()) {
+            self.xray_observation = None;
+        }
+        if self.xray_observation_wait.as_ref().is_some_and(|wait| Some(&wait.target) != current.as_ref()) {
+            self.xray_observation_wait = None;
+        }
+        if let Some(wait) = &mut self.xray_observation_wait {
+            if let Some(result) = (&mut wait.task).now_or_never() {
+                self.xray_observation_wait = None;
+                self.xray_observation = result.ok().flatten()
+                    .filter(|observation| Some(&observation.target) == current.as_ref());
+            }
+        }
+        if !self.xray_observation_attempted
+            && let Some(target) = current
+            && let Some(factory) = &self.xray_observation_source {
+            self.xray_observation_attempted = true;
+            self.xray_observation_wait = Some(factory(target));
         }
     }
 
@@ -7834,7 +7930,7 @@ impl PlayerScreen {
 
     /// Wake at a low rate even when paused without forcing continuous rendering during analysis.
     pub fn scene_cast_next_wake(&self, now_ms: f64) -> Option<f64> {
-        (self.xray_wait.is_some() || self.xray_scan_wait.is_some())
+        (self.xray_wait.is_some() || self.xray_scan_wait.is_some() || self.xray_observation_wait.is_some())
             .then_some(now_ms + if self.xray_open && self.vm.controls().visible { 125.0 } else { 500.0 })
     }
 
@@ -7844,6 +7940,10 @@ impl PlayerScreen {
 
     pub(crate) fn set_scene_cast(&mut self, timeline: Option<swiftly_playback::xray::SceneCast>) {
         self.scene_cast = timeline;
+        if self.scene_cast.is_some() {
+            self.xray_observation_wait = None;
+            self.xray_observation = None;
+        }
         self.rebuild_full_cast();
     }
 
@@ -7861,6 +7961,8 @@ impl PlayerScreen {
         if p.scene_cast.is_some() {
             self.xray_wait = None;
             self.scene_cast = p.scene_cast;
+            self.xray_observation_wait = None;
+            self.xray_observation = None;
             self.rebuild_full_cast();
         }
         self.has_next = p.next.is_some();
@@ -8072,6 +8174,7 @@ impl PlayerScreen {
         self.poll_switch(s);
         self.poll_late();
         self.poll_scene_cast();
+        self.poll_scene_observation();
         self.poll_scene_scan();
         self.poll_search(s);
         self.together_tick(s);
@@ -8283,13 +8386,17 @@ impl PlayerScreen {
         if self.scene_cast.as_ref().is_some_and(|cast| cast.current_people(at).next().is_some()) {
             self.xray_seen_scene = true;
         }
+        let observation_target = self.current_observation_target();
+        let observation = self.xray_observation.as_ref()
+            .filter(|observed| Some(&observed.target) == observation_target.as_ref());
+        let observed_cast = observation.is_some_and(|observed| !observed.people.is_empty());
         // Until verified current-scene actors actually exist, offer the already-known general cast.
         // Keep an explicit toggle until this tray closes; do not automatically bounce modes at each cut.
         self.xray_full_mode = p.xray_has_full && (!p.xray_has_scene
-            || self.xray_mode_choice.unwrap_or(!self.xray_seen_scene));
+            || self.xray_mode_choice.unwrap_or(!self.xray_seen_scene && !observed_cast));
         p.xray_full_mode = self.xray_full_mode;
         p.xray_placeholder_alpha = xray_placeholder_alpha(self.cur_s,
-            p.xray_preparing && !p.xray_has_ready && !p.xray_full_mode, reduce);
+            p.xray_preparing && !p.xray_has_ready && !p.xray_full_mode && observation.is_none(), reduce);
         self.xray_person_hits.clear();
         p.xray_open = self.xray_open;
         p.xray_fraction = self.xray_reveal.update(p.xray_open && p.c.visible && p.t.picture_shown, self.cur_s, reduce);
@@ -8299,11 +8406,15 @@ impl PlayerScreen {
             let timeline = self.scene_cast.as_ref();
             let mut people: Vec<_> = if p.xray_full_mode {
                 self.xray_full_people.iter().collect()
+            } else if let Some(timeline) = timeline {
+                timeline.current_people(at).take(24).collect()
             } else {
-                timeline.into_iter().flat_map(|cast| cast.current_people(at)).take(24).collect()
+                observation.into_iter().flat_map(|obs| obs.people.iter()).take(24).collect()
             };
             if !p.xray_full_mode {
-                let bounds = timeline.and_then(|cast| cast.current_bounds(at));
+                let bounds = timeline.and_then(|cast| cast.current_bounds(at)).or_else(|| {
+                    observation.map(|obs| (obs.target.second() as f64, obs.target.second() as f64 + 1.0))
+                });
                 if bounds.is_some() && bounds == self.xray_scene_bounds {
                     // A refreshed revision may reorder retained actors. Keep their prior order, but remove any
                     // person the new exact interval no longer reports; never carry a person over a scene boundary.
@@ -8322,7 +8433,11 @@ impl PlayerScreen {
             let first = ((offset / span).floor() as usize).saturating_sub(1);
             let last = ((offset + viewport) / span).ceil() as usize + 1;
             p.scene_cast = people.into_iter().enumerate().map(|(i, person)| {
-                let key = ScenePortraitKey::for_person(person, source_id);
+                let key = if !p.xray_full_mode && timeline.is_none() {
+                    observation.and_then(|obs| ScenePortraitKey::for_observation(person, &obs.target))
+                } else {
+                    ScenePortraitKey::for_person(person, source_id)
+                };
                 let portrait = (first..=last).contains(&i).then_some(key).flatten().and_then(|key| {
                     if !self.xray_portraits.contains_key(&key) && self.xray_portraits.len() < 160 {
                         let source = self.xray_portrait_source.as_ref()?(key.clone());
@@ -8793,8 +8908,8 @@ impl PlayerScreen {
             return Some("title-rest");
         }
         if self.xray_reveal.moving() { return Some("xray-tray"); }
-        if self.xray_open && self.xray_preparing && self.scene_cast.is_none() && !self.xray_full_mode
-            && self.vm.controls().visible && !self.env.reduce_motion {
+        if self.xray_open && self.xray_preparing && self.scene_cast.is_none() && self.xray_observation.is_none()
+            && !self.xray_full_mode && self.vm.controls().visible && !self.env.reduce_motion {
             return Some("xray-placeholder-pending");
         }
         if self.xray_open && self.vm.controls().visible
@@ -12253,6 +12368,101 @@ mod live_channel_tests {
         assert_eq!(verified_actor_profile(&person(r#"{"Name":"Actor One","Role":"Role Two","Portrait":"cccccccccccccccccccccccccccccccc"}"#), &credits).as_deref(), Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
         assert!(verified_actor_profile(&person(r#"{"Name":"Actor One","Portrait":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#), &credits).is_none());
         assert!(verified_actor_profile(&person(r#"{"Id":"cccccccccccccccccccccccccccccccc","Name":"Actor One","Role":"Role Two"}"#), &credits).is_none());
+    }
+
+    #[test]
+    fn xray_scene_first_hint_only_paused_exact_second_clears_on_seek_and_canonical() {
+        use swiftly_playback::xray::{OfferRecoveryHints, SceneCastUpdate, SceneObservationResult, XrayInfo};
+        use swiftly_jellyfin::{ClientConfig, JellyfinClient};
+        use swiftly_net::MockTransport;
+        let item = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let source = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let mut env = Env::new(Size::new(1280.0,800.0), 1.0, swiftly_ui::Idiom::Desktop);
+        env.reduce_motion = true;
+        let mut p = xray_fixture(env);
+        p.set_scene_cast(None);
+        let mut spec = p.vm.spec();
+        spec.item_id = item.into();
+        spec.request.item_id = item.into();
+        spec.plan.media_source_id = Some(source.into());
+        p.vm.load_title(spec, 1.0);
+        p.engine_event(EngineEvent::LoadFinished { attempt: 1 }, 1000.0);
+        p.engine_event(EngineEvent::Duration(2700.0),1000.0);
+        p.engine_event(EngineEvent::State(EngineState::Playing),1000.0);
+        p.engine_event(EngineEvent::FirstFrame,1000.0);
+        p.send(PlayerIntent::WakeControls,1001.0);
+        p.jump_clock(4.0,1100.0);
+        let _=p.frame(1100.0);
+        let model: swiftly_model::MediaSource = serde_json::from_value(serde_json::json!({
+            "Id":source,"ETag":"cccccccccccccccccccccccccccccccc","RunTimeTicks":2000000000
+        })).unwrap();
+        p.set_scene_recovery_hints(OfferRecoveryHints::from_selected(item,Some(source),Some(&model)));
+        let info_body = r#"{"Implementation":"Homeserver X-Ray preview compatibility","Capabilities":{"Timeline":true,"SceneFirstPreview":true,"SceneSampleSeconds":1}}"#;
+        let client=Arc::new(JellyfinClient::new(MockTransport::new().route("/XRay/Info",200,info_body)
+            .route("/XRay/Scenes/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",200,
+                r#"{"Schema":1,"Preview":true,"Complete":false,"Observed":true,"Second":4,"People":[{"Id":null,"Name":"Verified sample","Role":"Guest","Portrait":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Provider":"TVmaze"}],"Revision":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}"#),
+            "https://tv.example.de",ClientConfig::new("device","Test","1")).unwrap());
+        let info=futures_executor::block_on(XrayInfo::fetch(&client));
+        p.apply_scene_cast(SceneCastMessage::Supported(true));
+        p.apply_scene_cast(SceneCastMessage::SceneFirst(info));
+        p.apply_scene_cast(SceneCastMessage::Timeline(SceneCastUpdate::Preparing));
+        let rt=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let handle=rt.handle().clone();
+        let calls=Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sent=Arc::clone(&calls);
+        p.set_scene_observation_source(Arc::new(move |target| {
+            sent.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            let client=Arc::clone(&client);
+            let request=target.clone();
+            SceneObservationWait{target,task:handle.spawn(async move {
+                match request.probe(&client).await {
+                    SceneObservationResult::Ready(observed)=>Some(observed),
+                    _=>None,
+                }
+            })}
+        }));
+        p.action(Action::from("xray"),1100.0);
+        let _=p.frame(1100.0);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst),0,"no shot requested while movie runs");
+        p.send(PlayerIntent::EnginePause,1101.0);
+        let _=p.frame(1101.0);
+        assert_eq!(p.vm.transport().phase,Phase::Paused);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst),1);
+        rt.block_on(async {tokio::task::yield_now().await});
+        p.poll_scene_observation();
+        let (list, _)=p.frame(1200.0);
+        if let Some(path) = std::env::var_os("SWIFTLY_XRAY_PARTIAL_TEST_PNG") {
+            p.render_software(&list).write_png(std::path::Path::new(&path)).unwrap();
+        }
+        let observed=p.xray_observation.as_ref().expect("one sampled observation");
+        assert_eq!(observed.target.second(),4);
+        assert!(matches!(ScenePortraitKey::for_observation(&observed.people[0],&observed.target),Some(ScenePortraitKey::Observation{..})));
+        assert!(p.frame_of("xray-card:0").is_some());
+        p.action(Action::from("xray"),1200.0);
+        let _=p.frame(1200.0);
+        assert!(p.xray_observation.is_some() && p.current_observation_target().is_none());
+        p.action(Action::from("xray"),1200.0);
+        let _=p.frame(1200.0);
+        assert!(p.frame_of("xray-card:0").is_some());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst),1,"reopen same paused frame reuses the verified observation");
+        // While a direct seek is still outstanding, the last decoded picture is not a new sampled frame.
+        p.vm.send(PlayerIntent::SeekTo(5.0),1.201);
+        assert!(p.vm.transport().leap.is_some());
+        assert!(p.current_observation_target().is_none());
+        p.sync();
+        let _=p.ui.frame(1201.0);
+        assert!(p.frame_of("xray-card:0").is_none(),"never paint a sample over the old unlanded seek picture");
+        p.vm.engine_event(EngineEvent::SeekLanded{target:5.0},1.202);
+        p.jump_clock(5.0,1202.0);
+        let _=p.frame(1202.0);
+        assert!(p.xray_observation.is_none());
+        assert!(p.frame_of("xray-card:0").is_none(),"previous second must never be shown");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst),1,"a new second cannot start another hint");
+        let cast=serde_json::from_str(r#"{"People":[{"Name":"Canonical actor"}],"Scenes":[{"Start":0,"End":9000,"People":[0]}]}"#).unwrap();
+        p.apply_scene_cast(SceneCastMessage::Timeline(SceneCastUpdate::Ready{cast,refreshing:false}));
+        let _=p.frame(1400.0);
+        assert!(p.xray_observation.is_none() && p.xray_observation_wait.is_none());
+        assert!(p.frame_of("xray-card:0").is_some());
     }
 
     #[test]

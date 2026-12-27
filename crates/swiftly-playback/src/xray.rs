@@ -95,6 +95,8 @@ struct InfoWire {
 struct InfoCapabilities {
     timeline: bool,
     offer_recovery: bool,
+    scene_first_preview: bool,
+    scene_sample_seconds: Option<u64>,
     full_analysis: bool,
     max_bytes: Option<u64>,
     max_seconds: Option<u64>,
@@ -107,6 +109,7 @@ pub struct XrayInfo {
     custom_status: bool,
     timeline: bool,
     offer_recovery: bool,
+    scene_first_preview: bool,
     /// The opt-in full scan is shown only with explicitly advertised, bounded limits.
     full_scan: Option<FullScanLimits>,
 }
@@ -116,6 +119,9 @@ impl XrayInfo {
     pub fn custom_status(&self) -> bool { self.custom_status }
     pub fn timeline_supported(&self) -> bool { self.custom_status && self.timeline }
     pub fn offer_recovery(&self) -> bool { self.timeline_supported() && self.offer_recovery }
+
+    /// The adapter explicitly supports an exact one-second observation, never inferred from a stock API version.
+    pub fn scene_first_preview(&self) -> bool { self.timeline_supported() && self.scene_first_preview }
 
     /// Stock clients can still read ordinary timeline responses even if Info is unavailable.
     pub async fn fetch<T: HttpTransport>(client: &JellyfinClient<T>) -> Self {
@@ -130,7 +136,9 @@ impl XrayInfo {
                 && (1..=MAX_SCAN_SECONDS).contains(seconds))
             .map(|(bytes,seconds)| FullScanLimits { max_bytes: bytes.min(MAX_SCAN_BYTES), max_seconds: seconds });
         Self { custom_status: true, timeline: wire.capabilities.timeline,
-            offer_recovery: wire.capabilities.offer_recovery, full_scan: limits }
+            offer_recovery: wire.capabilities.offer_recovery,
+            scene_first_preview: wire.capabilities.scene_first_preview && wire.capabilities.scene_sample_seconds == Some(1),
+            full_scan: limits }
     }
 }
 
@@ -143,7 +151,7 @@ fn exact_id(id: &str) -> Option<String> {
 }
 
 /// Original selected release proof. Never derive an ETag by querying a different source.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OfferRecoveryHints {
     item: String,
     source: String,
@@ -161,6 +169,141 @@ impl OfferRecoveryHints {
         Some(Self { item: exact_id(item)?, source: selected, etag: etag.to_ascii_lowercase(),
             duration_ticks: duration.to_string() })
     }
+}
+
+/// One observed whole-second point of a single authorized selected release. Construction requires
+/// explicit compatibility capability negotiation and the original immutable release proof.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SceneObservationTarget {
+    hints: OfferRecoveryHints,
+    second: u64,
+}
+
+impl SceneObservationTarget {
+    pub fn from_current(info: XrayInfo, hints: &OfferRecoveryHints, item: &str, source: Option<&str>, seconds: f64) -> Option<Self> {
+        let duration_ticks = hints.duration_ticks.parse::<u64>().ok()?;
+        if !info.scene_first_preview() || exact_id(item)? != hints.item || exact_id(source?)? != hints.source
+            || duration_ticks > 432_000_000_000 || !seconds.is_finite() || seconds < 0.0 || seconds >= 43_200.0
+            || seconds >= duration_ticks as f64 / 1e7 {
+            return None;
+        }
+        Some(Self { hints: hints.clone(), second: seconds.floor() as u64 })
+    }
+
+    pub fn second(&self) -> u64 { self.second }
+
+    /// A late response is only valid in the exact currently displayed sampled second on this source.
+    pub fn matches(&self, item: &str, source: Option<&str>, seconds: f64) -> bool {
+        exact_id(item).as_deref() == Some(self.hints.item.as_str())
+            && source.and_then(exact_id).as_deref() == Some(self.hints.source.as_str())
+            && seconds.is_finite() && seconds >= 0.0
+            && seconds.floor() == self.second as f64
+    }
+
+    fn query<'a>(&'a self, second: &'a str) -> [(&'static str, &'a str); 5] {
+        [("homeserverXrayStatus", "1"), ("homeserverXrayItem", self.hints.item.as_str()),
+         ("homeserverXrayRelease", self.hints.etag.as_str()), ("homeserverXrayDurationTicks", self.hints.duration_ticks.as_str()),
+         ("homeserverXraySecond", second)]
+    }
+
+    /// No media fetch, no arbitrary source, and no automatic full scan. This endpoint may only
+    /// attach a bounded preference to an already-running exact ordinary analysis job.
+    pub async fn probe<T: HttpTransport>(&self, client: &JellyfinClient<T>) -> SceneObservationResult {
+        if client.server_kind() != ServerKind::Jellyfin { return SceneObservationResult::Unavailable; }
+        let second = self.second.to_string();
+        match client.get_response_with_query(&format!("XRay/Scenes/{}", self.hints.source), &self.query(&second)).await {
+            Ok(r) if r.status == 202 => SceneObservationResult::Pending,
+            Ok(r) if r.status == 200 && r.body.len() <= 256 * 1024 => {
+                let Ok(w) = serde_json::from_slice::<SceneObservationWire>(&r.body) else { return SceneObservationResult::Unavailable; };
+                if w.schema != 1 || !w.preview || w.complete || !w.observed || w.second != self.second
+                    || w.revision.len() != 64 || !w.revision.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) || w.people.len() > 4 {
+                    return SceneObservationResult::Unavailable;
+                }
+                let mut identities = std::collections::HashSet::new();
+                let mut people = Vec::new();
+                for person in w.people {
+                    if !person.valid() || !identities.insert((person.id.clone(), person.portrait.clone())) {
+                        return SceneObservationResult::Unavailable;
+                    }
+                    people.push(ScenePerson { id: person.id, name: person.name, role: person.role,
+                        portrait: person.portrait, credit_source: person.provider });
+                }
+                SceneObservationResult::Ready(SceneObservation { target: self.clone(), people })
+            }
+            _ => SceneObservationResult::Unavailable,
+        }
+    }
+
+    /// The exact sampled release's opaque portrait. Never reinterpret the token as a native person id.
+    pub async fn preview_portrait<T: HttpTransport>(&self, client: &JellyfinClient<T>, token: &str) -> Option<Vec<u8>> {
+        if client.server_kind() != ServerKind::Jellyfin || token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let second = self.second.to_string();
+        let response = client.get_response_with_query(
+            &format!("XRay/Scenes/{}/Portraits/{}", self.hints.source, token.to_ascii_lowercase()),
+            &self.query(&second),
+        ).await.ok()?;
+        (response.status == 200 && response.body.len() <= 512 * 1024).then_some(response.body)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct SceneObservationWire {
+    schema: u32,
+    preview: bool,
+    complete: bool,
+    observed: bool,
+    second: u64,
+    revision: String,
+    people: Vec<ObservationPersonWire>,
+}
+
+// All five keys are explicit in schema 1, including genuinely unavailable nullable values.
+fn observation_nullable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(d)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ObservationPersonWire {
+    #[serde(deserialize_with = "observation_nullable")]
+    id: Option<String>,
+    name: String,
+    #[serde(deserialize_with = "observation_nullable")]
+    role: Option<String>,
+    #[serde(deserialize_with = "observation_nullable")]
+    portrait: Option<String>,
+    #[serde(deserialize_with = "observation_nullable")]
+    provider: Option<String>,
+}
+
+impl ObservationPersonWire {
+    fn valid(&self) -> bool {
+        let id_valid = |id: &Option<String>| id.as_ref().is_none_or(|id| id.len() == 32 &&
+            id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        !self.name.trim().is_empty() && self.name.chars().count() <= 200
+            && self.role.as_ref().is_none_or(|r| r.chars().count() <= 200)
+            && id_valid(&self.id) && id_valid(&self.portrait)
+            && (self.id.is_some() || self.portrait.is_some())
+            && self.provider.is_some() == self.portrait.is_some()
+            && self.provider.as_deref().is_none_or(|p| matches!(p, "TMDB" | "TVmaze"))
+    }
+}
+
+/// An abstaining empty People list is not evidence that nobody was on screen.
+#[derive(Debug, Clone)]
+pub struct SceneObservation {
+    pub target: SceneObservationTarget,
+    pub people: Vec<ScenePerson>,
+}
+
+#[derive(Debug)]
+pub enum SceneObservationResult {
+    Pending,
+    Ready(SceneObservation),
+    Unavailable,
 }
 
 /// A scan offer is bound to one exact selected media source, not merely the title ID.
@@ -506,7 +649,7 @@ mod tests {
         use swiftly_net::{MockTransport,Method};
         let source="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         let path="/XRay/Analyze/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let info=XrayInfo{custom_status:true, timeline:true, offer_recovery:false, full_scan:Some(FullScanLimits{max_bytes:1073741824,max_seconds:3600})};
+        let info=XrayInfo{custom_status:true, timeline:true, offer_recovery:false, scene_first_preview:false, full_scan:Some(FullScanLimits{max_bytes:1073741824,max_seconds:3600})};
         let offer=FullScanOffer::new(info,Some(source)).unwrap();
         let client=JellyfinClient::new(MockTransport::new().route_method(Method::Post,path,202,
             r#"{"State":"Queued","MaxBytes":1073741824,"BytesUsed":0,"SourceBytes":100}"#),
@@ -557,6 +700,131 @@ mod tests {
             { probes+=1; std::future::ready(SceneCastStatus::NotFound) },
             || std::future::ready(()), |_| {}));
         assert_eq!(probes,1);
+    }
+
+    #[test]
+    fn scene_first_exact_capability_and_one_second_response_are_mandatory() {
+        use super::{OfferRecoveryHints, SceneObservationResult, SceneObservationTarget, XrayInfo};
+        use swiftly_jellyfin::{ClientConfig, JellyfinClient};
+        use swiftly_net::MockTransport;
+        let item = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let source = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let model: swiftly_model::MediaSource = serde_json::from_value(serde_json::json!({
+            "Id":source,"ETag":"cccccccccccccccccccccccccccccccc","RunTimeTicks":200000000
+        })).unwrap();
+        let hints = OfferRecoveryHints::from_selected(item, Some(source), Some(&model)).unwrap();
+        let excessive: swiftly_model::MediaSource = serde_json::from_value(serde_json::json!({
+            "Id":source, "ETag":"cccccccccccccccccccccccccccccccc", "RunTimeTicks":432000000001_u64
+        })).unwrap();
+        let excessive = OfferRecoveryHints::from_selected(item,Some(source),Some(&excessive)).unwrap();
+        let info_body = r#"{"Implementation":"Homeserver X-Ray preview compatibility",
+            "Capabilities":{"Timeline":true,"OfferRecovery":true,"SceneFirstPreview":true,"SceneSampleSeconds":1}}"#;
+        assert!(SceneObservationTarget::from_current(XrayInfo::default(), &hints, item, Some(source), 4.5).is_none());
+        let client = JellyfinClient::new(MockTransport::new().route("/XRay/Info",200,info_body)
+            .route("/XRay/Scenes/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",200,
+            r#"{"Schema":1,"Preview":true,"Complete":false,"Observed":true,"Second":4,"People":[{"Id":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","Name":"Verified actor","Role":null,"Portrait":null,"Provider":null}],"Revision":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}"#)
+            .route("/XRay/Scenes/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/Portraits/dddddddddddddddddddddddddddddddd",200,"img"),
+            "https://tv.example.de",ClientConfig::new("device","Test","1")).unwrap();
+        let info = futures_executor::block_on(XrayInfo::fetch(&client));
+        assert!(info.scene_first_preview());
+        assert!(SceneObservationTarget::from_current(info,&excessive,item,Some(source),4.0).is_none());
+        assert!(SceneObservationTarget::from_current(info,&hints,source,Some(source),4.0).is_none());
+        assert!(SceneObservationTarget::from_current(info,&hints,item,Some(item),4.0).is_none());
+        assert!(SceneObservationTarget::from_current(info,&hints,item,Some(source),20.0).is_none());
+        let probe = SceneObservationTarget::from_current(info,&hints,item,Some(source),4.5).unwrap();
+        let SceneObservationResult::Ready(obs) = futures_executor::block_on(probe.probe(&client)) else {panic!("actual observation")};
+        assert_eq!(obs.people.len(),1);
+        assert!(obs.target.matches(item,Some(source),4.999));
+        assert!(!obs.target.matches(item,Some(source),5.0));
+        let request = client.transport().last_request().unwrap();
+        let params: std::collections::HashMap<_,_> = request.url.query_pairs().into_owned().collect();
+        assert_eq!(params.get("homeserverXraySecond").map(String::as_str),Some("4"));
+        assert_eq!(params.get("homeserverXrayRelease").map(String::as_str),Some("cccccccccccccccccccccccccccccccc"));
+        assert!(futures_executor::block_on(probe.preview_portrait(&client,"dddddddddddddddddddddddddddddddd")).is_some());
+        let portrait = client.transport().last_request().unwrap();
+        assert!(portrait.url.path().contains("/Scenes/"));
+        assert_eq!(portrait.url.query(),request.url.query());
+        let wrong = SceneObservationTarget::from_current(info,&hints,item,Some(source),5.0).unwrap();
+        assert!(matches!(futures_executor::block_on(wrong.probe(&client)),SceneObservationResult::Unavailable));
+    }
+
+    #[test]
+    fn scene_first_unknown_and_abstaining_observation_never_claim_actors() {
+        use super::{OfferRecoveryHints, SceneObservationResult, SceneObservationTarget, XrayInfo};
+        use swiftly_jellyfin::{ClientConfig, JellyfinClient};
+        use swiftly_net::MockTransport;
+        let item = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let source = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let model: swiftly_model::MediaSource = serde_json::from_value(serde_json::json!({
+            "Id":source,"ETag":"cccccccccccccccccccccccccccccccc","RunTimeTicks":200000000
+        })).unwrap();
+        let hints = OfferRecoveryHints::from_selected(item, Some(source), Some(&model)).unwrap();
+        for (sample_seconds, expected) in [(None, false),(Some(2), false),(Some(1),true)] {
+            let info = serde_json::json!({"Implementation":"Homeserver X-Ray preview compatibility",
+                "Capabilities":{"Timeline":true,"SceneFirstPreview":true,"SceneSampleSeconds":sample_seconds}}).to_string();
+            let client = JellyfinClient::new(MockTransport::new().route("/XRay/Info",200,&info),
+                "https://tv.example.de",ClientConfig::new("device","Test","1")).unwrap();
+            let got = futures_executor::block_on(XrayInfo::fetch(&client));
+            assert_eq!(got.scene_first_preview(),expected);
+            assert_eq!(SceneObservationTarget::from_current(got,&hints,item,Some(source),4.0).is_some(),expected);
+            assert_eq!(client.transport().requests().len(),1);
+        }
+        let info_body = r#"{"Implementation":"Homeserver X-Ray preview compatibility",
+            "Capabilities":{"Timeline":true,"SceneFirstPreview":true,"SceneSampleSeconds":1}}"#;
+        for (status,body,wanted) in [
+            (202,"","pending"),
+            (404,"","none"),
+            (429,"","none"),
+            (200,r#"{"Schema":1,"Preview":true,"Complete":false,"Observed":false,"Second":4,"People":[],"Revision":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}"#,"none"),
+            (200,r#"{"Schema":1,"Preview":true,"Complete":true,"Observed":true,"Second":4,"People":[],"Revision":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}"#,"none"),
+            (200,r#"{"Schema":1,"Preview":true,"Complete":false,"Observed":true,"Second":4,"People":[],"Revision":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}"#,"abstain"),
+        ] {
+            let client = JellyfinClient::new(MockTransport::new().route("/XRay/Info",200,info_body)
+                .route("/XRay/Scenes/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",status,body),
+                "https://tv.example.de",ClientConfig::new("device","Test","1")).unwrap();
+            let info = futures_executor::block_on(XrayInfo::fetch(&client));
+            let probe = SceneObservationTarget::from_current(info,&hints,item,Some(source),4.0).unwrap();
+            let got = match futures_executor::block_on(probe.probe(&client)) {
+                SceneObservationResult::Pending => "pending",
+                SceneObservationResult::Unavailable => "none",
+                SceneObservationResult::Ready(obs) if obs.people.is_empty() => "abstain",
+                _ => "bad",
+            };
+            assert_eq!(got,wanted);
+        }
+    }
+
+    #[test]
+    fn scene_first_rejects_malformed_and_duplicate_actor_bindings() {
+        use super::{OfferRecoveryHints, SceneObservationResult, SceneObservationTarget, XrayInfo};
+        use swiftly_jellyfin::{ClientConfig, JellyfinClient};
+        use swiftly_net::MockTransport;
+        let item = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let source = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let model: swiftly_model::MediaSource = serde_json::from_value(serde_json::json!({
+            "Id":source,"ETag":"cccccccccccccccccccccccccccccccc","RunTimeTicks":200000000
+        })).unwrap();
+        let hints = OfferRecoveryHints::from_selected(item, Some(source), Some(&model)).unwrap();
+        let actor = serde_json::json!({"Id":null,"Name":"Actor","Role":"Guest","Portrait":"dddddddddddddddddddddddddddddddd","Provider":"TVmaze"});
+        let mut missing_provider = actor.clone(); missing_provider.as_object_mut().unwrap().remove("Provider");
+        let mut no_identity = actor.clone(); no_identity["Portrait"] = serde_json::Value::Null;
+        no_identity["Provider"] = serde_json::Value::Null;
+        let mut bad_provider = actor.clone(); bad_provider["Provider"] = "External".into();
+        let mut portrait_without_provider = actor.clone(); portrait_without_provider["Provider"] = serde_json::Value::Null;
+        let mut bad_id = actor.clone(); bad_id["Id"] = "../not-an-id".into();
+        let mut bad_name = actor.clone(); bad_name["Name"] = " ".into();
+        for people in [vec![missing_provider],vec![no_identity],vec![bad_provider],vec![portrait_without_provider],vec![bad_id],vec![bad_name],
+            vec![actor.clone(),actor.clone()],vec![actor.clone();5]] {
+            let body = serde_json::json!({"Schema":1,"Preview":true,"Complete":false,"Observed":true,
+                "Second":4,"People":people,"Revision":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}).to_string();
+            let c = JellyfinClient::new(MockTransport::new().route("/XRay/Info",200,
+                r#"{"Implementation":"Homeserver X-Ray preview compatibility","Capabilities":{"Timeline":true,"SceneFirstPreview":true,"SceneSampleSeconds":1}}"#)
+                .route("/XRay/Scenes/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",200,&body),
+                "https://tv.example.de",ClientConfig::new("device","Test","1")).unwrap();
+            let info = futures_executor::block_on(XrayInfo::fetch(&c));
+            let target = SceneObservationTarget::from_current(info,&hints,item,Some(source),4.0).unwrap();
+            assert!(matches!(futures_executor::block_on(target.probe(&c)),SceneObservationResult::Unavailable));
+        }
     }
 
     #[test]
