@@ -7,16 +7,21 @@ use swiftly_net::HttpTransport;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct SceneCast {
-    people: Vec<Person>,
+    people: Vec<ScenePerson>,
     scenes: Vec<Scene>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-struct Person {
-    name: String,
+pub struct ScenePerson {
+    /// Jellyfin person item ID for the portrait.
     #[serde(default)]
-    role: Option<String>,
+    pub id: Option<String>,
+    /// Actor name.
+    pub name: String,
+    /// Character name when available.
+    #[serde(default)]
+    pub role: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -50,13 +55,18 @@ impl SceneCast {
 
     /// The current cast, in the order returned by the plugin. Ignore unknown person indices.
     pub fn current(&self, seconds: f64) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.current_people(seconds)
+            .map(|person| (person.name.as_str(), person.role.as_deref()))
+    }
+
+    /// Actor and portrait information for the current scene.
+    pub fn current_people(&self, seconds: f64) -> impl Iterator<Item = &ScenePerson> {
         self.scenes
             .iter()
             .find(|s| s.start <= seconds && seconds < s.end)
             .into_iter()
             .flat_map(|s| s.people.iter())
             .filter_map(|&i| self.people.get(i))
-            .map(|p| (p.name.as_str(), p.role.as_deref()))
     }
 }
 

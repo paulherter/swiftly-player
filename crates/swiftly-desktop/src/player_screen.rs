@@ -615,7 +615,7 @@ fn spec() -> PlayerSpec {
 
 #[derive(Clone, PartialEq)]
 struct Params {
-    scene_cast: Vec<String>,
+    scene_cast: Vec<(String, Option<String>, Option<swiftly_ui::ImageId>)>,
     xray_available: bool,
     xray_open: bool,
     preview_img: Option<swiftly_ui::ImageId>,
@@ -2090,12 +2090,22 @@ fn footer(c: &Ctx<'_>) -> Node {
         && !menu_up(c);
     let mut children = vec![row, bar_pills(c, ok)];
     if c.p.xray_open && ok && c.p.pm.is_none() && !c.p.scene_cast.is_empty() {
-        let cast = c
-            .p
-            .scene_cast
-            .iter()
-            .map(|name| label(c, name, c.m.meta, 600, color::TEXT_PRIMARY))
-            .collect();
+        let cast = c.p.scene_cast.iter().map(|(name, role, portrait)| {
+            let mut text = vec![label(c, name, c.m.meta, 600, color::TEXT_PRIMARY)];
+            if let Some(role) = role {
+                text.push(label(c, role, c.m.time, 400, color::TEXT_SECONDARY));
+            }
+            let portrait = portrait.map_or_else(
+                || Node::rect(color(color::SURFACE_BASE), 18.0).frame(
+                    Some(36.0), Some(36.0), Alignment::CENTER,
+                ),
+                |image| Node::image(image, 36.0, 36.0, 18.0),
+            );
+            Node::hstack(
+                Align::Center, Some(dtok::SPACE_XS),
+                vec![portrait, Node::vstack(Align::Start, None, text)],
+            )
+        }).collect();
         let panel = Node::vstack(Align::Start, Some(dtok::SPACE_XS), cast)
             .padding(ins(10.0, 14.0, 10.0, 14.0))
             .background(
@@ -5928,8 +5938,12 @@ type MeasuredChannels = (
     std::sync::Arc<Vec<f32>>,
 );
 
+type ScenePortraitSource = Arc<dyn Fn(String) -> player_card::StillSource + Send + Sync>;
+
 /// The player: view model, simulated engine, surface and the Ui over them.
 pub struct PlayerScreen {
+    xray_portrait_source: Option<ScenePortraitSource>,
+    xray_portraits: std::collections::HashMap<String, player_card::CardStill>,
     scene_cast: Option<swiftly_playback::xray::SceneCast>,
     xray_open: bool,
     ui: Ui<Params>,
@@ -6442,6 +6456,8 @@ impl PlayerScreen {
             cx,
         );
         PlayerScreen {
+            xray_portrait_source: None,
+            xray_portraits: std::collections::HashMap::new(),
             scene_cast: None,
             xray_open: false,
             ui,
@@ -7288,6 +7304,10 @@ impl PlayerScreen {
         self.late = late;
     }
 
+    pub(crate) fn set_scene_portraits(&mut self, source: ScenePortraitSource) {
+        self.xray_portrait_source = Some(source);
+    }
+
     pub(crate) fn set_scene_cast(&mut self, timeline: Option<swiftly_playback::xray::SceneCast>) {
         self.scene_cast = timeline;
     }
@@ -7348,6 +7368,7 @@ impl PlayerScreen {
                 self.strip_focus = None;
                 self.ep_cards.clear();
                 self.cx.images.borrow_mut().reset_stills();
+                self.xray_portraits.clear();
                 self.ep_stills.clear();
                 self.ep_cells.clear();
                 self.ep_asked = false;
@@ -7682,14 +7703,19 @@ impl PlayerScreen {
             && p.t.picture_shown
             && let Some(timeline) = &self.scene_cast
         {
-            p.scene_cast = timeline
-                .current(p.t.position)
-                .take(4)
-                .map(|(name, role)| match role {
-                    Some(role) if !role.is_empty() => format!("{name} ({role})"),
-                    _ => name.to_owned(),
-                })
-                .collect();
+            p.scene_cast = timeline.current_people(p.t.position).take(4).map(|person| {
+                let portrait = person.id.as_ref().and_then(|id| {
+                    if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                        return None;
+                    }
+                    if !self.xray_portraits.contains_key(id) && self.xray_portraits.len() < 40 {
+                        let source = self.xray_portrait_source.as_ref()?(id.clone());
+                        self.xray_portraits.insert(id.clone(), player_card::CardStill::new(source).fitted(72, 72));
+                    }
+                    self.xray_portraits.get_mut(id)?.poll(&self.cx, self.cur_s, reduce).map(|(image, _)| image)
+                });
+                (person.name.clone(), person.role.clone().filter(|role| !role.is_empty()), portrait)
+            }).collect();
         }
         // The skip button's fill moves with the render clock, not with the core's few reports a second.
         if let OfferView::Button { countdown, .. } = &mut p.offer.view {
@@ -7935,6 +7961,7 @@ impl PlayerScreen {
                         let scale = self.env.scale.max(0.5);
                         // The old stills' regions are free again before the new ones take theirs.
                         self.cx.images.borrow_mut().reset_stills();
+                        self.xray_portraits.clear();
                         self.ep_cells.clear();
                         if let Some(t) = &mut self.trick {
                             t.reset_chapters();
@@ -8141,6 +8168,11 @@ impl PlayerScreen {
         }
         if self.late.is_some() {
             return Some("title-rest");
+        }
+        if self.xray_open && self.vm.controls().visible
+            && self.xray_portraits.values().any(|image| image.moving(self.cur_s))
+        {
+            return Some("xray-portraits");
         }
         if self.trick.as_ref().is_some_and(|t| t.chapters_pending()) {
             return Some("chapter-preview");

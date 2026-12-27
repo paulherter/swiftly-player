@@ -1427,6 +1427,16 @@ impl Core {
         screen.set_tech_facts(extra.tech);
         screen.set_episode_code(extra.code);
         if let Server::Jellyfin(client) = &p.server {
+            let portrait_client = Arc::clone(client);
+            let runtime = self.runtime_handle();
+            screen.set_scene_portraits(Arc::new(move |id| {
+                let client = Arc::clone(&portrait_client);
+                let handle = runtime.clone();
+                Arc::new(move || {
+                    let url = client.image_url_by_id(&id, 120)?;
+                    handle.block_on(client.get_bytes(url))
+                })
+            }));
             screen.set_episode_source(Arc::new(CoreEpisodes {
                 handle: self.runtime_handle(),
                 client: Arc::clone(client),
