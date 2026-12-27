@@ -606,6 +606,7 @@ static ENTRIES: &[Entry] = &[
     Entry { key: "Der Server hat keine Logdateien.", origin: Origin::App, langs: &[("de", Text::Simple("Der Server hat keine Logdateien.")), ("en", Text::Simple("The server has no log files.")), ("ru", Text::Simple("На сервере нет файлов журнала."))] },
     Entry { key: "Der Server hat mit %lld geantwortet.", origin: Origin::Both, langs: &[("de", Text::Simple("Der Server hat mit %lld geantwortet.")), ("en", Text::Simple("The server answered with %lld.")), ("ru", Text::Simple("Сервер ответил кодом %lld."))] },
     Entry { key: "Der Server hat nicht geantwortet.", origin: Origin::Both, langs: &[("de", Text::Simple("Der Server hat nicht geantwortet.")), ("en", Text::Simple("The server did not answer.")), ("ru", Text::Simple("Сервер не ответил."))] },
+    Entry { key: "Der Server hat statt des Titels einen viel kürzeren Clip geliefert. Versuche es erneut oder schließe den Player.", origin: Origin::App, langs: &[("de", Text::Simple("Der Server hat statt des Titels einen viel kürzeren Clip geliefert. Versuche es erneut oder schließe den Player.")), ("en", Text::Simple("The server returned a much shorter clip instead of this title. Try again or close the player.")), ("ru", Text::Simple("Сервер вернул гораздо более короткий ролик вместо этого видео. Повторите попытку или закройте проигрыватель."))] },
     Entry { key: "Der Server ist nicht mehr in der Liste.", origin: Origin::App, langs: &[("de", Text::Simple("Der Server ist nicht mehr in der Liste.")), ("en", Text::Simple("The server is no longer in the list.")), ("ru", Text::Simple("Сервера больше нет в списке."))] },
     Entry { key: "Der Server kommt an die Quelle nicht ran.", origin: Origin::App, langs: &[("de", Text::Simple("Der Server kommt an die Quelle nicht ran.")), ("en", Text::Simple("The server can't reach the source.")), ("ru", Text::Simple("Сервер не может подключиться к источнику."))] },
     Entry { key: "Der Server legt die Datei beim Laden mit nur einer Tonspur an. Die Größe ist geschätzt, Untertitel kommen als eigene Dateien mit.", origin: Origin::App, langs: &[("de", Text::Simple("Der Server legt die Datei beim Laden mit nur einer Tonspur an. Die Größe ist geschätzt, Untertitel kommen als eigene Dateien mit.")), ("en", Text::Simple("The server builds the file with a single audio track while loading. The size is estimated, subtitles come as separate files.")), ("ru", Text::Simple("Сервер собирает файл с одной звуковой дорожкой при загрузке. Размер примерный, субтитры идут отдельными файлами."))] },
@@ -2244,9 +2245,9 @@ static INFO_PLIST: &[Entry] = &[
 ];
 
 static STATS: &[SourceStat] = &[
-    SourceStat { source: "Localizable.xcstrings", lang: "de", keys: 2099 },
-    SourceStat { source: "Localizable.xcstrings", lang: "en", keys: 2099 },
-    SourceStat { source: "Localizable.xcstrings", lang: "ru", keys: 2099 },
+    SourceStat { source: "Localizable.xcstrings", lang: "de", keys: 2100 },
+    SourceStat { source: "Localizable.xcstrings", lang: "en", keys: 2100 },
+    SourceStat { source: "Localizable.xcstrings", lang: "ru", keys: 2100 },
     SourceStat { source: "InfoPlist.xcstrings", lang: "de", keys: 3 },
     SourceStat { source: "InfoPlist.xcstrings", lang: "en", keys: 3 },
     SourceStat { source: "InfoPlist.xcstrings", lang: "ru", keys: 3 },

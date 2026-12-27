@@ -262,6 +262,47 @@ impl Rig {
 }
 
 #[test]
+fn short_source_cannot_become_playback_or_advance_this_episode() {
+    let mut prefs = PlayerPrefs::default();
+    prefs.next_automatic = true;
+    let r = rig_with(0.0, true, prefs);
+    r.vm.set_expected_feature_duration(Some(2500.0));
+    r.vm.engine_event(EngineEvent::Duration(7.0), 100.1);
+    assert!(r.vm.transport().failure.is_none(), "unconfirmed properties do not reject");
+    r.vm.engine_event(EngineEvent::OpenedDuration(7.0), 100.2);
+    r.picture(100.3, 2.0, 7.0);
+    r.run(100.3, 108.0, 2.0);
+    r.vm.engine_event(EngineEvent::State(EngineState::Ended), 108.0);
+    assert_eq!(r.vm.transport().failure, Some(Failure::UNAVAILABLE_SOURCE));
+    assert!(r.engine.has("pause"));
+    assert!(r.reports.kinds().is_empty(), "a provider error clip is not watched playback");
+    assert!(!r.vm.closing().counts);
+    assert_eq!(r.vm.closing().seconds, 0.0);
+    assert!(r.vm.take_effects().is_empty());
+    r.vm.send(PlayerIntent::Close, 108.1);
+    assert!(r.reports.kinds().is_empty(), "no stop report to overwrite a good resume point");
+}
+
+#[test]
+fn short_source_check_allows_short_titles_unknown_length_and_explicit_retry() {
+    for (expected, actual) in [(None, 7.0), (Some(30.0), 7.0), (Some(2500.0), 0.0), (Some(2500.0), 2430.0)] {
+        let r = rig();
+        r.vm.set_expected_feature_duration(expected);
+        r.vm.engine_event(EngineEvent::OpenedDuration(actual), 100.2);
+        assert!(r.vm.transport().failure.is_none());
+    }
+    let r = rig();
+    r.vm.set_expected_feature_duration(Some(2500.0));
+    r.vm.engine_event(EngineEvent::OpenedDuration(7.0), 100.2);
+    r.vm.send(PlayerIntent::Retry, 101.0);
+    r.vm.engine_event(EngineEvent::OpenedDuration(2490.0), 101.1);
+    r.picture(101.2, 1.0, 2490.0);
+    r.vm.tick(101.5);
+    assert!(r.vm.transport().failure.is_none());
+    assert_eq!(r.reports.kinds(), vec![ReportKind::Start]);
+}
+
+#[test]
 fn start_loads_and_reports_once_the_picture_is_up() {
     let r = rig();
     assert!(r.engine.calls()[0].starts_with("load"));

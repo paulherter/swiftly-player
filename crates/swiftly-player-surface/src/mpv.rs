@@ -845,6 +845,7 @@ struct State {
     /// `(external-filename as libmpv reports it, engine id)` of every subtitle file handed to `sub-add`.
     external_files: Vec<(String, i64)>,
     loaded: bool,
+    opened_duration_reported: bool,
     eof: EofGate,
     first_frame: bool,
     paused: bool,
@@ -876,6 +877,13 @@ impl State {
     fn on_duration(&mut self, d: f64) {
         if !self.live {
             self.events.push(EngineEvent::Duration(d));
+        }
+    }
+
+    fn opened_duration(&mut self, d: f64) {
+        if self.loaded && !self.live && !self.opened_duration_reported && d.is_finite() && d > 0.0 {
+            self.opened_duration_reported = true;
+            self.events.push(EngineEvent::OpenedDuration(d));
         }
     }
 
@@ -1422,6 +1430,7 @@ impl MpvEngine {
             EV_START_FILE => {
                 let mut s = lock(&self.st);
                 s.loaded = false;
+                s.opened_duration_reported = false;
                 s.first_frame = false;
                 s.supply = swiftly_playback::engine::Supply::default();
                 s.eof = s.eof.step(EofInput::Reset, false).0;
@@ -1432,8 +1441,13 @@ impl MpvEngine {
             }
             EV_FILE_LOADED => {
                 let subs = std::mem::take(&mut lock(&self.st).pending_subs);
-                lock(&self.st).loaded = true;
-                let (w, h) = lock(&self.st).last_size;
+                // At FILE_LOADED, this queried duration belongs to the newly opened file.
+                let duration = self.get_f64("duration");
+                let mut s = lock(&self.st);
+                s.loaded = true;
+                if let Some(d) = duration { s.opened_duration(d); }
+                let (w, h) = s.last_size;
+                drop(s);
                 self.job(Job::FileLoaded(
                     subs,
                     if w == 0 { 1920 } else { w },
@@ -2106,6 +2120,23 @@ mod live_state_tests {
         channel.on_duration(14.0);
         channel.on_duration(16.0);
         assert!(channel.events.is_empty(), "{:?}", channel.events);
+    }
+
+    #[test]
+    fn opened_duration_is_new_file_only_and_never_a_growing_live_channel() {
+        let mut film = State::default();
+        film.on_duration(8.0);
+        assert_eq!(film.events, vec![EngineEvent::Duration(8.0)]);
+        film.loaded = true;
+        film.opened_duration(f64::NAN);
+        film.opened_duration(0.0);
+        film.opened_duration(2400.0);
+        film.on_duration(2401.0);
+        assert_eq!(&film.events[1..], &[EngineEvent::OpenedDuration(2400.0), EngineEvent::Duration(2401.0)]);
+        film.live = true;
+        film.opened_duration_reported = false;
+        film.opened_duration(8.0);
+        assert_eq!(film.events.len(), 3);
     }
 
     /// F-356: after a machine that hung for 13 s the end came together with the last clock. The clock went last, so the core

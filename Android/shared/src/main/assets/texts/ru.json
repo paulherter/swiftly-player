@@ -614,6 +614,7 @@
  "Der Server hat keine Logdateien.": "На сервере нет файлов журнала.",
  "Der Server hat mit %d geantwortet.": "Сервер ответил кодом %d.",
  "Der Server hat nicht geantwortet.": "Сервер не ответил.",
+ "Der Server hat statt des Titels einen viel kürzeren Clip geliefert. Versuche es erneut oder schließe den Player.": "Сервер вернул гораздо более короткий ролик вместо этого видео. Повторите попытку или закройте проигрыватель.",
  "Der Server ist nicht mehr in der Liste.": "Сервера больше нет в списке.",
  "Der Server kommt an die Quelle nicht ran.": "Сервер не может подключиться к источнику.",
  "Der Server legt die Datei beim Laden mit nur einer Tonspur an. Die Größe ist geschätzt, Untertitel kommen als eigene Dateien mit.": "Сервер собирает файл с одной звуковой дорожкой при загрузке. Размер примерный, субтитры идут отдельными файлами.",

@@ -551,6 +551,7 @@
   "Der Server hat die Freigabe abgelehnt.": "Сервер отклонил подтверждение.",
   "Der Server hat einen Fehler gemeldet.": "Сервер сообщил об ошибке.",
   "Der Server hat keine Datei zu diesem Titel.": "На сервере нет файла для этого тайтла.",
+  "Der Server hat statt des Titels einen viel kürzeren Clip geliefert. Versuche es erneut oder schließe den Player.": "Сервер вернул гораздо более короткий ролик вместо этого видео. Повторите попытку или закройте проигрыватель.",
   "Der Server hat keine Datei zu dieser Folge.": "На сервере нет файла для этого эпизода.",
   "Der Server hat keine Logdateien.": "На сервере нет файлов журнала.",
   "Der Server hat mit %lld geantwortet.": "Сервер ответил кодом %lld.",

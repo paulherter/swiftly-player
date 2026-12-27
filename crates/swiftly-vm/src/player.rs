@@ -700,6 +700,8 @@ pub struct OfferPart {
 struct Live {
     spec: PlayerSpec,
     state: PlayerState,
+    expected_feature_duration: Option<f64>,
+    source_rejected: bool,
     snap: Snapshot,
     layer: OfferingLayer,
     prefs: PlayerPrefs,
@@ -1549,9 +1551,47 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         }
     }
 
+    /// Arms a conservative final-file runtime check. The host supplies trusted title-level length only
+    /// for a long Movie/Episode delivered as a complete direct file; unknowns and conversions are opt-outs.
+    pub fn set_expected_feature_duration(&self, seconds: Option<f64>) {
+        self.update(|_, l| {
+            l.expected_feature_duration = seconds.filter(|d| {
+                d.is_finite() && *d >= 600.0 && !l.live() && !l.spec.downloaded
+                    && l.spec.plan.method == PlayMethod::DirectPlay
+            });
+        });
+    }
+
+    /// The engine opened a tiny video instead of a lengthy title. Do not treat its picture or end as
+    /// valid playback; retain the original resume point and wait for an explicit retry of this source.
+    fn reject_short_source(&self, l: &mut Live, now: f64) {
+        l.source_rejected = true;
+        l.ended = false;
+        l.pictured = false;
+        l.watchdog = None;
+        l.snap.position = l.spec.start_at.max(0.0);
+        l.snap.duration = l.expected_feature_duration.unwrap_or(l.snap.duration);
+        l.snap.first_image_present = false;
+        l.snap.running = false;
+        l.snap.leap = None;
+        let cmds = l.state.intent(Intent::Pause);
+        self.run(l, cmds, now);
+        l.error = Some("Opened file duration disagrees with title metadata".to_owned());
+        l.stage = l.stage.reduce(StageEvent::Failed);
+    }
+
     /// An event from the engine.
     pub fn engine_event(&self, event: EngineEvent, now: f64) {
         self.update(|vm, l| {
+            if l.source_rejected { return; }
+            if let EngineEvent::OpenedDuration(actual) = event
+                && l.expected_feature_duration.is_some_and(|expected| {
+                    actual.is_finite() && actual > 0.0 && actual <= 60.0 && actual <= expected * 0.1
+                })
+            {
+                vm.reject_short_source(l, now);
+                return;
+            }
             let broke_off = event == EngineEvent::State(EngineState::Ended) && l.state.ends_early();
             match &event {
                 // A channel never ends: its end is a lost channel (`Command::LiveLost`), the screen stays up.
@@ -1603,7 +1643,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     /// The half tick (250 ms): only the shown time moves.
     pub fn display_tick(&self, now: f64) {
         self.update(|_, l| {
-            if l.switch.busy() || l.closed {
+            if l.switch.busy() || l.closed || l.source_rejected {
                 return;
             }
             l.expire(now);
@@ -1837,7 +1877,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     // MARK: Tick
 
     fn full_tick(&self, l: &mut Live, now: f64) {
-        if l.closed {
+        if l.closed || l.source_rejected {
             return;
         }
         Self::wait_step(l, now);
@@ -2367,6 +2407,9 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             }
             return;
         }
+        if l.source_rejected && !matches!(intent, PlayerIntent::Retry | PlayerIntent::Close) {
+            return;
+        }
         // What takes the picture away from a finger on it ends a running hold first: a panel, the small window, the
         // next title, the app leaving the foreground. (A pause ends it in the state itself.)
         if matches!(
@@ -2528,6 +2571,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
                 }
             }
             PlayerIntent::Retry => {
+                l.source_rejected = false;
                 l.retried |= l.error.is_some();
                 // A stream that broke off mid-film resumes where it was, not at the title's start point.
                 let start = if l.error.is_some() && l.pictured {
@@ -2884,7 +2928,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         l.stage = l.stage.reduce(StageEvent::Closed);
         l.surface = l.surface.reduce(SurfaceEvent::Closed);
         self.count_finished(l);
-        if !l.switch.busy() {
+        if !l.switch.busy() && (!l.source_rejected || l.snap.start_reported) {
             let seconds = Self::closing_of(l).seconds;
             self.report(l, ReportKind::Stop, seconds);
             l.beat.stopped();
@@ -2968,7 +3012,9 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             hint: l.hint.as_ref().map(|(key, _)| self.labels.line(key)),
             error: l.error.clone(),
             // After the first picture the stream broke off: same page, its own words, retry at the last good second.
-            failure: l.error.is_some().then_some(if l.pictured {
+            failure: l.error.is_some().then_some(if l.source_rejected {
+                Failure::UNAVAILABLE_SOURCE
+            } else if l.pictured {
                 Failure::MID
             } else {
                 Failure::START
@@ -3099,6 +3145,8 @@ impl Live {
             },
             spec,
             state,
+            expected_feature_duration: None,
+            source_rejected: false,
             snap,
             layer: OfferingLayer::new(),
             prefs,

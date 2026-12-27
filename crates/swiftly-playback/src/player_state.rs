@@ -853,7 +853,7 @@ impl PlayerState {
                 }
             }
             // A channel's duration is never read: `duration_seconds` is 0 for it.
-            EngineEvent::Duration(d) => self.duration = d,
+            EngineEvent::Duration(d) | EngineEvent::OpenedDuration(d) => self.duration = d,
             EngineEvent::VideoSize { width, height } => self.video_size = (width, height),
             EngineEvent::Tracks {
                 audio,

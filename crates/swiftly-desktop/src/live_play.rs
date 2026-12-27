@@ -150,6 +150,8 @@ async fn read_late(client: Arc<Client>, item: swiftly_model::Item, source: Optio
 /// Facts about the title and the account that only the screen needs.
 #[derive(Debug, Clone, Default)]
 pub struct ReadyExtra {
+    /// Trustworthy length of a long Movie or Episode, for a conservative direct-file check, not the stream length.
+    pub expected_feature_duration: Option<f64>,
     /// Original selected release proof for a compatibility server's metadata-only X-Ray recovery.
     pub offer_recovery: Option<swiftly_playback::xray::OfferRecoveryHints>,
     /// The next episode's code ("S1 · F4"), for the next card (`episode.episodeCode`).
@@ -600,6 +602,27 @@ async fn prepare(
     }
 }
 
+/// The item metadata, never the selected source's (possibly already replaced) duration.
+fn checked_feature_duration(requested_item: &str, item: &swiftly_model::Item, plan: &swiftly_playback::playback_plan::PlaybackPlan) -> Option<f64> {
+    use swiftly_model::ItemKind;
+    let normalized = |id: &str| -> Option<String> {
+        let compact: String = id.chars().filter(|&c| c != '-').collect();
+        (compact.len() == 32 && compact.bytes().all(|b| b.is_ascii_hexdigit())).then(|| compact.to_ascii_lowercase())
+    };
+    if normalized(requested_item).is_none() || normalized(requested_item) != normalized(&item.id)
+        || !matches!(item.kind(), ItemKind::Movie | ItemKind::Episode) || plan.method != DeliveryMethod::DirectPlay {
+
+        return None;
+    }
+    let fixed_container = plan.container.as_deref().is_some_and(|container| {
+        container.split(',').any(|c| matches!(c.trim().to_ascii_lowercase().as_str(),
+            "mkv" | "matroska" | "mp4" | "mov" | "m4v" | "avi" | "webm"))
+    });
+    let playlist = plan.url.split('?').next().unwrap_or("").to_ascii_lowercase().ends_with(".m3u8");
+    let seconds = item.run_time_ticks.map(|ticks| ticks as f64 / 1e7)?;
+    (fixed_container && !playlist && seconds >= 600.0).then_some(seconds)
+}
+
 /// Fetches the plan and the title side by side (`PlayRequest.start`) and builds the spec; everything else is read beside the
 /// start ([`Late`]). Runs on the network runtime.
 async fn prepare_title(
@@ -696,6 +719,7 @@ async fn prepare_title(
         let _ = tx.send(rest.await);
     });
     let extra = ReadyExtra {
+        expected_feature_duration: checked_feature_duration(&req.item_id, &item, &plan),
         offer_recovery: swiftly_playback::xray::OfferRecoveryHints::from_selected(
             &req.item_id, plan.media_source_id.as_deref(), plan.source.as_ref()),
         next_code: None,
@@ -930,6 +954,7 @@ async fn prepare_plex(
         account: key,
         memory,
         extra: ReadyExtra {
+            expected_feature_duration: None,
             offer_recovery: None,
             next_code: r
                 .next
@@ -1421,6 +1446,7 @@ impl Core {
         let extra = p.extra.clone();
         let mut screen =
             PlayerScreen::live(env, cx, now, p.spec, p.head, engine, feed, reporter, |_| {});
+        screen.vm().set_expected_feature_duration(extra.expected_feature_duration);
         screen.set_scene_recovery_hints(extra.offer_recovery);
         screen.set_title_facts(extra.next_code, extra.account_next, extra.convert_allowed);
         screen.vm().set_original_language(extra.original_language);

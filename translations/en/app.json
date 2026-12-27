@@ -551,6 +551,7 @@
   "Der Server hat die Freigabe abgelehnt.": "The server refused the approval.",
   "Der Server hat einen Fehler gemeldet.": "The server reported an error.",
   "Der Server hat keine Datei zu diesem Titel.": "The server has no file for this title.",
+  "Der Server hat statt des Titels einen viel kürzeren Clip geliefert. Versuche es erneut oder schließe den Player.": "The server returned a much shorter clip instead of this title. Try again or close the player.",
   "Der Server hat keine Datei zu dieser Folge.": "The server has no file for this episode.",
   "Der Server hat keine Logdateien.": "The server has no log files.",
   "Der Server hat mit %lld geantwortet.": "The server answered with %lld.",

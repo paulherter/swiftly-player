@@ -14378,6 +14378,29 @@
         }
       }
     },
+    "Der Server hat statt des Titels einen viel kürzeren Clip geliefert. Versuche es erneut oder schließe den Player." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Server hat statt des Titels einen viel kürzeren Clip geliefert. Versuche es erneut oder schließe den Player."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server returned a much shorter clip instead of this title. Try again or close the player."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер вернул гораздо более короткий ролик вместо этого видео. Повторите попытку или закройте проигрыватель."
+          }
+        }
+      }
+    },
     "Der Server ist nicht mehr in der Liste." : {
       "extractionState" : "manual",
       "localizations" : {

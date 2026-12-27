@@ -32,6 +32,14 @@ impl Failure {
         quiet: "Schließen",
     };
 
+    /// The server supplied a short clip where its metadata described a full film or episode.
+    pub const UNAVAILABLE_SOURCE: Self = Self {
+        header: "Nicht verfügbar",
+        text: "Der Server hat statt des Titels einen viel kürzeren Clip geliefert. Versuche es erneut oder schließe den Player.",
+        primary: "Erneut versuchen",
+        quiet: "Schließen",
+    };
+
     /// A stream that breaks off after the first picture: the same page over the dimmed last picture; the retry
     /// resumes at the last good position.
     pub const MID: Self = Self {

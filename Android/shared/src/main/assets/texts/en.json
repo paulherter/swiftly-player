@@ -584,6 +584,7 @@
  "Der Server hat keine Logdateien.": "The server has no log files.",
  "Der Server hat mit %d geantwortet.": "The server answered with %d.",
  "Der Server hat nicht geantwortet.": "The server did not answer.",
+ "Der Server hat statt des Titels einen viel kürzeren Clip geliefert. Versuche es erneut oder schließe den Player.": "The server returned a much shorter clip instead of this title. Try again or close the player.",
  "Der Server ist nicht mehr in der Liste.": "The server is no longer in the list.",
  "Der Server kommt an die Quelle nicht ran.": "The server can't reach the source.",
  "Der Server legt die Datei beim Laden mit nur einer Tonspur an. Die Größe ist geschätzt, Untertitel kommen als eigene Dateien mit.": "The server builds the file with a single audio track while loading. The size is estimated, subtitles come as separate files.",

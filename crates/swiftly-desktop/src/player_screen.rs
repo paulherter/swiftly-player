@@ -7787,7 +7787,9 @@ impl PlayerScreen {
                 self.item_id = spec.item_id.clone();
                 self.downloaded = spec.downloaded;
                 self.xray_recovery_hints = None;
+                let mut expected_feature_duration = None;
                 if let Some(x) = sw.extra {
+                    expected_feature_duration = x.expected_feature_duration;
                     self.xray_recovery_hints = x.offer_recovery;
                     self.set_title_facts(x.next_code, x.account_next, x.convert_allowed);
                     self.set_tech_facts(x.tech);
@@ -7808,6 +7810,7 @@ impl PlayerScreen {
                 );
                 self.head = sw.head;
                 self.vm.load_title(spec, s);
+                self.vm.set_expected_feature_duration(expected_feature_duration);
                 self.set_marks(sw.chapters, sw.sections);
                 self.scene_cast = sw.scene_cast;
                 self.xray_open = false;

@@ -316,6 +316,8 @@ pub enum EngineEvent {
     },
     /// Duration in seconds.
     Duration(f64),
+    /// The first positive duration from the newly opened file (not a stale property from the previous load).
+    OpenedDuration(f64),
     /// Source picture size, pixel aspect ratio already applied to the width.
     VideoSize {
         /// Width.

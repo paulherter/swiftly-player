@@ -551,6 +551,7 @@
   "Der Server hat die Freigabe abgelehnt.": "Der Server hat die Freigabe abgelehnt.",
   "Der Server hat einen Fehler gemeldet.": "Der Server hat einen Fehler gemeldet.",
   "Der Server hat keine Datei zu diesem Titel.": "Der Server hat keine Datei zu diesem Titel.",
+  "Der Server hat statt des Titels einen viel kürzeren Clip geliefert. Versuche es erneut oder schließe den Player.": "Der Server hat statt des Titels einen viel kürzeren Clip geliefert. Versuche es erneut oder schließe den Player.",
   "Der Server hat keine Datei zu dieser Folge.": "Der Server hat keine Datei zu dieser Folge.",
   "Der Server hat keine Logdateien.": "Der Server hat keine Logdateien.",
   "Der Server hat mit %lld geantwortet.": "Der Server hat mit %lld geantwortet.",
