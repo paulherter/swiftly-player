@@ -99,7 +99,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     private var lastPosition: Double = 0
     /// Media-clock heartbeat for the real-server gate (`Werkzeuge/live-real-play.sh`): one log row per 10 s of media time.
     private var lastBeat = -1
-    private var ended = false
+    private(set) var ended = false
     private(set) var pictureShown = false
     /// The engine's session stands: `load` returned or the first picture is there. Until then a subtitle track inside the file
     /// is not handed over (`checkTracks`).

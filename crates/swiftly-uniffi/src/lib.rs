@@ -18,6 +18,7 @@ mod gift_flow;
 mod hello;
 mod home;
 mod images;
+mod intros;
 mod legacy;
 mod legacy_bundle;
 mod legacy_detail;

@@ -1036,7 +1036,7 @@ private val offerLine = Color(16, 16, 16).copy(alpha = 0.35f)
  * edge; in the player the accent color belongs only to the bar's handle.
  */
 @Composable
-private fun TvOfferingPill(text: String, share: Double?, seconds: Int?, running: Boolean, length: Double,
+internal fun TvOfferingPill(text: String, share: Double?, seconds: Int?, running: Boolean, length: Double,
                             modifier: Modifier = Modifier, perform: () -> Unit) {
     val fillContent = de.paulherter.swiftly.continuousFill(share, running, length)
     // A capsule like tvOS `PillsStyle` and the neighbour pills (`TvPlayerPill`), not a rounded rectangle.

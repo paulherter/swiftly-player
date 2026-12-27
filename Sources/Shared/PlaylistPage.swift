@@ -70,7 +70,7 @@ struct PlaylistView: View {
         .background(SwipeBack())
         #endif
         #if !os(tvOS)
-        .playerCover(item: $play) { wish in
+        .playerCover(item: $play, model: model) { wish in
             PlayerScreen(model: model, item: wish.item,
                          plan: wish.plan, startAt: wish.startAt)
         }

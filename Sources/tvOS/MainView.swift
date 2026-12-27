@@ -300,8 +300,10 @@ struct MainView: View {
             }
 
             if let wish = play {
-                PlayerScreen(model: model, item: wish.item, plan: wish.plan,
-                             startAt: wish.startAt, tracks: wish.tracks) { play = nil }
+                IntroStage(model: model, wish: wish, close: { play = nil }) {
+                    PlayerScreen(model: model, item: wish.item, plan: wish.plan,
+                                 startAt: wish.startAt, tracks: wish.tracks) { play = nil }
+                }
                 // The fade belongs to the shell (`.animation` below), not the content: whatever in the
                 // player changes size or position on entry or exit (safe area, video area) would
                 // otherwise open and close with the fade.

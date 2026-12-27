@@ -242,6 +242,8 @@ pub struct Suite {
     busy_until: f64,
     /// A title being prepared for the player.
     starting: Option<crate::login_screen::Pending<Result<crate::live_play::Prepared, String>>>,
+    /// The intros that still run before a prepared film.
+    intro: Option<crate::intro_run::IntroRun>,
     /// The live read behind an open season sheet.
     season_read: Option<crate::live_downloads::SeasonRead>,
     /// The last read that ended while its sheet stayed open: "Erneut versuchen" starts it again.
@@ -537,6 +539,7 @@ impl Suite {
             core: None,
             busy_until: 0.0,
             starting: None,
+            intro: None,
             season_read: None,
             season_ended: None,
             reclaim_read: None,
@@ -3534,6 +3537,9 @@ impl Suite {
     }
 
     fn after_player(&mut self) {
+        if self.intro.is_some() {
+            self.intro_step(self.clock);
+        }
         if let Some((id, since)) = self.player.as_mut().and_then(|p| p.take_stream_fallback())
             && let Some(w) = &self.live
         {
@@ -6416,9 +6422,56 @@ impl Suite {
         let Some(p) = &self.starting else { return };
         let Ok(done) = p.0.try_recv() else { return };
         self.starting = None;
-        let (Some(w), true) = (&self.live, self.player.is_none()) else {
+        if self.live.is_none() || self.player.is_some() {
+            return;
+        }
+        match done {
+            // A group's clock does not wait for an intro.
+            Ok(mut film) if !self.group_start => {
+                let clips = film.take_intros();
+                self.intro = Some(crate::intro_run::IntroRun::new(clips, film));
+                self.next_intro(now);
+            }
+            done => self.open_film(done, now),
+        }
+    }
+
+    /// Opens the next intro, or the film after the last one. An intro that does not open is left out.
+    fn next_intro(&mut self, now: f64) {
+        self.player = None;
+        while let Some(clip) = self.intro.as_mut().and_then(|i| i.next()) {
+            let Some(w) = self.live.clone() else { break };
+            match w
+                .core
+                .open_intro(self.env, self.cx.clone(), now, &w.account, clip)
+            {
+                Ok(screen) => {
+                    self.player = Some(Box::new(screen));
+                    return;
+                }
+                Err(e) => eprintln!("intro: {e}"),
+            }
+        }
+        if let Some(run) = self.intro.take() {
+            self.open_film(Ok(run.into_film()), now);
+        }
+    }
+
+    /// Moves on when the running intro is over; the viewer's close ends the whole start.
+    fn intro_step(&mut self, now: f64) {
+        let (Some(run), Some(p)) = (self.intro.as_mut(), self.player.as_ref()) else {
+            self.intro = None;
             return;
         };
+        match run.step(&p.vm().transport(), p.is_closed(), now / 1000.0) {
+            crate::intro_run::Step::Runs => {}
+            crate::intro_run::Step::Over => self.next_intro(now),
+            crate::intro_run::Step::Left => self.intro = None,
+        }
+    }
+
+    fn open_film(&mut self, done: Result<crate::live_play::Prepared, String>, now: f64) {
+        let Some(w) = &self.live else { return };
         let opened_id = done
             .as_ref()
             .ok()

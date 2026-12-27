@@ -1071,9 +1071,9 @@ enum PlayerCloseLog {
 extension View {
     /// Opens the player - on iPhone in its own frame (`PlayerFrame`),
     /// on iPad as a `fullScreenCover` as before.
-    func playerCover<ContentBody: View>(item wish: Binding<PlayRequest?>, file: String = #fileID, line: Int = #line,
+    func playerCover<ContentBody: View>(item wish: Binding<PlayRequest?>, model: AppModel, file: String = #fileID, line: Int = #line,
                                    @ViewBuilder content: @escaping (PlayRequest) -> ContentBody) -> some View {
-        modifier(PlayerCover(wish: wish, file: file, line: line, coverContent: content))
+        modifier(PlayerCover(wish: wish, file: file, line: line, coverContent: content, model: model))
     }
 }
 
@@ -1082,7 +1082,12 @@ private struct PlayerCover<ContentBody: View>: ViewModifier {
     let file: String
     let line: Int
     let coverContent: (PlayRequest) -> ContentBody
+    let model: AppModel
     @AppStorage("querformatFest") private var landscapeFixed = true
+
+    private func staged(_ wish: PlayRequest) -> some View {
+        IntroStage(model: model, wish: wish, close: { PlayerFrame.active?.close() }) { coverContent(wish) }
+    }
 
     func body(content: Content) -> some View {
         // The same frame on iPhone and iPad: a cross-fade, never the system cover's slide from below. The mask is all four on an iPad, so nothing turns.
@@ -1090,7 +1095,7 @@ private struct PlayerCover<ContentBody: View>: ViewModifier {
             if let opened = wish, id != nil {
                 // The frame is its own UIKit hierarchy: the app's sheet and toast look (words, typeface, icons) must be
                 // set again here, or a sheet the player hosts says "Cancel" and draws system icons.
-                PlayerFrame.showItem(AnyView(coverContent(opened).appOverlayLook()), landscapeFixed: landscapeFixed,
+                PlayerFrame.showItem(AnyView(staged(opened).appOverlayLook()), landscapeFixed: landscapeFixed,
                                     calm: HandoffStage.shared.active, file: file, line: line) {
                     wish = nil
                 }

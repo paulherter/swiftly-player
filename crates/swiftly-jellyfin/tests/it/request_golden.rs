@@ -572,6 +572,9 @@ fn item_genres_similar_extras_trailers() {
         &last(&c),
         "https://tv.example.de/Items/8/LocalTrailers?userId=u1",
     );
+    let c = jf(MockTransport::new().route("Intros", 200, r#"{"Items":[]}"#));
+    assert!(block_on(c.intros("8")).expect("intros").is_empty());
+    assert_get(&last(&c), "https://tv.example.de/Items/8/Intros?userId=u1");
 }
 
 // :773

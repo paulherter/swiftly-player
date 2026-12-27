@@ -650,12 +650,15 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
         return if (mobile) de.paulherter.swiftly.rustcore.RuleNetworkKind.MOBILE else de.paulherter.swiftly.rustcore.RuleNetworkKind.WIFI
     }
 
+    /** The limit of the current network in bits per second, as the core picks it. */
+    fun maxBitrateNow(): Long = de.paulherter.swiftly.rustcore.maxBitrate(
+        networkKind(), settings.alwaysDirectPlay, settings.bitratesLimit.toLong(), settings.bitratesLimitMobile.toLong(),
+    )
+
     /** Direct Play, bitrate and the subtitle look's file switch to the facade, at startup, on every change and before each start. */
     fun qualityReport() {
-        // The core picks the limit of the current network; the facade takes Mbit/s, 0 = unlimited.
-        val bits = de.paulherter.swiftly.rustcore.maxBitrate(
-            networkKind(), settings.alwaysDirectPlay, settings.bitratesLimit.toLong(), settings.bitratesLimitMobile.toLong(),
-        )
+        // The facade takes Mbit/s, 0 = unlimited.
+        val bits = maxBitrateNow()
         rk.playbackSelection(settings.alwaysDirectPlay, if (bits >= 1_000_000_000L) 0L else bits / 1_000_000L)
         rk.subtitleLookReport(settings.subtitleLook)
     }

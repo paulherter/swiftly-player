@@ -1370,6 +1370,27 @@ impl Core {
         .await
     }
 
+    /// What the server wants shown before a title, ready to play; empty when there is nothing or the server fails.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn intro_clips(
+        &self,
+        account: AccountRef,
+        locale: String,
+        item_id: String,
+        hardware_av1: bool,
+        max_bitrate: i64,
+    ) -> Result<Vec<crate::intros::IntroClip>, CoreError> {
+        crate::intros::intro_clips(
+            self.transport.foreign(),
+            &self.host(&locale)?,
+            &account,
+            &item_id,
+            hardware_av1,
+            max_bitrate,
+        )
+        .await
+    }
+
     /// The skip sections (intro, recap, outro ...) of a title; empty when the server knows none.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn play_sections(

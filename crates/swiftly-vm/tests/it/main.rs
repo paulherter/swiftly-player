@@ -45,6 +45,7 @@ mod home_refused;
 mod home_vm;
 mod home_vm_differential;
 mod home_waves;
+mod intros;
 mod lean_tile_equality;
 mod legacy_audio_switch;
 mod legacy_page_failure;

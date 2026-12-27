@@ -18,6 +18,7 @@ const USER_SCOPED: &[(&str, &str)] = &[
         "Items/abc/LocalTrailers",
         "Users/u1/Items/abc/LocalTrailers",
     ),
+    ("Items/abc/Intros", "Users/u1/Items/abc/Intros"),
     ("UserItems/Resume", "Users/u1/Items/Resume"),
     ("UserItems/abc/UserData", "Users/u1/Items/abc/UserData"),
     ("UserFavoriteItems/abc", "Users/u1/FavoriteItems/abc"),

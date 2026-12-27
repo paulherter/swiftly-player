@@ -2791,6 +2791,11 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func imageLoader(cacheDir: String?, device: ImageDevice)  -> ImageLoader
     
     /**
+     * What the server wants shown before a title, ready to play; empty when there is nothing or the server fails.
+     */
+    func introClips(account: AccountRef, locale: String, itemId: String, hardwareAv1: Bool, maxBitrate: Int64) async throws  -> [IntroClip]
+    
+    /**
      * `Policy.IsAdministrator` of the signed-in account (`GET Users/{id}`), the input of `SeerrHub::profile_entry`.
      * False without an answer and for Plex, so the Profile entry then shows no server section.
      */
@@ -3587,6 +3592,26 @@ open func imageLoader(cacheDir: String?, device: ImageDevice) -> ImageLoader  {
         FfiConverterTypeImageDevice_lower(device),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * What the server wants shown before a title, ready to play; empty when there is nothing or the server fails.
+     */
+open func introClips(account: AccountRef, locale: String, itemId: String, hardwareAv1: Bool, maxBitrate: Int64)async throws  -> [IntroClip]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_core_intro_clips(
+                        self.uniffiCloneHandle(),FfiConverterTypeAccountRef_lower(account),FfiConverterString.lower(locale),FfiConverterString.lower(itemId),FfiConverterBool.lower(hardwareAv1),FfiConverterInt64.lower(maxBitrate)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeIntroClip.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
     
     /**
@@ -10170,6 +10195,147 @@ public func FfiConverterTypeImageLoader_lift(_ handle: UInt64) throws -> ImageLo
 #endif
 public func FfiConverterTypeImageLoader_lower(_ value: ImageLoader) -> UInt64 {
     return FfiConverterTypeImageLoader.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Gives up an intro that stands still. The clock is any steady one, in seconds.
+ */
+public protocol IntroPatienceProtocol: AnyObject, Sendable {
+    
+    /**
+     * `held`: the viewer or the app paused it, so standing still is no fault.
+     */
+    func isOver(position: Double, now: Double, held: Bool)  -> Bool
+    
+}
+/**
+ * Gives up an intro that stands still. The clock is any steady one, in seconds.
+ */
+open class IntroPatience: IntroPatienceProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_swiftly_uniffi_fn_clone_intropatience(self.handle, $0) }
+    }
+public convenience init(now: Double) {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_constructor_intropatience_new(
+        FfiConverterDouble.lower(now),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_swiftly_uniffi_fn_free_intropatience(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * `held`: the viewer or the app paused it, so standing still is no fault.
+     */
+open func isOver(position: Double, now: Double, held: Bool) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_intropatience_is_over(
+            self.uniffiCloneHandle(),
+        FfiConverterDouble.lower(position),
+        FfiConverterDouble.lower(now),
+        FfiConverterBool.lower(held),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeIntroPatience: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = IntroPatience
+
+    public static func lift(_ handle: UInt64) throws -> IntroPatience {
+        return IntroPatience(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: IntroPatience) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> IntroPatience {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: IntroPatience, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIntroPatience_lift(_ handle: UInt64) throws -> IntroPatience {
+    return try FfiConverterTypeIntroPatience.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIntroPatience_lower(_ value: IntroPatience) -> UInt64 {
+    return FfiConverterTypeIntroPatience.lower(value)
 }
 
 
@@ -44502,6 +44668,63 @@ public func FfiConverterTypeInsecurePromptInfo_lower(_ value: InsecurePromptInfo
 }
 
 
+/**
+ * One intro and how to play it; `plan` is always [`PlanOnly::Ready`].
+ */
+public struct IntroClip: Equatable, Hashable {
+    public var itemId: String
+    public var plan: PlanOnly
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(itemId: String, plan: PlanOnly) {
+        self.itemId = itemId
+        self.plan = plan
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension IntroClip: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeIntroClip: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> IntroClip {
+        return
+            try IntroClip(
+                itemId: FfiConverterString.read(from: &buf), 
+                plan: FfiConverterTypePlanOnly.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: IntroClip, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.itemId, into: &buf)
+        FfiConverterTypePlanOnly.write(value.plan, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIntroClip_lift(_ buf: RustBuffer) throws -> IntroClip {
+    return try FfiConverterTypeIntroClip.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIntroClip_lower(_ value: IntroClip) -> RustBuffer {
+    return FfiConverterTypeIntroClip.lower(value)
+}
+
+
 public struct ItemRow: Equatable, Hashable {
     public var id: String
     public var title: String
@@ -51483,6 +51706,11 @@ public struct NetRequest: Equatable, Hashable {
      * The way has led over another server: the host adds none of the user's own headers, whatever the address.
      */
     public var noOwnHeaders: Bool
+    /**
+     * The host neither sends nor keeps cookies of a store of its own (`URLSession`'s shared one). `Set-Cookie` stays in the
+     * answer.
+     */
+    public var noStoredCookies: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -51512,7 +51740,11 @@ public struct NetRequest: Equatable, Hashable {
          */noRedirects: Bool = false, 
         /**
          * The way has led over another server: the host adds none of the user's own headers, whatever the address.
-         */noOwnHeaders: Bool = false) {
+         */noOwnHeaders: Bool = false, 
+        /**
+         * The host neither sends nor keeps cookies of a store of its own (`URLSession`'s shared one). `Set-Cookie` stays in the
+         * answer.
+         */noStoredCookies: Bool = false) {
         self.method = method
         self.url = url
         self.headers = headers
@@ -51521,6 +51753,7 @@ public struct NetRequest: Equatable, Hashable {
         self.keepMethod = keepMethod
         self.noRedirects = noRedirects
         self.noOwnHeaders = noOwnHeaders
+        self.noStoredCookies = noStoredCookies
     }
 
     
@@ -51546,7 +51779,8 @@ public struct FfiConverterTypeNetRequest: FfiConverterRustBuffer {
                 timeoutMs: FfiConverterOptionUInt64.read(from: &buf), 
                 keepMethod: FfiConverterBool.read(from: &buf), 
                 noRedirects: FfiConverterBool.read(from: &buf), 
-                noOwnHeaders: FfiConverterBool.read(from: &buf)
+                noOwnHeaders: FfiConverterBool.read(from: &buf), 
+                noStoredCookies: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -51559,6 +51793,7 @@ public struct FfiConverterTypeNetRequest: FfiConverterRustBuffer {
         FfiConverterBool.write(value.keepMethod, into: &buf)
         FfiConverterBool.write(value.noRedirects, into: &buf)
         FfiConverterBool.write(value.noOwnHeaders, into: &buf)
+        FfiConverterBool.write(value.noStoredCookies, into: &buf)
     }
 }
 
@@ -104302,6 +104537,31 @@ fileprivate struct FfiConverterSequenceTypeInheritGroup: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeIntroClip: FfiConverterRustBuffer {
+    typealias SwiftType = [IntroClip]
+
+    public static func write(_ value: [IntroClip], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeIntroClip.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [IntroClip] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [IntroClip]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeIntroClip.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeItemRow: FfiConverterRustBuffer {
     typealias SwiftType = [ItemRow]
 
@@ -109151,6 +109411,29 @@ public func partStatus() -> UInt32  {
 })
 }
 /**
+ * Whether a start asks for intros at all.
+ */
+public func asksForIntros(startAt: Double, onDevice: Bool, shared: Bool) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_asks_for_intros(
+        FfiConverterDouble.lower(startAt),
+        FfiConverterBool.lower(onDevice),
+        FfiConverterBool.lower(shared),uniffiCallStatus
+    )
+})
+}
+/**
+ * How long the shell waits for the intros before it opens the film without them.
+ */
+public func introWaitSeconds() -> Double  {
+    return try!  FfiConverterDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_intro_wait_seconds(uniffiCallStatus
+    )
+})
+}
+/**
  * Does Swiftly set this header itself (`Kern.headerLocked`)?
  */
 public func legacyHeaderLocked(name: String) -> Bool  {
@@ -113140,6 +113423,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_part_status() != 42708) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_func_asks_for_intros() != 34259) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_intro_wait_seconds() != 54895) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_func_legacy_header_locked() != 39699) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -114076,7 +114365,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_check_server() != 37356) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_clear_stray_seerr_passwords() != 39701) {
+    if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_clear_stray_seerr_passwords() != 1309) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_failure_text_system() != 54182) {
@@ -114205,7 +114494,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_core_cache_size_bytes() != 14185) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_core_clear_stray_seerr_passwords() != 6049) {
+    if (uniffi_swiftly_uniffi_checksum_method_core_clear_stray_seerr_passwords() != 42910) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_core_delete_prepare_item() != 65299) {
@@ -114242,6 +114531,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_core_image_loader() != 32597) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_core_intro_clips() != 30689) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_core_is_administrator() != 1662) {
@@ -114959,6 +115251,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_imageloader_wipe() != 55000) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_intropatience_is_over() != 8843) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_legacydetail_download_audio_options() != 12377) {
@@ -117104,6 +117399,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_constructor_giftflowmodel_new() != 3092) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_constructor_intropatience_new() != 38945) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_constructor_legacyholdcounters_new() != 24879) {
