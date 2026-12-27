@@ -107,7 +107,10 @@ pub async fn load<T: HttpTransport>(
 ) -> Loaded {
     let (item, page) =
         futures_util::future::join(client.item(id), filmography(client, id, 0, size)).await;
-    let item = item.ok();
+    loaded_person(item.ok(), page, size, locale)
+}
+
+fn loaded_person(item: Option<Item>, page: Page, size: i64, locale: &Locale) -> Loaded {
     Loaded {
         tag: item
             .as_ref()
@@ -131,6 +134,26 @@ pub async fn load<T: HttpTransport>(
     }
 }
 
+/// The X-Ray page never obtains a filmography for an unresolved or mismatched identity.
+pub async fn load_verified<T: HttpTransport>(client: &JellyfinClient<T>, id: &str, expected_name: &str, size: i64, locale: &Locale) -> Loaded {
+    let normalize = |value: &str| value.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let normalized_id = |value: &str| -> Option<String> {
+        if value.len() != 32 && (value.len() != 36 || ![8, 13, 18, 23].iter().all(|&i| value.as_bytes()[i] == b'-')) {
+            return None;
+        }
+        let compact: String = value.chars().filter(|&c| c != '-').collect();
+        (compact.len() == 32 && compact.bytes().all(|b| b.is_ascii_hexdigit())).then(|| compact.to_ascii_lowercase())
+    };
+    let Ok(item) = client.item(id).await else { return loaded_person(None, None, size, locale); };
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit())
+        || normalized_id(&item.id) != Some(id.to_ascii_lowercase())
+        || item.type_.as_deref() != Some("Person") || normalize(&item.name) != normalize(expected_name) {
+        return loaded_person(None, None, size, locale);
+    }
+    let page = filmography(client, id, 0, size).await;
+    loaded_person(Some(item), page, size, locale)
+}
+
 /// Starts the load of `id` with `size` entries of the filmography ([`swiftly_vm::PersonVm::load_size`]) on the network runtime; the
 /// answer arrives in the `Pending`.
 pub fn start(
@@ -138,6 +161,12 @@ pub fn start(
     account: &AccountRef,
     id: &str,
     size: i64,
+) -> Option<Pending<Loaded>> {
+    start_native(core, account, id, None, size)
+}
+
+pub(crate) fn start_native(
+    core: &crate::live::Core, account: &AccountRef, id: &str, verified_name: Option<&str>, size: i64,
 ) -> Option<Pending<Loaded>> {
     let client = core.client_for(account).ok()?;
     let (tx, rx) = Pending::channel();
@@ -147,8 +176,14 @@ pub fn start(
         return Some(rx);
     }
     let (id, locale) = (id.to_owned(), core.host().locale);
+    let verified_name = verified_name.map(str::to_owned);
     core.spawn(async move {
-        let _ = tx.send(load(&client, &id, size, &locale).await);
+        let result = if let Some(name) = verified_name {
+            load_verified(&client, &id, &name, size, &locale).await
+        } else {
+            load(&client, &id, size, &locale).await
+        };
+        let _ = tx.send(result);
     });
     Some(rx)
 }
@@ -321,6 +356,33 @@ mod tests {
         };
         assert_eq!(sharp(&tile).address, url);
     }
+    #[test]
+    fn xray_person_identity_is_verified_before_any_library_credits_query() {
+        const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let path = format!("/Items/{ID}");
+        for (returned, name, typ, valid) in [
+            (ID, "Actor One", "Person", true),
+            ("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "Actor One", "Person", true),
+            ("-aaaaaaa-aaaaaaaa-aaaa-aaaaaaaaaaaaa", "Actor One", "Person", false),
+            ("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "Actor One", "Person", false),
+            (ID, "Wrong Actor", "Person", false),
+            (ID, "Actor One", "Movie", false),
+        ] {
+            let body = serde_json::json!({"Id":returned,"Name":name,"Type":typ}).to_string();
+            let mock = MockTransport::new().route(&path, 200, &body).route("/Items", 200,
+                r#"{"Items":[{"Id":"m1","Name":"One Film","Type":"Movie"}],"TotalRecordCount":1}"#);
+            let net = Arc::new(AppTransport::Mock(mock));
+            let c = client_over(Arc::clone(&net));
+            let got = futures_executor::block_on(load_verified(&c, ID, "Actor One", 60, &Locale::parse("en")));
+            let AppTransport::Mock(mock) = &*net else { panic!("the mock") };
+            let n = mock.requests().iter().filter(|r| r.url.query_pairs().any(|(key, value)|
+                key.eq_ignore_ascii_case("PersonIds") && value == ID)).count();
+            assert_eq!(n, usize::from(valid));
+            assert_eq!(got.detail.is_some(), valid);
+            assert_eq!(got.page.is_some(), valid);
+        }
+    }
+
     #[test]
     fn a_reload_asks_for_as_many_as_are_shown() {
         let mock = MockTransport::new().route("/Items/p1", 200, PERSON).route(

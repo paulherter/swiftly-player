@@ -105,6 +105,7 @@ struct PersonLive {
     more: Option<(i64, crate::login_screen::Pending<crate::live_person::Page>)>,
     client: crate::live::Client,
     id: String,
+    verified_name: Option<String>,
     locale: Locale,
     /// What a retry loads again (the Mac's `DisturbHint(retry: load)`).
     core: std::sync::Arc<crate::live::Core>,
@@ -118,7 +119,15 @@ impl PersonLive {
         vm: Option<&PersonVm>,
     ) -> Option<crate::login_screen::Pending<crate::live_person::Loaded>> {
         let size = vm.map_or(PERSON_PAGE_SIZE, PersonVm::load_size);
-        crate::live_person::start(&self.core, &self.account, &self.id, size)
+        self.ask_size(size)
+    }
+
+    fn ask_size(&self, size: i64) -> Option<crate::login_screen::Pending<crate::live_person::Loaded>> {
+        if let Some(name) = self.verified_name.as_deref() {
+            crate::live_person::start_native(&self.core, &self.account, &self.id, Some(name), size)
+        } else {
+            crate::live_person::start(&self.core, &self.account, &self.id, size)
+        }
     }
 }
 
@@ -2067,6 +2076,14 @@ impl PageScreen {
     /// The person page over the live server (the Mac's `PersonView` with its `PersonController`): name, role and the
     /// cast picture stand from the tap, everything else fades in once `item(person)` and `Items?PersonIds=` answered.
     pub fn person_live(env: Env, cx: Cx, w: &crate::live::Wiring, tap: PersonTap) -> PageScreen {
+        Self::person_live_mode(env, cx, w, tap, false)
+    }
+
+    pub(crate) fn xray_person_live(env: Env, cx: Cx, w: &crate::live::Wiring, tap: PersonTap) -> PageScreen {
+        Self::person_live_mode(env, cx, w, tap, true)
+    }
+
+    fn person_live_mode(env: Env, cx: Cx, w: &crate::live::Wiring, tap: PersonTap, verify_native: bool) -> PageScreen {
         let mut s = PageScreen::new(env, cx, Kind::Person, Scenario::Loading);
         let locale = w.core.host().locale;
         s.locale = locale.clone();
@@ -2096,12 +2113,18 @@ impl PageScreen {
             ..PersonArt::default()
         };
         if let Ok(client) = w.core.client_for(&w.account) {
-            let rx = crate::live_person::start(&w.core, &w.account, &tap.id, PERSON_PAGE_SIZE);
+            let verified_name = verify_native.then_some(tap.name.clone());
+            let rx = if let Some(name) = verified_name.as_deref() {
+                crate::live_person::start_native(&w.core, &w.account, &tap.id, Some(name), PERSON_PAGE_SIZE)
+            } else {
+                crate::live_person::start(&w.core, &w.account, &tap.id, PERSON_PAGE_SIZE)
+            };
             s.live = Some(PersonLive {
                 rx,
                 more: None,
                 client,
                 id: tap.id,
+                verified_name,
                 locale,
                 core: std::sync::Arc::clone(&w.core),
                 account: w.account.clone(),
@@ -2501,10 +2524,11 @@ impl PageScreen {
             return;
         };
         let tag = got.tag.clone();
+        let identity_valid = l.verified_name.is_none() || got.detail.is_some();
         if !vm.in_library() {
             vm.loaded_without_library();
         } else if let Some(size) = vm.loaded_up_to(got.size, got.detail, got.page) {
-            l.rx = crate::live_person::start(&l.core, &l.account, &l.id, size);
+            l.rx = l.ask_size(size);
             return;
         }
         // A next page still on its way stays: its answer frees the model for the page after it.
@@ -2527,7 +2551,7 @@ impl PageScreen {
         self.art.tiles = swiftly_vm::poster_tiles(&titles, &l.client, l.locale.clone());
         self.art.banner = crate::live_person::banner(&titles, &l.client);
         // The tap's own picture stands already; the same one under another address would load and fade a second time.
-        if self.art.portrait.is_none() {
+        if identity_valid && self.art.portrait.is_none() {
             self.art.portrait = crate::live_person::portrait(&l.client, &l.id, tag.as_deref());
         }
     }

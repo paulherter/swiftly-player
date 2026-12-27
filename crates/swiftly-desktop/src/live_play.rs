@@ -152,6 +152,8 @@ async fn read_late(client: Arc<Client>, item: swiftly_model::Item, source: Optio
 pub struct ReadyExtra {
     /// Trustworthy length of a long Movie or Episode, for a conservative direct-file check, not the stream length.
     pub expected_feature_duration: Option<f64>,
+    /// Exact title-wide credits already delivered by the existing item request, independently of the scene timeline.
+    pub seed_title_credits: Option<Vec<swiftly_playback::xray::ScenePerson>>,
     /// Original selected release proof for a compatibility server's metadata-only X-Ray recovery.
     pub offer_recovery: Option<swiftly_playback::xray::OfferRecoveryHints>,
     /// The next episode's code ("S1 · F4"), for the next card (`episode.episodeCode`).
@@ -602,14 +604,28 @@ async fn prepare(
     }
 }
 
-/// The item metadata, never the selected source's (possibly already replaced) duration.
-fn checked_feature_duration(requested_item: &str, item: &swiftly_model::Item, plan: &swiftly_playback::playback_plan::PlaybackPlan) -> Option<f64> {
-    use swiftly_model::ItemKind;
-    let normalized = |id: &str| -> Option<String> {
+fn same_jellyfin_item(requested: &str, returned: &str) -> bool {
+    let normalize = |id: &str| -> Option<String> {
+        if id.len() != 32 && (id.len() != 36 || ![8, 13, 18, 23].iter().all(|&i| id.as_bytes()[i] == b'-')) {
+            return None;
+        }
         let compact: String = id.chars().filter(|&c| c != '-').collect();
         (compact.len() == 32 && compact.bytes().all(|b| b.is_ascii_hexdigit())).then(|| compact.to_ascii_lowercase())
     };
-    if normalized(requested_item).is_none() || normalized(requested_item) != normalized(&item.id)
+    normalize(requested).is_some_and(|id| Some(id) == normalize(returned))
+}
+
+/// Known-empty and not-yet-supplied cast metadata are different: only the latter needs a request.
+fn seed_title_credits(requested: &str, item: &swiftly_model::Item) -> Option<Vec<swiftly_playback::xray::ScenePerson>> {
+    same_jellyfin_item(requested, &item.id).then(|| item.people.as_ref().map(|people| {
+        people.iter().cloned().filter_map(swiftly_playback::xray::ScenePerson::from_title).take(128).collect()
+    })).flatten()
+}
+
+/// The item metadata, never the selected source's (possibly already replaced) duration.
+fn checked_feature_duration(requested_item: &str, item: &swiftly_model::Item, plan: &swiftly_playback::playback_plan::PlaybackPlan) -> Option<f64> {
+    use swiftly_model::ItemKind;
+    if !same_jellyfin_item(requested_item, &item.id)
         || !matches!(item.kind(), ItemKind::Movie | ItemKind::Episode) || plan.method != DeliveryMethod::DirectPlay {
 
         return None;
@@ -720,6 +736,8 @@ async fn prepare_title(
     });
     let extra = ReadyExtra {
         expected_feature_duration: checked_feature_duration(&req.item_id, &item, &plan),
+        seed_title_credits: (client.server_kind() == swiftly_jellyfin::ServerKind::Jellyfin)
+            .then(|| seed_title_credits(&req.item_id, &item)).flatten(),
         offer_recovery: swiftly_playback::xray::OfferRecoveryHints::from_selected(
             &req.item_id, plan.media_source_id.as_deref(), plan.source.as_ref()),
         next_code: None,
@@ -955,6 +973,7 @@ async fn prepare_plex(
         memory,
         extra: ReadyExtra {
             expected_feature_duration: None,
+            seed_title_credits: None,
             offer_recovery: None,
             next_code: r
                 .next
@@ -1502,7 +1521,7 @@ impl Core {
                     }),
                 }
             }));
-            screen.set_scene_source(Arc::new(move |item, source, hints| {
+            screen.set_scene_source(Arc::new(move |item, source, hints, fetch_credits| {
                 use swiftly_playback::xray::{SceneCast, SceneCastStatus, ScenePerson, XrayInfo, FullScanOffer, poll_updates_known};
                 use crate::player_screen::{SceneCastMessage, SceneCastWait};
                 let client = Arc::clone(&client);
@@ -1539,6 +1558,7 @@ impl Core {
                         ).await;
                     };
                     let credits = async {
+                        if !fetch_credits { return; }
                         // This is general exact-title metadata, not evidence of a scene match.
                         let id: String = item.chars().filter(|&c| c != '-').collect();
                         if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) { return; }
@@ -1555,7 +1575,7 @@ impl Core {
                     futures_util::join!(timeline, credits);
                 });
                 SceneCastWait { task, updates }
-            }));
+            }), extra.seed_title_credits);
         }
         screen.set_store(Arc::clone(&self.settings), now);
         screen
@@ -3684,5 +3704,31 @@ mod fixture_address_tests {
             "https://jellyfin.example.org",
             Some("")
         ));
+    }
+}
+
+#[cfg(test)]
+mod xray_initial_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn xray_seed_uses_exact_item_people_and_distinguishes_missing_from_empty() {
+        const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let item: swiftly_model::Item = serde_json::from_str(r#"{"Id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Name":"Film",
+            "People":[{"Id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Name":"Actor One","Type":"Actor","Role":"One"},
+                      {"Id":"cccccccccccccccccccccccccccccccc","Name":"Crew","Type":"Director"},
+                      {"Id":"dddddddddddddddddddddddddddddddd","Name":"Guest","Type":"GuestStar","Role":"Two"}]}"#).unwrap();
+        let cast = seed_title_credits(ID, &item).unwrap();
+        assert_eq!(cast.len(), 2);
+        assert_eq!(cast[0].name, "Actor One");
+        assert_eq!(cast[1].name, "Guest");
+        assert!(seed_title_credits("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", &item).is_none());
+        assert!(seed_title_credits("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", &item).is_some());
+        assert!(seed_title_credits("-aaaaaaa-aaaaaaaa-aaaa-aaaaaaaaaaaaa", &item).is_none());
+        let mut missing = item.clone();
+        missing.people = None;
+        assert!(seed_title_credits(ID, &missing).is_none());
+        missing.people = Some(Vec::new());
+        assert!(seed_title_credits(ID, &missing).unwrap().is_empty());
     }
 }

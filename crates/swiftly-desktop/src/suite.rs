@@ -51,7 +51,7 @@ enum Rec {
         name: String,
         art: String,
     },
-    Person(crate::pages_screen::PersonTap),
+    Person(crate::pages_screen::PersonTap, bool),
     Settings,
     Accounts,
     /// A scripted page of the demo.
@@ -3377,20 +3377,7 @@ impl Suite {
                 self.under.push(prev);
             }
         } else if let (Some(tap), Some(w)) = (tap, self.live.clone()) {
-            let (env, cx) = (self.env, self.cx.clone());
-            self.record(Rec::Person(tap.clone()));
-            let mut top = Top::Page(Box::new(
-                PageScreen::person_live(env, cx, &w, tap).with_images(Rc::clone(&w.hub)),
-            ));
-            let pe = self.page_env();
-            on_top!(&mut top, s => s.set_env(pe));
-            on_top!(&mut top, s => s.open(now));
-            if let Some(prev) = self.top.take() {
-                self.under.push(prev);
-            }
-            self.top = Some(top);
-            self.pushes += 1;
-            self.busy_until = self.busy_until.max(now + 2500.0);
+            self.open_person_route(&w, tap, false, now);
         } else if let Some(tile) = tile {
             let prev = self.top.take();
             self.push(Some(tile), now);
@@ -3398,6 +3385,24 @@ impl Suite {
                 self.under.push(prev);
             }
         }
+    }
+
+    fn open_person_route(&mut self, w: &crate::live::Wiring, tap: crate::pages_screen::PersonTap, verify_native: bool, now: f64) {
+        let (env, cx) = (self.env, self.cx.clone());
+        self.record(Rec::Person(tap.clone(), verify_native));
+        let page = if verify_native {
+            PageScreen::xray_person_live(env, cx, w, tap)
+        } else {
+            PageScreen::person_live(env, cx, w, tap)
+        };
+        let mut top = Top::Page(Box::new(page.with_images(Rc::clone(&w.hub))));
+        let pe = self.page_env();
+        on_top!(&mut top, s => s.set_env(pe));
+        on_top!(&mut top, s => s.open(now));
+        if let Some(prev) = self.top.take() { self.under.push(prev); }
+        self.top = Some(top);
+        self.pushes += 1;
+        self.busy_until = self.busy_until.max(now + 2500.0);
     }
 
     /// Closes the open player the way the Close button does (stop to the engine, stopped and position to the server)
@@ -3534,6 +3539,14 @@ impl Suite {
     }
 
     fn after_player(&mut self) {
+        if let Some(tap) = self.player.as_mut().and_then(|p| p.take_xray_person())
+            && let Some(w) = self.live.clone() {
+            // An explicit cast-card navigation uses the normal Close path to preserve the resume point.
+            self.together_ui.receive_cancel();
+            let _ = self.close_open_player(self.clock);
+            self.open_person_route(&w, tap, true, self.clock);
+            return;
+        }
         if let Some((id, since)) = self.player.as_mut().and_then(|p| p.take_stream_fallback())
             && let Some(w) = &self.live
         {
@@ -3858,9 +3871,13 @@ impl Suite {
                 }
                 None => self.open_page(PageKind::Playlist, now),
             },
-            Rec::Person(tap) => match self.live.clone() {
+            Rec::Person(tap, verify_native) => match self.live.clone() {
                 Some(w) => {
-                    let page = PageScreen::person_live(self.env, self.cx.clone(), &w, tap.clone());
+                    let page = if *verify_native {
+                        PageScreen::xray_person_live(self.env, self.cx.clone(), &w, tap.clone())
+                    } else {
+                        PageScreen::person_live(self.env, self.cx.clone(), &w, tap.clone())
+                    };
                     self.push_live_page(page, &w, rec.clone(), now);
                 }
                 None => self.open_page(PageKind::Person, now),
@@ -7387,6 +7404,23 @@ mod player_resize_tests {
             "{:?}",
             old.engine_calls()
         );
+    }
+
+    #[test]
+    fn xray_person_navigation_shares_the_progress_preserving_player_close() {
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);
+        let mut s = Suite::new(env, Cx::deterministic());
+        s.show_player(PlayerScreen::new(env, s.cx.clone(), PlayerScenario::Playing, 0.0));
+        let p = s.player().unwrap();
+        for i in 0..=60 { let _ = p.frame(i as f64 * (1000.0 / 60.0)); }
+        p.jump_clock(321.0, 1100.0);
+        let _ = p.frame(1100.0);
+        let at = p.vm().closing().seconds;
+        assert!((at - 321.0).abs() < 1.0);
+        let old = s.close_open_player(1100.0).unwrap();
+        assert!(old.is_closed());
+        assert!((old.vm().closing().seconds - at).abs() < 1.0);
+        assert!(old.engine_calls().iter().any(|c| c.starts_with("stop")));
     }
 
     /// F-357: the player closes while its last picture is built. The search field and the profile picture were painted into

@@ -447,11 +447,18 @@ impl SceneCast {
             .map(|person| (person.name.as_str(), person.role.as_deref()))
     }
 
+    fn scene_at(&self, seconds: f64) -> Option<&Scene> {
+        self.scenes.iter().find(|s| s.start <= seconds && seconds < s.end)
+    }
+
+    /// The exact interval for a verified scene, never extended over a seek or another scene.
+    pub fn current_bounds(&self, seconds: f64) -> Option<(f64, f64)> {
+        self.scene_at(seconds).map(|s| (s.start, s.end))
+    }
+
     /// Actor and portrait information for the current scene.
     pub fn current_people(&self, seconds: f64) -> impl Iterator<Item = &ScenePerson> {
-        self.scenes
-            .iter()
-            .find(|s| s.start <= seconds && seconds < s.end)
+        self.scene_at(seconds)
             .into_iter()
             .flat_map(|s| s.people.iter())
             .filter_map(|&i| self.people.get(i))
