@@ -80,6 +80,8 @@ pub struct Core {
     /// X-Ray Info per server and account for this app run; no credentials are used as cache keys.
     pub(crate) xray_info: Mutex<std::collections::HashMap<(String,String),
         Arc<tokio::sync::OnceCell<swiftly_playback::xray::XrayInfo>>>>,
+    /// Bounded exact verified parent-series cast, independent of any source timeline; account-scoped.
+    pub(crate) xray_series_credits: crate::live_play::XraySeriesCreditsCache,
     /// The one receiver of a support from another device.
     #[cfg(feature = "share")]
     pub(crate) support: swiftly_licence::receive::OneReceiver<swiftly_vm::Shared<AppTransport>>,
@@ -338,6 +340,7 @@ impl Core {
             revoked,
             seerr_start: Arc::default(),
             xray_info: Mutex::default(),
+            xray_series_credits: Arc::default(),
             ways: Arc::new(crate::stream_way::Ways::new(
                 Arc::clone(&net),
                 rt.handle().clone(),

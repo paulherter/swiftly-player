@@ -2217,6 +2217,40 @@ fn verified_actor_profile(person: &swiftly_playback::xray::ScenePerson, credits:
     matches.all(|other| other == id).then_some(id)
 }
 
+/// A series regular may be absent from this episode's People. Use its exact verified parent
+/// roster without inventing another person or allowing an episode's conflicting credit to be ignored.
+fn verified_actor_profile_with_series(person: &swiftly_playback::xray::ScenePerson,
+    title: &[swiftly_playback::xray::ScenePerson], series: &[swiftly_playback::xray::ScenePerson]) -> Option<String> {
+    if let Some(id) = person.id.as_deref() {
+        let id = xray_person_id(id)?;
+        if title.iter().any(|p| p.id.as_deref().and_then(xray_person_id).as_deref() == Some(id.as_str())) {
+            return verified_actor_profile(person,title);
+        }
+        let name = xray_identity(&person.name);
+        let role = xray_identity(person.role.as_deref().unwrap_or(""));
+        if title.iter().any(|p| {
+            let other_role=xray_identity(p.role.as_deref().unwrap_or(""));
+            xray_identity(&p.name)==name && p.id.as_deref().and_then(xray_person_id).is_some()
+                && (role.is_empty() || other_role.is_empty() || role==other_role)
+        }) { return None; }
+        return verified_actor_profile(person,series);
+    }
+    // ID-less rows need a unique name+role identity across both authenticated rosters.
+    let one = verified_actor_profile(person,title);
+    let two = verified_actor_profile(person,series);
+    if let (Some(a),Some(b))=(&one,&two) && a!=b {return None;}
+    // A name+role collision within either roster is a refusal, not permission to take the other's ID.
+    let name=xray_identity(&person.name);
+    let role=xray_identity(person.role.as_deref().unwrap_or(""));
+    if role.is_empty() {return None;}
+    let all: std::collections::HashSet<_> = title.iter().chain(series).filter_map(|p| {
+        (xray_identity(&p.name)==name && xray_identity(p.role.as_deref().unwrap_or(""))==role)
+            .then(|| p.id.as_deref().and_then(xray_person_id)).flatten()
+    }).collect();
+    if all.len()!=1 { return None; }
+    one.or(two)
+}
+
 fn xray_placeholder_alpha(now: f64, pending: bool, reduced: bool) -> f32 {
     if pending && !reduced { 0.75 + 0.20 * (now * std::f64::consts::TAU / 1.25).cos() as f32 }
     else { 1.0 }
@@ -6240,7 +6274,7 @@ type MeasuredChannels = (
 );
 
 type ScenePortraitSource = Arc<dyn Fn(ScenePortraitKey) -> player_card::StillSource + Send + Sync>;
-type SceneCastSource = Arc<dyn Fn(String, Option<String>, Option<swiftly_playback::xray::OfferRecoveryHints>, bool) -> SceneCastWait + Send + Sync>;
+type SceneCastSource = Arc<dyn Fn(String, Option<String>, Option<swiftly_playback::xray::OfferRecoveryHints>, bool, Option<String>) -> SceneCastWait + Send + Sync>;
 type SceneScanSource = Arc<dyn Fn(swiftly_playback::xray::FullScanOffer) -> SceneScanWait + Send + Sync>;
 
 /// One explicitly authorized request; dropping the view abandons its response, never retries or stops the server job.
@@ -6256,6 +6290,7 @@ impl Drop for SceneScanWait {
 pub(crate) enum SceneCastMessage {
     Timeline(swiftly_playback::xray::SceneCastUpdate),
     TitleCredits(Vec<swiftly_playback::xray::ScenePerson>),
+    SeriesCredits(Vec<swiftly_playback::xray::ScenePerson>),
     ScanOffer(Option<swiftly_playback::xray::FullScanOffer>),
     Supported(bool),
     SceneFirst(swiftly_playback::xray::XrayInfo),
@@ -6301,6 +6336,9 @@ pub struct PlayerScreen {
     scene_cast: Option<swiftly_playback::xray::SceneCast>,
     xray_title_credits: Vec<swiftly_playback::xray::ScenePerson>,
     xray_title_credits_known: bool,
+    xray_profile_series_id: Option<String>,
+    xray_series_credits: Vec<swiftly_playback::xray::ScenePerson>,
+    xray_series_credits_known: bool,
     xray_mode_choice: Option<bool>,
     xray_seen_scene: bool,
     xray_scene_bounds: Option<(f64, f64)>,
@@ -6857,6 +6895,9 @@ impl PlayerScreen {
             scene_cast: None,
             xray_title_credits: Vec::new(),
             xray_title_credits_known: false,
+            xray_profile_series_id: None,
+            xray_series_credits: Vec::new(),
+            xray_series_credits_known: false,
             xray_mode_choice: None,
             xray_seen_scene: false,
             xray_scene_bounds: None,
@@ -7724,12 +7765,12 @@ impl PlayerScreen {
     }
 
     /// Start a fresh query for the currently playing file, never for another cut.
-    pub(crate) fn set_scene_source(&mut self, source: SceneCastSource, seed: Option<Vec<swiftly_playback::xray::ScenePerson>>) {
+    pub(crate) fn set_scene_source(&mut self, source: SceneCastSource, seed: Option<Vec<swiftly_playback::xray::ScenePerson>>, profile_series_id: Option<String>) {
         self.xray_source = Some(source);
-        self.start_scene_cast(seed);
+        self.start_scene_cast(seed,profile_series_id);
     }
 
-    fn start_scene_cast(&mut self, seed: Option<Vec<swiftly_playback::xray::ScenePerson>>) {
+    fn start_scene_cast(&mut self, seed: Option<Vec<swiftly_playback::xray::ScenePerson>>, profile_series_id: Option<String>) {
         self.xray_wait = None;
         self.xray_scene_first_info = None;
         self.xray_observation_wait = None;
@@ -7742,6 +7783,11 @@ impl PlayerScreen {
         self.xray_scan_feedback = None;
         self.xray_title_credits_known = seed.is_some();
         self.xray_title_credits = seed.unwrap_or_default();
+        if self.xray_profile_series_id != profile_series_id {
+            self.xray_series_credits.clear();
+            self.xray_series_credits_known = false;
+        }
+        self.xray_profile_series_id = profile_series_id;
         self.xray_mode_choice = None;
         self.xray_seen_scene = false;
         self.xray_scene_bounds = None;
@@ -7761,7 +7807,8 @@ impl PlayerScreen {
         if spec.downloaded || spec.playback.live() || self.xray_wait.is_some() { return; }
         if let Some(source) = &self.xray_source {
             self.xray_last_probe = self.cur_s;
-            self.xray_wait = Some(source(spec.item_id.clone(), spec.plan.media_source_id.clone(), self.xray_recovery_hints.clone(), !self.xray_title_credits_known));
+            self.xray_wait = Some(source(spec.item_id.clone(), spec.plan.media_source_id.clone(), self.xray_recovery_hints.clone(),
+                !self.xray_title_credits_known, (!self.xray_series_credits_known).then(|| self.xray_profile_series_id.clone()).flatten()));
         }
     }
 
@@ -7806,6 +7853,11 @@ impl PlayerScreen {
                 self.xray_title_credits_known = true;
                 self.xray_title_credits = credits;
                 self.rebuild_full_cast();
+            }
+            SceneCastMessage::SeriesCredits(credits) => {
+                // Parent cast corroborates native actor IDs only, never establishes who is in this episode or scene.
+                self.xray_series_credits = credits;
+                self.xray_series_credits_known = true;
             }
             SceneCastMessage::ScanOffer(offer) => {
                 let spec = self.vm.spec();
@@ -8002,9 +8054,11 @@ impl PlayerScreen {
                 self.xray_recovery_hints = None;
                 let mut expected_feature_duration = None;
                 let mut seed_title_credits = None;
+                let mut profile_series_id = None;
                 if let Some(x) = sw.extra {
                     expected_feature_duration = x.expected_feature_duration;
                     seed_title_credits = x.seed_title_credits;
+                    profile_series_id = x.profile_series_id;
                     self.xray_recovery_hints = x.offer_recovery;
                     self.set_title_facts(x.next_code, x.account_next, x.convert_allowed);
                     self.set_tech_facts(x.tech);
@@ -8030,7 +8084,7 @@ impl PlayerScreen {
                 self.scene_cast = sw.scene_cast;
                 self.xray_open = false;
                 self.xray_reveal = XrayReveal::default();
-                self.start_scene_cast(seed_title_credits);
+                self.start_scene_cast(seed_title_credits,profile_series_id);
                 match sw.trickplay {
                     Some((tp, fetch)) => self.set_trickplay(Some(tp), fetch),
                     None => {
@@ -8445,7 +8499,7 @@ impl PlayerScreen {
                     }
                     self.xray_portraits.get_mut(&key)?.poll(&self.cx, self.cur_s, reduce).map(|(image, _)| image)
                 });
-                let native = verified_actor_profile(person, &self.xray_title_credits);
+                let native = verified_actor_profile_with_series(person, &self.xray_title_credits,&self.xray_series_credits);
                 if let Some(id) = &native {
                     self.xray_person_hits.push(crate::pages_screen::PersonTap {
                         id: id.clone(), name: person.name.clone(), role: person.role.clone(),
@@ -12279,12 +12333,12 @@ mod live_channel_tests {
         let handle = rt.handle().clone();
         let flags = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = Arc::clone(&flags);
-        p.set_scene_source(Arc::new(move |_, _, _, need_credits| {
+        p.set_scene_source(Arc::new(move |_, _, _, need_credits, _| {
             seen.lock().unwrap().push(need_credits);
             let (tx, updates) = tokio::sync::mpsc::unbounded_channel();
             let task = handle.spawn(async move { let _keep = tx; std::future::pending::<()>().await; });
             SceneCastWait { task, updates }
-        }), Some(credits));
+        }), Some(credits), None);
         assert_eq!(*flags.lock().unwrap(), vec![false], "never re-fetch the known title credits");
         let _ = p.frame(1100.0);
         assert!(p.frame_of("xray").is_some(), "ready before any network capability or timeline answer");
@@ -12466,6 +12520,30 @@ mod live_channel_tests {
     }
 
     #[test]
+    fn xray_series_regular_can_open_verified_native_profile_without_episode_credit() {
+        use swiftly_playback::xray::ScenePerson;
+        let person = |s:&str|->ScenePerson {serde_json::from_str(s).unwrap()};
+        let series = vec![person(r#"{"Id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Name":"Series Regular","Role":"Character"}"#)];
+        let matched=person(r#"{"Id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Name":"Series Regular","Role":"Character"}"#);
+        assert_eq!(verified_actor_profile_with_series(&matched,&[],&series).as_deref(),Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        let wrong=person(r#"{"Id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Name":"Series Regular","Role":"Character"}"#);
+        assert!(verified_actor_profile_with_series(&matched,&[wrong],&series).is_none());
+        let conflict=person(r#"{"Id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Name":"Series Regular","Role":"Other character"}"#);
+        assert!(verified_actor_profile_with_series(&matched,&[conflict],&series).is_none());
+        let mut env=Env::new(Size::new(1280.0,800.0),1.0,swiftly_ui::Idiom::Desktop);
+        env.reduce_motion=true;
+        let mut p=xray_fixture(env);
+        let cast=serde_json::from_str(r#"{"People":[{"Id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Name":"Series Regular","Role":"Character"}],
+            "Scenes":[{"Start":0,"End":11000,"People":[0]}]}"#).unwrap();
+        p.set_scene_cast(Some(cast));
+        p.apply_scene_cast(SceneCastMessage::SeriesCredits(series));
+        p.action(Action::from("xray"),1100.0);
+        let _=p.frame(1100.0);
+        p.action(Action::from("xray-person:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),1100.0);
+        assert_eq!(p.take_xray_person().unwrap().name,"Series Regular");
+    }
+
+    #[test]
     fn xray_full_scan_requires_explicit_confirmation_and_current_source() {
         use swiftly_playback::xray::{XrayInfo, FullScanOffer, FullScanOutcome};
         use swiftly_jellyfin::{ClientConfig,JellyfinClient};
@@ -12554,7 +12632,7 @@ mod live_channel_tests {
         let first_source = p.vm.spec().plan.media_source_id.clone();
         let next_source = Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned());
         let wanted = next_source.clone();
-        p.set_scene_source(Arc::new(move |_, source, _, _| {
+        p.set_scene_source(Arc::new(move |_, source, _, _, _| {
             let result = source == wanted;
             let (tx, updates) = tokio::sync::mpsc::unbounded_channel();
             let task = handle.spawn(async move {
@@ -12566,14 +12644,14 @@ mod live_channel_tests {
                 }
             });
             SceneCastWait { task, updates }
-        }), None);
+        }), None, None);
         assert_ne!(first_source, next_source);
         let old = p.xray_wait.as_ref().unwrap().task.abort_handle();
 
         let mut next = p.vm.spec();
         next.plan.media_source_id = next_source;
         p.vm.load_title(next, 0.0);
-        p.start_scene_cast(None);
+        p.start_scene_cast(None,None);
         rt.block_on(async {
             for _ in 0..10 {
                 tokio::task::yield_now().await;

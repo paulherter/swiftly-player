@@ -154,6 +154,8 @@ pub struct ReadyExtra {
     pub expected_feature_duration: Option<f64>,
     /// Exact title-wide credits already delivered by the existing item request, independently of the scene timeline.
     pub seed_title_credits: Option<Vec<swiftly_playback::xray::ScenePerson>>,
+    /// Exact parent Series id of the verified episode, only for native actor identity corroboration.
+    pub profile_series_id: Option<String>,
     /// Original selected release proof for a compatibility server's metadata-only X-Ray recovery.
     pub offer_recovery: Option<swiftly_playback::xray::OfferRecoveryHints>,
     /// The next episode's code ("S1 · F4"), for the next card (`episode.episodeCode`).
@@ -604,15 +606,46 @@ async fn prepare(
     }
 }
 
+fn exact_jellyfin_id(id: &str) -> Option<String> {
+    if id.len() != 32 && (id.len() != 36 || ![8, 13, 18, 23].iter().all(|&i| id.as_bytes()[i] == b'-')) {
+        return None;
+    }
+    let compact: String = id.chars().filter(|&c| c != '-').collect();
+    (compact.len() == 32 && compact.bytes().all(|b| b.is_ascii_hexdigit())).then(|| compact.to_ascii_lowercase())
+}
+
 fn same_jellyfin_item(requested: &str, returned: &str) -> bool {
-    let normalize = |id: &str| -> Option<String> {
-        if id.len() != 32 && (id.len() != 36 || ![8, 13, 18, 23].iter().all(|&i| id.as_bytes()[i] == b'-')) {
-            return None;
-        }
-        let compact: String = id.chars().filter(|&c| c != '-').collect();
-        (compact.len() == 32 && compact.bytes().all(|b| b.is_ascii_hexdigit())).then(|| compact.to_ascii_lowercase())
-    };
-    normalize(requested).is_some_and(|id| Some(id) == normalize(returned))
+    exact_jellyfin_id(requested).is_some_and(|id| Some(id) == exact_jellyfin_id(returned))
+}
+
+fn profile_series_id(requested: &str, item: &swiftly_model::Item) -> Option<String> {
+    if !same_jellyfin_item(requested, &item.id) || item.kind() != swiftly_model::ItemKind::Episode {
+        return None;
+    }
+    exact_jellyfin_id(item.series_id.as_deref()?)
+}
+
+type SeriesCreditSlot = Arc<tokio::sync::OnceCell<Vec<swiftly_playback::xray::ScenePerson>>>;
+pub(crate) type XraySeriesCreditsCache = Arc<Mutex<std::collections::HashMap<(String,String,String),SeriesCreditSlot>>>;
+
+fn series_credit_slot(cache: &XraySeriesCreditsCache, server: &str, account: &str, series: &str) -> SeriesCreditSlot {
+    let mut all = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    let key = (server.to_owned(),account.to_owned(),series.to_owned());
+    if let Some(slot) = all.get(&key) { return Arc::clone(slot); }
+    let slot = Arc::new(tokio::sync::OnceCell::new());
+    if all.len() < 64 { all.insert(key, Arc::clone(&slot)); }
+    slot
+}
+
+async fn verified_series_credits<T: swiftly_net::HttpTransport>(client: &swiftly_jellyfin::JellyfinClient<T>, id: &str)
+    -> Result<Vec<swiftly_playback::xray::ScenePerson>, ()> {
+    if exact_jellyfin_id(id).is_none() || client.server_kind() != swiftly_jellyfin::ServerKind::Jellyfin {
+        return Err(());
+    }
+    let series = client.item(id).await.map_err(|_| ())?;
+    if !same_jellyfin_item(id,&series.id) || series.kind() != swiftly_model::ItemKind::Series { return Err(()); }
+    Ok(series.people.unwrap_or_default().into_iter()
+        .filter_map(swiftly_playback::xray::ScenePerson::from_title).take(128).collect())
 }
 
 /// Known-empty and not-yet-supplied cast metadata are different: only the latter needs a request.
@@ -738,6 +771,8 @@ async fn prepare_title(
         expected_feature_duration: checked_feature_duration(&req.item_id, &item, &plan),
         seed_title_credits: (client.server_kind() == swiftly_jellyfin::ServerKind::Jellyfin)
             .then(|| seed_title_credits(&req.item_id, &item)).flatten(),
+        profile_series_id: (client.server_kind() == swiftly_jellyfin::ServerKind::Jellyfin)
+            .then(|| profile_series_id(&req.item_id,&item)).flatten(),
         offer_recovery: swiftly_playback::xray::OfferRecoveryHints::from_selected(
             &req.item_id, plan.media_source_id.as_deref(), plan.source.as_ref()),
         next_code: None,
@@ -974,6 +1009,7 @@ async fn prepare_plex(
         extra: ReadyExtra {
             expected_feature_duration: None,
             seed_title_credits: None,
+            profile_series_id: None,
             offer_recovery: None,
             next_code: r
                 .next
@@ -1547,11 +1583,14 @@ impl Core {
                     }),
                 }
             }));
-            screen.set_scene_source(Arc::new(move |item, source, hints, fetch_credits| {
+            let series_cache = Arc::clone(&self.xray_series_credits);
+            let series_scope = (client.base_url().as_str().to_owned(), p.account.clone());
+            screen.set_scene_source(Arc::new(move |item, source, hints, fetch_credits, fetch_series| {
                 use swiftly_playback::xray::{SceneCast, SceneCastStatus, ScenePerson, XrayInfo, FullScanOffer, poll_updates_known};
                 use crate::player_screen::{SceneCastMessage, SceneCastWait};
                 let client = Arc::clone(&client);
                 let info_slot = Arc::clone(&info_slot);
+                let series_slot = fetch_series.as_deref().map(|id| series_credit_slot(&series_cache,&series_scope.0,&series_scope.1,id));
                 let (tx, updates) = tokio::sync::mpsc::unbounded_channel();
                 let task = runtime.spawn(async move {
                     if client.server_kind() != swiftly_jellyfin::ServerKind::Jellyfin { return; }
@@ -1599,10 +1638,19 @@ impl Core {
                             let _ = tx.send(SceneCastMessage::TitleCredits(people));
                         }
                     };
-                    futures_util::join!(timeline, credits);
+                    let series_credits = async {
+                        let (Some(id), Some(slot)) = (fetch_series.as_deref(), series_slot) else { return; };
+                        let result = slot.get_or_try_init(|| async {
+                            tokio::time::timeout(std::time::Duration::from_secs(5), verified_series_credits(&client,id)).await.map_err(|_| ())?
+                        }).await;
+                        if let Ok(credits) = result {
+                            let _ = tx.send(SceneCastMessage::SeriesCredits(credits.clone()));
+                        }
+                    };
+                    futures_util::join!(timeline, credits, series_credits);
                 });
                 SceneCastWait { task, updates }
-            }), extra.seed_title_credits);
+            }), extra.seed_title_credits, extra.profile_series_id);
         }
         screen.set_store(Arc::clone(&self.settings), now);
         screen
@@ -3737,6 +3785,31 @@ mod fixture_address_tests {
 #[cfg(test)]
 mod xray_initial_metadata_tests {
     use super::*;
+
+    #[test]
+    fn xray_profile_series_roster_is_exact_typed_and_cached_per_account() {
+        use swiftly_jellyfin::{ClientConfig,JellyfinClient};
+        use swiftly_net::MockTransport;
+        let series = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let actor = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let cache: XraySeriesCreditsCache = Arc::default();
+        let slot = series_credit_slot(&cache,"server","one",series);
+        let same = series_credit_slot(&cache,"server","one",series);
+        let other = series_credit_slot(&cache,"server","two",series);
+        assert!(Arc::ptr_eq(&same,&slot) && !Arc::ptr_eq(&other,&slot));
+        for (returned,kind,valid) in [(series,"Series",true),(series,"Movie",false),(actor,"Series",false)] {
+            let body=serde_json::json!({"Id":returned,"Type":kind,"Name":"Series",
+                "People":[{"Id":actor,"Name":"Series Actor","Type":"Actor","Role":"Character"}]}).to_string();
+            let c=JellyfinClient::new(MockTransport::new().route(&format!("/Items/{series}"),200,&body),
+                "https://tv.example.de",ClientConfig::new("device","Test","1")).unwrap();
+            c.set_session(Some(swiftly_jellyfin::Session {access_token:"fixture-token".into(),
+                user_id:"fixture-user".into(),user_name:"Fixture".into(),server_url:"https://tv.example.de".into(),
+                kind:swiftly_jellyfin::ServerKind::Jellyfin}));
+            let result=futures_executor::block_on(verified_series_credits(&c,series));
+            assert_eq!(result.is_ok(),valid);
+            if let Ok(credits)=result {assert_eq!(credits[0].id.as_deref(),Some(actor));}
+        }
+    }
 
     #[test]
     fn xray_seed_uses_exact_item_people_and_distinguishes_missing_from_empty() {
