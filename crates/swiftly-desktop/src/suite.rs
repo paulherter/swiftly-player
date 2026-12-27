@@ -52,6 +52,7 @@ enum Rec {
         art: String,
     },
     Person(crate::pages_screen::PersonTap, bool),
+    GuestProfile(crate::pages_screen::GuestProfilePageData),
     Settings,
     Accounts,
     /// A scripted page of the demo.
@@ -3405,6 +3406,19 @@ impl Suite {
         self.busy_until = self.busy_until.max(now + 2500.0);
     }
 
+    fn open_guest_profile_route(&mut self,data:crate::pages_screen::GuestProfilePageData,portrait:Option<crate::player_card::CardStill>,now:f64) {
+        self.record(Rec::GuestProfile(data.clone()));
+        let page=PageScreen::xray_guest_profile(self.env,self.cx.clone(),data,portrait);
+        let mut top=Top::Page(Box::new(page));
+        let pe=self.page_env();
+        on_top!(&mut top,s=>s.set_env(pe));
+        on_top!(&mut top,s=>s.open(now));
+        if let Some(prev)=self.top.take(){self.under.push(prev);}
+        self.top=Some(top);
+        self.pushes+=1;
+        self.busy_until=self.busy_until.max(now+2500.0);
+    }
+
     /// Closes the open player the way the Close button does (stop to the engine, stopped and position to the server)
     /// and hands it back; `None` without a player. The caller drops it once whatever replaces it is under way.
     fn close_open_player(&mut self, now: f64) -> Option<Box<PlayerScreen>> {
@@ -3539,6 +3553,14 @@ impl Suite {
     }
 
     fn after_player(&mut self) {
+        if let Some(guest)=self.player.as_mut().and_then(|p|p.take_xray_guest()) && self.live.is_some() {
+            // The explicit provider profile request has already been authenticated while the current
+            // exact playback offer was active. Only now close normally, preserving progress.
+            self.together_ui.receive_cancel();
+            let _=self.close_open_player(self.clock);
+            self.open_guest_profile_route(guest.data,guest.portrait,self.clock);
+            return;
+        }
         if let Some(tap) = self.player.as_mut().and_then(|p| p.take_xray_person())
             && let Some(w) = self.live.clone() {
             // An explicit cast-card navigation uses the normal Close path to preserve the resume point.
@@ -3881,6 +3903,15 @@ impl Suite {
                     self.push_live_page(page, &w, rec.clone(), now);
                 }
                 None => self.open_page(PageKind::Person, now),
+            },
+            Rec::GuestProfile(data) => match self.live.clone() {
+                Some(w) => {
+                    // Forward navigation reuses verified data; a historical guest page never starts
+                    // a new source-scoped query after the originating playback was closed.
+                    let page=PageScreen::xray_guest_profile(self.env,self.cx.clone(),data.clone(),None);
+                    self.push_live_page(page,&w,rec.clone(),now);
+                }
+                None=>self.open_page(PageKind::Person,now),
             },
             Rec::Demo(kind) => self.open_page(*kind, now),
             Rec::Settings => {

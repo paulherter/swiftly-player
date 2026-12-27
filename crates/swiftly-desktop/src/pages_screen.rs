@@ -58,6 +58,14 @@ pub enum Kind {
     SeerrAdmin,
 }
 
+/// An external provider profile already checked by the exact source-scoped guest endpoint.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub(crate) struct GuestProfilePageData {
+    pub profile: swiftly_playback::xray::GuestProfile,
+    pub origin: Option<String>,
+    pub clicked_role: Option<String>,
+}
+
 /// The pictures and tiles of a live person page (the demo page draws placeholders from the ids instead).
 #[derive(Clone, PartialEq, Default)]
 pub struct PersonArt {
@@ -69,6 +77,8 @@ pub struct PersonArt {
     pub tiles: Vec<Tile>,
     /// Seerr's titles of the person that the own server does not have (`seerrCards`).
     pub requests: Vec<SeerrTileCard>,
+    guest_profile: Option<GuestProfilePageData>,
+    guest_portrait: Option<swiftly_ui::ImageId>,
 }
 
 /// A tap on a cast tile: what the person page opens with (the Mac's `PersonRoute`).
@@ -854,9 +864,67 @@ fn person_placeholder(k: &Kit, w: f32) -> Node {
     .clipped()
 }
 
+fn guest_profile_page(k:&Kit,p:&PersonPart,guest:&GuestProfilePageData,portrait:Option<swiftly_ui::ImageId>)->Node{
+    let w=k.env.size.w;
+    let edge=k.lk.edge;
+    let column=(w-2.0*edge).max(1.0);
+    let image=136.0_f32.min((column*0.32).max(40.0));
+    let initials:String=p.name.split_whitespace().filter_map(|s|s.chars().next()).take(2).collect();
+    let photo=portrait.map_or_else(|| {
+        crate::detail_screen::txt_onest(k.cx,&initials,weight(k.lk.rail,30.0,600),color::TEXT_SECONDARY,Some(1))
+            .frame(Some(image),Some(image),Alignment::CENTER)
+            .background(Node::rect(color(color::SURFACE_CONTROL),20.0),Alignment::CENTER)
+    }, |id|Node::image(id,image,image,20.0)).key("guest-portrait");
+    let text_w=(column-image-18.0).max(1.0);
+    let line=|s:&str,size:f32,weight_value:u16,c,lines|{
+        crate::detail_screen::txt_onest(k.cx,s,weight(k.lk.rail,size,weight_value),c,Some(lines))
+            .frame(Some(text_w),None,Alignment::LEADING)
+    };
+    let mut words=vec![line(&p.name,28.0,700,color::TEXT_PRIMARY,2).key("guest-name")];
+    if let Some(role)=&p.role_line{words.push(line(role,15.0,500,color::TEXT_SECONDARY,2));}
+    let profile=&guest.profile;
+    if let Some(date)=profile.birthday.as_deref().and_then(|s|crate::live_person::long_date(s,&swiftly_l10n::current_locale())){
+        words.push(line(&swiftly_l10n::t_args("Geboren %@",&[date.into()]),13.0,400,color::TEXT_SECONDARY,2));
+    }
+    if let Some(date)=profile.deathday.as_deref().and_then(|s|crate::live_person::long_date(s,&swiftly_l10n::current_locale())){
+        words.push(line(&swiftly_l10n::t_args("Gestorben %@",&[date.into()]),13.0,400,color::TEXT_SECONDARY,2));
+    }
+    if let Some(country)=&profile.country{words.push(line(country,13.0,400,color::TEXT_SECONDARY,1));}
+    let hero=Node::hstack(Align::Center,Some(18.0),vec![photo,Node::vstack(Align::Start,Some(5.0),words)])
+        .frame(Some(column),None,Alignment::LEADING).padding(ins(28.0,edge,0.0,edge));
+    let title=crate::detail_screen::txt_onest(k.cx,swiftly_l10n::tr("TVmaze-Fernsehcredits"),weight(k.lk.rail,20.0,700),color::TEXT_PRIMARY,Some(2))
+        .key("guest-credit-heading");
+    let scope=crate::detail_screen::txt_onest(k.cx,swiftly_l10n::tr("Nur Fernsehcredits, keine vollständige Filmografie."),weight(k.lk.small,13.0,400),color::TEXT_SECONDARY,Some(2))
+        .key("guest-credit-scope");
+    let mut credits=vec![title,scope];
+    if !profile.credits_available || profile.credits.is_empty() {
+        let text=if profile.credits_available {swiftly_l10n::tr("Keine TV-Credits hinterlegt.")} else {swiftly_l10n::tr("TVmaze-Credits nicht verfügbar.")};
+        credits.push(crate::detail_screen::txt_onest(k.cx,text,weight(k.lk.body,15.0,400),color::TEXT_SECONDARY,Some(2)).key("guest-credit-empty"));
+    } else {
+        for (i,credit) in profile.credits.iter().enumerate() {
+            let name=crate::detail_screen::txt_onest(k.cx,&credit.name,weight(k.lk.body,15.0,600),color::TEXT_PRIMARY,Some(2))
+                .frame(Some((column-112.0).max(1.0)),None,Alignment::LEADING);
+            let mut row=vec![name,Node::rest()];
+            if let Some(year)=credit.premiered.as_deref().and_then(|d|d.get(..4)){
+                row.push(crate::detail_screen::txt_onest(k.cx,year,weight(k.lk.small,13.0,400),color::TEXT_SECONDARY,Some(1))
+                    .frame(Some(48.0),None,Alignment::CENTER).key(format!("guest-year:{i}").as_str()));
+            }
+            // Provider television rows are not native library items and must never offer playback or requests.
+            credits.push(Node::hstack(Align::Center,Some(10.0),row)
+                .padding(ins(10.0,12.0,10.0,12.0)).frame(Some(column),None,Alignment::LEADING)
+                .background(Node::rect(color(color::SURFACE_CONTROL),12.0),Alignment::CENTER)
+                .key(format!("guest-credit:{i}").as_str()));
+        }
+    }
+    Node::vstack(Align::Start,Some(28.0),vec![hero,
+        Node::vstack(Align::Start,Some(9.0),credits).frame(Some(column),None,Alignment::LEADING)
+            .padding(ins(0.0,edge,28.0,edge))])
+}
+
 /// The person page (`PersonView`): the photo across the page with the name on its foot, the role, the biography, then
 /// what the server has and what it has not. `drift` is how far the photo lags behind the scrolled page.
 fn person_page(k: &Kit, p: &PersonPart, art: &PersonArt, drift: f32) -> Node {
+    if let Some(guest)=&art.guest_profile{return guest_profile_page(k,p,guest,art.guest_portrait);}
     let w = k.env.size.w;
     let edge = k.lk.edge;
     let column = (w - 2.0 * edge).max(0.0);
@@ -1821,6 +1889,7 @@ pub struct PageScreen {
     play_req: Option<crate::live_play::PlayRequest>,
     roll: usize,
     art: PersonArt,
+    guest_still: Option<crate::player_card::CardStill>,
     live: Option<PersonLive>,
     /// The live load of a playlist.
     playlist_live: Option<PlaylistLive>,
@@ -2036,6 +2105,7 @@ impl PageScreen {
             play_req: None,
             roll: 0,
             art: PersonArt::default(),
+            guest_still: None,
             live: None,
             playlist_live: None,
             genre: None,
@@ -2077,6 +2147,22 @@ impl PageScreen {
     /// cast picture stand from the tap, everything else fades in once `item(person)` and `Items?PersonIds=` answered.
     pub fn person_live(env: Env, cx: Cx, w: &crate::live::Wiring, tap: PersonTap) -> PageScreen {
         Self::person_live_mode(env, cx, w, tap, false)
+    }
+
+    /// A read-only, already verified TVmaze external guest page. No native person or library item is synthesized.
+    pub(crate) fn xray_guest_profile(env:Env,cx:Cx,data:GuestProfilePageData,still:Option<crate::player_card::CardStill>)->PageScreen {
+        let mut s=PageScreen::new(env,cx,Kind::Person,Scenario::Loading);
+        let locale=swiftly_l10n::current_locale();
+        let role=data.clicked_role.clone().or_else(||data.profile.roles.first().cloned());
+        let mut vm=PersonVm::new(locale.clone(),Person{id:String::new(),name:data.profile.name.clone(),role,
+            type_:Some("Actor".into()),primary_image_tag:None},data.origin.clone());
+        vm.loaded_without_library();
+        s.locale=locale;
+        s.person=Some(vm);
+        s.art=PersonArt{guest_profile:Some(data),..PersonArt::default()};
+        s.guest_still=still;
+        s.refresh();
+        s
     }
 
     pub(crate) fn xray_person_live(env: Env, cx: Cx, w: &crate::live::Wiring, tap: PersonTap) -> PageScreen {
@@ -3502,6 +3588,9 @@ impl PageScreen {
 
     /// One frame at `now` ms.
     pub fn frame(&mut self, now: f64) -> (DrawList, bool) {
+        if let Some(still)=self.guest_still.as_mut(){
+            self.art.guest_portrait=still.poll(self.host.cx(),now/1000.0,true).map(|(id,_)|id);
+        }
         if let Some(side) = self.side.as_ref() {
             side.admin.set_now(now);
         }
@@ -3517,6 +3606,7 @@ impl PageScreen {
         (
             r.0,
             r.1 || self.loading()
+                || self.guest_still.as_ref().is_some_and(|s|s.moving(now/1000.0))
                 || self.flow.as_ref().is_some_and(|f| f.busy())
                 || self.side_busy()
                 || self.shelf_busy(),
@@ -3532,6 +3622,7 @@ impl PageScreen {
     /// An animation needs another frame.
     pub fn wants_frame(&self) -> bool {
         self.host.wants_frame()
+            || self.guest_still.as_ref().is_some_and(|s|s.moving(self.host.now/1000.0))
             || self.flow.as_ref().is_some_and(|f| f.busy())
             || self.side_busy()
             || self.shelf_busy()
@@ -4052,5 +4143,35 @@ mod tests {
             ui.frame_of("seerr-0:59").is_none(),
             "the grid built every row"
         );
+    }
+}
+
+#[cfg(test)]
+mod xray_guest_profile_view_tests {
+    use super::*;
+    use swiftly_playback::xray::{GuestCredit,GuestProfile};
+
+    #[test]
+    fn xray_guest_profile_is_read_only_tv_credits_and_has_no_synthetic_native_person() {
+        let env=Env::new(Size::new(1280.0,800.0),1.0,swiftly_ui::Idiom::Desktop);
+        let profile=GuestProfile{name:"Guest Actor".into(),birthday:Some("1970-12-01".into()),deathday:None,
+            country:Some("United Kingdom".into()),roles:vec!["Character".into()],credits_available:true,
+            credits:vec![GuestCredit{show_id:12,name:"Verified Television Credit".into(),premiered:Some("2020-01-01".into())},
+                         GuestCredit{show_id:13,name:"Another TV Credit".into(),premiered:None}]};
+        let data=GuestProfilePageData{profile,origin:Some("Current Episode".into()),clicked_role:Some("Character".into())};
+        let mut p=PageScreen::xray_guest_profile(env,Cx::deterministic(),data,None);
+        p.open(0.0);
+        for i in 0..60 {let _=p.frame(i as f64*16.7);}
+        let (list,_)=p.frame(1000.0);
+        assert!(!p.person.as_ref().unwrap().in_library());
+        assert!(p.live.is_none() && p.flow.is_none() && p.art.tiles.is_empty());
+        assert!(p.host.frame_of("guest-credit-heading").is_some());
+        let credit=p.host.frame_of("guest-credit:0").unwrap();
+        let year=p.host.frame_of("guest-year:0").unwrap();
+        assert!(year[2]>=48.0 && year[0]+year[2]<=credit[0]+credit[2],"retain all four year digits inside the credits row");
+        assert!(p.host.frame_of("titles:0").is_none(),"never turn external television credits into native playable library tiles");
+        if let Some(path)=std::env::var_os("SWIFTLY_XRAY_GUEST_PROFILE_TEST_PNG") {
+            p.host.render(&list).write_png(std::path::Path::new(&path)).unwrap();
+        }
     }
 }

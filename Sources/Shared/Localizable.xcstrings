@@ -21633,6 +21633,29 @@
         }
       }
     },
+    "Gestorben %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gestorben %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Died %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Дата смерти %@"
+          }
+        }
+      }
+    },
     "Gezeigt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25097,6 +25120,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Каналы не найдены"
+          }
+        }
+      }
+    },
+    "Keine TV-Credits hinterlegt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine TV-Credits hinterlegt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No television credits listed."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Телевизионные роли не указаны."
           }
         }
       }
@@ -31332,6 +31378,29 @@
         }
       }
     },
+    "Nur Fernsehcredits, keine vollständige Filmografie." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur Fernsehcredits, keine vollständige Filmografie."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Television credits only, not a complete filmography."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Только телевизионные роли, не полная фильмография."
+          }
+        }
+      }
+    },
     "Nur für Unterstützer" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32523,6 +32592,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Люди"
+          }
+        }
+      }
+    },
+    "Personenprofil nicht verfügbar. Versuche es erneut." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Personenprofil nicht verfügbar. Versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actor profile unavailable. Try again."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Профиль актёра недоступен. Повторите попытку."
+          }
+        }
+      }
+    },
+    "Personenprofil wird geladen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Personenprofil wird geladen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading actor profile…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Загружается профиль актёра…"
           }
         }
       }
@@ -39005,6 +39120,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Настройки системы"
+          }
+        }
+      }
+    },
+    "TVmaze-Credits nicht verfügbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TVmaze-Credits nicht verfügbar."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TVmaze credits unavailable."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Данные о ролях TVmaze недоступны."
+          }
+        }
+      }
+    },
+    "TVmaze-Fernsehcredits" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TVmaze-Fernsehcredits"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TVmaze television credits"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Телевизионные роли по данным TVmaze"
           }
         }
       }

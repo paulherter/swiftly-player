@@ -1559,6 +1559,15 @@ impl Core {
                     }),
                 }
             }));
+            let guest_client=Arc::clone(&client);
+            let guest_runtime=runtime.clone();
+            screen.set_guest_profile_source(Arc::new(move |target| {
+                let client=Arc::clone(&guest_client);
+                guest_runtime.spawn(async move {
+                    tokio::time::timeout(std::time::Duration::from_secs(12),target.fetch(&client)).await
+                        .unwrap_or(swiftly_playback::xray::GuestProfileOutcome::Unavailable{retry_after:None})
+                })
+            }));
             let observation_client = Arc::clone(&client);
             let observation_runtime = runtime.clone();
             screen.set_scene_observation_source(Arc::new(move |target| {

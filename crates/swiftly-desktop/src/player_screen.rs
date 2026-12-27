@@ -615,7 +615,7 @@ fn spec() -> PlayerSpec {
 
 #[derive(Clone, PartialEq)]
 struct Params {
-    scene_cast: Vec<(String, Option<String>, Option<swiftly_ui::ImageId>, Option<String>)>,
+    scene_cast: Vec<(String, Option<String>, Option<swiftly_ui::ImageId>, Option<String>, Option<String>)>,
     xray_placeholder_alpha: f32,
     xray_available: bool,
     xray_open: bool,
@@ -2382,7 +2382,7 @@ fn xray_tray(c: &Ctx<'_>) -> Node {
             .a11y_label(swiftly_ui::a11y::Role::Text, text.to_owned())
             .key(key)
     } else {
-        let cards = c.p.scene_cast.iter().enumerate().map(|(i, (name, role, portrait, native))| {
+        let cards = c.p.scene_cast.iter().enumerate().map(|(i, (name, role, portrait, native, guest))| {
             let actor_name = name.clone();
             let inset = if card_h < 60.0 { 8.0 } else { 12.0 };
             let portrait_gap = 12.0;
@@ -2408,9 +2408,11 @@ fn xray_tray(c: &Ctx<'_>) -> Node {
                     card_h, XRAY_CARD_RADIUS), Alignment::CENTER)
                 .clipped_rounded(XRAY_CARD_RADIUS)
                 .key(format!("xray-card:{i}").as_str());
-            match native {
-                Some(id) if !c.p.c.scrubbing => card.a11y_label(swiftly_ui::a11y::Role::Button, actor_name)
+            match (native,guest) {
+                (Some(id),_) if !c.p.c.scrubbing => card.a11y_label(swiftly_ui::a11y::Role::Button, actor_name)
                     .on_tap(Action::from(format!("xray-person:{id}").as_str())),
+                (None,Some(action)) if !c.p.c.scrubbing => card.a11y_label(swiftly_ui::a11y::Role::Button, actor_name)
+                    .on_tap(Action::from(format!("xray-guest:{action}").as_str())),
                 _ => card,
             }
         }).collect();
@@ -6316,11 +6318,41 @@ impl Drop for SceneObservationWait {
     fn drop(&mut self) { self.task.abort(); }
 }
 
+type GuestProfileSource = Arc<dyn Fn(swiftly_playback::xray::GuestProfileTarget)
+    -> tokio::task::JoinHandle<swiftly_playback::xray::GuestProfileOutcome> + Send + Sync>;
+
+#[derive(Clone)]
+struct GuestProfileTap {
+    target: swiftly_playback::xray::GuestProfileTarget,
+    role: Option<String>,
+    origin: String,
+    portrait_key: Option<ScenePortraitKey>,
+}
+
+struct GuestProfileWait {
+    tap: GuestProfileTap,
+    task: tokio::task::JoinHandle<swiftly_playback::xray::GuestProfileOutcome>,
+}
+impl Drop for GuestProfileWait { fn drop(&mut self) { self.task.abort(); } }
+
+/// Handoff only after the explicitly clicked, source-bound external identity has been verified.
+pub(crate) struct GuestProfileOpen {
+    target: swiftly_playback::xray::GuestProfileTarget,
+    pub data: crate::pages_screen::GuestProfilePageData,
+    pub portrait: Option<player_card::CardStill>,
+}
+
 /// The player: view model, simulated engine, surface and the Ui over them.
 pub struct PlayerScreen {
     xray_source: Option<SceneCastSource>,
     xray_wait: Option<SceneCastWait>,
     xray_scene_first_info: Option<swiftly_playback::xray::XrayInfo>,
+    xray_guest_info: Option<swiftly_playback::xray::XrayInfo>,
+    xray_guest_source: Option<GuestProfileSource>,
+    xray_guest_wait: Option<GuestProfileWait>,
+    xray_guest_open: Option<GuestProfileOpen>,
+    xray_guest_hits: Vec<GuestProfileTap>,
+    xray_guest_retry: Option<(String,f64)>,
     xray_observation_source: Option<SceneObservationSource>,
     xray_observation_wait: Option<SceneObservationWait>,
     xray_observation: Option<swiftly_playback::xray::SceneObservation>,
@@ -6880,6 +6912,12 @@ impl PlayerScreen {
             xray_source: None,
             xray_wait: None,
             xray_scene_first_info: None,
+            xray_guest_info: None,
+            xray_guest_source: None,
+            xray_guest_wait: None,
+            xray_guest_open: None,
+            xray_guest_hits: Vec::new(),
+            xray_guest_retry: None,
             xray_observation_source: None,
             xray_observation_wait: None,
             xray_observation: None,
@@ -7773,6 +7811,11 @@ impl PlayerScreen {
     fn start_scene_cast(&mut self, seed: Option<Vec<swiftly_playback::xray::ScenePerson>>, profile_series_id: Option<String>) {
         self.xray_wait = None;
         self.xray_scene_first_info = None;
+        self.xray_guest_info = None;
+        self.xray_guest_wait = None;
+        self.xray_guest_open = None;
+        self.xray_guest_hits.clear();
+        self.xray_guest_retry = None;
         self.xray_observation_wait = None;
         self.xray_observation = None;
         self.xray_observation_attempted = false;
@@ -7826,6 +7869,7 @@ impl PlayerScreen {
             SceneCastMessage::Supported(supported) => self.xray_supported = supported,
             SceneCastMessage::SceneFirst(info) => {
                 self.xray_scene_first_info = info.scene_first_preview().then_some(info);
+                self.xray_guest_info = info.guest_profiles().then_some(info);
             }
             SceneCastMessage::Timeline(SceneCastUpdate::Preparing) => {
                 self.xray_preparing = self.scene_cast.is_none();
@@ -7835,6 +7879,8 @@ impl PlayerScreen {
                 // A genuine canonical timeline always wins, including its abstaining scene.
                 self.xray_observation_wait = None;
                 self.xray_observation = None;
+                if self.xray_guest_wait.as_ref().is_some_and(|w|w.tap.target.sampled_second().is_some()) { self.xray_guest_wait=None; }
+                if self.xray_guest_open.as_ref().is_some_and(|w|w.target.sampled_second().is_some()) { self.xray_guest_open=None; }
                 self.xray_preparing = false;
                 self.xray_refreshing = refreshing;
                 self.rebuild_full_cast();
@@ -7884,6 +7930,72 @@ impl PlayerScreen {
             self.xray_preparing = false;
             self.xray_refreshing = false;
         }
+    }
+
+    pub(crate) fn set_guest_profile_source(&mut self,source:GuestProfileSource) {
+        self.xray_guest_source=Some(source);
+    }
+
+    fn guest_target_current(&self,target:&swiftly_playback::xray::GuestProfileTarget)->bool {
+        if !self.xray_open || self.vm.controls().scrubbing || !self.xray_guest_info.is_some() {return false;}
+        let spec=self.vm.spec();
+        let t=self.vm.transport();
+        let paused=(t.phase==Phase::Paused && t.leap.is_none() && t.picture_shown).then_some(t.position);
+        if target.sampled_second().is_some() && (self.scene_cast.is_some() || self.xray_observation.is_none()) {return false;}
+        target.matches_current(self.xray_recovery_hints.as_ref(),&spec.item_id,spec.plan.media_source_id.as_deref(),paused)
+    }
+
+    fn start_guest_profile(&mut self,tap:GuestProfileTap,now:f64) {
+        if !self.guest_target_current(&tap.target) {return;}
+        if self.xray_guest_wait.as_ref().is_some_and(|w|w.tap.target==tap.target){return;}
+        if self.xray_guest_retry.as_ref().is_some_and(|(key,until)|*key==tap.target.retry_key() && now<*until){
+            self.announce(swiftly_l10n::tr("Personenprofil nicht verfügbar. Versuche es erneut.").into(),now);
+            return;
+        }
+        if let Some(factory)=&self.xray_guest_source {
+            let task=factory(tap.target.clone());
+            self.xray_guest_wait=Some(GuestProfileWait{tap,task});
+            self.xray_guest_open=None;
+            self.announce(swiftly_l10n::tr("Personenprofil wird geladen.").into(),now);
+        }
+    }
+
+    fn poll_guest_profile(&mut self,now:f64) {
+        use futures_util::FutureExt;
+        use swiftly_playback::xray::GuestProfileOutcome;
+        if self.xray_guest_wait.as_ref().is_some_and(|w|!self.guest_target_current(&w.tap.target)){
+            self.xray_guest_wait=None;
+        }
+        let Some(wait)=self.xray_guest_wait.as_mut() else{return;};
+        let Some(result)=(&mut wait.task).now_or_never() else{return;};
+        let tap=wait.tap.clone();
+        self.xray_guest_wait=None;
+        if !self.guest_target_current(&tap.target){return;}
+        match result.unwrap_or(GuestProfileOutcome::Unavailable{retry_after:None}){
+            GuestProfileOutcome::Ready(profile)=>{
+                // Keep the portrait already loaded in the actor card. Never issue an external image lookup
+                // or fetch a partial-only portrait after the player's Stop revoked its exact offer.
+                let portrait = tap.portrait_key.as_ref().and_then(|key| {
+                    let still=self.xray_portraits.get_mut(key)?;
+                    still.poll(&self.cx,self.cur_s,self.env.reduce_motion)?;
+                    self.xray_portraits.remove(key)
+                });
+                self.xray_guest_open=Some(GuestProfileOpen{target:tap.target,
+                    data:crate::pages_screen::GuestProfilePageData{profile,origin:Some(tap.origin),clicked_role:tap.role},portrait});
+                self.notice=None;
+            }
+            GuestProfileOutcome::Unavailable{retry_after}=>{
+                self.xray_guest_retry=Some((tap.target.retry_key(),now+retry_after.unwrap_or(3) as f64*1000.0));
+                self.announce(swiftly_l10n::tr("Personenprofil nicht verfügbar. Versuche es erneut.").into(),now);
+            }
+        }
+    }
+
+    pub(crate) fn take_xray_guest(&mut self)->Option<GuestProfileOpen>{
+        let result=self.xray_guest_open.take()?;
+        if !self.guest_target_current(&result.target){return None;}
+        self.xray_open=false;
+        Some(result)
     }
 
     pub(crate) fn set_scene_observation_source(&mut self, source: SceneObservationSource) {
@@ -7982,7 +8094,7 @@ impl PlayerScreen {
 
     /// Wake at a low rate even when paused without forcing continuous rendering during analysis.
     pub fn scene_cast_next_wake(&self, now_ms: f64) -> Option<f64> {
-        (self.xray_wait.is_some() || self.xray_scan_wait.is_some() || self.xray_observation_wait.is_some())
+        (self.xray_wait.is_some() || self.xray_scan_wait.is_some() || self.xray_observation_wait.is_some() || self.xray_guest_wait.is_some())
             .then_some(now_ms + if self.xray_open && self.vm.controls().visible { 125.0 } else { 500.0 })
     }
 
@@ -8147,6 +8259,12 @@ impl PlayerScreen {
 
     fn send(&mut self, intent: PlayerIntent, now: f64) {
         let s = now / 1000.0;
+        if matches!(&intent, PlayerIntent::SeekTo(_) | PlayerIntent::EngineSeek(_) | PlayerIntent::Forward |
+            PlayerIntent::Back | PlayerIntent::ScrubStart | PlayerIntent::ScrubMove(_) |
+            PlayerIntent::ScrubEnd(_) | PlayerIntent::JumpToChapter(_)) {
+            self.xray_guest_wait=None;
+            self.xray_guest_open=None;
+        }
         let redraw_cast = self.xray_open && matches!(&intent,
             PlayerIntent::SeekTo(_) | PlayerIntent::EngineSeek(_) | PlayerIntent::Forward |
             PlayerIntent::Back | PlayerIntent::ScrubStart | PlayerIntent::ScrubMove(_) |
@@ -8229,6 +8347,7 @@ impl PlayerScreen {
         self.poll_late();
         self.poll_scene_cast();
         self.poll_scene_observation();
+        self.poll_guest_profile(now);
         self.poll_scene_scan();
         self.poll_search(s);
         self.together_tick(s);
@@ -8452,6 +8571,7 @@ impl PlayerScreen {
         p.xray_placeholder_alpha = xray_placeholder_alpha(self.cur_s,
             p.xray_preparing && !p.xray_has_ready && !p.xray_full_mode && observation.is_none(), reduce);
         self.xray_person_hits.clear();
+        self.xray_guest_hits.clear();
         p.xray_open = self.xray_open;
         p.xray_fraction = self.xray_reveal.update(p.xray_open && p.c.visible && p.t.picture_shown, self.cur_s, reduce);
         if (p.xray_open || p.xray_fraction > 0.0) && p.xray_available && p.t.picture_shown {
@@ -8492,7 +8612,7 @@ impl PlayerScreen {
                 } else {
                     ScenePortraitKey::for_person(person, source_id)
                 };
-                let portrait = (first..=last).contains(&i).then_some(key).flatten().and_then(|key| {
+                let portrait = (first..=last).contains(&i).then_some(key.clone()).flatten().and_then(|key| {
                     if !self.xray_portraits.contains_key(&key) && self.xray_portraits.len() < 160 {
                         let source = self.xray_portrait_source.as_ref()?(key.clone());
                         self.xray_portraits.insert(key.clone(), player_card::CardStill::new(source).fitted(136, 136));
@@ -8506,7 +8626,17 @@ impl PlayerScreen {
                         image: None, origin: Some(spec.title.clone()), tmdb: None,
                     });
                 }
-                (person.name.clone(), person.role.clone().filter(|role| !role.is_empty()), portrait, native)
+                let guest = if native.is_none() {
+                    self.xray_guest_info.and_then(|info| self.xray_recovery_hints.as_ref().and_then(|hints|
+                        swiftly_playback::xray::GuestProfileTarget::from_actor(info,hints,&spec.item_id,source_id,person,
+                            if !p.xray_full_mode && timeline.is_none(){observation.map(|o|&o.target)}else{None})))
+                } else {None};
+                let guest_action = guest.as_ref().map(swiftly_playback::xray::GuestProfileTarget::action_key);
+                if let Some(target)=guest {
+                    let portrait_key=key.filter(|k|matches!(k,ScenePortraitKey::Release{..}|ScenePortraitKey::Observation{..}));
+                    self.xray_guest_hits.push(GuestProfileTap{target,role:person.role.clone(),origin:spec.title.clone(),portrait_key});
+                }
+                (person.name.clone(), person.role.clone().filter(|role| !role.is_empty()), portrait, native,guest_action)
             }).collect();
         }
         // The skip button's fill moves with the render clock, not with the core's few reports a second.
@@ -9968,8 +10098,10 @@ impl PlayerScreen {
         } else if is("xray-scan-cancel") {
             self.xray_scan_confirm = None;
         } else if is("xray-mode-full") {
+            self.xray_guest_wait=None; self.xray_guest_open=None;
             if !self.xray_full_people.is_empty() { self.xray_mode_choice = Some(true); self.xray_full_mode = true; }
         } else if is("xray-mode-scene") {
+            self.xray_guest_wait=None; self.xray_guest_open=None;
             if self.scene_cast.is_some() || self.xray_preparing || self.xray_supported {
                 self.xray_mode_choice = Some(false); self.xray_full_mode = false;
             }
@@ -9977,8 +10109,12 @@ impl PlayerScreen {
             is(&format!("xray-person:{}", person.id))).cloned() {
             if self.xray_open && !self.vm.controls().scrubbing {
                 // The hit is tied to a stable authenticated person id, not a mutable scene-card index.
+                self.xray_guest_wait=None; self.xray_guest_open=None;
                 self.xray_person_request = Some(person);
             }
+        } else if let Some(tap)=self.xray_guest_hits.iter().find(|tap|
+            is(&format!("xray-guest:{}",tap.target.action_key()))).cloned() {
+            self.start_guest_profile(tap,now);
         } else if is("xray-tray") {
             // A tap on glass is not a tap on the video beneath it.
         } else if is("tracks") {
@@ -12541,6 +12677,89 @@ mod live_channel_tests {
         let _=p.frame(1100.0);
         p.action(Action::from("xray-person:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),1100.0);
         assert_eq!(p.take_xray_person().unwrap().name,"Series Regular");
+    }
+
+    #[test]
+    fn xray_verified_legacy_guest_card_clicks_only_when_explicit_and_never_navigates_after_seek() {
+        use swiftly_playback::xray::{OfferRecoveryHints,XrayInfo};
+        use swiftly_jellyfin::{ClientConfig,JellyfinClient};
+        use swiftly_net::MockTransport;
+        let item="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";let source="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let portrait="dddddddddddddddddddddddddddddddd";
+        let mut env=Env::new(Size::new(1280.0,800.0),1.0,swiftly_ui::Idiom::Desktop);
+        env.reduce_motion=true;
+        let mut p=xray_fixture(env);
+        let mut spec=p.vm.spec();spec.item_id=item.into();spec.request.item_id=item.into();spec.plan.media_source_id=Some(source.into());
+        p.vm.load_title(spec,1.0);
+        p.engine_event(EngineEvent::LoadFinished{attempt:1},1000.0);
+        p.engine_event(EngineEvent::Duration(2700.0),1000.0);
+        p.engine_event(EngineEvent::State(EngineState::Playing),1000.0);
+        p.engine_event(EngineEvent::FirstFrame,1000.0);
+        p.send(PlayerIntent::WakeControls,1001.0);
+        p.jump_clock(4.0,1100.0);
+        let _=p.frame(1100.0);
+        let model:swiftly_model::MediaSource=serde_json::from_value(serde_json::json!({
+            "Id":source,"ETag":"cccccccccccccccccccccccccccccccc","RunTimeTicks":2000000000})).unwrap();
+        p.set_scene_recovery_hints(OfferRecoveryHints::from_selected(item,Some(source),Some(&model)));
+        p.set_scene_cast(Some(serde_json::from_str(r#"{"People":[{"Name":"Legacy Guest","Role":"Character","Portrait":"dddddddddddddddddddddddddddddddd"}],
+            "Scenes":[{"Start":0,"End":11000,"People":[0]}]}"#).unwrap()));
+        let client=Arc::new(JellyfinClient::new(MockTransport::new().route("/XRay/Info",200,
+            r#"{"Implementation":"Homeserver X-Ray preview compatibility","Capabilities":{"Timeline":true,"GuestProfiles":true,"GuestProfilesLegacyPortrait":true}}"#)
+            .route(&format!("/XRay/GuestProfiles/{source}/Portraits/{portrait}"),200,
+            r#"{"Provider":"TVmaze","PersonId":100,"Name":"Legacy Guest","CurrentRole":"Character","CreditScope":"TVmazeTelevisionCredits",
+                "CreditsComplete":false,"CreditsStatus":"Available","Credits":[{"ShowId":12,"Name":"TV Show"}]}"#),
+            "https://tv.example.de",ClientConfig::new("device","Test","1")).unwrap());
+        let info=futures_executor::block_on(XrayInfo::fetch(&client));
+        p.apply_scene_cast(SceneCastMessage::SceneFirst(info));
+        p.apply_scene_cast(SceneCastMessage::Supported(true));
+        let rt=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let handle=rt.handle().clone();
+        let calls=Arc::new(std::sync::atomic::AtomicUsize::new(0));let sent=Arc::clone(&calls);
+        p.set_guest_profile_source(Arc::new(move |target|{
+            sent.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            let c=Arc::clone(&client);handle.spawn(async move{target.fetch(&c).await})
+        }));
+        p.action(Action::from("xray"),1100.0);
+        let _=p.frame(1100.0);
+        assert!(p.frame_of("xray-card:0").is_some());
+        assert_eq!(p.xray_guest_hits.len(),1);
+        assert!(p.xray_person_hits.is_empty());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst),0,"render/hover is never a provider profile request");
+        let action=Action::from(format!("xray-guest:{}",p.xray_guest_hits[0].target.action_key()).as_str());
+        p.action(action.clone(),1101.0);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst),1);
+        assert!(p.take_xray_guest().is_none(),"no navigation before verified response");
+        p.send(PlayerIntent::SeekTo(6.0),1102.0);
+        rt.block_on(async{tokio::task::yield_now().await});
+        p.poll_guest_profile(1102.0);
+        assert!(p.take_xray_guest().is_none(),"seek cancelled pending profile");
+        p.vm.engine_event(EngineEvent::SeekLanded{target:6.0},1.103);
+        p.jump_clock(6.0,1103.0);
+        let _=p.frame(1103.0);
+        p.action(action,1104.0);
+        rt.block_on(async{tokio::task::yield_now().await});
+        p.poll_guest_profile(1105.0);
+        let open=p.take_xray_guest().expect("explicit validated legacy guest");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst),2);
+        assert_eq!(open.data.profile.name,"Legacy Guest");
+        assert_eq!(open.data.profile.credits[0].name,"TV Show");
+        assert!(!p.is_closed(),"verified response is handed off; normal Suite navigation owns the close");
+        assert!(p.take_xray_guest().is_none());
+        let failed=Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen=Arc::clone(&failed);let handle=rt.handle().clone();
+        p.set_guest_profile_source(Arc::new(move |_| {
+            seen.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            handle.spawn(async {swiftly_playback::xray::GuestProfileOutcome::Unavailable{retry_after:Some(30)}})
+        }));
+        p.action(Action::from("xray"),1200.0);
+        let _=p.frame(1200.0);
+        let retry=Action::from(format!("xray-guest:{}",p.xray_guest_hits[0].target.action_key()).as_str());
+        p.action(retry.clone(),1201.0);
+        rt.block_on(async{tokio::task::yield_now().await});
+        p.poll_guest_profile(1202.0);
+        assert!(p.take_xray_guest().is_none() && !p.is_closed(),"failed profile never navigates or closes playback");
+        p.action(retry,1203.0);
+        assert_eq!(failed.load(std::sync::atomic::Ordering::SeqCst),1,"explicit retry respects provider cooldown");
     }
 
     #[test]

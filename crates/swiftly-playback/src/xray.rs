@@ -43,6 +43,27 @@ pub struct ScenePerson {
     /// Optional per-person credit attribution (in addition to timeline attribution).
     #[serde(default)]
     pub credit_source: Option<String>,
+    /// A verified external provider person reference (never a native server person id).
+    #[serde(default, deserialize_with = "optional_guest_profile")]
+    pub guest_profile: Option<GuestProfileRef>,
+}
+
+/// Optional provider person identity attached by the authorized source's X-Ray cast.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct GuestProfileRef {
+    provider: String,
+    person_id: u64,
+}
+
+impl GuestProfileRef {
+    fn valid(&self) -> bool { self.provider == "TVmaze" && (1..=10_000_000_000).contains(&self.person_id) }
+}
+
+fn optional_guest_profile<'de,D:serde::Deserializer<'de>>(d:D) -> Result<Option<GuestProfileRef>, D::Error> {
+    // A malformed optional profile cannot turn a valid recognized actor into an invented native id.
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value::<GuestProfileRef>(value).ok().filter(GuestProfileRef::valid))
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,6 +118,8 @@ struct InfoCapabilities {
     offer_recovery: bool,
     scene_first_preview: bool,
     scene_sample_seconds: Option<u64>,
+    guest_profiles: bool,
+    guest_profiles_legacy_portrait: bool,
     full_analysis: bool,
     max_bytes: Option<u64>,
     max_seconds: Option<u64>,
@@ -110,6 +133,8 @@ pub struct XrayInfo {
     timeline: bool,
     offer_recovery: bool,
     scene_first_preview: bool,
+    guest_profiles: bool,
+    guest_profiles_legacy_portrait: bool,
     /// The opt-in full scan is shown only with explicitly advertised, bounded limits.
     full_scan: Option<FullScanLimits>,
 }
@@ -122,6 +147,8 @@ impl XrayInfo {
 
     /// The adapter explicitly supports an exact one-second observation, never inferred from a stock API version.
     pub fn scene_first_preview(&self) -> bool { self.timeline_supported() && self.scene_first_preview }
+    pub fn guest_profiles(&self) -> bool { self.timeline_supported() && self.guest_profiles }
+    pub fn guest_legacy_portrait(&self) -> bool { self.guest_profiles() && self.guest_profiles_legacy_portrait }
 
     /// Stock clients can still read ordinary timeline responses even if Info is unavailable.
     pub async fn fetch<T: HttpTransport>(client: &JellyfinClient<T>) -> Self {
@@ -138,6 +165,8 @@ impl XrayInfo {
         Self { custom_status: true, timeline: wire.capabilities.timeline,
             offer_recovery: wire.capabilities.offer_recovery,
             scene_first_preview: wire.capabilities.scene_first_preview && wire.capabilities.scene_sample_seconds == Some(1),
+            guest_profiles: wire.capabilities.guest_profiles,
+            guest_profiles_legacy_portrait: wire.capabilities.guest_profiles_legacy_portrait,
             full_scan: limits }
     }
 }
@@ -226,7 +255,7 @@ impl SceneObservationTarget {
                         return SceneObservationResult::Unavailable;
                     }
                     people.push(ScenePerson { id: person.id, name: person.name, role: person.role,
-                        portrait: person.portrait, credit_source: person.provider });
+                        portrait: person.portrait, credit_source: person.provider, guest_profile: person.guest_profile });
                 }
                 SceneObservationResult::Ready(SceneObservation { target: self.clone(), people })
             }
@@ -277,6 +306,8 @@ struct ObservationPersonWire {
     portrait: Option<String>,
     #[serde(deserialize_with = "observation_nullable")]
     provider: Option<String>,
+    #[serde(default, deserialize_with = "optional_guest_profile")]
+    guest_profile: Option<GuestProfileRef>,
 }
 
 impl ObservationPersonWire {
@@ -305,6 +336,164 @@ pub enum SceneObservationResult {
     Ready(SceneObservation),
     Unavailable,
 }
+
+/// Explicit external guest profile navigation. These identities never go to a native Items/PersonIds endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum GuestIdentity {
+    Provider(u64),
+    LegacyPortrait(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GuestProfileTarget {
+    hints: OfferRecoveryHints,
+    identity: GuestIdentity,
+    second: Option<u64>,
+    name: String,
+    role: Option<String>,
+}
+
+fn guest_normalize(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase() }
+fn guest_text(s: &str, cap: usize) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= cap && !s.chars().any(|c|c.is_control() || matches!(c,'<'|'>'))
+}
+fn guest_date(s: &str) -> bool {
+    let b=s.as_bytes();
+    if b.len()!=10 || b[4]!=b'-' || b[7]!=b'-' || !b.iter().enumerate().all(|(i,b)| i==4||i==7||b.is_ascii_digit()) {return false;}
+    let Some(y)=s.get(0..4).and_then(|n|n.parse::<u32>().ok()) else{return false};
+    let Some(m)=s.get(5..7).and_then(|n|n.parse::<u32>().ok()) else{return false};
+    let Some(d)=s.get(8..10).and_then(|n|n.parse::<u32>().ok()) else{return false};
+    let leap=y%4==0 && (y%100!=0 || y%400==0);
+    let days=match m {1|3|5|7|8|10|12=>31,4|6|9|11=>30,2=>if leap{29}else{28},_=>0};
+    y>0 && d>0 && d<=days
+}
+
+impl GuestProfileTarget {
+    /// This is only constructed from an authenticated current cast, not from a name search or image URL.
+    pub fn from_actor(info: XrayInfo, hints: &OfferRecoveryHints, item: &str, source: Option<&str>,
+        person: &ScenePerson, observation: Option<&SceneObservationTarget>) -> Option<Self> {
+        if !info.guest_profiles() || exact_id(item)? != hints.item || exact_id(source?)? != hints.source
+            || !guest_text(&person.name,200) || person.role.as_ref().is_some_and(|r|r.chars().count()>200 || (!r.trim().is_empty() && !guest_text(r,200))) { return None; }
+        let second = match observation {
+            Some(target) if target.hints == *hints => Some(target.second),
+            Some(_) => return None,
+            None => None,
+        };
+        let identity= if let Some(profile)=person.guest_profile.as_ref().filter(|p|p.valid()) {
+            GuestIdentity::Provider(profile.person_id)
+        } else if info.guest_legacy_portrait() && person.role.as_ref().is_some_and(|r|guest_text(r,200)) {
+            let token=person.portrait.as_deref()?;
+            if token.len()!=32 || !token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {return None;}
+            GuestIdentity::LegacyPortrait(token.to_owned())
+        } else {return None};
+        Some(Self{hints:hints.clone(),identity,second,name:person.name.clone(),role:person.role.clone()})
+    }
+
+    /// Separate role cards remain separately tappable even when they belong to the same external person.
+    pub fn action_key(&self) -> String {
+        use std::hash::{Hash,Hasher};
+        let mut role = std::collections::hash_map::DefaultHasher::new();
+        guest_normalize(&self.name).hash(&mut role);
+        self.role.as_deref().map(guest_normalize).hash(&mut role);
+        format!("{}:{:016x}",self.retry_key(),role.finish())
+    }
+
+    pub fn retry_key(&self) -> String {
+        match &self.identity {
+            GuestIdentity::Provider(id)=>format!("provider:{id}"),
+            GuestIdentity::LegacyPortrait(token)=>format!("portrait:{token}"),
+        }
+    }
+
+    pub fn sampled_second(&self) -> Option<u64> { self.second }
+
+    /// The current immutable cut still matches. A sampled guest additionally requires the same settled paused second.
+    pub fn matches_current(&self,hints:Option<&OfferRecoveryHints>,item:&str,source:Option<&str>,paused_seconds:Option<f64>)->bool {
+        hints==Some(&self.hints) && exact_id(item).as_deref()==Some(self.hints.item.as_str())
+            && source.and_then(exact_id).as_deref()==Some(self.hints.source.as_str())
+            && self.second.is_none_or(|s| paused_seconds.is_some_and(|t|t.is_finite() && t>=0.0 && t.floor()==s as f64))
+    }
+
+    /// Explicit actor-card click only. The only external identity resolution is on the authenticated,
+    /// exact source-scoped compatibility endpoint; never a guessed provider name lookup.
+    pub async fn fetch<T: HttpTransport>(&self, client:&JellyfinClient<T>) -> GuestProfileOutcome {
+        if client.server_kind()!=ServerKind::Jellyfin {return GuestProfileOutcome::Unavailable{retry_after:None};}
+        let second=self.second.map(|n|n.to_string());
+        let mut query=vec![("homeserverXrayStatus","1"),("homeserverXrayItem",self.hints.item.as_str()),
+            ("homeserverXrayRelease",self.hints.etag.as_str()),("homeserverXrayDurationTicks",self.hints.duration_ticks.as_str())];
+        if let Some(s)=second.as_deref(){query.push(("homeserverXraySecond",s));}
+        let path=match &self.identity {
+            GuestIdentity::Provider(id)=>format!("XRay/GuestProfiles/{}/{id}",self.hints.source),
+            GuestIdentity::LegacyPortrait(token)=>format!("XRay/GuestProfiles/{}/Portraits/{token}",self.hints.source),
+        };
+        let Ok(response)=client.get_response_with_query(&path,&query).await else{return GuestProfileOutcome::Unavailable{retry_after:None};};
+        if response.status!=200 || response.body.len()>64*1024 {
+            return GuestProfileOutcome::Unavailable{retry_after:response.header("Retry-After").and_then(|v|v.parse::<u64>().ok()).map(|s|s.clamp(1,300))};
+        }
+        let Ok(w)=serde_json::from_slice::<GuestProfileWire>(&response.body) else{return GuestProfileOutcome::Unavailable{retry_after:None};};
+        if let Some(profile)=self.verified(w){GuestProfileOutcome::Ready(profile)}
+        else {GuestProfileOutcome::Unavailable{retry_after:None}}
+    }
+
+    fn verified(&self,w:GuestProfileWire)->Option<GuestProfile>{
+        let expected_role=self.role.as_deref().filter(|r|!r.trim().is_empty()).map(guest_normalize);
+        let mut roles=w.current_roles.unwrap_or_default();
+        if let Some(role)=w.current_role {if !roles.contains(&role){roles.push(role);}}
+        let role_ok=expected_role.as_ref().is_none_or(|expected|roles.is_empty() || roles.iter().any(|r|guest_normalize(r)==*expected));
+        let mut normalized_roles=std::collections::HashSet::new();
+        if w.provider!="TVmaze" || !(1..=10_000_000_000).contains(&w.person_id)
+            || matches!(&self.identity,GuestIdentity::Provider(id) if *id!=w.person_id)
+            || !guest_text(&w.name,200) || guest_normalize(&w.name)!=guest_normalize(&self.name)
+            || !role_ok || matches!(&self.identity,GuestIdentity::LegacyPortrait(_)) && roles.is_empty()
+            || roles.len()>128 || roles.iter().any(|r|!guest_text(r,200) || !normalized_roles.insert(guest_normalize(r)))
+            || w.birthday.as_deref().is_some_and(|d|!guest_date(d))
+            || w.deathday.as_deref().is_some_and(|d|!guest_date(d))
+            || w.country.as_deref().is_some_and(|name|!guest_text(name,100))
+            || w.credit_scope!="TVmazeTelevisionCredits" || w.credits_complete || w.credits.len()>64 {
+            return None;
+        }
+        let credits_available=match w.credits_status.as_str(){"Available"=>true,"Unavailable"=>false,_=>return None};
+        if !credits_available && !w.credits.is_empty(){return None;}
+        let mut ids=std::collections::HashSet::new();
+        if w.credits.iter().any(|c| !(1..=10_000_000_000).contains(&c.show_id) || !ids.insert(c.show_id)
+            || !guest_text(&c.name,200) || c.premiered.as_deref().is_some_and(|d|!guest_date(d))){return None;}
+        Some(GuestProfile{name:w.name,birthday:w.birthday,deathday:w.deathday,country:w.country,roles,credits_available,
+            credits:w.credits})
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all="PascalCase")]
+struct GuestProfileWire {
+    provider:String, person_id:u64, name:String,
+    birthday:Option<String>, deathday:Option<String>, country:Option<String>,
+    current_role:Option<String>, current_roles:Option<Vec<String>>,
+    credit_scope:String, credits_complete:bool, credits_status:String,
+    credits:Vec<GuestCredit>,
+}
+
+#[derive(Debug,Clone,PartialEq,Eq,Deserialize)]
+#[serde(rename_all="PascalCase")]
+pub struct GuestCredit {
+    pub show_id:u64,
+    pub name:String,
+    pub premiered:Option<String>,
+}
+
+/// Verified provider profile, with TV credits explicitly not a complete filmography.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct GuestProfile {
+    pub name:String,
+    pub birthday:Option<String>,
+    pub deathday:Option<String>,
+    pub country:Option<String>,
+    pub roles:Vec<String>,
+    pub credits_available:bool,
+    pub credits:Vec<GuestCredit>,
+}
+
+#[derive(Debug)]
+pub enum GuestProfileOutcome { Ready(GuestProfile), Unavailable { retry_after:Option<u64> } }
 
 /// A scan offer is bound to one exact selected media source, not merely the title ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -489,6 +678,7 @@ impl ScenePerson {
             role: person.role,
             portrait: None,
             credit_source: None,
+            guest_profile: None,
         })
     }
 }
@@ -649,7 +839,7 @@ mod tests {
         use swiftly_net::{MockTransport,Method};
         let source="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         let path="/XRay/Analyze/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let info=XrayInfo{custom_status:true, timeline:true, offer_recovery:false, scene_first_preview:false, full_scan:Some(FullScanLimits{max_bytes:1073741824,max_seconds:3600})};
+        let info=XrayInfo{custom_status:true, timeline:true, offer_recovery:false, scene_first_preview:false, guest_profiles:false, guest_profiles_legacy_portrait:false, full_scan:Some(FullScanLimits{max_bytes:1073741824,max_seconds:3600})};
         let offer=FullScanOffer::new(info,Some(source)).unwrap();
         let client=JellyfinClient::new(MockTransport::new().route_method(Method::Post,path,202,
             r#"{"State":"Queued","MaxBytes":1073741824,"BytesUsed":0,"SourceBytes":100}"#),
@@ -824,6 +1014,80 @@ mod tests {
             let info = futures_executor::block_on(XrayInfo::fetch(&c));
             let target = SceneObservationTarget::from_current(info,&hints,item,Some(source),4.0).unwrap();
             assert!(matches!(futures_executor::block_on(target.probe(&c)),SceneObservationResult::Unavailable));
+        }
+    }
+
+    #[test]
+    fn xray_guest_explicit_provider_or_legacy_portrait_never_uses_native_ids() {
+        use super::*;
+        use swiftly_jellyfin::{ClientConfig,JellyfinClient};
+        use swiftly_net::MockTransport;
+        let item="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; let source="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let model:swiftly_model::MediaSource=serde_json::from_value(serde_json::json!({"Id":source,"ETag":"cccccccccccccccccccccccccccccccc","RunTimeTicks":200000000})).unwrap();
+        let hints=OfferRecoveryHints::from_selected(item,Some(source),Some(&model)).unwrap();
+        let native:ScenePerson=serde_json::from_str(r#"{"Name":"Guest Actor","Role":"Role","Id":"dddddddddddddddddddddddddddddddd"}"#).unwrap();
+        let legacy:ScenePerson=serde_json::from_str(r#"{"Name":"Guest Actor","Role":"Role","Portrait":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}"#).unwrap();
+        let numeric:ScenePerson=serde_json::from_str(r#"{"Name":"Guest Actor","Role":"Role","GuestProfile":{"Provider":"TVmaze","PersonId":123}}"#).unwrap();
+        let good=r#"{"Provider":"TVmaze","PersonId":123,"Name":"Guest Actor","Birthday":"1970-12-01","Country":"UK",
+            "CurrentRole":"Role","CreditScope":"TVmazeTelevisionCredits","CreditsComplete":false,
+            "CreditsStatus":"Available","Credits":[{"ShowId":10,"Name":"Television Show","Premiered":"2020-01-02"}]}"#;
+        let info=r#"{"Implementation":"Homeserver X-Ray preview compatibility",
+            "Capabilities":{"Timeline":true,"GuestProfiles":true,"GuestProfilesLegacyPortrait":true,"SceneFirstPreview":true,"SceneSampleSeconds":1}}"#;
+        let c=JellyfinClient::new(MockTransport::new().route("/XRay/Info",200,info)
+            .route("/XRay/GuestProfiles/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/123",200,good)
+            .route("/XRay/GuestProfiles/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/Portraits/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",200,good),
+            "https://tv.example.de",ClientConfig::new("device","Test","1")).unwrap();
+        let got=futures_executor::block_on(XrayInfo::fetch(&c));
+        assert!(got.guest_profiles() && got.guest_legacy_portrait());
+        assert!(GuestProfileTarget::from_actor(got,&hints,item,Some(source),&native,None).is_none());
+        assert!(GuestProfileTarget::from_actor(XrayInfo::default(),&hints,item,Some(source),&numeric,None).is_none());
+        assert!(GuestProfileTarget::from_actor(got,&hints,item,Some(item),&numeric,None).is_none());
+        let n=GuestProfileTarget::from_actor(got,&hints,item,Some(source),&numeric,None).unwrap();
+        let mut other_role=numeric.clone(); other_role.role=Some("Another role".into());
+        let other_role=GuestProfileTarget::from_actor(got,&hints,item,Some(source),&other_role,None).unwrap();
+        assert_ne!(n.action_key(),other_role.action_key(),"actor with two roles has two distinct card actions");
+        assert_eq!(n.retry_key(),other_role.retry_key(),"provider throttling still shares the identity");
+        let mut unsanitized=numeric.clone();unsanitized.name="Guest <Actor>".into();
+        assert!(GuestProfileTarget::from_actor(got,&hints,item,Some(source),&unsanitized,None).is_none());
+        let GuestProfileOutcome::Ready(profile)=futures_executor::block_on(n.fetch(&c)) else {panic!("verified guest");};
+        assert_eq!(profile.credits[0].name,"Television Show");
+        assert!(profile.credits_available);
+        assert!(c.transport().last_request().unwrap().url.path().ends_with("/123"));
+        let observation=SceneObservationTarget::from_current(got,&hints,item,Some(source),4.0).unwrap();
+        let legacy=GuestProfileTarget::from_actor(got,&hints,item,Some(source),&legacy,Some(&observation)).unwrap();
+        assert!(legacy.matches_current(Some(&hints),item,Some(source),Some(4.999)));
+        assert!(!legacy.matches_current(Some(&hints),item,Some(source),Some(5.0)));
+        assert!(matches!(futures_executor::block_on(legacy.fetch(&c)),GuestProfileOutcome::Ready(_)));
+        let request=c.transport().last_request().unwrap();
+        assert!(request.url.path().ends_with("/Portraits/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"));
+        let q:std::collections::HashMap<_,_>=request.url.query_pairs().into_owned().collect();
+        assert_eq!(q.get("homeserverXraySecond").map(String::as_str),Some("4"));
+        assert_eq!(q.get("homeserverXrayRelease").map(String::as_str),Some("cccccccccccccccccccccccccccccccc"));
+        assert_eq!(c.transport().requests().len(),3,"no hover, metadata, or native library request");
+    }
+
+    #[test]
+    fn xray_guest_refuses_wrong_person_wrong_credit_scope_and_ambiguous_legacy_role() {
+        use super::*;
+        use swiftly_jellyfin::{ClientConfig,JellyfinClient};
+        use swiftly_net::MockTransport;
+        let item="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; let source="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let model:swiftly_model::MediaSource=serde_json::from_value(serde_json::json!({"Id":source,"ETag":"cccccccccccccccccccccccccccccccc","RunTimeTicks":200000000})).unwrap();
+        let hints=OfferRecoveryHints::from_selected(item,Some(source),Some(&model)).unwrap();
+        let guest:ScenePerson=serde_json::from_str(r#"{"Name":"Guest Actor","Role":"Role","Portrait":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}"#).unwrap();
+        let info=r#"{"Implementation":"Homeserver X-Ray preview compatibility","Capabilities":{"Timeline":true,"GuestProfiles":true,"GuestProfilesLegacyPortrait":true}}"#;
+        let good=serde_json::json!({"Provider":"TVmaze","PersonId":123,"Name":"Guest Actor","CurrentRole":"Role",
+            "CreditScope":"TVmazeTelevisionCredits","CreditsComplete":false,"CreditsStatus":"Unavailable","Credits":[]});
+        for (field,bad) in [("Name","Wrong actor".into()),("CreditScope","AllMovies".into()),
+            ("CurrentRole","Wrong role".into()),("CreditsComplete",true.into()),("Birthday","not a date".into()),
+            ("CreditsStatus","Unknown".into()),("PersonId",0.into())] {
+            let mut body=good.clone();body[field]=bad;
+            let c=JellyfinClient::new(MockTransport::new().route("/XRay/Info",200,info)
+                .route("/XRay/GuestProfiles/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/Portraits/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",200,&body.to_string()),
+                "https://tv.example.de",ClientConfig::new("device","Test","1")).unwrap();
+            let got=futures_executor::block_on(XrayInfo::fetch(&c));
+            let t=GuestProfileTarget::from_actor(got,&hints,item,Some(source),&guest,None).unwrap();
+            assert!(matches!(futures_executor::block_on(t.fetch(&c)),GuestProfileOutcome::Unavailable{..}));
         }
     }
 
