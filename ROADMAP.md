@@ -5,13 +5,13 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-25 07:19 UTC
+Last reviewed: 2026-12-27 14:29 UTC
 
 ## In progress: 1.2.0 on every device
 
-1.2.0 Beta 10 is on TestFlight for iPhone, iPad, Mac and Apple TV and brings fixes only.
+1.2.0 Beta 11 is on TestFlight for iPhone, iPad, Mac and Apple TV and brings fixes only.
 
-1.2.0 Beta 11 for Windows and Linux is on GitHub. It is the first 1.2.0 beta for the PC and brings the new design.
+1.2.0 Beta 12 for Windows and Linux is on GitHub. It has the new design and fixes for the first PC beta.
 
 The finished new design for Android and Android TV is not out yet; it comes with the next 1.2.0 beta for each of them.
 
@@ -43,15 +43,15 @@ Status is one of `planned`, `in progress` or `done`. `in progress` is part of 1.
 
 | ID | Priority | Area | Item | Status |
 | --- | --- | --- | --- | --- |
-| SP-087 | 1 | Mac | The redesigned Mac app is in TestFlight (1.2.0 Beta 10, build 63). A last check of playback, full screen, scrolling and the update from 1.1.1 follows before the release. (requested by the team) | in progress |
-| SP-088 | 1 | Apple TV | The redesigned Apple TV app is in TestFlight (1.2.0 Beta 10). A last check of the remote, playback and Live TV follows before the release. (requested by the team) | in progress |
-| SP-089 | 1 | Android | The 1.2.0 beta for Android phones and tablets is being finished: the new design is in; sign-in to Emby, playback after a long pause and missing pictures are being fixed. (requested by the team) | in progress |
-| SP-091 | 1 | Windows | The redesigned Windows app is out as a beta on GitHub (1.2.0 Beta 11). So far it was tested only in a virtual machine, so reports from real PCs help most before the release. (requested by the team) | in progress |
-| SP-092 | 1 | Linux | The redesigned Linux app is out as a beta on GitHub (1.2.0 Beta 11). It shares its pages with Windows. Reports from different distributions and desktops help before the release. (requested by the team) | in progress |
+| SP-087 | 1 | Mac | The redesigned Mac app is in TestFlight (1.2.0 Beta 11, build 64). A last check of playback, full screen, scrolling and the update from 1.1.1 follows before the release. (requested by the team) | in progress |
+| SP-088 | 1 | Apple TV | The redesigned Apple TV app is in TestFlight (1.2.0 Beta 11). A last check of the remote, playback and Live TV follows before the release. (requested by the team) | in progress |
+| SP-089 | 1 | Android | The 1.2.0 beta for Android phones and tablets is built and in its last checks: the new design is in, and playback goes on after the server was away. (requested by the team) | in progress |
+| SP-091 | 1 | Windows | The redesigned Windows app is out as a beta on GitHub (1.2.0 Beta 12). So far it was tested only in a virtual machine, so reports from real PCs help most before the release. (requested by the team) | in progress |
+| SP-092 | 1 | Linux | The redesigned Linux app is out as a beta on GitHub (1.2.0 Beta 12). It shares its pages with Windows. Reports from different distributions and desktops help before the release. (requested by the team) | in progress |
 | SP-078 | 1 | Settings | The welcome and sign-in pages have a new look on iPhone, iPad, Mac and Apple TV (1.2.0 Beta 9). On Android some sign-in pages still follow; Windows and Linux are being rebuilt. (requested by the team) | in progress |
 | SP-143 | 1 | Mac | On the Mac, the profile picture in the top bar is as large as the Movies, Series and Search bar, the page gradient has no visible edges from the background picture, and the Watchlist opened from the sidebar has its cover colour at the top and no back button. (requested by the team) | in progress |
 | SP-144 | 1 | Mac | On the Mac, the remote player opens from the bottom and closes downward as on iPhone and iPad (1.2.0 Beta 9). The menu behind "Add season" is still being checked. (requested by the team) | in progress |
-| SP-168 | 1 | Android TV | The 1.2.0 beta for Android TV is being finished: the new design is in; sign-in to Plex and Emby, Edit channels and a few pages still have to match Apple TV. (requested by the team) | in progress |
+| SP-168 | 1 | Android TV | The 1.2.0 beta for Android TV is built and in its last checks: the new design is in, and the pages match Apple TV. (requested by the team) | in progress |
 | SP-139 | 1 | Apple TV | The "Who is watching" page and the search page on Apple TV use the same parts as the other devices. It is in 1.2.0 Beta 9 and still being checked. (requested by the team) | in progress |
 | SP-142 | 1 | Apple TV | Corners on Apple TV match the other devices (1.2.0 Beta 9). Opening a title page from Home and going back as one movement is still being checked. (requested by the team) | in progress |
 | SP-086 | 1 | Apple | The iPad app has the new design, laid out for the larger screen: sidebar, pages beside the sidebar, Profile as a sheet with the list on the left and settings in the same split. (1.2.0 Beta, on TestFlight) (requested by the team) | done |
