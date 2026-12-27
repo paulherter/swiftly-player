@@ -140,6 +140,8 @@ pub struct LateParts {
     pub chapters: Vec<Chapter>,
     /// The preview pictures and how to fetch a sheet.
     pub trickplay: Option<(Trickplay, crate::trick_preview::SheetSource)>,
+    /// Optional scene cast for the selected file.
+    pub scene_cast: Option<swiftly_playback::xray::SceneCast>,
     /// The next episode.
     pub next: Option<swiftly_vm::NextEpisode>,
     /// Its picture for the card.
@@ -167,6 +169,8 @@ pub struct Switched {
     pub chapters: Vec<Chapter>,
     /// The preview pictures and how to fetch a sheet.
     pub trickplay: Option<(Trickplay, crate::trick_preview::SheetSource)>,
+    /// Optional scene cast for the selected file.
+    pub scene_cast: Option<swiftly_playback::xray::SceneCast>,
     /// The picture of the next episode for the card.
     pub still: Option<crate::player_card::StillSource>,
     /// The title's poster for the system's media widgets: source, directory, file name.
@@ -184,6 +188,7 @@ impl Switched {
             sections: Vec::new(),
             chapters: Vec::new(),
             trickplay: None,
+            scene_cast: None,
             still: None,
             poster: None,
             extra: None,

@@ -615,6 +615,7 @@ fn spec() -> PlayerSpec {
 
 #[derive(Clone, PartialEq)]
 struct Params {
+    scene_cast: String,
     preview_img: Option<swiftly_ui::ImageId>,
     chapter_images: Vec<(usize, swiftly_ui::ImageId)>,
     /// The title's blurred picture under the start veil's ring, and its opacity (desktop).
@@ -1524,6 +1525,15 @@ fn title_block(c: &Ctx<'_>) -> Node {
         Some(l) => Node::vstack(Align::Start, Some(2.0), vec![title, l]),
         // A title alone stands on the circles' middle (`soloTitleWide`: a frame as high as the circles).
         None => title.frame(None, Some(m.button), Alignment::LEADING),
+    };
+    let block = if c.p.scene_cast.is_empty() || !c.p.c.visible {
+        block
+    } else {
+        Node::vstack(
+            Align::Start,
+            Some(dtok::SPACE_XS),
+            vec![block, sub_line(&c.p.scene_cast)],
+        )
     };
     block.padding(ins(m.top, m.edge, 0.0, 0.0))
 }
@@ -5903,6 +5913,7 @@ type MeasuredChannels = (
 
 /// The player: view model, simulated engine, surface and the Ui over them.
 pub struct PlayerScreen {
+    scene_cast: Option<swiftly_playback::xray::SceneCast>,
     ui: Ui<Params>,
     vm: Arc<PlayerVm<DynEngine, DynReporter>>,
     engine: Arc<SimEngine>,
@@ -6137,6 +6148,7 @@ fn parts(
     st: (u8, u64, bool, bool, i32, bool, bool, bool, f32),
 ) -> Params {
     Params {
+        scene_cast: String::new(),
         preview_img: None,
         chapter_images: Vec::new(),
         backdrop: None,
@@ -6410,6 +6422,7 @@ impl PlayerScreen {
             cx,
         );
         PlayerScreen {
+            scene_cast: None,
             ui,
             vm: Arc::new(vm),
             engine,
@@ -7254,6 +7267,10 @@ impl PlayerScreen {
         self.late = late;
     }
 
+    pub(crate) fn set_scene_cast(&mut self, timeline: Option<swiftly_playback::xray::SceneCast>) {
+        self.scene_cast = timeline;
+    }
+
     fn poll_late(&mut self) {
         let Some(late) = self.late.as_mut() else {
             return;
@@ -7265,6 +7282,7 @@ impl PlayerScreen {
         let Some(p) = parts else {
             return;
         };
+        self.scene_cast = p.scene_cast;
         self.has_next = p.next.is_some();
         self.vm.set_next(p.next);
         self.set_title_facts(p.next_code, p.account_next, p.convert_allowed);
@@ -7319,6 +7337,7 @@ impl PlayerScreen {
                 self.head = sw.head;
                 self.vm.load_title(spec, s);
                 self.set_marks(sw.chapters, sw.sections);
+                self.scene_cast = sw.scene_cast;
                 match sw.trickplay {
                     Some((tp, fetch)) => self.set_trickplay(Some(tp), fetch),
                     None => {
@@ -7632,8 +7651,23 @@ impl PlayerScreen {
             p.offer.view = OfferView::Hidden;
         }
         let reduce = self.env.reduce_motion;
-        // The skip button's fill moves with the render clock, not with the core's few reports a second.
         let playing = self.is_playing();
+        if !playing
+            && p.c.visible
+            && p.t.picture_shown
+            && let Some(timeline) = &self.scene_cast
+        {
+            p.scene_cast = timeline
+                .current(p.t.position)
+                .take(4)
+                .map(|(name, role)| match role {
+                    Some(role) if !role.is_empty() => format!("{name} ({role})"),
+                    _ => name.to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join(" · ");
+        }
+        // The skip button's fill moves with the render clock, not with the core's few reports a second.
         if let OfferView::Button { countdown, .. } = &mut p.offer.view {
             *countdown = self.skip_fill.share(*countdown, playing, self.cur_s);
             if let Some(share) = *countdown {
@@ -11134,6 +11168,7 @@ mod live_channel_tests {
                 )],
                 chapters: Vec::new(),
                 trickplay: None,
+                scene_cast: None,
                 next: Some(swiftly_vm::NextEpisode {
                     id: "e2".into(),
                     title: "Ebbe".into(),

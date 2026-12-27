@@ -89,6 +89,7 @@ pub struct Ready {
     sections: Vec<Segment>,
     chapters: Vec<Chapter>,
     trickplay: Option<Trickplay>,
+    scene_cast: Option<swiftly_playback::xray::SceneCast>,
     request: PlayRequest,
     server: Server,
     /// Length of the title in ms for the Plex timeline report.
@@ -107,6 +108,7 @@ struct Late {
     sections: Vec<Segment>,
     chapters: Vec<Chapter>,
     trickplay: Option<Trickplay>,
+    scene_cast: Option<swiftly_playback::xray::SceneCast>,
     next: Option<NextEpisode>,
     next_code: Option<String>,
     account_next: Option<bool>,
@@ -116,7 +118,7 @@ struct Late {
 /// Reads [`Late`], everything side by side; a failure leaves its part empty.
 async fn read_late(client: Arc<Client>, item: swiftly_model::Item, source: Option<String>) -> Late {
     let server = Server::Jellyfin(Arc::clone(&client));
-    let (sections, chapters, trickplay, next, own) = futures_util::join!(
+    let (sections, chapters, trickplay, next, own, scene_cast) = futures_util::join!(
         sections(&client, &item.id),
         client.chapters(&item.id, source.as_deref()),
         client.trickplay(
@@ -128,6 +130,10 @@ async fn read_late(client: Arc<Client>, item: swiftly_model::Item, source: Optio
         // The account's own wish for the next episode and its right to have video converted (`loadViews`:
         // `nextAutomaticAccount`, `convertAllowed`); a failure leaves both unset.
         server.account_defaults(),
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            swiftly_playback::xray::SceneCast::fetch(&client, &item.id, source.as_deref()),
+        ),
     );
     let (next, next_code) = match next {
         Some((n, code)) => (Some(n), code),
@@ -137,6 +143,7 @@ async fn read_late(client: Arc<Client>, item: swiftly_model::Item, source: Optio
         sections,
         chapters,
         trickplay,
+        scene_cast: scene_cast.ok().flatten(),
         next,
         next_code,
         account_next: own.as_ref().and_then(|g| g.next_episode_automatic),
@@ -262,6 +269,7 @@ impl Ready {
         self.sections = late.sections;
         self.chapters = late.chapters;
         self.trickplay = late.trickplay;
+        self.scene_cast = late.scene_cast;
         self.spec.next = late.next;
         self.extra.next_code = late.next_code;
         self.extra.account_next = late.account_next;
@@ -350,6 +358,7 @@ impl Prepared {
             sections: around.sections,
             chapters: around.chapters,
             trickplay: around.trickplay,
+            scene_cast: None,
             request,
             server,
             duration_ms,
@@ -753,6 +762,7 @@ async fn prepare_title(
         sections: Vec::new(),
         chapters: Vec::new(),
         trickplay: None,
+        scene_cast: None,
         request: req,
         server: Server::Jellyfin(client),
         duration_ms: None,
@@ -913,6 +923,7 @@ async fn prepare_plex(
         sections: r.sections,
         chapters: r.chapters,
         trickplay,
+        scene_cast: None,
         request: req,
         server,
         duration_ms: (runtime > 0.0).then_some((runtime * 1000.0) as i64),
@@ -1346,6 +1357,7 @@ impl Core {
                     item.clone(),
                     source.clone(),
                 ),
+                scene_cast: l.scene_cast,
                 next: l.next,
                 still,
                 next_code: l.next_code,
@@ -1421,6 +1433,7 @@ impl Core {
             }));
         }
         screen.set_marks(p.chapters, p.sections);
+        screen.set_scene_cast(p.scene_cast);
         screen.set_store(Arc::clone(&self.settings), now);
         screen
             .vm()
@@ -1490,6 +1503,7 @@ impl Ready {
             sections: self.sections,
             chapters: self.chapters,
             trickplay: preview,
+            scene_cast: self.scene_cast,
             still,
             poster: Some(poster),
             extra: Some(self.extra),

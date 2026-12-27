@@ -1,0 +1,84 @@
+//! Optional scene cast metadata from the Jellyfin X-Ray plugin.
+use serde::Deserialize;
+use swiftly_jellyfin::{JellyfinClient, ServerKind};
+use swiftly_net::HttpTransport;
+
+/// The plugin's timeline for one exact media version.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct SceneCast {
+    people: Vec<Person>,
+    scenes: Vec<Scene>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Person {
+    name: String,
+    #[serde(default)]
+    role: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Scene {
+    start: f64,
+    end: f64,
+    people: Vec<usize>,
+}
+
+impl SceneCast {
+    /// Read only the selected file's timeline. A missing analysis or plugin is normal.
+    pub async fn fetch<T: HttpTransport>(
+        client: &JellyfinClient<T>,
+        item_id: &str,
+        source_id: Option<&str>,
+    ) -> Option<Self> {
+        if client.server_kind() != ServerKind::Jellyfin {
+            return None;
+        }
+        let id: String = source_id
+            .unwrap_or(item_id)
+            .chars()
+            .filter(|&c| c != '-')
+            .collect();
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        client.get_json(&format!("XRay/Items/{id}"), &[]).await.ok()
+    }
+
+    /// The current cast, in the order returned by the plugin. Ignore unknown person indices.
+    pub fn current(&self, seconds: f64) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.scenes
+            .iter()
+            .find(|s| s.start <= seconds && seconds < s.end)
+            .into_iter()
+            .flat_map(|s| s.people.iter())
+            .filter_map(|&i| self.people.get(i))
+            .map(|p| (p.name.as_str(), p.role.as_deref()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SceneCast;
+
+    #[test]
+    fn looks_up_scene_after_seek_and_ignores_unknown_people() {
+        let cast: SceneCast = serde_json::from_str(
+            r#"{
+            "People":[{"Name":"Actor","Role":"Character"},{"Name":"Guest"}],
+            "Scenes":[{"Start":0,"End":10,"People":[0,99]},{"Start":12,"End":30,"People":[1]}]
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(cast.current(16.0).collect::<Vec<_>>(), [("Guest", None)]);
+        assert_eq!(
+            cast.current(0.0).collect::<Vec<_>>(),
+            [("Actor", Some("Character"))]
+        );
+        assert_eq!(cast.current(10.0).count(), 0);
+        assert_eq!(cast.current(30.0).count(), 0);
+    }
+}
