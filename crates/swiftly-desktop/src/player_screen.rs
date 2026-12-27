@@ -615,7 +615,9 @@ fn spec() -> PlayerSpec {
 
 #[derive(Clone, PartialEq)]
 struct Params {
-    scene_cast: String,
+    scene_cast: Vec<String>,
+    xray_available: bool,
+    xray_open: bool,
     preview_img: Option<swiftly_ui::ImageId>,
     chapter_images: Vec<(usize, swiftly_ui::ImageId)>,
     /// The title's blurred picture under the start veil's ring, and its opacity (desktop).
@@ -979,6 +981,7 @@ fn act(c: &Ctx<'_>, n: Node, on: bool, key: &str, action: &str) -> Node {
         "channels" => swiftly_l10n::tr("Sender").to_owned(),
         "chapters" => swiftly_l10n::t("Kapitel"),
         "settings" => swiftly_l10n::tr("Einstellungen").to_owned(),
+        "xray" => "X-Ray".to_owned(), // l10n:keep (plugin name)
         "handover" => swiftly_l10n::tr("Auf anderem Gerät fortsetzen").to_owned(),
         "close" => swiftly_l10n::tr("Player schließen").to_owned(),
         "layer-close" | "fail-close" => swiftly_l10n::tr("Schließen").to_owned(),
@@ -1362,6 +1365,12 @@ fn bar_pills(c: &Ctx<'_>, ok: bool) -> Node {
     use crate::player_menu_box::Half;
     let open = c.p.pm.as_ref().map(|(pm, _)| pm.from);
     let mut pills: Vec<Node> = Vec::new();
+    if c.p.xray_available {
+        // l10n:keep (plugin name)
+        pills.push(glass_pill(
+            c, "magnifying-glass", "X-Ray", "xray", "X-Ray", c.p.xray_open, ok,
+        ));
+    }
     if c.p.t.live.is_some() {
         pills.push(glass_pill(
             c,
@@ -1525,15 +1534,6 @@ fn title_block(c: &Ctx<'_>) -> Node {
         Some(l) => Node::vstack(Align::Start, Some(2.0), vec![title, l]),
         // A title alone stands on the circles' middle (`soloTitleWide`: a frame as high as the circles).
         None => title.frame(None, Some(m.button), Alignment::LEADING),
-    };
-    let block = if c.p.scene_cast.is_empty() || !c.p.c.visible {
-        block
-    } else {
-        Node::vstack(
-            Align::Start,
-            Some(dtok::SPACE_XS),
-            vec![block, sub_line(&c.p.scene_cast)],
-        )
     };
     block.padding(ins(m.top, m.edge, 0.0, 0.0))
 }
@@ -2088,8 +2088,25 @@ fn footer(c: &Ctx<'_>) -> Node {
         && (c.p.c.layer.is_none() || c.p.pm.is_some())
         && !c.p.c.scrubbing
         && !menu_up(c);
+    let mut children = vec![row, bar_pills(c, ok)];
+    if c.p.xray_open && ok && c.p.pm.is_none() && !c.p.scene_cast.is_empty() {
+        let cast = c
+            .p
+            .scene_cast
+            .iter()
+            .map(|name| label(c, name, c.m.meta, 600, color::TEXT_PRIMARY))
+            .collect();
+        let panel = Node::vstack(Align::Start, Some(dtok::SPACE_XS), cast)
+            .padding(ins(10.0, 14.0, 10.0, 14.0))
+            .background(
+                Node::rect(rgba(color::SURFACE_BASE, 0.92), dtok::RADIUS_SMALL),
+                Alignment::CENTER,
+            )
+            .padding(ins(0.0, c.m.edge, BAR_ROW_BOTTOM + c.m.pill_h + 50.0, c.m.edge));
+        children.push(fill_frame(panel, Alignment::BOTTOM_LEADING));
+    }
     fill_frame(
-        Node::zstack(Alignment::TOP_LEADING, vec![row, bar_pills(c, ok)]),
+        Node::zstack(Alignment::TOP_LEADING, children),
         Alignment::TOP_LEADING,
     )
 }
@@ -5914,6 +5931,7 @@ type MeasuredChannels = (
 /// The player: view model, simulated engine, surface and the Ui over them.
 pub struct PlayerScreen {
     scene_cast: Option<swiftly_playback::xray::SceneCast>,
+    xray_open: bool,
     ui: Ui<Params>,
     vm: Arc<PlayerVm<DynEngine, DynReporter>>,
     engine: Arc<SimEngine>,
@@ -6148,7 +6166,9 @@ fn parts(
     st: (u8, u64, bool, bool, i32, bool, bool, bool, f32),
 ) -> Params {
     Params {
-        scene_cast: String::new(),
+        scene_cast: Vec::new(),
+        xray_available: false,
+        xray_open: false,
         preview_img: None,
         chapter_images: Vec::new(),
         backdrop: None,
@@ -6423,6 +6443,7 @@ impl PlayerScreen {
         );
         PlayerScreen {
             scene_cast: None,
+            xray_open: false,
             ui,
             vm: Arc::new(vm),
             engine,
@@ -7338,6 +7359,7 @@ impl PlayerScreen {
                 self.vm.load_title(spec, s);
                 self.set_marks(sw.chapters, sw.sections);
                 self.scene_cast = sw.scene_cast;
+                self.xray_open = false;
                 match sw.trickplay {
                     Some((tp, fetch)) => self.set_trickplay(Some(tp), fetch),
                     None => {
@@ -7652,7 +7674,10 @@ impl PlayerScreen {
         }
         let reduce = self.env.reduce_motion;
         let playing = self.is_playing();
-        if !playing
+        p.xray_available = self.scene_cast.is_some() && p.t.live.is_none();
+        p.xray_open = self.xray_open;
+        if p.xray_open
+            && p.xray_available
             && p.c.visible
             && p.t.picture_shown
             && let Some(timeline) = &self.scene_cast
@@ -7664,8 +7689,7 @@ impl PlayerScreen {
                     Some(role) if !role.is_empty() => format!("{name} ({role})"),
                     _ => name.to_owned(),
                 })
-                .collect::<Vec<_>>()
-                .join(" · ");
+                .collect();
         }
         // The skip button's fill moves with the render clock, not with the core's few reports a second.
         if let OfferView::Button { countdown, .. } = &mut p.offer.view {
@@ -9085,9 +9109,16 @@ impl PlayerScreen {
             .and_then(|(_, pg)| (0..pg.actions.len()).find(|i| is(&format!("pm:{i}"))))
         {
             self.pm_press(n, now);
+        } else if is("xray") {
+            self.xray_open = !self.xray_open;
+            if self.pm.is_some() {
+                self.send(PlayerIntent::Layer(None), now);
+            }
         } else if is("tracks") {
+            self.xray_open = false;
             self.pm_toggle(crate::player_menu_box::Half::Tracks, now);
         } else if is("settings") {
+            self.xray_open = false;
             self.pm_toggle(crate::player_menu_box::Half::Settings, now);
         } else if is("channels") {
             self.toggle_channels();
@@ -9103,6 +9134,7 @@ impl PlayerScreen {
             let other = self.live_failure().and_then(|f| f.end_other.clone());
             self.live_ask = other.map(crate::live_tv::LiveAsk::EndOther);
         } else if is("folgen") {
+            self.xray_open = false;
             self.pm_toggle(crate::player_menu_box::Half::Folgen, now);
         } else if is("handover")
             && !self.p_targets().is_empty()

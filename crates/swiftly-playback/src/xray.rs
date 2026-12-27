@@ -65,6 +65,34 @@ mod tests {
     use super::SceneCast;
 
     #[test]
+    fn missing_selected_version_does_not_show_another_cuts_cast() {
+        use futures_executor::block_on;
+        use swiftly_jellyfin::{ClientConfig, JellyfinClient};
+        use swiftly_net::MockTransport;
+
+        let title = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let source = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+        let path = "/XRay/Items/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let transport = MockTransport::new().route(path, 404, "").route(
+            &format!("/XRay/Items/{title}"),
+            200,
+            r#"{"People":[],"Scenes":[]}"#,
+        );
+        let client = JellyfinClient::new(
+            transport,
+            "https://tv.example.de",
+            ClientConfig::new("device", "Test", "1.0"),
+        )
+        .unwrap();
+        assert!(block_on(SceneCast::fetch(&client, title, Some(source))).is_none());
+        let request = client
+            .transport()
+            .last_request()
+            .expect("selected version requested");
+        assert_eq!(request.url.path(), path);
+    }
+
+    #[test]
     fn looks_up_scene_after_seek_and_ignores_unknown_people() {
         let cast: SceneCast = serde_json::from_str(
             r#"{
