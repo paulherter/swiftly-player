@@ -7251,7 +7251,8 @@ impl Suite {
         } else {
             None
         };
-        sheets.into_iter().chain([page]).flatten().reduce(f64::min)
+        let cast = self.player.as_ref().and_then(|player| player.scene_cast_next_wake(now));
+        sheets.into_iter().chain([page, cast]).flatten().reduce(f64::min)
     }
 
     /// Whether a frame is wanted without a new event.

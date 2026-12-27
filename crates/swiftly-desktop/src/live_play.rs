@@ -118,7 +118,7 @@ struct Late {
 /// Reads [`Late`], everything side by side; a failure leaves its part empty.
 async fn read_late(client: Arc<Client>, item: swiftly_model::Item, source: Option<String>) -> Late {
     let server = Server::Jellyfin(Arc::clone(&client));
-    let (sections, chapters, trickplay, next, own, scene_cast) = futures_util::join!(
+    let (sections, chapters, trickplay, next, own) = futures_util::join!(
         sections(&client, &item.id),
         client.chapters(&item.id, source.as_deref()),
         client.trickplay(
@@ -130,10 +130,6 @@ async fn read_late(client: Arc<Client>, item: swiftly_model::Item, source: Optio
         // The account's own wish for the next episode and its right to have video converted (`loadViews`:
         // `nextAutomaticAccount`, `convertAllowed`); a failure leaves both unset.
         server.account_defaults(),
-        tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            swiftly_playback::xray::SceneCast::fetch(&client, &item.id, source.as_deref()),
-        ),
     );
     let (next, next_code) = match next {
         Some((n, code)) => (Some(n), code),
@@ -143,7 +139,7 @@ async fn read_late(client: Arc<Client>, item: swiftly_model::Item, source: Optio
         sections,
         chapters,
         trickplay,
-        scene_cast: scene_cast.ok().flatten(),
+        scene_cast: None, // X-Ray has its own cancellable request on the current player.
         next,
         next_code,
         account_next: own.as_ref().and_then(|g| g.next_episode_automatic),
@@ -1444,6 +1440,28 @@ impl Core {
         }
         screen.set_marks(p.chapters, p.sections);
         screen.set_scene_cast(p.scene_cast);
+        if let Server::Jellyfin(client) = &p.server {
+            let client = Arc::clone(client);
+            let runtime = self.runtime_handle();
+            screen.set_scene_source(Arc::new(move |item, source| {
+                use swiftly_playback::xray::{SceneCast, SceneCastStatus, poll_pending};
+                let client = Arc::clone(&client);
+                crate::player_screen::SceneCastWait(runtime.spawn(async move {
+                    // An ordinary 404 (server without the plugin or other release) never retries.
+                    // A 202 may take until the worker finishes; wait 30 seconds, at most four hours.
+                    poll_pending(
+                        480,
+                        || async {
+                            tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                SceneCast::probe(&client, &item, source.as_deref()),
+                            ).await.unwrap_or(SceneCastStatus::Retryable)
+                        },
+                        || tokio::time::sleep(std::time::Duration::from_secs(30)),
+                    ).await
+                }))
+            }));
+        }
         screen.set_store(Arc::clone(&self.settings), now);
         screen
             .vm()

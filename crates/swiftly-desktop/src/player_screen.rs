@@ -5939,9 +5939,20 @@ type MeasuredChannels = (
 );
 
 type ScenePortraitSource = Arc<dyn Fn(String) -> player_card::StillSource + Send + Sync>;
+type SceneCastSource = Arc<dyn Fn(String, Option<String>) -> SceneCastWait + Send + Sync>;
+
+/// Dropping the current source's request aborts its network task and any retry sleep.
+pub(crate) struct SceneCastWait(pub tokio::task::JoinHandle<Option<swiftly_playback::xray::SceneCast>>);
+impl Drop for SceneCastWait {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 /// The player: view model, simulated engine, surface and the Ui over them.
 pub struct PlayerScreen {
+    xray_source: Option<SceneCastSource>,
+    xray_wait: Option<SceneCastWait>,
     xray_portrait_source: Option<ScenePortraitSource>,
     xray_portraits: std::collections::HashMap<String, player_card::CardStill>,
     scene_cast: Option<swiftly_playback::xray::SceneCast>,
@@ -6456,6 +6467,8 @@ impl PlayerScreen {
             cx,
         );
         PlayerScreen {
+            xray_source: None,
+            xray_wait: None,
             xray_portrait_source: None,
             xray_portraits: std::collections::HashMap::new(),
             scene_cast: None,
@@ -7128,6 +7141,7 @@ impl PlayerScreen {
         let planner = self.planner.clone();
         if c.close {
             self.closed = true;
+            self.xray_wait = None;
             // At the end of a title the core leaves the last picture in the engine for the screen: it goes with it.
             self.vm.send(PlayerIntent::Close, s);
             if let Some(hub) = &self.together {
@@ -7304,6 +7318,39 @@ impl PlayerScreen {
         self.late = late;
     }
 
+    /// Start a fresh query for the currently playing file, never for another cut.
+    pub(crate) fn set_scene_source(&mut self, source: SceneCastSource) {
+        self.xray_source = Some(source);
+        self.start_scene_cast();
+    }
+
+    fn start_scene_cast(&mut self) {
+        self.xray_wait = None;
+        let spec = self.vm.spec();
+        if self.scene_cast.is_some() || spec.downloaded || spec.playback.live() {
+            return;
+        }
+        if let Some(source) = &self.xray_source {
+            self.xray_wait = Some(source(spec.item_id.clone(), spec.plan.media_source_id.clone()));
+        }
+    }
+
+    fn poll_scene_cast(&mut self) {
+        use futures_util::FutureExt;
+        if let Some(wait) = &mut self.xray_wait
+            && let Some(result) = (&mut wait.0).now_or_never()
+        {
+            self.xray_wait = None;
+            self.scene_cast = result.ok().flatten();
+        }
+    }
+
+    /// Wake at a low rate even when paused, without forcing continuous rendering
+    /// during the server's potentially long analysis.
+    pub fn scene_cast_next_wake(&self, now_ms: f64) -> Option<f64> {
+        self.xray_wait.is_some().then_some(now_ms + 500.0)
+    }
+
     pub(crate) fn set_scene_portraits(&mut self, source: ScenePortraitSource) {
         self.xray_portrait_source = Some(source);
     }
@@ -7323,7 +7370,10 @@ impl PlayerScreen {
         let Some(p) = parts else {
             return;
         };
-        self.scene_cast = p.scene_cast;
+        if p.scene_cast.is_some() {
+            self.xray_wait = None;
+            self.scene_cast = p.scene_cast;
+        }
         self.has_next = p.next.is_some();
         self.vm.set_next(p.next);
         self.set_title_facts(p.next_code, p.account_next, p.convert_allowed);
@@ -7381,6 +7431,7 @@ impl PlayerScreen {
                 self.set_marks(sw.chapters, sw.sections);
                 self.scene_cast = sw.scene_cast;
                 self.xray_open = false;
+                self.start_scene_cast();
                 match sw.trickplay {
                     Some((tp, fetch)) => self.set_trickplay(Some(tp), fetch),
                     None => {
@@ -7510,6 +7561,7 @@ impl PlayerScreen {
         self.turn = loader_turn(s, self.env.reduce_motion);
         self.poll_switch(s);
         self.poll_late();
+        self.poll_scene_cast();
         self.poll_search(s);
         self.together_tick(s);
         // An open pick list or card menu is the shell's own: the core learns of it, so the end of the title waits for it.
@@ -11208,6 +11260,43 @@ mod live_channel_tests {
         let _ = p.frame(2016.0);
         assert!(p.is_closed());
         assert!(p.taken_to().is_none(), "no exit card for a channel");
+    }
+
+    #[test]
+    fn xray_source_switch_cancels_old_analysis_and_delivers_new_timeline() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let handle = rt.handle().clone();
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, swiftly_ui::Idiom::Desktop);
+        let mut p = PlayerScreen::new(env, Cx::deterministic(), PlayerScenario::Playing, 0.0);
+        let first_source = p.vm.spec().plan.media_source_id.clone();
+        let next_source = Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned());
+        let wanted = next_source.clone();
+        p.set_scene_source(Arc::new(move |_, source| {
+            let result = source == wanted;
+            SceneCastWait(handle.spawn(async move {
+                if result {
+                    Some(serde_json::from_str(r#"{"People":[],"Scenes":[]}"#).unwrap())
+                } else {
+                    std::future::pending::<Option<swiftly_playback::xray::SceneCast>>().await
+                }
+            }))
+        }));
+        assert_ne!(first_source, next_source);
+        let old = p.xray_wait.as_ref().unwrap().0.abort_handle();
+
+        let mut next = p.vm.spec();
+        next.plan.media_source_id = next_source;
+        p.vm.load_title(next, 0.0);
+        p.start_scene_cast();
+        rt.block_on(async {
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+        });
+        assert!(old.is_finished(), "discarded file's retry task was aborted");
+        p.poll_scene_cast();
+        assert!(p.scene_cast.is_some(), "current file's completed timeline applied");
+        assert!(p.xray_wait.is_none());
     }
 
     /// F-348: the picture does not wait for the sections, the next episode and the account; they join while it plays.

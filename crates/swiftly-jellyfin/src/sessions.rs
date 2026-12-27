@@ -377,6 +377,15 @@ impl<T: swiftly_net::HttpTransport> JellyfinClient<T> {
         self.send(self.get(path, &q)?).await
     }
 
+    /// A signed-in GET returning the status and body, including non-success statuses.
+    /// For endpoints where an accepted request has no JSON body yet.
+    pub async fn get_response(
+        &self,
+        path: &str,
+    ) -> Result<swiftly_net::HttpResponse, ErrorKind> {
+        self.execute(self.get(path, &Query::new())?).await
+    }
+
     /// The body of a `GET` on a full address with the account's own headers; `None` on any
     /// failure or non-2xx (trickplay sheets: "only the time is shown").
     pub async fn get_bytes(&self, url: Url) -> Option<Vec<u8>> {
