@@ -5,7 +5,7 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-27 14:29 UTC
+Last reviewed: 2026-12-28 00:31 UTC
 
 ## In progress: 1.2.0 on every device
 
@@ -15,7 +15,9 @@ Last reviewed: 2026-12-27 14:29 UTC
 
 The finished new design for Android and Android TV is not out yet; it comes with the next 1.2.0 beta for each of them.
 
-The remaining 1.2.0 work is fixes only. New features come after 1.2.0.
+1.2.0 gets one more design round before the release: one look on phone, tablet, desktop and TV, built from the same parts. It also brings a few new things: settings in a window on the Mac, the switch for Swiftly Connect, and what you are watching in Discord.
+
+After that only fixes go in. Everything else in this list comes after 1.2.0.
 
 ## How to read the table
 
@@ -45,15 +47,23 @@ Status is one of `planned`, `in progress` or `done`. `in progress` is part of 1.
 | --- | --- | --- | --- | --- |
 | SP-087 | 1 | Mac | The redesigned Mac app is in TestFlight (1.2.0 Beta 11, build 64). A last check of playback, full screen, scrolling and the update from 1.1.1 follows before the release. (requested by the team) | in progress |
 | SP-088 | 1 | Apple TV | The redesigned Apple TV app is in TestFlight (1.2.0 Beta 11). A last check of the remote, playback and Live TV follows before the release. (requested by the team) | in progress |
-| SP-089 | 1 | Android | The 1.2.0 beta for Android phones and tablets is built and in its last checks: the new design is in, and playback goes on after the server was away. (requested by the team) | in progress |
+| SP-089 | 1 | Android | The next 1.2.0 beta for Android phones and tablets gets the final design round before it goes out. Playback goes on after the server was away. (requested by the team) | in progress |
 | SP-091 | 1 | Windows | The redesigned Windows app is out as a beta on GitHub (1.2.0 Beta 12). So far it was tested only in a virtual machine, so reports from real PCs help most before the release. (requested by the team) | in progress |
 | SP-092 | 1 | Linux | The redesigned Linux app is out as a beta on GitHub (1.2.0 Beta 12). It shares its pages with Windows. Reports from different distributions and desktops help before the release. (requested by the team) | in progress |
 | SP-078 | 1 | Settings | The welcome and sign-in pages have a new look on iPhone, iPad, Mac and Apple TV (1.2.0 Beta 9). On Android some sign-in pages still follow; Windows and Linux are being rebuilt. (requested by the team) | in progress |
 | SP-143 | 1 | Mac | On the Mac, the profile picture in the top bar is as large as the Movies, Series and Search bar, the page gradient has no visible edges from the background picture, and the Watchlist opened from the sidebar has its cover colour at the top and no back button. (requested by the team) | in progress |
 | SP-144 | 1 | Mac | On the Mac, the remote player opens from the bottom and closes downward as on iPhone and iPad (1.2.0 Beta 9). The menu behind "Add season" is still being checked. (requested by the team) | in progress |
-| SP-168 | 1 | Android TV | The 1.2.0 beta for Android TV is built and in its last checks: the new design is in, and the pages match Apple TV. (requested by the team) | in progress |
+| SP-168 | 1 | Android TV | The 1.2.0 beta for Android TV gets the same final design as Apple TV, right after Apple TV is done. (requested by the team) | in progress |
 | SP-139 | 1 | Apple TV | The "Who is watching" page and the search page on Apple TV use the same parts as the other devices. It is in 1.2.0 Beta 9 and still being checked. (requested by the team) | in progress |
 | SP-142 | 1 | Apple TV | Corners on Apple TV match the other devices (1.2.0 Beta 9). Opening a title page from Home and going back as one movement is still being checked. (requested by the team) | in progress |
+| SP-238 | 1 | Apple | One look on every device: round corners, glass and controls come from the same parts on iPhone, iPad, Mac, Apple TV, Android, Android TV, Windows and Linux. The iPhone comes first, the others follow it. (requested by the team) | in progress |
+| SP-239 | 1 | Apple TV | The top bar on Apple TV is one bar of glass, and covers, posters and buttons are as round as on the iPhone. The film player stays as it is. (requested by the team) | in progress |
+| SP-240 | 1 | Mac | Settings on the Mac open as a window over the app instead of a page of their own. Windows and Linux follow. (requested by the team) | in progress |
+| SP-241 | 1 | Settings | The support page gets a new design, and new app icons go with the looks. (requested by the team) | in progress |
+| SP-242 | 1 | Settings | Swiftly Connect is the name for seeing what plays on your other devices and going on with it here. A switch in the settings turns it off for a device. (requested by the team) | in progress |
+| SP-243 | 1 | Playback | On the iPhone, pausing in the Picture in Picture window stays paused. The cause is known, the fix is being built. (requested by the team) | in progress |
+| SP-244 | 1 | Desktop | Discord can show what you are watching, with picture, title and place, on Windows, Linux and the Mac app from the download. It is off until you turn it on and never shows the address of your server. (requested by the team) | in progress |
+| SP-245 | 1 | Distribution | The Mac app is also offered as a download outside the App Store, and every beta on GitHub carries the files for Mac, Windows, Linux and Android. (requested by the team) | in progress |
 | SP-086 | 1 | Apple | The iPad app has the new design, laid out for the larger screen: sidebar, pages beside the sidebar, Profile as a sheet with the list on the left and settings in the same split. (1.2.0 Beta, on TestFlight) (requested by the team) | done |
 | SP-077 | 1 | Settings | The settings are simpler and easier to scan, Home customization included; on the iPad they use a list and a page side by side. (1.2.0 Beta, on TestFlight) (requested by the team, `rocoooking`) | done |
 | SP-024 | 1 | Settings | The Home settings are cleaner and easier to find. (1.2.0 Beta, on TestFlight) (requested by the team) | done |
