@@ -5,7 +5,7 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-29 15:28 UTC
+Last reviewed: 2026-12-29 22:09 UTC
 
 ## In progress: 1.2.0 on every device
 
@@ -66,6 +66,8 @@ Status is one of `planned`, `in progress` or `done`. `in progress` is part of 1.
 | SP-245 | 1 | Distribution | The Mac app is also offered as a download outside the App Store, and every beta on GitHub carries the files for Mac, Windows, Linux and Android. (requested by the team) | in progress |
 | SP-246 | 1 | Playback | AVI files with H.264 should play smoothly on iPhone, iPad, Mac and Apple TV. The change comes with the next beta and waits for a check by the person who reported it. (reported on Discord) | in progress |
 | SP-247 | 1 | Library | On an upright iPad, episodes stand one below the other, with the whole title and the description. It comes with the next beta. (requested by the team) | in progress |
+| SP-250 | 1 | Mac | With a mouse connected, no scroll bars lie over the titles in the rows any more. Shift and the wheel, or the arrows, move a row. (reported on Discord) | in progress |
+| SP-251 | 1 | Settings | For supporters, the look and the connected devices stand together in one card in the profile. (requested by the team) | in progress |
 | SP-086 | 1 | Apple | The iPad app has the new design, laid out for the larger screen: sidebar, pages beside the sidebar, Profile as a sheet with the list on the left and settings in the same split. (1.2.0 Beta, on TestFlight) (requested by the team) | done |
 | SP-077 | 1 | Settings | The settings are simpler and easier to scan, Home customization included; on the iPad they use a list and a page side by side. (1.2.0 Beta, on TestFlight) (requested by the team, `rocoooking`) | done |
 | SP-024 | 1 | Settings | The Home settings are cleaner and easier to find. (1.2.0 Beta, on TestFlight) (requested by the team) | done |
